@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -615,13 +617,62 @@ func (c *HubConnector) runSingleControlSession() controlRunOutcome {
 		readTimeout = defaultHubHandshakeTimeout
 	}
 
+	var lastRecvUnixNano atomic.Int64
+	lastRecvUnixNano.Store(time.Now().UnixNano())
+	ctrlSessionCtx, ctrlSessionCancel := context.WithCancel(c.ctrlCtx)
+	var probeWG sync.WaitGroup
+	var probeStarted bool
+	defer func() {
+		ctrlSessionCancel()
+		probeWG.Wait()
+	}()
+
+	startIdlePingProbe := func(hbInterval time.Duration) {
+		if probeStarted || hbInterval <= 0 {
+			return
+		}
+		probeStarted = true
+		probeWG.Add(1)
+		go func() {
+			defer probeWG.Done()
+			ticker := time.NewTicker(hbInterval)
+			defer ticker.Stop()
+			pingWait := hbInterval / 2
+			if pingWait < 5*time.Second {
+				pingWait = 5 * time.Second
+			}
+			if pingWait > 15*time.Second {
+				pingWait = 15 * time.Second
+			}
+			for {
+				select {
+				case <-ctrlSessionCtx.Done():
+					return
+				case <-ticker.C:
+					if time.Since(time.Unix(0, lastRecvUnixNano.Load())) < hbInterval {
+						continue
+					}
+					pCtx, pCancel := context.WithTimeout(ctrlSessionCtx, pingWait)
+					pErr := wsConn.Ping(pCtx)
+					pCancel()
+					if pErr != nil && ctrlSessionCtx.Err() == nil {
+						c.logger.Warn("hub relay control idle ping failed", "error", pErr)
+						_ = wsConn.CloseNow()
+						return
+					}
+					lastRecvUnixNano.Store(time.Now().UnixNano())
+				}
+			}
+		}()
+	}
+
 	for {
 		var (
-			rCtx    = c.ctrlCtx
+			rCtx    = ctrlSessionCtx
 			rCancel context.CancelFunc
 		)
 		if readTimeout > 0 {
-			rCtx, rCancel = context.WithTimeout(c.ctrlCtx, readTimeout)
+			rCtx, rCancel = context.WithTimeout(ctrlSessionCtx, readTimeout)
 		}
 		typ, raw, readErr := wsConn.Read(rCtx)
 		if rCancel != nil {
@@ -633,6 +684,7 @@ func (c *HubConnector) runSingleControlSession() controlRunOutcome {
 				reason:     fmt.Sprintf("control read closed: %v", readErr),
 			}
 		}
+		lastRecvUnixNano.Store(time.Now().UnixNano())
 		if typ != websocket.MessageText {
 			continue
 		}
@@ -648,12 +700,15 @@ func (c *HubConnector) runSingleControlSession() controlRunOutcome {
 			if json.Unmarshal(raw, &ack) == nil {
 				registered = true
 				rt := 60 * time.Second
+				hbInterval := 30 * time.Second
 				if ack.HeartbeatIntervalSec > 0 {
-					if candidate := time.Duration(ack.HeartbeatIntervalSec) * 3 * time.Second; candidate > rt {
+					hbInterval = time.Duration(ack.HeartbeatIntervalSec) * time.Second
+					if candidate := hbInterval * 3; candidate > rt {
 						rt = candidate
 					}
 				}
 				readTimeout = rt
+				startIdlePingProbe(hbInterval)
 				c.setState(HubStateConnected, fmt.Sprintf("conn_gen=%d", ack.ConnGen))
 			}
 
@@ -758,7 +813,13 @@ func (c *HubConnector) serveDataTunnel(ctx context.Context, req hubConnectReques
 		return
 	}
 
-	_ = c.listener.ServeEncryptedConn(ctx, noiseConn)
+	if serveErr := c.listener.ServeEncryptedConn(ctx, noiseConn); serveErr != nil &&
+		ctx.Err() == nil &&
+		!errors.Is(serveErr, io.EOF) &&
+		!errors.Is(serveErr, net.ErrClosed) {
+		c.logger.Warn("hub relay data tunnel closed with error",
+			"session_id", req.SessionID, "error", serveErr)
+	}
 }
 
 func (c *HubConnector) buildDataURL(relayWSPath, daemonTicket string) string {
@@ -825,8 +886,14 @@ var (
 )
 
 func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
+	logger := p.cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
 	ln := NewHubVirtualListenerWithOptions(HubVirtualListenerOptions{
 		DisableHTTP1: p.cfg.DisableHTTP1Connect,
+		Logger:       logger,
 	})
 
 	opts := []xGrpc.Option{
@@ -860,11 +927,6 @@ func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 	if err := inner.Start(ctx); err != nil {
 		_ = ln.Close()
 		return err
-	}
-
-	logger := p.cfg.Logger
-	if logger == nil {
-		logger = slog.Default()
 	}
 
 	// 启动伴随的 HTTP/1.1 Connect JSON 服务，与既有 HTTP/2 gRPC 共享同一份 Services 实例。

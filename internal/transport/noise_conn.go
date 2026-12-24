@@ -67,10 +67,11 @@ type NoiseNKResponderConn struct {
 
 	writeMu sync.Mutex // 串行化明文分片、加密与发帧，确保 Noise Nonce 严格单调递增
 
-	deadlineMu    sync.Mutex         // 保护读写截止时间与在途唤醒取消器（BUG 0109）
-	readDeadline  time.Time          // 当前读截止时间（零值表示无超时）
-	writeDeadline time.Time          // 当前写截止时间（零值表示无超时）
-	readGen       uint64             // 在途读操作代次号
+	deadlineMu          sync.Mutex         // 保护读写截止时间与在途唤醒取消器（BUG 0109 / BUG 0184）
+	readDeadline        time.Time          // 当前读截止时间（零值表示无超时）
+	writeDeadline       time.Time          // 当前写截止时间（零值表示回落至 defaultWriteTimeout）
+	defaultWriteTimeout time.Duration      // 未显式设置 writeDeadline 时的单分片兜底写超时（防半开死链占锁，BUG 0184）
+	readGen             uint64             // 在途读操作代次号
 	readCancel    context.CancelFunc // 正在阻塞的读操作取消器
 	readTimer     *time.Timer        // 在途读截止时间定时器
 	readTimedOut  bool               // 标记当前在途读因 SetReadDeadline / SetDeadline 被打断
@@ -153,13 +154,14 @@ func HandshakeNoiseNKResponder(
 
 	connCtx, cancel := context.WithCancel(context.Background())
 	return &NoiseNKResponderConn{
-		ws:         wsConn,
-		ctx:        connCtx,
-		cancel:     cancel,
-		sendCS:     cs2,
-		recvCS:     cs1,
-		localAddr:  relayNetAddr{network: "noise-nk-ws", address: "daemon"},
-		remoteAddr: relayNetAddr{network: "noise-nk-ws", address: "hub-relay-peer"},
+		ws:                  wsConn,
+		ctx:                 connCtx,
+		cancel:              cancel,
+		sendCS:              cs2,
+		recvCS:              cs1,
+		localAddr:           relayNetAddr{network: "noise-nk-ws", address: "daemon"},
+		remoteAddr:          relayNetAddr{network: "noise-nk-ws", address: "hub-relay-peer"},
+		defaultWriteTimeout: defaultNoiseChunkWriteTimeout,
 	}, nil
 }
 
@@ -317,6 +319,8 @@ func (c *NoiseNKResponderConn) SetWriteDeadline(t time.Time) error {
 // 私有 Noise 套件、地址与截止时间辅助
 // ==============================
 
+const defaultNoiseChunkWriteTimeout = 45 * time.Second // 单条 64 KiB 密文帧在无显式 writeDeadline 时的兜底写超时（BUG 0184）
+
 var noiseRelayCipherSuite = noise.NewCipherSuite(noise.DH25519, noise.CipherChaChaPoly, noise.HashSHA256)
 
 type relayNetAddr struct {
@@ -424,16 +428,23 @@ func (c *NoiseNKResponderConn) applyWriteDeadlineLocked(dl time.Time) {
 		c.writeTimer.Stop()
 		c.writeTimer = nil
 	}
-	if c.writeCancel == nil || dl.IsZero() {
+	if c.writeCancel == nil {
 		return
 	}
-	if !time.Now().Before(dl) {
+	effectiveDL := dl
+	if effectiveDL.IsZero() && c.defaultWriteTimeout > 0 {
+		effectiveDL = time.Now().Add(c.defaultWriteTimeout)
+	}
+	if effectiveDL.IsZero() {
+		return
+	}
+	if !time.Now().Before(effectiveDL) {
 		c.writeTimedOut = true
 		c.writeCancel()
 		return
 	}
 	gen := c.writeGen
-	c.writeTimer = time.AfterFunc(time.Until(dl), func() {
+	c.writeTimer = time.AfterFunc(time.Until(effectiveDL), func() {
 		c.deadlineMu.Lock()
 		if c.writeGen == gen && c.writeCancel != nil {
 			c.writeTimedOut = true

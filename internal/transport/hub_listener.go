@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
+	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,13 +18,20 @@ import (
 // 导出 Hub 虚拟监听器与首字节双协议嗅探
 // ==============================
 
-// HubVirtualListenerOptions 配置 [HubVirtualListener] 的协议嗅探超时与 HTTP/1.1 回滚开关。
+// HubVirtualListenerOptions 配置 [HubVirtualListener] 的协议嗅探超时、Yamux 保活预算与 HTTP/1.1 回滚开关。
 type HubVirtualListenerOptions struct {
 	// DisableHTTP1 为 true 时禁用 HTTP/1.1 Connect JSON 分流（收到 `POST ` 首字节将立即关闭该逻辑流），
 	// 仅保留既有 HTTP/2 gRPC 透传路径，供紧急回滚使用。
 	DisableHTTP1 bool
 	// SniffTimeout 限制单条 yamux 逻辑流完成首字节协议嗅探的最长等待时长；非正数时默认 10 秒。
 	SniffTimeout time.Duration
+	// KeepAliveInterval 配置 yamux 协议层保活 Ping 周期；非正数时默认 30 秒（BUG 0184）。
+	KeepAliveInterval time.Duration
+	// ConnectionWriteTimeout 配置 yamux 控制帧写超时与 Ping ACK 等待预算；非正数时默认 45 秒，
+	// 避免 8 MiB 大流窗口传输期间因默认 10 秒超时误触发 ErrKeepAliveTimeout 断连（BUG 0184）。
+	ConnectionWriteTimeout time.Duration
+	// Logger 接收脱敏后的 yamux 异常诊断事件；为 nil 时回退至 slog.Default()（BUG 0184）。
+	Logger *slog.Logger
 }
 
 // HubVirtualListener 将来自多个 Noise NK 加密隧道上的 `yamux` v0 逻辑流按首字节非破坏性嗅探并分流：
@@ -33,14 +41,17 @@ type HubVirtualListenerOptions struct {
 //     供 [ConnectHTTP1Handler] 承接浏览器侧 Connect Protocol v1 JSON 请求；
 //   - 其他非法首字节、超时连接或在禁用 HTTP/1.1 开关下的 `POST ` 流会被立即关闭，不影响同一 yamux 会话上的其他逻辑流。
 type HubVirtualListener struct {
-	addr         net.Addr       // 虚拟监听器的逻辑地址标识
-	acceptCh     chan net.Conn  // 待 gRPC Server 通过 Accept 消费的 HTTP/2 逻辑流队列
-	http1AcceptCh chan net.Conn // 待 HTTP/1.1 Server 通过 HTTP1Listener 消费的 Connect 逻辑流队列
-	closeCh      chan struct{}  // 主监听器永久关闭通知通道（绝不关闭 acceptCh 以免并发写入 panic）
-	http1CloseCh chan struct{}  // HTTP/1.1 子监听器关闭通知通道（可早于主监听器独立关闭，主关闭时联动关闭）
-	sniffSem     chan struct{}  // 限制并发嗅探协程数防慢连接风暴
-	disableHTTP1 bool           // 回滚开关：禁用 HTTP/1.1 分支
-	sniffTimeout time.Duration  // 单流首字节嗅探超时
+	addr                   net.Addr       // 虚拟监听器的逻辑地址标识
+	acceptCh               chan net.Conn  // 待 gRPC Server 通过 Accept 消费的 HTTP/2 逻辑流队列
+	http1AcceptCh          chan net.Conn  // 待 HTTP/1.1 Server 通过 HTTP1Listener 消费的 Connect 逻辑流队列
+	closeCh                chan struct{}  // 主监听器永久关闭通知通道（绝不关闭 acceptCh 以免并发写入 panic）
+	http1CloseCh           chan struct{}  // HTTP/1.1 子监听器关闭通知通道（可早于主监听器独立关闭，主关闭时联动关闭）
+	sniffSem               chan struct{}  // 限制并发嗅探协程数防慢连接风暴
+	disableHTTP1           bool           // 回滚开关：禁用 HTTP/1.1 分支
+	sniffTimeout           time.Duration  // 单流首字节嗅探超时
+	keepAliveInterval      time.Duration  // yamux 服务端保活探测间隔
+	connectionWriteTimeout time.Duration  // yamux 控制写与 Ping ACK 超时预算
+	logger                 *slog.Logger   // 结构化诊断日志器
 
 	mu          sync.Mutex                  // 保护 closed、http1Closed 与 sessions 集合
 	closed      bool                        // 标识主监听器是否已永久关闭
@@ -61,16 +72,31 @@ func NewHubVirtualListenerWithOptions(opts HubVirtualListenerOptions) *HubVirtua
 	if sniffTimeout <= 0 {
 		sniffTimeout = defaultHubSniffTimeout
 	}
+	keepAliveInterval := opts.KeepAliveInterval
+	if keepAliveInterval <= 0 {
+		keepAliveInterval = hubYamuxKeepAliveInterval
+	}
+	connWriteTimeout := opts.ConnectionWriteTimeout
+	if connWriteTimeout <= 0 {
+		connWriteTimeout = hubYamuxConnectionWriteTimeout
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &HubVirtualListener{
-		addr:          relayNetAddr{network: "hub-relay", address: "verdor-hub-virtual"},
-		acceptCh:      make(chan net.Conn, defaultHubAcceptQueueSize),
-		http1AcceptCh: make(chan net.Conn, defaultHubAcceptQueueSize),
-		closeCh:       make(chan struct{}),
-		http1CloseCh:  make(chan struct{}),
-		sniffSem:      make(chan struct{}, defaultHubMaxConcurrentSniffs),
-		disableHTTP1:  opts.DisableHTTP1,
-		sniffTimeout:  sniffTimeout,
-		sessions:      make(map[*yamux.Session]struct{}),
+		addr:                   relayNetAddr{network: "hub-relay", address: "verdor-hub-virtual"},
+		acceptCh:               make(chan net.Conn, defaultHubAcceptQueueSize),
+		http1AcceptCh:          make(chan net.Conn, defaultHubAcceptQueueSize),
+		closeCh:                make(chan struct{}),
+		http1CloseCh:           make(chan struct{}),
+		sniffSem:               make(chan struct{}, defaultHubMaxConcurrentSniffs),
+		disableHTTP1:           opts.DisableHTTP1,
+		sniffTimeout:           sniffTimeout,
+		keepAliveInterval:      keepAliveInterval,
+		connectionWriteTimeout: connWriteTimeout,
+		logger:                 logger,
+		sessions:               make(map[*yamux.Session]struct{}),
 	}
 }
 
@@ -94,9 +120,10 @@ func (l *HubVirtualListener) ServeEncryptedConn(ctx context.Context, conn net.Co
 
 	ycfg := yamux.DefaultConfig()
 	ycfg.MaxStreamWindowSize = hubYamuxMaxStreamWindowBytes
-	ycfg.KeepAliveInterval = hubYamuxKeepAliveInterval
+	ycfg.KeepAliveInterval = l.keepAliveInterval
+	ycfg.ConnectionWriteTimeout = l.connectionWriteTimeout
 	ycfg.EnableKeepAlive = true
-	ycfg.LogOutput = io.Discard
+	ycfg.LogOutput = &yamuxDiagnosticLogWriter{logger: l.logger}
 
 	session, err := yamux.Server(conn, ycfg)
 	if err != nil {
@@ -267,11 +294,12 @@ func (l *HubVirtualListener) Addr() net.Addr {
 // ==============================
 
 const (
-	defaultHubAcceptQueueSize     = 64               // 单协议待消费逻辑流缓冲容量
-	defaultHubMaxConcurrentSniffs = 128              // 并发首字节嗅探协程上限
-	defaultHubSniffTimeout        = 10 * time.Second // 单流首字节嗅探读超时
-	hubYamuxMaxStreamWindowBytes  = 8 * 1024 * 1024  // yamux 单流最大接收窗口（8 MiB）
-	hubYamuxKeepAliveInterval     = 15 * time.Second // yamux 协议层保活间隔（15 秒）
+	defaultHubAcceptQueueSize      = 64               // 单协议待消费逻辑流缓冲容量
+	defaultHubMaxConcurrentSniffs  = 128              // 并发首字节嗅探协程上限
+	defaultHubSniffTimeout         = 10 * time.Second // 单流首字节嗅探读超时
+	hubYamuxMaxStreamWindowBytes   = 8 * 1024 * 1024  // yamux 单流最大接收窗口（8 MiB）
+	hubYamuxKeepAliveInterval      = 30 * time.Second // yamux 协议层保活间隔（30 秒，与 Hub/客户端错峰，BUG 0184）
+	hubYamuxConnectionWriteTimeout = 45 * time.Second // yamux 控制写与 Ping ACK 预算（匹配 8 MiB 大窗口，BUG 0184）
 )
 
 var (
@@ -470,4 +498,38 @@ func drainConnQueue(ch chan net.Conn) {
 			return
 		}
 	}
+}
+
+// yamuxDiagnosticLogWriter 将 hashicorp/yamux 的告警/错误行过滤正常关停噪音后桥接至结构化 slog（BUG 0184）。
+type yamuxDiagnosticLogWriter struct {
+	logger *slog.Logger
+}
+
+func (w *yamuxDiagnosticLogWriter) Write(p []byte) (int, error) {
+	total := len(p)
+	if w == nil || w.logger == nil || total == 0 {
+		return total, nil
+	}
+	for _, rawLine := range strings.Split(string(p), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if idx := strings.Index(line, "[ERR]"); idx >= 0 {
+			line = strings.TrimSpace(line[idx:])
+		} else if idx := strings.Index(line, "[WARN]"); idx >= 0 {
+			line = strings.TrimSpace(line[idx:])
+		} else {
+			continue
+		}
+		lower := strings.ToLower(line)
+		// 过滤对端正常断开或本地主动关闭时的良性 EOF / closed 噪音，但保留帧半包截断类 unexpected EOF。
+		if (strings.Contains(lower, "eof") && !strings.Contains(lower, "unexpected eof")) ||
+			strings.Contains(lower, "use of closed network connection") ||
+			strings.Contains(lower, "session shutdown") {
+			continue
+		}
+		w.logger.Warn("hub relay yamux diagnostic", "detail", line)
+	}
+	return total, nil
 }
