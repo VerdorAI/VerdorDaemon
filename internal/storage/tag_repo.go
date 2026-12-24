@@ -15,15 +15,38 @@ import (
 )
 
 // ==============================
-// 导出标签定义 CRUD 仓储方法
+// 导出标签定义 CRUD 与批量管理仓储方法
 // ==============================
 
-// ListTagDefinitions 按创建时间升序返回全局所有会话标签定义。
+const selectTagDefinitionsWithCountsSQL = `
+SELECT
+	d.tag_id,
+	d.name,
+	d.name_norm,
+	d.icon,
+	d.color_token,
+	d.created_unix_ms,
+	d.updated_unix_ms,
+	COALESCE(sc.cnt, 0) AS session_count,
+	COALESCE(rc.cnt, 0) AS repo_count
+FROM session_tag_definitions d
+LEFT JOIN (
+	SELECT b.tag_id, COUNT(*) AS cnt
+	FROM session_tag_bindings b
+	INNER JOIN sessions s ON s.session_id = b.session_id
+	WHERE s.archived_unix_ms = 0
+	GROUP BY b.tag_id
+) sc ON sc.tag_id = d.tag_id
+LEFT JOIN (
+	SELECT tag_id, COUNT(*) AS cnt
+	FROM repo_tag_bindings
+	GROUP BY tag_id
+) rc ON rc.tag_id = d.tag_id`
+
+// ListTagDefinitions 按创建时间升序返回全局所有标签定义，单 SQL 聚合活跃会话数（排除已归档）与项目绑定数（design/0082）。
 func (s *SQLiteStore) ListTagDefinitions(ctx context.Context) ([]*contracts.TagDefinitionRecord, error) {
-	rows, err := s.sqlDB.QueryContext(ctx, `
-SELECT tag_id, name, name_norm, icon, color_token, created_unix_ms, updated_unix_ms
-FROM session_tag_definitions
-ORDER BY created_unix_ms ASC, name ASC`)
+	rows, err := s.sqlDB.QueryContext(ctx, selectTagDefinitionsWithCountsSQL+`
+ORDER BY d.created_unix_ms ASC, d.name ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("list tag definitions: %w", err)
 	}
@@ -31,7 +54,7 @@ ORDER BY created_unix_ms ASC, name ASC`)
 
 	var out []*contracts.TagDefinitionRecord
 	for rows.Next() {
-		rec, scanErr := scanTagDefinition(rows)
+		rec, scanErr := scanTagDefinitionWithCounts(rows)
 		if scanErr != nil {
 			return nil, scanErr
 		}
@@ -43,17 +66,13 @@ ORDER BY created_unix_ms ASC, name ASC`)
 	return out, nil
 }
 
-// GetTagDefinition 按 tagID 查询单条标签定义；tagID 为空返回 [contracts.ErrInvalidArgument]，不存在返回 [contracts.ErrNotFound]。
+// GetTagDefinition 按 tagID 查询单条标签定义（含活跃会话数与项目数）；tagID 为空返回 [contracts.ErrInvalidArgument]，不存在返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) GetTagDefinition(ctx context.Context, tagID string) (*contracts.TagDefinitionRecord, error) {
 	tid := strings.TrimSpace(tagID)
 	if tid == "" {
 		return nil, fmt.Errorf("%w: tag_id is required", contracts.ErrInvalidArgument)
 	}
-	row := s.sqlDB.QueryRowContext(ctx, `
-SELECT tag_id, name, name_norm, icon, color_token, created_unix_ms, updated_unix_ms
-FROM session_tag_definitions
-WHERE tag_id = ?`, tid)
-	rec, err := scanTagDefinition(row)
+	rec, err := queryTagDefinitionWithCounts(ctx, s.sqlDB, "d.tag_id = ?", tid)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: tag definition %q", contracts.ErrNotFound, tid)
@@ -63,17 +82,13 @@ WHERE tag_id = ?`, tid)
 	return rec, nil
 }
 
-// GetTagDefinitionByName 按大小写不敏感的名称查询单条标签定义；名称非法返回 [contracts.ErrInvalidArgument]，不存在返回 [contracts.ErrNotFound]。
+// GetTagDefinitionByName 按大小写不敏感的名称查询单条标签定义（含活跃会话数与项目数）；名称非法返回 [contracts.ErrInvalidArgument]，不存在返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) GetTagDefinitionByName(ctx context.Context, name string) (*contracts.TagDefinitionRecord, error) {
 	_, norm, err := contracts.NormalizeTagName(name)
 	if err != nil {
 		return nil, err
 	}
-	row := s.sqlDB.QueryRowContext(ctx, `
-SELECT tag_id, name, name_norm, icon, color_token, created_unix_ms, updated_unix_ms
-FROM session_tag_definitions
-WHERE name_norm = ?`, norm)
-	rec, err := scanTagDefinition(row)
+	rec, err := queryTagDefinitionWithCounts(ctx, s.sqlDB, "d.name_norm = ?", norm)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: tag definition %q", contracts.ErrNotFound, strings.TrimSpace(name))
@@ -84,7 +99,8 @@ WHERE name_norm = ?`, norm)
 }
 
 // UpsertTagDefinition 创建（TagID 为空）或更新（TagID 非空）一条全局标签定义。
-// 名称自动 trim 并校验 1..16 rune；小写归一化防重名；icon 与 color_token 经白名单规范化兜底。
+// 名称自动 trim 并校验 1..16 rune；小写归一化防重名；icon 按 kebab-case 规范化兜底，color_token 按 6 色白名单兜底。
+// 编辑改名时在同事务内同步刷新所有关联项目的 registered_repos.tags_json 镜像（design/0082）。
 func (s *SQLiteStore) UpsertTagDefinition(ctx context.Context, rec *contracts.TagDefinitionRecord) (*contracts.TagDefinitionRecord, error) {
 	if rec == nil {
 		return nil, fmt.Errorf("%w: tag definition is required", contracts.ErrInvalidArgument)
@@ -134,8 +150,16 @@ INSERT INTO session_tag_definitions (
 		}, nil
 	}
 
-	var existingCreated int64
-	err = s.sqlDB.QueryRowContext(ctx, `SELECT created_unix_ms FROM session_tag_definitions WHERE tag_id = ?`, tid).Scan(&existingCreated)
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin update tag definition tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		existingName string
+	)
+	err = tx.QueryRowContext(ctx, `SELECT name FROM session_tag_definitions WHERE tag_id = ?`, tid).Scan(&existingName)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: tag definition %q", contracts.ErrNotFound, tid)
@@ -147,7 +171,7 @@ INSERT INTO session_tag_definitions (
 	if updated <= 0 {
 		updated = now
 	}
-	_, err = s.sqlDB.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 UPDATE session_tag_definitions
 SET name = ?, name_norm = ?, icon = ?, color_token = ?, updated_unix_ms = ?
 WHERE tag_id = ?`,
@@ -159,18 +183,29 @@ WHERE tag_id = ?`,
 		}
 		return nil, fmt.Errorf("update tag definition %q: %w", tid, err)
 	}
-	return &contracts.TagDefinitionRecord{
-		TagID:         tid,
-		Name:          display,
-		NameNorm:      norm,
-		Icon:          icon,
-		ColorToken:    colorToken,
-		CreatedUnixMs: existingCreated,
-		UpdatedUnixMs: updated,
-	}, nil
+
+	if existingName != display {
+		affectedRepoIDs, err := listRepoIDsByTagIDsTx(ctx, tx, []string{tid})
+		if err != nil {
+			return nil, err
+		}
+		if err := syncReposTagsJSONTx(ctx, tx, affectedRepoIDs); err != nil {
+			return nil, err
+		}
+	}
+
+	saved, err := queryTagDefinitionWithCounts(ctx, tx, "d.tag_id = ?", tid)
+	if err != nil {
+		return nil, fmt.Errorf("reload updated tag definition %q: %w", tid, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit update tag definition tx: %w", err)
+	}
+	return saved, nil
 }
 
-// DeleteTagDefinition 删除全局标签定义并依托外键 ON DELETE CASCADE 级联清理所有会话绑定；
+// DeleteTagDefinition 在单事务内删除全局标签定义、依托外键 ON DELETE CASCADE 级联清理所有会话与项目绑定，
+// 并同步刷新受影响项目的 registered_repos.tags_json 镜像（design/0082）；
 // tagID 为空返回 [contracts.ErrInvalidArgument]，目标不存在返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) DeleteTagDefinition(ctx context.Context, tagID string) error {
 	tid := strings.TrimSpace(tagID)
@@ -181,7 +216,18 @@ func (s *SQLiteStore) DeleteTagDefinition(ctx context.Context, tagID string) err
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	res, err := s.sqlDB.ExecContext(ctx, `DELETE FROM session_tag_definitions WHERE tag_id = ?`, tid)
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete tag definition tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	affectedRepoIDs, err := listRepoIDsByTagIDsTx(ctx, tx, []string{tid})
+	if err != nil {
+		return err
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM session_tag_definitions WHERE tag_id = ?`, tid)
 	if err != nil {
 		return fmt.Errorf("delete tag definition %q: %w", tid, err)
 	}
@@ -192,7 +238,492 @@ func (s *SQLiteStore) DeleteTagDefinition(ctx context.Context, tagID string) err
 	if n == 0 {
 		return fmt.Errorf("%w: tag definition %q", contracts.ErrNotFound, tid)
 	}
+
+	if err := syncReposTagsJSONTx(ctx, tx, affectedRepoIDs); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete tag definition tx: %w", err)
+	}
 	return nil
+}
+
+// BatchDeleteTagDefinitions 在单事务内批量删除全局标签定义（上限 [contracts.MaxBatchTagDefs]），
+// 统计受影响会话与项目、级联清理 session_tag_bindings 与 repo_tag_bindings，并同步刷新受影响项目 tags_json 镜像（design/0082）。
+func (s *SQLiteStore) BatchDeleteTagDefinitions(ctx context.Context, tagIDs []string) (*contracts.BatchDeleteTagDefinitionsResult, error) {
+	uniqueIDs := utility.UniqueTrimmed(tagIDs...)
+	if len(uniqueIDs) == 0 {
+		return nil, fmt.Errorf("%w: tag_ids is required", contracts.ErrInvalidArgument)
+	}
+	if len(uniqueIDs) > contracts.MaxBatchTagDefs {
+		return nil, fmt.Errorf("%w: tag_ids exceeds maximum batch size of %d", contracts.ErrInvalidArgument, contracts.MaxBatchTagDefs)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin batch delete tag definitions tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	existingByID, err := loadTagDefinitionsByIDsTx(ctx, tx, uniqueIDs)
+	if err != nil {
+		return nil, err
+	}
+	existingIDs := make([]string, 0, len(existingByID))
+	for _, tid := range uniqueIDs {
+		if _, ok := existingByID[tid]; ok {
+			existingIDs = append(existingIDs, tid)
+		}
+	}
+	if len(existingIDs) == 0 {
+		return &contracts.BatchDeleteTagDefinitionsResult{}, nil
+	}
+
+	inClause, args := buildInClause(existingIDs)
+
+	// 统计受影响会话与解绑条数（关闭 rows 后再执行下一条 SQL）。
+	sessRows, err := tx.QueryContext(ctx, `SELECT session_id FROM session_tag_bindings WHERE tag_id IN (`+inClause+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query affected sessions for batch delete tags: %w", err)
+	}
+	uniqueSessions := make(map[string]struct{})
+	var detachedSessionBindings uint32
+	for sessRows.Next() {
+		var sid string
+		if scanErr := sessRows.Scan(&sid); scanErr != nil {
+			_ = sessRows.Close()
+			return nil, fmt.Errorf("scan affected session for batch delete tags: %w", scanErr)
+		}
+		detachedSessionBindings++
+		uniqueSessions[sid] = struct{}{}
+	}
+	if err := sessRows.Err(); err != nil {
+		_ = sessRows.Close()
+		return nil, fmt.Errorf("iterate affected sessions for batch delete tags: %w", err)
+	}
+	_ = sessRows.Close()
+
+	// 统计受影响项目与解绑条数。
+	repoRows, err := tx.QueryContext(ctx, `SELECT repo_id FROM repo_tag_bindings WHERE tag_id IN (`+inClause+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query affected repos for batch delete tags: %w", err)
+	}
+	uniqueRepos := make(map[string]struct{})
+	var affectedRepoIDs []string
+	var detachedRepoBindings uint32
+	for repoRows.Next() {
+		var rid string
+		if scanErr := repoRows.Scan(&rid); scanErr != nil {
+			_ = repoRows.Close()
+			return nil, fmt.Errorf("scan affected repo for batch delete tags: %w", scanErr)
+		}
+		detachedRepoBindings++
+		if _, dup := uniqueRepos[rid]; !dup {
+			uniqueRepos[rid] = struct{}{}
+			affectedRepoIDs = append(affectedRepoIDs, rid)
+		}
+	}
+	if err := repoRows.Err(); err != nil {
+		_ = repoRows.Close()
+		return nil, fmt.Errorf("iterate affected repos for batch delete tags: %w", err)
+	}
+	_ = repoRows.Close()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_tag_definitions WHERE tag_id IN (`+inClause+`)`, args...); err != nil {
+		return nil, fmt.Errorf("batch delete tag definitions: %w", err)
+	}
+
+	if err := syncReposTagsJSONTx(ctx, tx, affectedRepoIDs); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit batch delete tag definitions tx: %w", err)
+	}
+	return &contracts.BatchDeleteTagDefinitionsResult{
+		DeletedTagIDs:           existingIDs,
+		DeletedCount:            uint32(len(existingIDs)),
+		AffectedSessionCount:    uint32(len(uniqueSessions)),
+		AffectedRepoCount:       uint32(len(affectedRepoIDs)),
+		DetachedSessionBindings: detachedSessionBindings,
+		DetachedRepoBindings:    detachedRepoBindings,
+	}, nil
+}
+
+// MergeTagDefinitions 在单事务内将多个源标签原子合并至 targetTagID（design/0082）：
+//   - 去重 sourceTagIDs 并排除 targetTagID 自身，有效源列表须在 1..MaxMergeSourceTags（50）内；
+//   - 会话侧先删除源绑定释放名额（确保 8 标签满载会话不触发上限回滚），若未持有目标标签则以最早时间戳与优先 user 来源迁入；
+//   - 项目侧以最早时间戳 INSERT OR IGNORE 迁入目标标签并删除源绑定，同事务刷新受影响项目 tags_json 镜像；
+//   - 删除全部源标签定义，并返回最新目标标签定义（含最新聚合计数）与迁移统计。
+func (s *SQLiteStore) MergeTagDefinitions(ctx context.Context, sourceTagIDs []string, targetTagID string) (*contracts.MergeTagDefinitionsResult, error) {
+	targetID := strings.TrimSpace(targetTagID)
+	if targetID == "" {
+		return nil, fmt.Errorf("%w: target_tag_id is required", contracts.ErrInvalidArgument)
+	}
+	rawSources := utility.UniqueTrimmed(sourceTagIDs...)
+	sources := make([]string, 0, len(rawSources))
+	for _, sid := range rawSources {
+		if sid != targetID {
+			sources = append(sources, sid)
+		}
+	}
+	if len(sources) == 0 {
+		return nil, fmt.Errorf("%w: source_tag_ids must contain at least one tag distinct from target_tag_id", contracts.ErrInvalidArgument)
+	}
+	if len(sources) > contracts.MaxMergeSourceTags {
+		return nil, fmt.Errorf("%w: source_tag_ids exceeds maximum limit of %d", contracts.ErrInvalidArgument, contracts.MaxMergeSourceTags)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin merge tag definitions tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	checkIDs := make([]string, 0, len(sources)+1)
+	checkIDs = append(checkIDs, targetID)
+	checkIDs = append(checkIDs, sources...)
+	defsByID, err := loadTagDefinitionsByIDsTx(ctx, tx, checkIDs)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := defsByID[targetID]; !ok {
+		return nil, fmt.Errorf("%w: target tag definition %q", contracts.ErrNotFound, targetID)
+	}
+	for _, srcID := range sources {
+		if _, ok := defsByID[srcID]; !ok {
+			return nil, fmt.Errorf("%w: source tag definition %q", contracts.ErrNotFound, srcID)
+		}
+	}
+
+	srcInClause, srcArgs := buildInClause(sources)
+
+	// 1. 收集受影响会话的源标签绑定元数据（最早时间戳、若任一源为 user 则合并后归属 user）。
+	type mergedSessionMeta struct {
+		earliestTs    int64
+		origin        string
+		taggedByModel string
+		reason        string
+	}
+	sessMeta := make(map[string]*mergedSessionMeta)
+	var affectedSessions []string
+
+	sRows, err := tx.QueryContext(ctx, `
+SELECT session_id, origin, tagged_by_model, reason, created_unix_ms
+FROM session_tag_bindings
+WHERE tag_id IN (`+srcInClause+`)
+ORDER BY created_unix_ms ASC`, srcArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("query source session tag bindings: %w", err)
+	}
+	for sRows.Next() {
+		var (
+			sid, origin, model, reason string
+			ts                         int64
+		)
+		if scanErr := sRows.Scan(&sid, &origin, &model, &reason, &ts); scanErr != nil {
+			_ = sRows.Close()
+			return nil, fmt.Errorf("scan source session tag binding: %w", scanErr)
+		}
+		normOrigin := contracts.NormalizeTagOrigin(origin)
+		cur, exists := sessMeta[sid]
+		if !exists {
+			cur = &mergedSessionMeta{
+				earliestTs:    ts,
+				origin:        normOrigin,
+				taggedByModel: model,
+				reason:        reason,
+			}
+			if normOrigin == contracts.TagOriginUser {
+				cur.taggedByModel = ""
+				cur.reason = ""
+			}
+			sessMeta[sid] = cur
+			affectedSessions = append(affectedSessions, sid)
+			continue
+		}
+		if ts < cur.earliestTs {
+			cur.earliestTs = ts
+		}
+		if normOrigin == contracts.TagOriginUser {
+			cur.origin = contracts.TagOriginUser
+			cur.taggedByModel = ""
+			cur.reason = ""
+		}
+	}
+	if err := sRows.Err(); err != nil {
+		_ = sRows.Close()
+		return nil, fmt.Errorf("iterate source session tag bindings: %w", err)
+	}
+	_ = sRows.Close()
+
+	if len(affectedSessions) > 0 {
+		sessInClause, sessArgs := buildInClause(affectedSessions)
+		targetQueryArgs := make([]any, 0, len(sessArgs)+1)
+		targetQueryArgs = append(targetQueryArgs, targetID)
+		targetQueryArgs = append(targetQueryArgs, sessArgs...)
+
+		hasTargetRows, err := tx.QueryContext(ctx, `
+SELECT session_id
+FROM session_tag_bindings
+WHERE tag_id = ? AND session_id IN (`+sessInClause+`)`, targetQueryArgs...)
+		if err != nil {
+			return nil, fmt.Errorf("query existing target session tag bindings: %w", err)
+		}
+		alreadyHasTarget := make(map[string]bool)
+		for hasTargetRows.Next() {
+			var sid string
+			if scanErr := hasTargetRows.Scan(&sid); scanErr != nil {
+				_ = hasTargetRows.Close()
+				return nil, fmt.Errorf("scan existing target session tag binding: %w", scanErr)
+			}
+			alreadyHasTarget[sid] = true
+		}
+		if err := hasTargetRows.Err(); err != nil {
+			_ = hasTargetRows.Close()
+			return nil, fmt.Errorf("iterate existing target session tag bindings: %w", err)
+		}
+		_ = hasTargetRows.Close()
+
+		// 先删源绑定释放单会话名额（保证满载 8 标签会话安全迁入不超限）。
+		if _, err := tx.ExecContext(ctx, `DELETE FROM session_tag_bindings WHERE tag_id IN (`+srcInClause+`)`, srcArgs...); err != nil {
+			return nil, fmt.Errorf("delete merged source session bindings: %w", err)
+		}
+		for _, sid := range affectedSessions {
+			if alreadyHasTarget[sid] {
+				continue
+			}
+			m := sessMeta[sid]
+			if _, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO session_tag_bindings (
+	session_id, tag_id, origin, tagged_by_model, reason, created_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?)`,
+				sid, targetID, m.origin, m.taggedByModel, m.reason, m.earliestTs,
+			); err != nil {
+				return nil, fmt.Errorf("migrate session %q binding to target tag %q: %w", sid, targetID, err)
+			}
+		}
+	}
+
+	// 2. 迁移项目标签绑定（repo_tag_bindings）。
+	type affectedRepoMerge struct {
+		repoID     string
+		earliestTs int64
+	}
+	var affectedRepos []affectedRepoMerge
+	var affectedRepoIDs []string
+
+	rRows, err := tx.QueryContext(ctx, `
+SELECT repo_id, MIN(created_unix_ms)
+FROM repo_tag_bindings
+WHERE tag_id IN (`+srcInClause+`)
+GROUP BY repo_id`, srcArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("query source repo tag bindings: %w", err)
+	}
+	for rRows.Next() {
+		var ar affectedRepoMerge
+		if scanErr := rRows.Scan(&ar.repoID, &ar.earliestTs); scanErr != nil {
+			_ = rRows.Close()
+			return nil, fmt.Errorf("scan source repo tag binding: %w", scanErr)
+		}
+		affectedRepos = append(affectedRepos, ar)
+		affectedRepoIDs = append(affectedRepoIDs, ar.repoID)
+	}
+	if err := rRows.Err(); err != nil {
+		_ = rRows.Close()
+		return nil, fmt.Errorf("iterate source repo tag bindings: %w", err)
+	}
+	_ = rRows.Close()
+
+	if len(affectedRepos) > 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM repo_tag_bindings WHERE tag_id IN (`+srcInClause+`)`, srcArgs...); err != nil {
+			return nil, fmt.Errorf("delete merged source repo bindings: %w", err)
+		}
+		for _, ar := range affectedRepos {
+			if _, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO repo_tag_bindings (repo_id, tag_id, created_unix_ms)
+VALUES (?, ?, ?)`,
+				ar.repoID, targetID, ar.earliestTs,
+			); err != nil {
+				return nil, fmt.Errorf("migrate repo %q binding to target tag %q: %w", ar.repoID, targetID, err)
+			}
+		}
+	}
+
+	// 3. 删除全部源标签定义。
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_tag_definitions WHERE tag_id IN (`+srcInClause+`)`, srcArgs...); err != nil {
+		return nil, fmt.Errorf("delete merged source tag definitions: %w", err)
+	}
+
+	// 4. 同步刷新所有受影响项目的 registered_repos.tags_json 镜像。
+	if err := syncReposTagsJSONTx(ctx, tx, affectedRepoIDs); err != nil {
+		return nil, err
+	}
+
+	// 5. 读取合并后目标标签的最新聚合计数。
+	targetDef, err := queryTagDefinitionWithCounts(ctx, tx, "d.tag_id = ?", targetID)
+	if err != nil {
+		return nil, fmt.Errorf("reload merged target tag definition %q: %w", targetID, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit merge tag definitions tx: %w", err)
+	}
+	return &contracts.MergeTagDefinitionsResult{
+		TargetTag:            targetDef,
+		MergedSourceCount:    uint32(len(sources)),
+		AffectedSessionCount: uint32(len(affectedSessions)),
+		AffectedRepoCount:    uint32(len(affectedRepoIDs)),
+	}, nil
+}
+
+// BatchUpdateSessionTags 在单事务内批量更新多条会话的标签绑定（上限 [contracts.MaxBatchTargets] = 200，design/0082）。
+// 不存在或已归档（archived_unix_ms != 0）的会话跳过并计入 SkippedArchivedCount；
+// 先执行移除，若移除后加上净新增超过单会话 [contracts.MaxSessionTags]（8）上限则跳过追加并计入 SkippedLimitCount；
+// 返回逐会话净增删明细供上层写入 session_context_deltas 与遵循 design/0067 静默 AI 自动改标。
+func (s *SQLiteStore) BatchUpdateSessionTags(
+	ctx context.Context,
+	sessionIDs, addTagIDs, removeTagIDs []string,
+) (*contracts.BatchUpdateSessionTagsResult, error) {
+	uniqueSessions := utility.UniqueTrimmed(sessionIDs...)
+	if len(uniqueSessions) == 0 {
+		return nil, fmt.Errorf("%w: session_ids is required", contracts.ErrInvalidArgument)
+	}
+	if len(uniqueSessions) > contracts.MaxBatchTargets {
+		return nil, fmt.Errorf("%w: session_ids exceeds maximum batch size of %d", contracts.ErrInvalidArgument, contracts.MaxBatchTargets)
+	}
+
+	uniqueAdd := utility.UniqueTrimmed(addTagIDs...)
+	uniqueRemove := utility.UniqueTrimmed(removeTagIDs...)
+
+	addSet := make(map[string]struct{}, len(uniqueAdd))
+	for _, tid := range uniqueAdd {
+		addSet[tid] = struct{}{}
+	}
+	removeSet := make(map[string]struct{}, len(uniqueRemove))
+	for _, tid := range uniqueRemove {
+		if _, alsoAdd := addSet[tid]; !alsoAdd {
+			removeSet[tid] = struct{}{}
+		}
+	}
+	if len(uniqueAdd) == 0 && len(removeSet) == 0 {
+		return &contracts.BatchUpdateSessionTagsResult{}, nil
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin batch update session tags tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// 校验所有待追加标签均存在于全局定义表。
+	defsByID, err := loadTagDefinitionsByIDsTx(ctx, tx, uniqueAdd)
+	if err != nil {
+		return nil, err
+	}
+	for _, tid := range uniqueAdd {
+		if _, ok := defsByID[tid]; !ok {
+			return nil, fmt.Errorf("%w: tag definition %q", contracts.ErrNotFound, tid)
+		}
+	}
+
+	res := &contracts.BatchUpdateSessionTagsResult{}
+	now := time.Now().UnixMilli()
+
+	for _, sid := range uniqueSessions {
+		var archivedUnixMs int64
+		err := tx.QueryRowContext(ctx, `SELECT archived_unix_ms FROM sessions WHERE session_id = ?`, sid).Scan(&archivedUnixMs)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				res.SkippedArchivedCount++
+				continue
+			}
+			return nil, fmt.Errorf("check session %q archive state: %w", sid, err)
+		}
+		if archivedUnixMs != 0 {
+			res.SkippedArchivedCount++
+			continue
+		}
+
+		existing, err := querySessionTagBindings(ctx, tx, sid)
+		if err != nil {
+			return nil, err
+		}
+		remainingSet := make(map[string]struct{}, len(existing))
+		var toRemove []*contracts.SessionTagBindingRecord
+		for _, b := range existing {
+			if _, rm := removeSet[b.TagID]; rm {
+				toRemove = append(toRemove, b)
+			} else {
+				remainingSet[b.TagID] = struct{}{}
+			}
+		}
+
+		var toAdd []string
+		for _, tid := range uniqueAdd {
+			if _, exists := remainingSet[tid]; !exists {
+				toAdd = append(toAdd, tid)
+			}
+		}
+
+		if len(remainingSet)+len(toAdd) > contracts.MaxSessionTags {
+			res.SkippedLimitCount++
+			toAdd = nil
+		}
+
+		for _, b := range toRemove {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM session_tag_bindings WHERE session_id = ? AND tag_id = ?`, sid, b.TagID); err != nil {
+				return nil, fmt.Errorf("batch delete session tag binding %q/%q: %w", sid, b.TagID, err)
+			}
+		}
+
+		var addedBindings []*contracts.SessionTagBindingRecord
+		for i, tid := range toAdd {
+			ts := now + int64(i)
+			if _, err := tx.ExecContext(ctx, `
+INSERT INTO session_tag_bindings (
+	session_id, tag_id, origin, tagged_by_model, reason, created_unix_ms
+) VALUES (?, ?, ?, '', '', ?)`,
+				sid, tid, contracts.TagOriginUser, ts,
+			); err != nil {
+				return nil, fmt.Errorf("batch insert session tag binding %q/%q: %w", sid, tid, err)
+			}
+			def := defsByID[tid]
+			addedBindings = append(addedBindings, &contracts.SessionTagBindingRecord{
+				SessionID:     sid,
+				TagID:         tid,
+				Name:          def.Name,
+				Icon:          def.Icon,
+				ColorToken:    def.ColorToken,
+				Origin:        contracts.TagOriginUser,
+				CreatedUnixMs: ts,
+			})
+		}
+
+		if len(toRemove) > 0 || len(addedBindings) > 0 {
+			res.UpdatedCount++
+			res.Changes = append(res.Changes, &contracts.SessionTagBatchChange{
+				SessionID: sid,
+				Added:     addedBindings,
+				Removed:   toRemove,
+			})
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit batch update session tags tx: %w", err)
+	}
+	return res, nil
 }
 
 // ==============================
@@ -467,6 +998,116 @@ func scanTagDefinition(s rowScanner) (*contracts.TagDefinitionRecord, error) {
 	rec.Icon = contracts.NormalizeTagIcon(rec.Icon)
 	rec.ColorToken = contracts.NormalizeTagColorToken(rec.ColorToken)
 	return &rec, nil
+}
+
+func scanTagDefinitionWithCounts(s rowScanner) (*contracts.TagDefinitionRecord, error) {
+	var (
+		rec          contracts.TagDefinitionRecord
+		sessionCount int64
+		repoCount    int64
+	)
+	if err := s.Scan(
+		&rec.TagID,
+		&rec.Name,
+		&rec.NameNorm,
+		&rec.Icon,
+		&rec.ColorToken,
+		&rec.CreatedUnixMs,
+		&rec.UpdatedUnixMs,
+		&sessionCount,
+		&repoCount,
+	); err != nil {
+		return nil, err
+	}
+	rec.Icon = contracts.NormalizeTagIcon(rec.Icon)
+	rec.ColorToken = contracts.NormalizeTagColorToken(rec.ColorToken)
+	if sessionCount > 0 {
+		rec.SessionCount = uint32(sessionCount)
+	}
+	if repoCount > 0 {
+		rec.RepoCount = uint32(repoCount)
+	}
+	return &rec, nil
+}
+
+func queryTagDefinitionWithCounts(ctx context.Context, q queryRower, whereExpr string, arg any) (*contracts.TagDefinitionRecord, error) {
+	row := q.QueryRowContext(ctx, selectTagDefinitionsWithCountsSQL+` WHERE `+whereExpr, arg)
+	return scanTagDefinitionWithCounts(row)
+}
+
+func buildInClause(values []string) (string, []any) {
+	placeholders := make([]string, len(values))
+	args := make([]any, len(values))
+	for i, v := range values {
+		placeholders[i] = "?"
+		args[i] = v
+	}
+	return strings.Join(placeholders, ","), args
+}
+
+func listRepoIDsByTagIDsTx(ctx context.Context, tx *sql.Tx, tagIDs []string) ([]string, error) {
+	if len(tagIDs) == 0 {
+		return nil, nil
+	}
+	inClause, args := buildInClause(tagIDs)
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT repo_id FROM repo_tag_bindings WHERE tag_id IN (`+inClause+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list repo ids by tag ids: %w", err)
+	}
+	var out []string
+	for rows.Next() {
+		var rid string
+		if scanErr := rows.Scan(&rid); scanErr != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan repo id by tag ids: %w", scanErr)
+		}
+		out = append(out, rid)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate repo ids by tag ids: %w", err)
+	}
+	_ = rows.Close()
+	return out, nil
+}
+
+// syncReposTagsJSONTx 在当前事务内按 repo_tag_bindings 真源同步回写受影响项目的 registered_repos.tags_json 镜像（design/0082）。
+func syncReposTagsJSONTx(ctx context.Context, tx *sql.Tx, repoIDs []string) error {
+	uniqueRepos := utility.UniqueTrimmed(repoIDs...)
+	for _, rid := range uniqueRepos {
+		rows, err := tx.QueryContext(ctx, `
+SELECT d.name
+FROM repo_tag_bindings b
+INNER JOIN session_tag_definitions d ON d.tag_id = b.tag_id
+WHERE b.repo_id = ?
+ORDER BY b.created_unix_ms ASC, d.name ASC`, rid)
+		if err != nil {
+			return fmt.Errorf("query repo %q tag names for mirror sync: %w", rid, err)
+		}
+		var names []string
+		for rows.Next() {
+			var name string
+			if scanErr := rows.Scan(&name); scanErr != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan repo %q tag name: %w", rid, scanErr)
+			}
+			names = append(names, name)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterate repo %q tag names: %w", rid, err)
+		}
+		_ = rows.Close()
+
+		tagsJSON, err := marshalStringSlice(names)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE registered_repos SET tags_json = ? WHERE repo_id = ?`, tagsJSON, rid); err != nil {
+			return fmt.Errorf("update registered_repos.tags_json mirror for %q: %w", rid, err)
+		}
+	}
+	return nil
 }
 
 func scanSessionTagBinding(s rowScanner) (*contracts.SessionTagBindingRecord, error) {

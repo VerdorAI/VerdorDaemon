@@ -159,12 +159,36 @@ func (s *SessionServer) UpsertTagDefinition(ctx context.Context, req *corev1.Ups
 	return s.pool.UpsertTagDefinition(ctx, req)
 }
 
-// DeleteTagDefinition 删除全局会话标签定义并级联清理绑定，委托给 [DaemonCorePool.DeleteTagDefinition]。
+// DeleteTagDefinition 删除全局标签定义并级联清理绑定，委托给 [DaemonCorePool.DeleteTagDefinition]。
 func (s *SessionServer) DeleteTagDefinition(ctx context.Context, req *corev1.DeleteTagDefinitionRequest) (*corev1.DeleteTagDefinitionResponse, error) {
 	if s.pool == nil {
 		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
 	}
 	return s.pool.DeleteTagDefinition(ctx, req)
+}
+
+// BatchDeleteTagDefinitions 批量删除全局标签定义并级联清理会话与项目绑定，委托给 [DaemonCorePool.BatchDeleteTagDefinitions]（design/0082）。
+func (s *SessionServer) BatchDeleteTagDefinitions(ctx context.Context, req *corev1.BatchDeleteTagDefinitionsRequest) (*corev1.BatchDeleteTagDefinitionsResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.BatchDeleteTagDefinitions(ctx, req)
+}
+
+// MergeTagDefinitions 将多个源标签原子合并至目标保留标签，委托给 [DaemonCorePool.MergeTagDefinitions]（design/0082）。
+func (s *SessionServer) MergeTagDefinitions(ctx context.Context, req *corev1.MergeTagDefinitionsRequest) (*corev1.MergeTagDefinitionsResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.MergeTagDefinitions(ctx, req)
+}
+
+// BatchUpdateSessionTags 批量追加或移除多条对话的全局标签绑定，委托给 [DaemonCorePool.BatchUpdateSessionTags]（design/0082）。
+func (s *SessionServer) BatchUpdateSessionTags(ctx context.Context, req *corev1.BatchUpdateSessionTagsRequest) (*corev1.BatchUpdateSessionTagsResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.BatchUpdateSessionTags(ctx, req)
 }
 
 // ListSessionForkPoints 查询指定会话当前可分叉的历史用户消息锚点列表，委托给 [DaemonCorePool.ListSessionForkPoints]。

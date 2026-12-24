@@ -3,12 +3,14 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/google/uuid"
 )
 
 // ==============================
@@ -1274,11 +1276,197 @@ BEGIN
 END;
 `,
 	},
+	{
+		// design/0042 · plan/0085：为已归档工作树 Git 快照补充 30 天自动释放元数据列与部分索引，
+		// 并对历史存量带 Git 挂载的归档快照回填至少 7 天过渡宽限期。
+		version: 34,
+		name:    "session_archive_snapshot_expiry",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			if err := ensureTableColumn(ctx, tx, "session_archive_snapshots", "snapshot_expires_unix_ms",
+				`ALTER TABLE session_archive_snapshots ADD COLUMN snapshot_expires_unix_ms INTEGER NOT NULL DEFAULT 0;`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "session_archive_snapshots", "snapshot_purged_unix_ms",
+				`ALTER TABLE session_archive_snapshots ADD COLUMN snapshot_purged_unix_ms INTEGER NOT NULL DEFAULT 0;`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+CREATE INDEX IF NOT EXISTS idx_session_archive_snapshots_expiry
+	ON session_archive_snapshots(snapshot_expires_unix_ms)
+	WHERE snapshot_expires_unix_ms > 0 AND snapshot_purged_unix_ms = 0;`); err != nil {
+				return fmt.Errorf("create idx_session_archive_snapshots_expiry: %w", err)
+			}
+
+			const (
+				dayMs              int64 = 86_400_000
+				legacyGraceMs      int64 = 7 * dayMs
+				defaultRetentionMs int64 = 30 * dayMs
+			)
+			graceFloorMs := time.Now().UnixMilli() + legacyGraceMs
+			if _, err := tx.ExecContext(ctx, `
+UPDATE session_archive_snapshots
+   SET snapshot_expires_unix_ms = MAX(?, archived_unix_ms + ?)
+ WHERE snapshot_expires_unix_ms = 0
+   AND snapshot_purged_unix_ms = 0
+   AND EXISTS (
+       SELECT 1 FROM session_archive_git_mounts m
+        WHERE m.session_id = session_archive_snapshots.session_id
+   );`, graceFloorMs, defaultRetentionMs); err != nil {
+				return fmt.Errorf("backfill legacy session_archive_snapshots expiry: %w", err)
+			}
+			return nil
+		},
+	},
+	{
+		// design/0082 · spec/0006：全软件统一全局标签库与项目多对多绑定表（repo_tag_bindings），
+		// 同事务幂等回填存量 registered_repos.tags_json 并维持双向镜像同步。
+		version: 35,
+		name:    "unified_global_tags_and_repo_bindings",
+		sql: `
+CREATE TABLE IF NOT EXISTS repo_tag_bindings (
+	repo_id         TEXT NOT NULL REFERENCES registered_repos(repo_id) ON DELETE CASCADE,
+	tag_id          TEXT NOT NULL REFERENCES session_tag_definitions(tag_id) ON DELETE CASCADE,
+	created_unix_ms INTEGER NOT NULL,
+	PRIMARY KEY (repo_id, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_repo_tag_bindings_tag
+	ON repo_tag_bindings(tag_id, created_unix_ms ASC);
+
+CREATE INDEX IF NOT EXISTS idx_session_tag_bindings_tag
+	ON session_tag_bindings(tag_id, created_unix_ms ASC);
+`,
+		apply: backfillLegacyRegisteredRepoTags,
+	},
 }
 
 // ==============================
 // 内部迁移执行器
 // ==============================
+
+// backfillLegacyRegisteredRepoTags 在 SQLite v35 迁移事务内将存量 registered_repos.tags_json
+// 纯字符串标签无损归一化并入 session_tag_definitions 与 repo_tag_bindings，并写回规范化镜像。
+func backfillLegacyRegisteredRepoTags(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `
+SELECT repo_id, tags_json, created_unix_ms, updated_unix_ms
+FROM registered_repos
+WHERE tags_json IS NOT NULL
+  AND TRIM(tags_json) != ''
+  AND TRIM(tags_json) != '[]'
+ORDER BY created_unix_ms ASC, repo_id ASC`)
+	if err != nil {
+		return fmt.Errorf("query legacy registered_repos tags for backfill: %w", err)
+	}
+	type legacyRepoRow struct {
+		repoID    string
+		tagsJSON  string
+		createdMs int64
+		updatedMs int64
+	}
+	var repos []legacyRepoRow
+	for rows.Next() {
+		var r legacyRepoRow
+		if scanErr := rows.Scan(&r.repoID, &r.tagsJSON, &r.createdMs, &r.updatedMs); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan legacy registered_repos tags: %w", scanErr)
+		}
+		repos = append(repos, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate legacy registered_repos tags: %w", err)
+	}
+	_ = rows.Close()
+
+	if len(repos) == 0 {
+		return nil
+	}
+
+	defRows, err := tx.QueryContext(ctx, `SELECT tag_id, name, name_norm FROM session_tag_definitions`)
+	if err != nil {
+		return fmt.Errorf("query existing tag definitions for backfill: %w", err)
+	}
+	type existingTagDef struct {
+		tagID string
+		name  string
+	}
+	defByNorm := make(map[string]existingTagDef)
+	for defRows.Next() {
+		var tagID, name, norm string
+		if scanErr := defRows.Scan(&tagID, &name, &norm); scanErr != nil {
+			_ = defRows.Close()
+			return fmt.Errorf("scan existing tag definition for backfill: %w", scanErr)
+		}
+		defByNorm[norm] = existingTagDef{tagID: tagID, name: name}
+	}
+	if err := defRows.Err(); err != nil {
+		_ = defRows.Close()
+		return fmt.Errorf("iterate existing tag definitions for backfill: %w", err)
+	}
+	_ = defRows.Close()
+
+	nowMs := time.Now().UnixMilli()
+	affectedRepoIDs := make([]string, 0, len(repos))
+	for _, r := range repos {
+		trimmedJSON := strings.TrimSpace(r.tagsJSON)
+		if trimmedJSON == "" || trimmedJSON == "null" {
+			continue
+		}
+		var rawTags []string
+		if err := json.Unmarshal([]byte(trimmedJSON), &rawTags); err != nil {
+			// 存量字段若损坏则跳过该条回填，避免阻断守护进程启动。
+			continue
+		}
+		baseTs := r.createdMs
+		if baseTs <= 0 {
+			baseTs = r.updatedMs
+		}
+		if baseTs <= 0 {
+			baseTs = nowMs
+		}
+		seenNorm := make(map[string]struct{}, len(rawTags))
+		for idx, raw := range rawTags {
+			display, norm, ok := contracts.TruncateTagNameRunes(raw)
+			if !ok {
+				continue
+			}
+			if _, dup := seenNorm[norm]; dup {
+				continue
+			}
+			seenNorm[norm] = struct{}{}
+
+			ts := baseTs + int64(idx)
+			def, exists := defByNorm[norm]
+			if !exists {
+				tid := "tag_" + uuid.NewString()
+				if _, err := tx.ExecContext(ctx, `
+INSERT INTO session_tag_definitions (
+	tag_id, name, name_norm, icon, color_token, created_unix_ms, updated_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+					tid, display, norm, contracts.DefaultTagIcon, contracts.DefaultTagColorToken, ts, ts,
+				); err != nil {
+					return fmt.Errorf("insert backfilled tag definition %q: %w", display, err)
+				}
+				def = existingTagDef{tagID: tid, name: display}
+				defByNorm[norm] = def
+			}
+
+			if _, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO repo_tag_bindings (repo_id, tag_id, created_unix_ms)
+VALUES (?, ?, ?)`,
+				r.repoID, def.tagID, ts,
+			); err != nil {
+				return fmt.Errorf("insert backfilled repo_tag_bindings (%s, %s): %w", r.repoID, def.tagID, err)
+			}
+		}
+		affectedRepoIDs = append(affectedRepoIDs, r.repoID)
+	}
+
+	if err := syncReposTagsJSONTx(ctx, tx, affectedRepoIDs); err != nil {
+		return fmt.Errorf("sync backfilled registered_repos tags_json: %w", err)
+	}
+	return nil
+}
 
 // backfillLegacySessionUsage 将存量 sessions 表中已有消耗的非零会话幂等回填至 usage_turn_ledger，
 // 确保升级后历史 Token 与费用总览零误差衔接且重复执行不产生重复计数。

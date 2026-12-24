@@ -36,7 +36,7 @@ func (p *DaemonCorePool) ListTagDefinitions(ctx context.Context, _ *corev1.ListT
 	return &corev1.ListTagDefinitionsResponse{Tags: out}, nil
 }
 
-// UpsertTagDefinition 创建（tag_id 为空）或编辑（tag_id 非空）一条全局会话标签定义。
+// UpsertTagDefinition 创建（tag_id 为空）或编辑（tag_id 非空）一条全局标签定义（同时服务于对话与项目，design/0082）。
 func (p *DaemonCorePool) UpsertTagDefinition(ctx context.Context, req *corev1.UpsertTagDefinitionRequest) (*corev1.UpsertTagDefinitionResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
@@ -44,6 +44,7 @@ func (p *DaemonCorePool) UpsertTagDefinition(ctx context.Context, req *corev1.Up
 	if p.store == nil {
 		return nil, status.Error(codes.FailedPrecondition, "store unavailable")
 	}
+	isEdit := strings.TrimSpace(req.GetTagId()) != ""
 	saved, err := p.store.UpsertTagDefinition(ctx, &contracts.TagDefinitionRecord{
 		TagID:      strings.TrimSpace(req.GetTagId()),
 		Name:       req.GetName(),
@@ -57,11 +58,14 @@ func (p *DaemonCorePool) UpsertTagDefinition(ctx context.Context, req *corev1.Up
 		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 			Action: "tag_definition_upserted",
 		})
+		if isEdit && saved.RepoCount > 0 {
+			p.noticeBus.PublishRepoLibraryChanged("", "updated")
+		}
 	}
 	return &corev1.UpsertTagDefinitionResponse{Tag: saved.ToProto()}, nil
 }
 
-// DeleteTagDefinition 删除全局会话标签定义并级联清理所有会话绑定，同时广播刷新通知。
+// DeleteTagDefinition 删除全局标签定义并级联清理所有会话与项目绑定，同时广播刷新通知（design/0082）。
 func (p *DaemonCorePool) DeleteTagDefinition(ctx context.Context, req *corev1.DeleteTagDefinitionRequest) (*corev1.DeleteTagDefinitionResponse, error) {
 	if req == nil || strings.TrimSpace(req.GetTagId()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "tag_id is required")
@@ -76,8 +80,167 @@ func (p *DaemonCorePool) DeleteTagDefinition(ctx context.Context, req *corev1.De
 		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 			Action: "tag_definition_deleted",
 		})
+		p.noticeBus.PublishRepoLibraryChanged("", "updated")
 	}
 	return &corev1.DeleteTagDefinitionResponse{}, nil
+}
+
+// BatchDeleteTagDefinitions 在单事务内批量删除全局标签定义（上限 MaxBatchTagDefs=100），
+// 级联清理会话与项目标签绑定、同步刷新受影响项目 tags_json 镜像并广播刷新通知（design/0082）。
+func (p *DaemonCorePool) BatchDeleteTagDefinitions(
+	ctx context.Context,
+	req *corev1.BatchDeleteTagDefinitionsRequest,
+) (*corev1.BatchDeleteTagDefinitionsResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is required")
+	}
+	if p.store == nil {
+		return nil, status.Error(codes.FailedPrecondition, "store unavailable")
+	}
+	res, err := p.store.BatchDeleteTagDefinitions(ctx, req.GetTagIds())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	if p.noticeBus != nil && res.DeletedCount > 0 {
+		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+			Action: "tag_definitions_changed",
+		})
+		if res.AffectedRepoCount > 0 {
+			p.noticeBus.PublishRepoLibraryChanged("", "updated")
+		}
+	}
+	return &corev1.BatchDeleteTagDefinitionsResponse{
+		DeletedCount:         res.DeletedCount,
+		AffectedSessionCount: res.AffectedSessionCount,
+		AffectedRepoCount:    res.AffectedRepoCount,
+	}, nil
+}
+
+// MergeTagDefinitions 在单事务内将多个源标签原子合并至目标保留标签（design/0082）：
+// 安全迁移会话（含 8 标签满载会话）与项目绑定、删除源标签、同步刷新项目 tags_json 镜像并广播全局刷新通知。
+func (p *DaemonCorePool) MergeTagDefinitions(
+	ctx context.Context,
+	req *corev1.MergeTagDefinitionsRequest,
+) (*corev1.MergeTagDefinitionsResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is required")
+	}
+	if p.store == nil {
+		return nil, status.Error(codes.FailedPrecondition, "store unavailable")
+	}
+	res, err := p.store.MergeTagDefinitions(ctx, req.GetSourceTagIds(), req.GetTargetTagId())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	if p.noticeBus != nil {
+		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+			Action: "tag_definitions_changed",
+		})
+		if res.AffectedRepoCount > 0 {
+			p.noticeBus.PublishRepoLibraryChanged("", "updated")
+		}
+	}
+	return &corev1.MergeTagDefinitionsResponse{
+		TargetTag:            res.TargetTag.ToProto(),
+		MergedTagCount:       res.MergedSourceCount,
+		AffectedSessionCount: res.AffectedSessionCount,
+		AffectedRepoCount:    res.AffectedRepoCount,
+	}, nil
+}
+
+// BatchUpdateSessionTags 批量为多条对话追加或移除全局标签（上限 MaxBatchTargets=200，design/0082）。
+// 跳过不存在、已归档或正在归档/删除生命周期中的会话；单会话触及 MaxSessionTags（8）上限时跳过追加并计数；
+// 对每条发生净变更的会话同步写入 session_context_deltas，并在移除 AI 标注或撤回 AI 移除时遵循 design/0067 静默后续自动改标。
+func (p *DaemonCorePool) BatchUpdateSessionTags(
+	ctx context.Context,
+	req *corev1.BatchUpdateSessionTagsRequest,
+) (*corev1.BatchUpdateSessionTagsResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is required")
+	}
+	if p.store == nil {
+		return nil, status.Error(codes.FailedPrecondition, "store unavailable")
+	}
+
+	uniqueSessions := utility.UniqueTrimmed(req.GetSessionIds()...)
+	if len(uniqueSessions) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "session_ids is required")
+	}
+	if len(uniqueSessions) > contracts.MaxBatchTargets {
+		return nil, status.Errorf(codes.InvalidArgument, "session_ids exceeds maximum batch size of %d", contracts.MaxBatchTargets)
+	}
+
+	// 对每条目标会话尝试获取非独占归档门禁，防止与在途归档/删除生命周期并发交错。
+	eligibleSessions := make([]string, 0, len(uniqueSessions))
+	leaves := make([]func(), 0, len(uniqueSessions))
+	var gateSkipped uint32
+	for _, sid := range uniqueSessions {
+		leave, gErr := p.archiveGate.enter(sid, false)
+		if gErr != nil {
+			gateSkipped++
+			continue
+		}
+		leaves = append(leaves, leave)
+		eligibleSessions = append(eligibleSessions, sid)
+	}
+	defer func() {
+		for _, leave := range leaves {
+			leave()
+		}
+	}()
+
+	if len(eligibleSessions) == 0 {
+		for _, tid := range utility.UniqueTrimmed(req.GetAddTagIds()...) {
+			if _, err := p.store.GetTagDefinition(ctx, tid); err != nil {
+				return nil, mapDomainError(err)
+			}
+		}
+		return &corev1.BatchUpdateSessionTagsResponse{
+			SkippedArchivedCount: gateSkipped,
+		}, nil
+	}
+
+	res, err := p.store.BatchUpdateSessionTags(ctx, eligibleSessions, req.GetAddTagIds(), req.GetRemoveTagIds())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	for _, ch := range res.Changes {
+		if ch == nil {
+			continue
+		}
+		if err := p.applySessionTagDeltaAndAutoTagGuard(ctx, ch.SessionID, ch.Added, ch.Removed); err != nil {
+			return nil, mapDomainError(err)
+		}
+	}
+
+	if p.noticeBus != nil && res.UpdatedCount > 0 {
+		// 小批次逐会话推送 tags_updated；大批次收敛为单条广播防止撑爆 256 槽订阅者通道。
+		if len(res.Changes) <= 16 {
+			for _, ch := range res.Changes {
+				if ch == nil {
+					continue
+				}
+				p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+					SessionId: ch.SessionID,
+					Action:    "tags_updated",
+				})
+			}
+		} else {
+			p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+				Action: "tags_updated",
+			})
+		}
+		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+			Action: "tag_definitions_changed",
+		})
+	}
+
+	return &corev1.BatchUpdateSessionTagsResponse{
+		UpdatedCount:         res.UpdatedCount,
+		SkippedArchivedCount: res.SkippedArchivedCount + gateSkipped,
+		SkippedLimitCount:    res.SkippedLimitCount,
+	}, nil
 }
 
 // UpdateSessionMetadata 一站式更新会话的标题、置顶状态、已读位点、多选关联项目与标签绑定。
@@ -166,59 +329,8 @@ func (p *DaemonCorePool) UpdateSessionMetadata(ctx context.Context, req *corev1.
 		if tErr != nil {
 			return nil, mapDomainError(tErr)
 		}
-		for _, b := range addedTags {
-			if err := p.store.RecordContextDelta(ctx, &contracts.ContextDeltaRecord{
-				SessionID:    sessionID,
-				Category:     contracts.ContextDeltaCategoryTag,
-				Op:           contracts.ContextDeltaOpAdd,
-				TargetKey:    b.TagID,
-				DisplayLabel: b.Name,
-			}); err != nil {
-				return nil, mapDomainError(err)
-			}
-		}
-		removedAITag := false
-		for _, b := range removedTags {
-			if b != nil && strings.EqualFold(strings.TrimSpace(b.Origin), contracts.TagOriginAI) {
-				removedAITag = true
-			}
-			if err := p.store.RecordContextDelta(ctx, &contracts.ContextDeltaRecord{
-				SessionID:    sessionID,
-				Category:     contracts.ContextDeltaCategoryTag,
-				Op:           contracts.ContextDeltaOpRemove,
-				TargetKey:    b.TagID,
-				DisplayLabel: b.Name,
-			}); err != nil {
-				return nil, mapDomainError(err)
-			}
-		}
-		restoredAIRemovedTag := false
-		if !removedAITag && len(addedTags) > 0 {
-			if snap, sErr := p.store.GetSnapshotData(ctx, sessionID, 0); sErr == nil && snap != nil && snap.Recap != nil {
-				removedByAI := make(map[string]struct{})
-				for _, ch := range snap.Recap.GetAppliedTagChanges() {
-					if ch != nil && strings.EqualFold(strings.TrimSpace(ch.GetAction()), "remove") {
-						removedByAI[strings.TrimSpace(ch.GetTagId())] = struct{}{}
-					}
-				}
-				for _, b := range addedTags {
-					if b != nil {
-						if _, hit := removedByAI[strings.TrimSpace(b.TagID)]; hit {
-							restoredAIRemovedTag = true
-							break
-						}
-					}
-				}
-			}
-		}
-		if removedAITag || restoredAIRemovedTag {
-			// 用户手动移除 AI 标签或撤回 AI 移除操作后，静默该会话后续自动改标（design/0067）。
-			if enhStore, ok := p.store.(contracts.SessionPlatformEnhancementStore); ok {
-				if err := enhStore.SetSessionAutoTagState(ctx, sessionID, 2); err != nil {
-					return nil, mapDomainError(err)
-				}
-			}
-			p.autoTagger.cancel(sessionID)
+		if err := p.applySessionTagDeltaAndAutoTagGuard(ctx, sessionID, addedTags, removedTags); err != nil {
+			return nil, mapDomainError(err)
 		}
 	}
 
@@ -403,8 +515,79 @@ func FormatContextDeltaPrefix(deltas []*contracts.ContextDeltaRecord) string {
 }
 
 // ==============================
-// 私有项目挂载差异同步与文案辅助
+// 私有项目挂载差异同步、标签变更守卫与文案辅助
 // ==============================
+
+// applySessionTagDeltaAndAutoTagGuard 将用户触发的标签净增删写入 session_context_deltas，
+// 并在移除 AI 标注或撤回 AI 移除后遵循 design/0067 静默该会话后续自动改标。
+func (p *DaemonCorePool) applySessionTagDeltaAndAutoTagGuard(
+	ctx context.Context,
+	sessionID string,
+	addedTags []*contracts.SessionTagBindingRecord,
+	removedTags []*contracts.SessionTagBindingRecord,
+) error {
+	for _, b := range addedTags {
+		if b == nil {
+			continue
+		}
+		if err := p.store.RecordContextDelta(ctx, &contracts.ContextDeltaRecord{
+			SessionID:    sessionID,
+			Category:     contracts.ContextDeltaCategoryTag,
+			Op:           contracts.ContextDeltaOpAdd,
+			TargetKey:    b.TagID,
+			DisplayLabel: b.Name,
+		}); err != nil {
+			return err
+		}
+	}
+	removedAITag := false
+	for _, b := range removedTags {
+		if b == nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(b.Origin), contracts.TagOriginAI) {
+			removedAITag = true
+		}
+		if err := p.store.RecordContextDelta(ctx, &contracts.ContextDeltaRecord{
+			SessionID:    sessionID,
+			Category:     contracts.ContextDeltaCategoryTag,
+			Op:           contracts.ContextDeltaOpRemove,
+			TargetKey:    b.TagID,
+			DisplayLabel: b.Name,
+		}); err != nil {
+			return err
+		}
+	}
+	restoredAIRemovedTag := false
+	if !removedAITag && len(addedTags) > 0 {
+		if snap, sErr := p.store.GetSnapshotData(ctx, sessionID, 0); sErr == nil && snap != nil && snap.Recap != nil {
+			removedByAI := make(map[string]struct{})
+			for _, ch := range snap.Recap.GetAppliedTagChanges() {
+				if ch != nil && strings.EqualFold(strings.TrimSpace(ch.GetAction()), "remove") {
+					removedByAI[strings.TrimSpace(ch.GetTagId())] = struct{}{}
+				}
+			}
+			for _, b := range addedTags {
+				if b != nil {
+					if _, hit := removedByAI[strings.TrimSpace(b.TagID)]; hit {
+						restoredAIRemovedTag = true
+						break
+					}
+				}
+			}
+		}
+	}
+	if removedAITag || restoredAIRemovedTag {
+		// 用户手动移除 AI 标签或撤回 AI 移除操作后，静默该会话后续自动改标（design/0067）。
+		if enhStore, ok := p.store.(contracts.SessionPlatformEnhancementStore); ok {
+			if err := enhStore.SetSessionAutoTagState(ctx, sessionID, 2); err != nil {
+				return err
+			}
+		}
+		p.autoTagger.cancel(sessionID)
+	}
+	return nil
+}
 
 // syncOwnedProjectDisplayName 在会话独占其关联虚拟项目时，将最新会话标题同步写回
 // projects.display_name 与投影目录 .verdor-project.json，并广播 project_topology_changed(renamed)。

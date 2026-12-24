@@ -3,6 +3,7 @@ package contracts
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -10,16 +11,21 @@ import (
 )
 
 // ==============================
-// 会话标签与上下文变更常量与白名单
+// 全局标签与上下文变更常量与白名单
 // ==============================
 
-// 会话标签数量、名称长度、来源取值与上下文变更队列常量。
+// 全局标签数量上限、名称长度、Lucide 图标规范、批量操作上限、来源取值与上下文变更队列常量（依据 design/0027、design/0082）。
 const (
-	MaxSessionTags               = 8  // 单条会话最多允许绑定的标签数
-	MaxAITagsPerCall             = 3  // AI 单次调用 verdor_manage_session_tags 最多新增的标签数
-	MaxTagNameRunes              = 16 // 标签展示名称最大字符数（按 Unicode 码点计数）
-	MaxTagReasonRunes            = 80 // AI 打标归因说明最大字符数（按 Unicode 码点计数）
-	MaxContextDeltaInjectEntries = 12 // 单轮前置提示最多展开明细条数，超出合并汇总
+	MaxSessionTags               = 8   // 单条会话最多允许绑定的标签数
+	MaxRepoTags                  = 12  // 单个已登记项目最多允许绑定的全局标签数（design/0082）
+	MaxAITagsPerCall             = 3   // AI 单次调用 verdor_manage_session_tags 最多新增的标签数
+	MaxTagNameRunes              = 16  // 标签展示名称最大字符数（按 Unicode 码点计数）
+	MaxTagIconLength             = 64  // 全局标签 Lucide kebab-case 图标短名最大长度（design/0082）
+	MaxTagReasonRunes            = 80  // AI 打标归因说明最大字符数（按 Unicode 码点计数）
+	MaxContextDeltaInjectEntries = 12  // 单轮前置提示最多展开明细条数，超出合并汇总
+	MaxBatchTagDefs              = 100 // 单次批量删除全局标签定义的数量上限（design/0082）
+	MaxMergeSourceTags           = 50  // 单次合并全局标签的源标签数量上限（design/0082）
+	MaxBatchTargets              = 200 // 单次批量更新对话或项目标签的目标对象数量上限（design/0082）
 
 	TagOriginUser = "user" // 用户主动打标来源
 	TagOriginAI   = "ai"   // AI 经内置 MCP 工具协同打标来源
@@ -38,20 +44,8 @@ const (
 	ContextDeltaOpRemove = "remove" // 移除/卸载/停用操作
 )
 
-var allowedTagIconSet = map[string]struct{}{
-	"tag":       {},
-	"bug":       {},
-	"wrench":    {},
-	"layers":    {},
-	"sparkles":  {},
-	"file-text": {},
-	"rocket":    {},
-	"compass":   {},
-	"shield":    {},
-	"flame":     {},
-	"bookmark":  {},
-	"cpu":       {},
-}
+// tagIconKebabPattern 校验全套 Lucide 线性图标的 kebab-case 短名（小写字母与数字分段，单连字符连接，依据 design/0082）。
+var tagIconKebabPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 var allowedTagColorSet = map[string]struct{}{
 	"neutral":   {},
@@ -66,15 +60,17 @@ var allowedTagColorSet = map[string]struct{}{
 // 标签与上下文变更契约结构体
 // ==============================
 
-// TagDefinitionRecord 表示全局可复用的会话标签定义记录（对应 session_tag_definitions 表）。
+// TagDefinitionRecord 表示全软件统一复用的全局标签定义记录（对应 session_tag_definitions 表，同时服务于对话与项目，依据 design/0082）。
 type TagDefinitionRecord struct {
 	TagID         string // 标签全局唯一 ID
 	Name          string // 标签展示名称（去首尾空白后 1..16 rune）
 	NameNorm      string // 小写归一化名称（用于全局不区分大小写唯一约束）
-	Icon          string // 受控 Lucide 线性图标短名
+	Icon          string // 安全校验后的 Lucide kebab-case 线性图标短名
 	ColorToken    string // 幽篁纸墨 6 档语义色系标识
 	CreatedUnixMs int64  // 创建 Unix 毫秒时间戳
 	UpdatedUnixMs int64  // 最近更新 Unix 毫秒时间戳
+	SessionCount  uint32 // 绑定此标签的活跃（未归档）对话数（只读聚合）
+	RepoCount     uint32 // 绑定此标签的已授权项目数（只读聚合）
 }
 
 // ToProto 将 TagDefinitionRecord 转换为线协议结构 *corev1.SessionTagDefinition。
@@ -89,7 +85,43 @@ func (r *TagDefinitionRecord) ToProto() *corev1.SessionTagDefinition {
 		ColorToken:    NormalizeTagColorToken(r.ColorToken),
 		CreatedUnixMs: r.CreatedUnixMs,
 		UpdatedUnixMs: r.UpdatedUnixMs,
+		SessionCount:  r.SessionCount,
+		RepoCount:     r.RepoCount,
 	}
+}
+
+// BatchDeleteTagDefinitionsResult 封装单事务批量删除全局标签定义的原子执行统计（design/0082）。
+type BatchDeleteTagDefinitionsResult struct {
+	DeletedTagIDs           []string // 实际删除的全局标签定义 ID 列表
+	DeletedCount            uint32   // 实际删除的全局标签定义数量
+	AffectedSessionCount    uint32   // 发生解绑的去重会话数
+	AffectedRepoCount       uint32   // 发生解绑的去重项目数
+	DetachedSessionBindings uint32   // 级联清理的会话标签绑定总条数
+	DetachedRepoBindings    uint32   // 级联清理的项目标签绑定总条数
+}
+
+// MergeTagDefinitionsResult 封装多源标签原子合并至目标保留标签的执行结果（design/0082）。
+type MergeTagDefinitionsResult struct {
+	TargetTag            *TagDefinitionRecord // 合并完成后的目标保留标签定义（含最新聚合计数）
+	MergedSourceCount    uint32               // 实际合并并移除的源标签数量
+	AffectedSessionCount uint32               // 发生标签迁入或去重解绑的去重会话数
+	AffectedRepoCount    uint32               // 发生标签迁入或去重解绑的去重项目数
+}
+
+// SessionTagBatchChange 记录单条会话在批量改标操作中的净增删明细，
+// 供守护进程池补写 session_context_deltas 与遵循 design/0067 静默 AI 自动改标。
+type SessionTagBatchChange struct {
+	SessionID string                     // 发生标签变更的会话 ID
+	Added     []*SessionTagBindingRecord // 本次净新增的标签绑定
+	Removed   []*SessionTagBindingRecord // 本次净移除的标签绑定（保留原 Origin 供识别 AI 标注）
+}
+
+// BatchUpdateSessionTagsResult 封装批量更新对话标签的原子执行统计与逐会话净变更明细（design/0082）。
+type BatchUpdateSessionTagsResult struct {
+	UpdatedCount         uint32                   // 实际发生标签变更的会话数
+	SkippedArchivedCount uint32                   // 因不存在或已归档只读而跳过的会话数
+	SkippedLimitCount    uint32                   // 因触及单会话 MaxSessionTags 上限而跳过追加的会话数
+	Changes              []*SessionTagBatchChange // 实际发生变更的逐会话净增删明细
 }
 
 // SessionTagBindingRecord 表示单条会话与标签定义的绑定关系及独立来源元数据（对应 session_tag_bindings 表）。
@@ -179,8 +211,20 @@ type TagAndContextDeltaStore interface {
 	// 名称非法返回 [ErrInvalidArgument]，与其他定义重名返回 [ErrAlreadyExists]，编辑目标不存在返回 [ErrNotFound]。
 	UpsertTagDefinition(ctx context.Context, rec *TagDefinitionRecord) (*TagDefinitionRecord, error)
 
-	// DeleteTagDefinition 删除全局标签定义并级联清理其会话绑定；目标不存在时返回 [ErrNotFound]。
+	// DeleteTagDefinition 删除全局标签定义并级联清理其会话与项目绑定、同步刷新受影响项目 tags_json 镜像；目标不存在时返回 [ErrNotFound]。
 	DeleteTagDefinition(ctx context.Context, tagID string) error
+
+	// BatchDeleteTagDefinitions 在单事务内批量删除全局标签定义（上限 [MaxBatchTagDefs]），
+	// 级联清理会话与项目绑定并同步刷新受影响项目的 tags_json 镜像（design/0082）。
+	BatchDeleteTagDefinitions(ctx context.Context, tagIDs []string) (*BatchDeleteTagDefinitionsResult, error)
+
+	// MergeTagDefinitions 在单事务内将多个源标签（上限 [MaxMergeSourceTags]）原子合并至 targetTagID，
+	// 安全迁移会话（含 8 标签满载会话）与项目绑定并自动去重、删除源标签定义并刷新受影响项目 tags_json 镜像（design/0082）。
+	MergeTagDefinitions(ctx context.Context, sourceTagIDs []string, targetTagID string) (*MergeTagDefinitionsResult, error)
+
+	// BatchUpdateSessionTags 在单事务内对一批目标会话（上限 [MaxBatchTargets]）执行批量打标与移标，
+	// 跳过不存在或已归档只读会话、守卫单会话 [MaxSessionTags] 上限并返回逐会话净增删明细（design/0082）。
+	BatchUpdateSessionTags(ctx context.Context, sessionIDs, addTagIDs, removeTagIDs []string) (*BatchUpdateSessionTagsResult, error)
 
 	// GetSessionTags 按绑定创建时间升序返回指定会话的全部标签绑定（含展示名、图标、色系与来源）。
 	GetSessionTags(ctx context.Context, sessionID string) ([]*SessionTagBindingRecord, error)
@@ -226,13 +270,32 @@ func NormalizeTagName(raw string) (display string, norm string, err error) {
 	return display, strings.ToLower(display), nil
 }
 
-// NormalizeTagIcon 按 12 枚精选 Lucide 图标白名单规范化图标短名；未知或空值静默兜底为 "tag"。
+// TruncateTagNameRunes 清洗存量或旧客户端传入的标签字符串：去首尾空白，跳过空串，
+// 超过 [MaxTagNameRunes]（16 rune）时按 Unicode 码点截断并再次去空白，返回展示名、小写归一化键与是否有效。
+func TruncateTagNameRunes(raw string) (display string, norm string, ok bool) {
+	display = strings.TrimSpace(raw)
+	if display == "" {
+		return "", "", false
+	}
+	if utf8.RuneCountInString(display) > MaxTagNameRunes {
+		runes := []rune(display)
+		display = strings.TrimSpace(string(runes[:MaxTagNameRunes]))
+		if display == "" {
+			return "", "", false
+		}
+	}
+	return display, strings.ToLower(display), true
+}
+
+// NormalizeTagIcon 按严格 kebab-case 规则规范化全套 Lucide 图标短名（依据 design/0082）：
+// 去除首尾空白并转小写，仅允许匹配 ^[a-z0-9]+(?:-[a-z0-9]+)*$ 且长度在 1..64 字节内的合法名称；
+// 空值或非法格式静默兜底为 [DefaultTagIcon]（"tag"）。
 func NormalizeTagIcon(raw string) string {
 	key := strings.ToLower(strings.TrimSpace(raw))
-	if _, ok := allowedTagIconSet[key]; ok {
-		return key
+	if len(key) == 0 || len(key) > MaxTagIconLength || !tagIconKebabPattern.MatchString(key) {
+		return DefaultTagIcon
 	}
-	return DefaultTagIcon
+	return key
 }
 
 // NormalizeTagColorToken 按 6 档幽篁纸墨语义色白名单规范化色系标识；未知或空值静默兜底为 "neutral"。

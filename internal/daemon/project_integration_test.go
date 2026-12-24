@@ -131,6 +131,23 @@ func (m *mockProjectManager) UnregisterRepo(_ context.Context, repoID string) (b
 	return true, nil
 }
 
+func (m *mockProjectManager) BatchUpdateRepoTags(_ context.Context, repoIDs, addTagIDs, removeTagIDs []string) (*contracts.BatchUpdateRepoTagsResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(repoIDs) == 0 || len(repoIDs) > contracts.MaxBatchTargets {
+		return nil, contracts.ErrInvalidArgument
+	}
+	res := &contracts.BatchUpdateRepoTagsResult{}
+	for _, rid := range repoIDs {
+		if _, ok := m.repos[strings.TrimSpace(rid)]; !ok {
+			continue
+		}
+		res.UpdatedCount++
+		res.UpdatedRepoIDs = append(res.UpdatedRepoIDs, strings.TrimSpace(rid))
+	}
+	return res, nil
+}
+
 func (m *mockProjectManager) CreateProject(_ context.Context, displayName string, initialRepoIDs []string) (*contracts.ProjectDetails, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

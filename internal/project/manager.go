@@ -177,6 +177,41 @@ func (m *Manager) RegisterRepo(ctx context.Context, req contracts.RegisterRepoIn
 			nil,
 		).WithViolations(contracts.NewFieldViolation("description", contracts.ReasonInvalidArgument, nil))
 	}
+	explicitTagIDs := utility.UniqueTrimmed(req.TagIDs...)
+	var (
+		initialTags []string
+		legacyNames []string
+	)
+	if len(explicitTagIDs) > 0 {
+		if len(explicitTagIDs) > contracts.MaxRepoTags {
+			return nil, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonInvalidArgument,
+				fmt.Sprintf("repo cannot have more than %d tags", contracts.MaxRepoTags),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("tag_ids", contracts.ReasonInvalidArgument, nil))
+		}
+		initialTags = make([]string, 0, len(explicitTagIDs))
+		for _, tid := range explicitTagIDs {
+			def, tErr := m.store.GetTagDefinition(ctx, tid)
+			if tErr != nil {
+				return nil, tErr
+			}
+			initialTags = append(initialTags, def.Name)
+		}
+	} else if len(req.Tags) > 0 {
+		legacyNames = sanitizeLegacyRepoTags(req.Tags)
+		if len(legacyNames) > contracts.MaxRepoTags {
+			return nil, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonInvalidArgument,
+				fmt.Sprintf("repo cannot have more than %d tags", contracts.MaxRepoTags),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("tags", contracts.ReasonInvalidArgument, nil))
+		}
+		initialTags = legacyNames
+	}
+
 	nowMs := m.now().UnixMilli()
 	gitMeta := m.detectRepoGitMeta(originPath)
 	rec := &contracts.RegisteredRepoRecord{
@@ -186,7 +221,7 @@ func (m *Manager) RegisterRepo(ctx context.Context, req contracts.RegisterRepoIn
 		OriginRootPath:    originPath,
 		NormalizedPathKey: normKey,
 		Description:       strings.TrimSpace(req.Description),
-		Tags:              sanitizeTags(req.Tags),
+		Tags:              initialTags,
 		CreatedUnixMs:     nowMs,
 		UpdatedUnixMs:     nowMs,
 		GitMeta:           gitMeta,
@@ -204,6 +239,28 @@ func (m *Manager) RegisterRepo(ctx context.Context, req contracts.RegisterRepoIn
 		}
 		return nil, err
 	}
+
+	var bindTagIDs []string
+	if len(explicitTagIDs) > 0 {
+		bindTagIDs = explicitTagIDs
+	} else if len(legacyNames) > 0 {
+		resolved, rErr := m.resolveOrCreateGlobalTagIDs(ctx, legacyNames)
+		if rErr != nil {
+			_ = m.store.DeleteRegisteredRepo(ctx, rec.RepoID)
+			return nil, rErr
+		}
+		bindTagIDs = resolved
+	}
+	if len(bindTagIDs) > 0 {
+		refs, bErr := m.store.ReplaceRepoTags(ctx, rec.RepoID, bindTagIDs)
+		if bErr != nil {
+			_ = m.store.DeleteRegisteredRepo(ctx, rec.RepoID)
+			return nil, bErr
+		}
+		rec.TagRefs = refs
+		rec.Tags = repoTagNamesFromRefs(refs)
+	}
+
 	if gitMeta != nil && gitMeta.HostKind == "github" && gitMeta.RemoteOwner != "" {
 		m.triggerAsyncGitHubIconFetch(rec.RepoID, gitMeta.RemoteOwner)
 	}
@@ -305,16 +362,77 @@ func (m *Manager) UpdateRegisteredRepo(ctx context.Context, req contracts.Update
 		existing.DisplayName = name
 	}
 	existing.Description = strings.TrimSpace(req.Description)
-	if req.UpdateTags {
-		existing.Tags = sanitizeTags(req.Tags)
+
+	var (
+		replaceByTagIDs bool
+		desiredTagIDs   []string
+		legacyTagNames  []string
+	)
+	if req.UpdateTagIDs {
+		replaceByTagIDs = true
+		desiredTagIDs = utility.UniqueTrimmed(req.TagIDs...)
+		if len(desiredTagIDs) > contracts.MaxRepoTags {
+			return nil, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonInvalidArgument,
+				fmt.Sprintf("repo cannot have more than %d tags", contracts.MaxRepoTags),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("tag_ids", contracts.ReasonInvalidArgument, nil))
+		}
+		names := make([]string, 0, len(desiredTagIDs))
+		for _, tid := range desiredTagIDs {
+			def, tErr := m.store.GetTagDefinition(ctx, tid)
+			if tErr != nil {
+				return nil, tErr
+			}
+			names = append(names, def.Name)
+		}
+		existing.Tags = names
+	} else if req.UpdateTags {
+		legacyTagNames = sanitizeLegacyRepoTags(req.Tags)
+		if len(legacyTagNames) > contracts.MaxRepoTags {
+			return nil, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonInvalidArgument,
+				fmt.Sprintf("repo cannot have more than %d tags", contracts.MaxRepoTags),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("tags", contracts.ReasonInvalidArgument, nil))
+		}
+		existing.Tags = legacyTagNames
 	}
 	existing.UpdatedUnixMs = m.now().UnixMilli()
 
 	if err := m.store.UpdateRegisteredRepo(ctx, existing); err != nil {
 		return nil, err
 	}
+	if replaceByTagIDs {
+		refs, bErr := m.store.ReplaceRepoTags(ctx, existing.RepoID, desiredTagIDs)
+		if bErr != nil {
+			return nil, bErr
+		}
+		existing.TagRefs = refs
+		existing.Tags = repoTagNamesFromRefs(refs)
+	} else if req.UpdateTags {
+		resolvedIDs, rErr := m.resolveOrCreateGlobalTagIDs(ctx, legacyTagNames)
+		if rErr != nil {
+			return nil, rErr
+		}
+		refs, bErr := m.store.ReplaceRepoTags(ctx, existing.RepoID, resolvedIDs)
+		if bErr != nil {
+			return nil, bErr
+		}
+		existing.TagRefs = refs
+		existing.Tags = repoTagNamesFromRefs(refs)
+	}
 	existing.IconDataURL = readCachedRepoIconDataURL(m.repoIconCacheDir(), existing.RepoID)
 	return existing, nil
+}
+
+// BatchUpdateRepoTags 对一批已登记项目批量追加或移除全局标签绑定，并同步刷新 tags_json 镜像（design/0082）。
+func (m *Manager) BatchUpdateRepoTags(ctx context.Context, repoIDs, addTagIDs, removeTagIDs []string) (*contracts.BatchUpdateRepoTagsResult, error) {
+	m.topoMu.Lock()
+	defer m.topoMu.Unlock()
+	return m.store.BatchUpdateRepoTags(ctx, repoIDs, addTagIDs, removeTagIDs)
 }
 
 // UnregisterRepo 从项目库白名单移除指定条目；若目标不存在则返回 (false, nil)。
@@ -1869,28 +1987,80 @@ func fallbackRepoDisplayName(originPath string) string {
 	return base
 }
 
-func sanitizeTags(tags []string) []string {
+// sanitizeLegacyRepoTags 清洗旧客户端传入的项目纯字符串标签：去首尾空白、跳空、超 16 rune 截断并按小写去重。
+func sanitizeLegacyRepoTags(tags []string) []string {
 	if len(tags) == 0 {
 		return nil
 	}
 	seen := make(map[string]struct{}, len(tags))
 	out := make([]string, 0, len(tags))
 	for _, raw := range tags {
-		t := strings.TrimSpace(raw)
-		if t == "" {
+		display, norm, ok := contracts.TruncateTagNameRunes(raw)
+		if !ok {
 			continue
 		}
-		key := strings.ToLower(t)
-		if _, exists := seen[key]; exists {
+		if _, exists := seen[norm]; exists {
 			continue
 		}
-		seen[key] = struct{}{}
-		out = append(out, t)
+		seen[norm] = struct{}{}
+		out = append(out, display)
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	return out
+}
+
+// resolveOrCreateGlobalTagIDs 按大小写不敏感名称复用既有全局标签定义，未命中则按默认样式新建（供旧客户端兼容写路径使用，design/0082）。
+func (m *Manager) resolveOrCreateGlobalTagIDs(ctx context.Context, names []string) ([]string, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(names))
+	for _, name := range names {
+		def, err := m.store.GetTagDefinitionByName(ctx, name)
+		if err == nil && def != nil {
+			ids = append(ids, def.TagID)
+			continue
+		}
+		if err != nil && !errors.Is(err, contracts.ErrNotFound) {
+			return nil, err
+		}
+		created, cErr := m.store.UpsertTagDefinition(ctx, &contracts.TagDefinitionRecord{
+			Name:       name,
+			Icon:       contracts.DefaultTagIcon,
+			ColorToken: contracts.DefaultTagColorToken,
+		})
+		if cErr != nil {
+			if errors.Is(cErr, contracts.ErrAlreadyExists) {
+				retryDef, rErr := m.store.GetTagDefinitionByName(ctx, name)
+				if rErr != nil {
+					return nil, rErr
+				}
+				ids = append(ids, retryDef.TagID)
+				continue
+			}
+			return nil, cErr
+		}
+		ids = append(ids, created.TagID)
+	}
+	return ids, nil
+}
+
+func repoTagNamesFromRefs(refs []*contracts.RepoTagRefRecord) []string {
+	if len(refs) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		if ref != nil && strings.TrimSpace(ref.Name) != "" {
+			names = append(names, ref.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return names
 }
 
 func detectGitCommonDir(ctx context.Context, dir string) string {

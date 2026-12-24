@@ -51,12 +51,18 @@ func (s *ProjectServer) RegisterRepo(ctx context.Context, req *corev1.RegisterRe
 		DisplayName:         req.GetDisplayName(),
 		Description:         req.GetDescription(),
 		Tags:                append([]string(nil), req.GetTags()...),
+		TagIDs:              append([]string(nil), req.GetTagIds()...),
 	})
 	if err != nil {
 		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	if s.noticeBus != nil && rec != nil {
 		s.noticeBus.PublishRepoLibraryChanged(rec.RepoID, "registered")
+		if len(rec.TagRefs) > 0 {
+			s.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+				Action: "tag_definitions_changed",
+			})
+		}
 	}
 	return &corev1.RegisterRepoResponse{Repo: rec.ToProto(), DescriptionPending: rec.DescriptionPending}, nil
 }
@@ -186,14 +192,49 @@ func (s *ProjectServer) UpdateRegisteredRepo(ctx context.Context, req *corev1.Up
 		Description:      req.GetDescription(),
 		Tags:             append([]string(nil), req.GetTags()...),
 		UpdateTags:       req.GetUpdateTags(),
+		TagIDs:           append([]string(nil), req.GetTagIds()...),
+		UpdateTagIDs:     req.GetUpdateTagIds(),
 	})
 	if err != nil {
 		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	if s.noticeBus != nil && rec != nil {
 		s.noticeBus.PublishRepoLibraryChanged(rec.RepoID, "updated")
+		if req.GetUpdateTagIds() || req.GetUpdateTags() {
+			s.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+				Action: "tag_definitions_changed",
+			})
+		}
 	}
 	return &corev1.UpdateRegisteredRepoResponse{Repo: rec.ToProto()}, nil
+}
+
+// BatchUpdateRepoTags 批量为已登记项目追加或移除全局标签绑定，并广播项目库与全局标签变更通知（design/0082）。
+func (s *ProjectServer) BatchUpdateRepoTags(ctx context.Context, req *corev1.BatchUpdateRepoTagsRequest) (*corev1.BatchUpdateRepoTagsResponse, error) {
+	if s.pm == nil {
+		return nil, status.Error(codes.Unimplemented, "project service unavailable")
+	}
+	if req == nil {
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is required", nil))
+	}
+	res, err := s.pm.BatchUpdateRepoTags(ctx, req.GetRepoIds(), req.GetAddTagIds(), req.GetRemoveTagIds())
+	if err != nil {
+		return nil, rpcerr.ToStatus(ctx, err)
+	}
+	if s.noticeBus != nil && res.UpdatedCount > 0 {
+		repoID := ""
+		if len(res.UpdatedRepoIDs) == 1 {
+			repoID = res.UpdatedRepoIDs[0]
+		}
+		s.noticeBus.PublishRepoLibraryChanged(repoID, "updated")
+		s.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+			Action: "tag_definitions_changed",
+		})
+	}
+	return &corev1.BatchUpdateRepoTagsResponse{
+		UpdatedCount:      res.UpdatedCount,
+		SkippedLimitCount: res.SkippedLimitCount,
+	}, nil
 }
 
 // UnregisterRepo 从项目库白名单移除指定条目（不影响既有虚拟项目挂载历史）。

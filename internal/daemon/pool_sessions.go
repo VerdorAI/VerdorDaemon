@@ -186,6 +186,22 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		return nil, mapDomainError(ctxErr)
 	}
 
+	// 前置校验初始预带标签（design/0082）：建会即绑定 origin="user"，不写入首轮 session_context_deltas。
+	initialTagIDs := utility.UniqueTrimmed(req.GetInitialTagIds()...)
+	if len(initialTagIDs) > contracts.MaxSessionTags {
+		return nil, status.Errorf(codes.InvalidArgument, "initial_tag_ids cannot exceed %d tags", contracts.MaxSessionTags)
+	}
+	if len(initialTagIDs) > 0 {
+		if p.store == nil {
+			return nil, status.Error(codes.FailedPrecondition, "store unavailable")
+		}
+		for _, tid := range initialTagIDs {
+			if _, tErr := p.store.GetTagDefinition(ctx, tid); tErr != nil {
+				return nil, mapDomainError(tErr)
+			}
+		}
+	}
+
 	bootstrapStart := time.Now()
 	emitStep := func(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64, errOpt ...error) {
 		if observer == nil {
@@ -670,6 +686,28 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			emitStep("ready", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error(), wsCtx.projectionDir, wsCtx.wsRoot), uint64(time.Since(bootstrapStart).Milliseconds()), err)
 			return nil, mapDomainError(err)
 		}
+		if len(initialTagIDs) > 0 {
+			_, _, boundTags, tagErr := p.store.ReplaceUserSessionTags(ctx, sessionID, initialTagIDs)
+			if tagErr != nil {
+				cCtx, cancel := newCleanupCtx()
+				if hSess != nil {
+					_ = hSess.Close(cCtx)
+				}
+				_ = p.store.DeleteSession(cCtx, sessionID)
+				p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
+				cancel()
+				cleanupOwnedSubProj()
+				emitStep("ready", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(tagErr.Error(), wsCtx.projectionDir, wsCtx.wsRoot), uint64(time.Since(bootstrapStart).Milliseconds()), tagErr)
+				return nil, mapDomainError(tagErr)
+			}
+			protoTags := make([]*corev1.SessionTagBinding, 0, len(boundTags))
+			for _, b := range boundTags {
+				if b != nil {
+					protoTags = append(protoTags, b.ToProto())
+				}
+			}
+			rec.Tags = protoTags
+		}
 	}
 
 	initialMCPToken := ""
@@ -796,6 +834,11 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			LatestSeq:          rec.LatestSeq,
 			SpawnedBySessionId: rec.SpawnedBySessionID,
 		})
+		if len(initialTagIDs) > 0 {
+			p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+				Action: "tag_definitions_changed",
+			})
+		}
 		if parentID != "" {
 			p.noticeBus.PublishSubSessionChanged(&corev1.SubSessionChangedNotice{
 				SessionId:       sessionID,

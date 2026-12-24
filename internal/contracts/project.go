@@ -76,27 +76,65 @@ type RegisteredRepoInspection struct {
 	ProjectSkills []string
 }
 
+// RepoTagRefRecord 表示已登记项目关联的全局标签库实体投影（对应 corev1.RepoTagRef，依据 design/0082）。
+type RepoTagRefRecord struct {
+	TagID      string // 全局标签唯一 ID
+	Name       string // 全局标签展示名称
+	Icon       string // 规范化后的 Lucide kebab-case 图标短名
+	ColorToken string // 规范化后的幽篁纸墨 6 档语义色系标识
+}
+
+// ToProto 将 RepoTagRefRecord 转换为线协议结构 *corev1.RepoTagRef。
+func (r *RepoTagRefRecord) ToProto() *corev1.RepoTagRef {
+	if r == nil {
+		return nil
+	}
+	return &corev1.RepoTagRef{
+		TagId:      r.TagID,
+		Name:       r.Name,
+		Icon:       NormalizeTagIcon(r.Icon),
+		ColorToken: NormalizeTagColorToken(r.ColorToken),
+	}
+}
+
+// BatchUpdateRepoTagsResult 封装批量更新已登记项目全局标签绑定的原子执行统计（design/0082）。
+type BatchUpdateRepoTagsResult struct {
+	UpdatedRepoIDs    []string // 实际发生标签变更的已登记项目 ID 列表
+	UpdatedCount      uint32   // 实际发生标签变更的已登记项目数量
+	SkippedLimitCount uint32   // 因触及单项目 MaxRepoTags（12）上限而跳过追加的项目数
+}
+
 // RegisteredRepoRecord 表示用户通过「项目」板块显式登记的受管本地目录白名单条目。
 type RegisteredRepoRecord struct {
-	Revision           uint64       // 登记时为 1，每次写入递增
-	DescriptionPending bool         // 仅登记响应使用，不持久化
-	RepoID             string       // 项目库唯一 ID
-	DisplayName        string       // 面向界面的展示名称
-	OriginRootPath     string       // 原始物理目录绝对路径（登记后锁定不可修改）
-	NormalizedPathKey  string       // 跨平台规范化比对键（EvalSymlinks + 斜杠/大小写归一化）
-	Description        string       // 仓库用途简述（供 AI 感知可用项目库）
-	Tags               []string     // 语义标签列表（SQLite 以 tags_json 存储）
-	CreatedUnixMs      int64        // 登记创建 Unix 毫秒时间戳
-	UpdatedUnixMs      int64        // 最近更新 Unix 毫秒时间戳
-	GitMeta            *RepoGitMeta // 可选：.git 与托管平台探测缓存元数据
-	IconDataURL        string       // 可选：本地缓存图标 Data URL（不入库 SQLite，由本地缓存文件按需填充）
-	IconSource         string       // 可选：图标来源（"" | "github"）
+	Revision           uint64              // 登记时为 1，每次写入递增
+	DescriptionPending bool                // 仅登记响应使用，不持久化
+	RepoID             string              // 项目库唯一 ID
+	DisplayName        string              // 面向界面的展示名称
+	OriginRootPath     string              // 原始物理目录绝对路径（登记后锁定不可修改）
+	NormalizedPathKey  string              // 跨平台规范化比对键（EvalSymlinks + 斜杠/大小写归一化）
+	Description        string              // 仓库用途简述（供 AI 感知可用项目库）
+	Tags               []string            // 语义标签名称列表（与 TagRefs 双向同步，SQLite 以 tags_json 镜像存储）
+	TagRefs            []*RepoTagRefRecord // 关联的全局标签库实体投影列表（design/0082）
+	CreatedUnixMs      int64               // 登记创建 Unix 毫秒时间戳
+	UpdatedUnixMs      int64               // 最近更新 Unix 毫秒时间戳
+	GitMeta            *RepoGitMeta        // 可选：.git 与托管平台探测缓存元数据
+	IconDataURL        string              // 可选：本地缓存图标 Data URL（不入库 SQLite，由本地缓存文件按需填充）
+	IconSource         string              // 可选：图标来源（"" | "github"）
 }
 
 // ToProto 将 RegisteredRepoRecord 转换为线协议结构 *corev1.RegisteredRepo。
 func (r *RegisteredRepoRecord) ToProto() *corev1.RegisteredRepo {
 	if r == nil {
 		return nil
+	}
+	var tagRefs []*corev1.RepoTagRef
+	if len(r.TagRefs) > 0 {
+		tagRefs = make([]*corev1.RepoTagRef, 0, len(r.TagRefs))
+		for _, ref := range r.TagRefs {
+			if ref != nil {
+				tagRefs = append(tagRefs, ref.ToProto())
+			}
+		}
 	}
 	return &corev1.RegisteredRepo{
 		Revision:       r.Revision,
@@ -105,6 +143,7 @@ func (r *RegisteredRepoRecord) ToProto() *corev1.RegisteredRepo {
 		OriginRootPath: r.OriginRootPath,
 		Description:    r.Description,
 		Tags:           append([]string(nil), r.Tags...),
+		TagRefs:        tagRefs,
 		CreatedUnixMs:  r.CreatedUnixMs,
 		UpdatedUnixMs:  r.UpdatedUnixMs,
 		GitMeta:        r.GitMeta.ToProto(),
@@ -276,7 +315,8 @@ type RegisterRepoInput struct {
 	OriginRootPath      string   // 本地物理目录绝对路径
 	DisplayName         string   // 可选显示名称（为空默认取路径末段目录名）
 	Description         string   // 可选仓库简述
-	Tags                []string // 可选标签列表
+	Tags                []string // 可选兼容标签名称列表（当 TagIDs 为空时按名解析或按需新建全局标签）
+	TagIDs              []string // 可选全局标签 ID 列表（非空时优先按 tag_id 绑定，design/0082）
 }
 
 // UpdateRegisteredRepoInput 封装更新已登记项目库条目的局部补丁参数。
@@ -286,8 +326,10 @@ type UpdateRegisteredRepoInput struct {
 	DisplayName      string   // 非空时更新显示名称
 	OriginRootPath   string   // 非空时重定位物理路径并刷新规范化比对键
 	Description      string   // 更新后的描述文本
-	Tags             []string // 更新后的标签列表（需配合 UpdateTags 使用）
-	UpdateTags       bool     // 为 true 时以 Tags 覆盖现有标签（允许清空）
+	Tags             []string // 更新后的兼容标签名称列表（需配合 UpdateTags 使用，仅在 UpdateTagIDs=false 时生效）
+	UpdateTags       bool     // 为 true 且 UpdateTagIDs=false 时按 Tags 名称解析/新建并覆写绑定（允许清空）
+	TagIDs           []string // 更新后的全局标签 ID 列表（需配合 UpdateTagIDs 使用，design/0082）
+	UpdateTagIDs     bool     // 为 true 时按 TagIDs 替换项目标签绑定并同步 tags_json 镜像（允许清空）
 }
 
 // AttachProjectMountInput 封装向既有虚拟项目动态挂载项目库仓库的请求参数。
@@ -339,6 +381,17 @@ type ProjectStore interface {
 
 	// DeleteRegisteredRepo 从 registered_repos 移除指定项目库条目（不影响既有 project_mounts 历史）；不存在时返回 [ErrNotFound]。
 	DeleteRegisteredRepo(ctx context.Context, repoID string) error
+
+	// GetRepoTags 按绑定创建时间升序返回指定已登记项目的全局标签绑定投影列表（design/0082）。
+	GetRepoTags(ctx context.Context, repoID string) ([]*RepoTagRefRecord, error)
+
+	// ReplaceRepoTags 在单事务内将指定项目的全局标签绑定替换为 tagIDs（上限 [MaxRepoTags]），
+	// 并同步刷新 registered_repos.tags_json 镜像，返回最新标签投影列表（design/0082）。
+	ReplaceRepoTags(ctx context.Context, repoID string, tagIDs []string) ([]*RepoTagRefRecord, error)
+
+	// BatchUpdateRepoTags 在单事务内对一批已登记项目（上限 [MaxBatchTargets]）批量追加或移除全局标签，
+	// 超过单项目 [MaxRepoTags] 上限时跳过追加并计数，并同步刷新受影响项目的 tags_json 镜像（design/0082）。
+	BatchUpdateRepoTags(ctx context.Context, repoIDs, addTagIDs, removeTagIDs []string) (*BatchUpdateRepoTagsResult, error)
 
 	// CreateProject 插入一条虚拟项目记录；主键或 project_hash 冲突时返回 [ErrAlreadyExists]。
 	CreateProject(ctx context.Context, rec *ProjectRecord) error
@@ -426,6 +479,9 @@ type ProjectManager interface {
 
 	// UnregisterRepo 从项目库移除登记条目（不破坏既有虚拟项目与历史路径回放）。
 	UnregisterRepo(ctx context.Context, repoID string) (bool, error)
+
+	// BatchUpdateRepoTags 对一批已登记项目批量追加或移除全局标签绑定并同步 tags_json 镜像（design/0082）。
+	BatchUpdateRepoTags(ctx context.Context, repoIDs, addTagIDs, removeTagIDs []string) (*BatchUpdateRepoTagsResult, error)
 
 	// CreateProject 创建虚拟项目及 p/<hash>/ 实目录（initialRepoIDs 为空时创建 0 挂载空沙盒）。
 	CreateProject(ctx context.Context, displayName string, initialRepoIDs []string) (*ProjectDetails, error)

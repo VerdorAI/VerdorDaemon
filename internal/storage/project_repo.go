@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -77,7 +78,7 @@ INSERT INTO registered_repos (
 	return nil
 }
 
-// GetRegisteredRepo 按 repoID 查询单条已登记项目库记录；不存在时返回 [contracts.ErrNotFound]。
+// GetRegisteredRepo 按 repoID 查询单条已登记项目库记录并装配全局标签投影；不存在时返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) GetRegisteredRepo(ctx context.Context, repoID string) (*contracts.RegisteredRepoRecord, error) {
 	if strings.TrimSpace(repoID) == "" {
 		return nil, fmt.Errorf("%w: repo_id is required", contracts.ErrInvalidArgument)
@@ -90,10 +91,13 @@ func (s *SQLiteStore) GetRegisteredRepo(ctx context.Context, repoID string) (*co
 		}
 		return nil, fmt.Errorf("get registered_repo %q: %w", repoID, err)
 	}
+	if err := hydrateRegisteredReposTags(ctx, s.sqlDB, []*contracts.RegisteredRepoRecord{rec}); err != nil {
+		return nil, err
+	}
 	return rec, nil
 }
 
-// GetRegisteredRepoByNormalizedKey 按跨平台规范化比对键查询已登记项目库；不存在时返回 [contracts.ErrNotFound]。
+// GetRegisteredRepoByNormalizedKey 按跨平台规范化比对键查询已登记项目库并装配全局标签投影；不存在时返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) GetRegisteredRepoByNormalizedKey(ctx context.Context, normalizedKey string) (*contracts.RegisteredRepoRecord, error) {
 	if strings.TrimSpace(normalizedKey) == "" {
 		return nil, fmt.Errorf("%w: normalized_path_key is required", contracts.ErrInvalidArgument)
@@ -106,10 +110,14 @@ func (s *SQLiteStore) GetRegisteredRepoByNormalizedKey(ctx context.Context, norm
 		}
 		return nil, fmt.Errorf("get registered_repo by key %q: %w", normalizedKey, err)
 	}
+	if err := hydrateRegisteredReposTags(ctx, s.sqlDB, []*contracts.RegisteredRepoRecord{rec}); err != nil {
+		return nil, err
+	}
 	return rec, nil
 }
 
-// ListRegisteredRepos 按更新时间倒序、名称升序列举项目库条目；query 非空时按名称、路径、描述与标签做不区分大小写子串过滤。
+// ListRegisteredRepos 按更新时间倒序、名称升序列举项目库条目并批量装配全局标签投影；
+// query 非空时按名称、路径、描述与标签做不区分大小写子串过滤。
 func (s *SQLiteStore) ListRegisteredRepos(ctx context.Context, query string) ([]*contracts.RegisteredRepoRecord, error) {
 	q := strings.TrimSpace(query)
 	var (
@@ -133,18 +141,25 @@ ORDER BY updated_unix_ms DESC, display_name ASC`,
 	if err != nil {
 		return nil, fmt.Errorf("list registered_repos: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
 
 	var out []*contracts.RegisteredRepoRecord
 	for rows.Next() {
 		rec, scanErr := scanRegisteredRepoRecord(rows)
 		if scanErr != nil {
+			_ = rows.Close()
 			return nil, scanErr
 		}
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, fmt.Errorf("iterate registered_repos: %w", err)
+	}
+	// 单连接池下须先关闭外层游标，再执行批量标签装配查询，防止连接死锁。
+	_ = rows.Close()
+
+	if err := hydrateRegisteredReposTags(ctx, s.sqlDB, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -209,7 +224,7 @@ func (s *SQLiteStore) repoWriteMiss(ctx context.Context, id string) error {
 	return fmt.Errorf("%w: registered repo revision changed", contracts.ErrPreconditionFailed)
 }
 
-// RenameRegisteredRepo 按确认版本只改展示名，并返回同一条 SQL 写入的快照。
+// RenameRegisteredRepo 按确认版本只改展示名，并返回同一条 SQL 写入的快照（附带全局标签投影）。
 func (s *SQLiteStore) RenameRegisteredRepo(ctx context.Context, id string, revision uint64, name string, nowMs int64) (*contracts.RegisteredRepoRecord, error) {
 	if revision == 0 || strings.TrimSpace(name) == "" {
 		return nil, contracts.ErrInvalidArgument
@@ -222,7 +237,13 @@ WHERE repo_id=? AND revision=? RETURNING `+registeredRepoColumns, name, nowMs, i
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, s.repoWriteMiss(ctx, id)
 	}
-	return rec, err
+	if err != nil {
+		return nil, err
+	}
+	if err := hydrateRegisteredReposTags(ctx, s.sqlDB, []*contracts.RegisteredRepoRecord{rec}); err != nil {
+		return nil, err
+	}
+	return rec, nil
 }
 
 // FillRepoDescription 只补登记时仍为空的描述；旧任务或记录已删除返回 false。
@@ -299,6 +320,212 @@ func (s *SQLiteStore) DeleteRegisteredRepo(ctx context.Context, repoID string) e
 		return fmt.Errorf("%w: registered repo %q", contracts.ErrNotFound, repoID)
 	}
 	return nil
+}
+
+// GetRepoTags 按绑定创建时间升序返回指定项目的全局标签投影列表（design/0082）。
+func (s *SQLiteStore) GetRepoTags(ctx context.Context, repoID string) ([]*contracts.RepoTagRefRecord, error) {
+	rid := strings.TrimSpace(repoID)
+	if rid == "" {
+		return nil, fmt.Errorf("%w: repo_id is required", contracts.ErrInvalidArgument)
+	}
+	return queryRepoTagRefs(ctx, s.sqlDB, rid)
+}
+
+// ReplaceRepoTags 在单事务内将指定已登记项目的全局标签绑定替换为 tagIDs（上限 [contracts.MaxRepoTags] = 12），
+// 保留交集绑定的原创建时间戳，并同事务刷新 registered_repos.tags_json 镜像（design/0082）。
+func (s *SQLiteStore) ReplaceRepoTags(ctx context.Context, repoID string, tagIDs []string) ([]*contracts.RepoTagRefRecord, error) {
+	rid := strings.TrimSpace(repoID)
+	if rid == "" {
+		return nil, fmt.Errorf("%w: repo_id is required", contracts.ErrInvalidArgument)
+	}
+	uniqueIDs := utility.UniqueTrimmed(tagIDs...)
+	if len(uniqueIDs) > contracts.MaxRepoTags {
+		return nil, fmt.Errorf("%w: repo cannot have more than %d tags", contracts.ErrInvalidArgument, contracts.MaxRepoTags)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin replace repo tags tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := ensureRegisteredRepoExistsTx(ctx, tx, rid); err != nil {
+		return nil, err
+	}
+
+	defsByID, err := loadTagDefinitionsByIDsTx(ctx, tx, uniqueIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, tid := range uniqueIDs {
+		if _, ok := defsByID[tid]; !ok {
+			return nil, fmt.Errorf("%w: tag definition %q", contracts.ErrNotFound, tid)
+		}
+	}
+
+	existing, err := queryRepoTagRefs(ctx, tx, rid)
+	if err != nil {
+		return nil, err
+	}
+	existingSet := make(map[string]struct{}, len(existing))
+	for _, ref := range existing {
+		existingSet[ref.TagID] = struct{}{}
+	}
+	desiredSet := make(map[string]struct{}, len(uniqueIDs))
+	for _, tid := range uniqueIDs {
+		desiredSet[tid] = struct{}{}
+	}
+
+	for _, ref := range existing {
+		if _, keep := desiredSet[ref.TagID]; !keep {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM repo_tag_bindings WHERE repo_id = ? AND tag_id = ?`, rid, ref.TagID); err != nil {
+				return nil, fmt.Errorf("delete repo tag binding %q/%q: %w", rid, ref.TagID, err)
+			}
+		}
+	}
+
+	now := time.Now().UnixMilli()
+	for i, tid := range uniqueIDs {
+		if _, exists := existingSet[tid]; exists {
+			continue
+		}
+		ts := now + int64(i)
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO repo_tag_bindings (repo_id, tag_id, created_unix_ms)
+VALUES (?, ?, ?)`, rid, tid, ts); err != nil {
+			return nil, fmt.Errorf("insert repo tag binding %q/%q: %w", rid, tid, err)
+		}
+	}
+
+	if err := syncReposTagsJSONTx(ctx, tx, []string{rid}); err != nil {
+		return nil, err
+	}
+	refs, err := queryRepoTagRefs(ctx, tx, rid)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit replace repo tags tx: %w", err)
+	}
+	return refs, nil
+}
+
+// BatchUpdateRepoTags 在单事务内对一批已登记项目（上限 [contracts.MaxBatchTargets] = 200）批量追加或移除全局标签，
+// 超过单项目 [contracts.MaxRepoTags]（12）上限时跳过追加并计数，并同事务刷新受影响项目的 registered_repos.tags_json 镜像（design/0082）。
+func (s *SQLiteStore) BatchUpdateRepoTags(
+	ctx context.Context,
+	repoIDs, addTagIDs, removeTagIDs []string,
+) (*contracts.BatchUpdateRepoTagsResult, error) {
+	uniqueRepos := utility.UniqueTrimmed(repoIDs...)
+	if len(uniqueRepos) == 0 {
+		return nil, fmt.Errorf("%w: repo_ids is required", contracts.ErrInvalidArgument)
+	}
+	if len(uniqueRepos) > contracts.MaxBatchTargets {
+		return nil, fmt.Errorf("%w: repo_ids exceeds maximum batch size of %d", contracts.ErrInvalidArgument, contracts.MaxBatchTargets)
+	}
+
+	uniqueAdd := utility.UniqueTrimmed(addTagIDs...)
+	uniqueRemove := utility.UniqueTrimmed(removeTagIDs...)
+	addSet := make(map[string]struct{}, len(uniqueAdd))
+	for _, tid := range uniqueAdd {
+		addSet[tid] = struct{}{}
+	}
+	removeSet := make(map[string]struct{}, len(uniqueRemove))
+	for _, tid := range uniqueRemove {
+		if _, alsoAdd := addSet[tid]; !alsoAdd {
+			removeSet[tid] = struct{}{}
+		}
+	}
+	if len(uniqueAdd) == 0 && len(removeSet) == 0 {
+		return &contracts.BatchUpdateRepoTagsResult{}, nil
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin batch update repo tags tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	defsByID, err := loadTagDefinitionsByIDsTx(ctx, tx, uniqueAdd)
+	if err != nil {
+		return nil, err
+	}
+	for _, tid := range uniqueAdd {
+		if _, ok := defsByID[tid]; !ok {
+			return nil, fmt.Errorf("%w: tag definition %q", contracts.ErrNotFound, tid)
+		}
+	}
+
+	res := &contracts.BatchUpdateRepoTagsResult{}
+	now := time.Now().UnixMilli()
+
+	for _, rid := range uniqueRepos {
+		if err := ensureRegisteredRepoExistsTx(ctx, tx, rid); err != nil {
+			if errors.Is(err, contracts.ErrNotFound) {
+				continue
+			}
+			return nil, err
+		}
+
+		existing, err := queryRepoTagRefs(ctx, tx, rid)
+		if err != nil {
+			return nil, err
+		}
+		remainingSet := make(map[string]struct{}, len(existing))
+		var toRemove []string
+		for _, ref := range existing {
+			if _, rm := removeSet[ref.TagID]; rm {
+				toRemove = append(toRemove, ref.TagID)
+			} else {
+				remainingSet[ref.TagID] = struct{}{}
+			}
+		}
+
+		var toAdd []string
+		for _, tid := range uniqueAdd {
+			if _, exists := remainingSet[tid]; !exists {
+				toAdd = append(toAdd, tid)
+			}
+		}
+
+		if len(remainingSet)+len(toAdd) > contracts.MaxRepoTags {
+			res.SkippedLimitCount++
+			toAdd = nil
+		}
+
+		for _, tid := range toRemove {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM repo_tag_bindings WHERE repo_id = ? AND tag_id = ?`, rid, tid); err != nil {
+				return nil, fmt.Errorf("batch delete repo tag binding %q/%q: %w", rid, tid, err)
+			}
+		}
+		for i, tid := range toAdd {
+			ts := now + int64(i)
+			if _, err := tx.ExecContext(ctx, `
+INSERT INTO repo_tag_bindings (repo_id, tag_id, created_unix_ms)
+VALUES (?, ?, ?)`, rid, tid, ts); err != nil {
+				return nil, fmt.Errorf("batch insert repo tag binding %q/%q: %w", rid, tid, err)
+			}
+		}
+
+		if len(toRemove) > 0 || len(toAdd) > 0 {
+			res.UpdatedCount++
+			res.UpdatedRepoIDs = append(res.UpdatedRepoIDs, rid)
+		}
+	}
+
+	if err := syncReposTagsJSONTx(ctx, tx, res.UpdatedRepoIDs); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit batch update repo tags tx: %w", err)
+	}
+	return res, nil
 }
 
 // ==============================
@@ -1071,4 +1298,117 @@ func boolToInt(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+func ensureRegisteredRepoExistsTx(ctx context.Context, tx *sql.Tx, repoID string) error {
+	var exists int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM registered_repos WHERE repo_id = ?`, repoID).Scan(&exists)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: registered repo %q", contracts.ErrNotFound, repoID)
+		}
+		return fmt.Errorf("check registered repo exists %q: %w", repoID, err)
+	}
+	return nil
+}
+
+func queryRepoTagRefs(ctx context.Context, q queryRower, repoID string) ([]*contracts.RepoTagRefRecord, error) {
+	rows, err := q.QueryContext(ctx, `
+SELECT b.tag_id, d.name, d.icon, d.color_token
+FROM repo_tag_bindings b
+INNER JOIN session_tag_definitions d ON d.tag_id = b.tag_id
+WHERE b.repo_id = ?
+ORDER BY b.created_unix_ms ASC, d.name ASC`, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("query repo tag bindings %q: %w", repoID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*contracts.RepoTagRefRecord
+	for rows.Next() {
+		var ref contracts.RepoTagRefRecord
+		if scanErr := rows.Scan(&ref.TagID, &ref.Name, &ref.Icon, &ref.ColorToken); scanErr != nil {
+			return nil, scanErr
+		}
+		ref.Icon = contracts.NormalizeTagIcon(ref.Icon)
+		ref.ColorToken = contracts.NormalizeTagColorToken(ref.ColorToken)
+		out = append(out, &ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate repo tag bindings %q: %w", repoID, err)
+	}
+	return out, nil
+}
+
+// hydrateRegisteredReposTags 批量装配项目列表的 TagRefs，并在存在绑定记录时确保 Tags 与 TagRefs 名称列表严格同步。
+func hydrateRegisteredReposTags(ctx context.Context, q queryRower, recs []*contracts.RegisteredRepoRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(recs))
+	byID := make(map[string]*contracts.RegisteredRepoRecord, len(recs))
+	for _, r := range recs {
+		if r == nil || strings.TrimSpace(r.RepoID) == "" {
+			continue
+		}
+		if _, dup := byID[r.RepoID]; dup {
+			continue
+		}
+		ids = append(ids, r.RepoID)
+		byID[r.RepoID] = r
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+
+	inClause, args := buildInClause(ids)
+	rows, err := q.QueryContext(ctx, `
+SELECT b.repo_id, b.tag_id, d.name, d.icon, d.color_token
+FROM repo_tag_bindings b
+INNER JOIN session_tag_definitions d ON d.tag_id = b.tag_id
+WHERE b.repo_id IN (`+inClause+`)
+ORDER BY b.created_unix_ms ASC, d.name ASC`, args...)
+	if err != nil {
+		return fmt.Errorf("batch query repo tag bindings: %w", err)
+	}
+	refsByRepo := make(map[string][]*contracts.RepoTagRefRecord, len(ids))
+	for rows.Next() {
+		var (
+			rid string
+			ref contracts.RepoTagRefRecord
+		)
+		if scanErr := rows.Scan(&rid, &ref.TagID, &ref.Name, &ref.Icon, &ref.ColorToken); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan batch repo tag binding: %w", scanErr)
+		}
+		ref.Icon = contracts.NormalizeTagIcon(ref.Icon)
+		ref.ColorToken = contracts.NormalizeTagColorToken(ref.ColorToken)
+		refsByRepo[rid] = append(refsByRepo[rid], &ref)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate batch repo tag bindings: %w", err)
+	}
+	_ = rows.Close()
+
+	for _, r := range recs {
+		if r == nil {
+			continue
+		}
+		refs := refsByRepo[r.RepoID]
+		if len(refs) == 0 {
+			r.TagRefs = nil
+			continue
+		}
+		cloned := make([]*contracts.RepoTagRefRecord, 0, len(refs))
+		names := make([]string, 0, len(refs))
+		for _, ref := range refs {
+			cp := *ref
+			cloned = append(cloned, &cp)
+			names = append(names, ref.Name)
+		}
+		r.TagRefs = cloned
+		r.Tags = names
+	}
+	return nil
 }

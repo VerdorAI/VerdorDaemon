@@ -92,10 +92,10 @@ func TestTagDefinitionsNormalizationAndCascadeDelete(t *testing.T) {
 		t.Fatalf("expected ErrInvalidArgument for >16 rune name, got %v", err)
 	}
 
-	// 未知图标与非法色系自动兜底 tag / neutral；合法白名单保留。
+	// 非法格式图标与非法色系自动兜底 tag / neutral；合法全套 Lucide kebab-case 图标与 6 档色系保留（design/0082）。
 	def1, err := store.UpsertTagDefinition(ctx, &contracts.TagDefinitionRecord{
 		Name:       "  BugFix  ",
-		Icon:       "non-existent-icon",
+		Icon:       "bad_icon!",
 		ColorToken: "rainbow-rgb",
 	})
 	if err != nil {
