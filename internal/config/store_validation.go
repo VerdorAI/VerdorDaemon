@@ -59,6 +59,7 @@ var forbiddenCamelCaseKeys = map[string]struct{}{
 	"autoArchiveIdleDays":           {},
 	"archivedWorktreeMaxCount":      {},
 	"archivedWorktreeTtlDays":       {},
+	"archiveSnapshotRetentionDays":  {},
 	"maxRollbackCheckpoints":        {},
 	"maxCheckpoints":                {},
 	"allowInternalCookies":          {},

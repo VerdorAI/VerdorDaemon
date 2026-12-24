@@ -3,11 +3,16 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
+	"google.golang.org/protobuf/proto"
 )
 
 type autoArchiveKey struct{}
@@ -45,7 +50,10 @@ func (p *DaemonCorePool) runArchiveMaintenance(ctx context.Context) {
 	p.maintainArchives(ctx, p, time.Now().UnixMilli())
 }
 
-const archiveDayMs = int64(24 * time.Hour / time.Millisecond)
+const (
+	archiveDayMs                   = int64(24 * time.Hour / time.Millisecond)
+	archiveSnapshotPurgeBatchLimit = 20
+)
 
 // 每轮重新读取配置，长扫描中每次写入前再确认策略未被用户关闭或修改。
 func (p *DaemonCorePool) maintainArchives(ctx context.Context, ops archiveOperations, now int64) {
@@ -65,6 +73,10 @@ func (p *DaemonCorePool) maintainArchives(ctx context.Context, ops archiveOperat
 		slog.Warn("skip automatic archive: settings unavailable", "err", err)
 		return
 	}
+	// 1. 按配置的快照保留期（默认 30 天）自动释放到期 Git 快照与补丁包，永久保留对话正文与摘要。
+	p.purgeExpiredArchiveSnapshots(ctx, store, cfg, now)
+
+	// 2. 自动归档闲置会话（四重豁免；绝不触发无快照强制删树）。
 	switch days := cfg.AutoArchiveIdleDays; days {
 	case 7, 14, 30:
 		cutoff := now - int64(days)*archiveDayMs
@@ -85,9 +97,140 @@ func (p *DaemonCorePool) maintainArchives(ctx context.Context, ops archiveOperat
 			}
 		}
 	}
+
+	// 3. 按配额与 TTL 自动回收干净的已归档受管工作树。
 	if cfg.ArchivedWorktreeMaxCount != 0 || cfg.ArchivedWorktreeTTLDays != 0 {
 		p.reclaimExpiredWorktrees(ctx, ops, store, cfg, now)
 	}
+}
+
+// purgeExpiredArchiveSnapshots 自动释放已到期且未清理的归档 Git 快照资产（refs/verdor/archives/* 与 .patch.gz），
+// 绝不触碰任何主仓目录、用户分支或对话正文 messages（design/0042 §4.1 · plan/0085 2A.3）。
+func (p *DaemonCorePool) purgeExpiredArchiveSnapshots(ctx context.Context, store contracts.SessionArchiveStore, cfg *contracts.SettingsConfig, now int64) {
+	if store == nil || cfg == nil || ctx.Err() != nil {
+		return
+	}
+	retentionDays := contracts.ResolveArchiveSnapshotRetentionDays(cfg.ArchiveSnapshotRetentionDays)
+	if retentionDays == 0 {
+		return
+	}
+	expired, err := store.ListExpiredArchiveSnapshots(ctx, now, archiveSnapshotPurgeBatchLimit)
+	if err != nil {
+		slog.Warn("list expired archive snapshots", "err", err)
+		return
+	}
+	if len(expired) == 0 {
+		return
+	}
+	archiveRoot := p.archiveRoot()
+	for _, snap := range expired {
+		if ctx.Err() != nil {
+			return
+		}
+		if snap == nil || strings.TrimSpace(snap.SessionId) == "" || snap.ArchivedUnixMs <= 0 {
+			continue
+		}
+		// 每条清理前重读配置：若用户已关闭自动释放（0）或调长保留期，立即按新周期延缓释放。
+		currentCfg, err := p.config.Settings(ctx)
+		if err != nil || currentCfg == nil {
+			return
+		}
+		currentDays := contracts.ResolveArchiveSnapshotRetentionDays(currentCfg.ArchiveSnapshotRetentionDays)
+		if currentDays == 0 {
+			return
+		}
+		if snap.ArchivedUnixMs+int64(currentDays)*archiveDayMs > now {
+			continue
+		}
+		p.purgeSingleExpiredArchiveSnapshot(ctx, store, archiveRoot, snap, now)
+	}
+}
+
+func (p *DaemonCorePool) purgeSingleExpiredArchiveSnapshot(
+	ctx context.Context,
+	store contracts.SessionArchiveStore,
+	archiveRoot string,
+	snap *corev1.SessionArchiveSnapshot,
+	now int64,
+) {
+	leave, err := p.archiveGate.enter(snap.SessionId, true)
+	if err != nil {
+		return
+	}
+	defer leave()
+
+	current, err := store.GetSessionArchiveSnapshot(ctx, snap.SessionId)
+	if err != nil || current == nil || current.ArchivedUnixMs != snap.ArchivedUnixMs || current.SnapshotPurgedUnixMs > 0 {
+		return
+	}
+	rec, err := p.store.GetSession(ctx, snap.SessionId)
+	if err != nil || rec == nil || (rec.ArchivedUnixMs != 0 && rec.ArchivedUnixMs != snap.ArchivedUnixMs) {
+		return
+	}
+
+	updated := proto.Clone(current).(*corev1.SessionArchiveSnapshot)
+	allCleaned := true
+	for _, m := range updated.GitMounts {
+		if m == nil {
+			continue
+		}
+		// 仅摘除 refs/verdor/archives/<sid>/* 与私有补丁文件，绝不触碰任何 is_worktree==false 目录或用户分支。
+		if strings.TrimSpace(m.PinnedHeadRef) != "" || strings.TrimSpace(m.PinnedWorktreeRef) != "" {
+			if err := workspace.DeleteArchiveMount(ctx, archiveRoot, updated.SessionId, m); err != nil {
+				slog.Warn("purge expired archive mount failed", "session_id", updated.SessionId, "mount", m.MountKey, "err", err)
+				allCleaned = false
+				continue
+			}
+		}
+		m.PinnedHeadRef = ""
+		m.PinnedWorktreeRef = ""
+		m.HasCommittedPatch = false
+		m.HasUncommittedPatch = false
+		m.PatchBundleBytes = 0
+		m.SnapshotPurgedUnixMs = now
+		if m.IsWorktree && m.CurrentWorktreeState == archiveMissing {
+			m.CurrentWorktreeState = archiveSnapshotExpired
+		}
+	}
+	if !allCleaned {
+		return
+	}
+
+	removeSessionArchiveDir(archiveRoot, updated.SessionId)
+	updated.SnapshotPurgedUnixMs = now
+
+	marked, err := store.MarkArchiveSnapshotPurged(ctx, updated.SessionId, updated.ArchivedUnixMs, now, updated)
+	if err != nil {
+		slog.Warn("mark archive snapshot purged failed", "session_id", updated.SessionId, "err", err)
+		return
+	}
+	if !marked {
+		return
+	}
+	if err := p.retireArchiveCheckpoints(ctx, updated.SessionId); err != nil {
+		slog.Warn("retire checkpoints after snapshot purge", "session_id", updated.SessionId, "err", err)
+	}
+	p.archiveNotice(rec, "updated")
+}
+
+// removeSessionArchiveDir 安全清理 ~/.verdor/daemon/archives/<sid>/ 下的残留私有补丁目录，拒绝软链或跨目录路径。
+func removeSessionArchiveDir(archiveRoot, sessionID string) {
+	if archiveRoot == "" || !filepath.IsAbs(archiveRoot) || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	if !filepath.IsLocal(sessionID) || strings.ContainsAny(sessionID, `/\`) || strings.Contains(sessionID, "..") {
+		return
+	}
+	base, err := os.OpenRoot(archiveRoot)
+	if err != nil {
+		return
+	}
+	defer base.Close()
+	info, err := base.Lstat(sessionID)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(archiveRoot, sessionID))
 }
 
 // 先完成分页再改变归档状态，避免 offset 随归档前移；列表发生漂移时放弃本轮。
@@ -172,6 +315,10 @@ func (p *DaemonCorePool) reclaimExpiredWorktrees(ctx context.Context, ops archiv
 				break
 			}
 			if m.IsWorktree && m.CurrentWorktreeState == present {
+				if m.SnapshotPurgedUnixMs > 0 || m.SnapshotSkipReason != "" {
+					count = 0
+					break
+				}
 				count++
 			}
 		}

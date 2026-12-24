@@ -7,6 +7,14 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// PreviewArchiveSession 执行只读四阶段归档风险预检（零副作用）。
+func (s *SessionServer) PreviewArchiveSession(ctx context.Context, req *corev1.PreviewArchiveSessionRequest) (*corev1.PreviewArchiveSessionResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.PreviewArchiveSession(ctx, req)
+}
+
 // ArchiveSession 归档对话及其直属子会话。
 func (s *SessionServer) ArchiveSession(ctx context.Context, req *corev1.ArchiveSessionRequest) (*corev1.ArchiveSessionResponse, error) {
 	if s.pool == nil {

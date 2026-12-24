@@ -11,6 +11,12 @@
     "config_reloaded": "Settings updated",
     "session_archived": "Conversation archived",
     "session_restored": "Conversation restored",
+    "turn_end_archive_cancelled": "Canceled scheduled archive after this turn",
+    "turn_end_archive_aborted_turn": "This turn did not finish normally; scheduled archive was canceled",
+    "turn_end_archive_aborted_waiting": "The conversation is still waiting for your response or approval; scheduled archive was canceled",
+    "turn_end_archive_aborted_queue": "New queued messages detected; scheduled archive was canceled",
+    "turn_end_archive_aborted_subsession": "Active subsessions are still running; scheduled archive was canceled",
+    "turn_end_archive_aborted_worktree": "Worktree status changed and could not be archived automatically; conversation remains active for manual confirmation",
     "plugin_reloaded": "Plugin status updated"
   },
   "errors": {
@@ -66,6 +72,11 @@
     "ARCHIVE_WORKTREE_DIRTY": "Automatic release requires a clean worktree. Clean it or confirm manual release.",
     "ARCHIVE_WORKTREE_SHARED": "This worktree is shared by another conversation or is no longer owned by this archive.",
     "ARCHIVE_WORKTREE_UNMANAGED": "This directory is not a managed isolated worktree and cannot be released.",
+    "ARCHIVE_WORKTREE_CONFLICT": "\"{mount_alias}\" has unresolved merge or rebase conflicts and cannot produce a complete archive snapshot.",
+    "ARCHIVE_WORKTREE_UNBORN_HEAD": "\"{mount_alias}\" has no commits yet and cannot produce a standard archive snapshot.",
+    "ARCHIVE_FORCE_CONFIRM_REQUIRED": "Force-removing a worktree without a snapshot permanently discards unsaved changes. Confirm the risk checkbox first.",
+    "ARCHIVE_AI_FORCE_FORBIDDEN": "AI agents cannot force-remove a worktree without a snapshot. Please confirm manually in the archive dialog.",
+    "ARCHIVE_SNAPSHOT_EXPIRED": "The code snapshot for this archive expired after its retention window. Create a fresh worktree from the main branch or return to the main repository.",
     "PROJECT_PATH_CONTAINS_VERDOR_ROOT": "Cannot register \"{target_name}\": it contains the active runtime directory ({runtime_dir_name}), which would create a recursive loop.",
     "PROJECT_PATH_INSIDE_VERDOR_ROOT": "Cannot register \"{target_name}\": directories inside Verdor's internal runtime root cannot be mounted as projects.",
     "PROJECT_PATH_NOT_FOUND": "Directory \"{target_name}\" does not exist. Please check the path and try again.",
@@ -96,6 +107,7 @@
     "CONFIG_REMOTE_UPDATE_FORBIDDEN": "Remote update modifications are disabled by host settings. Change this setting locally on the host.",
     "CONFIG_DEFAULT_MODEL_MISSING_PROVIDER": "A default model requires a default provider to be configured.",
     "CONFIG_ROLLBACK_LIMIT_OUT_OF_RANGE": "Rollback checkpoint limit is out of range. Enter a value between 0 and {limit}.",
+    "CONFIG_ARCHIVE_RETENTION_OUT_OF_RANGE": "Archive snapshot retention days is out of range. Enter a value between 0 and {limit}.",
     "CONFIG_AUTOMATION_LIMIT_OUT_OF_RANGE": "Maximum concurrent automation runs is out of range. Enter a value between 1 and {limit}.",
     "CONFIG_CAPABILITY_DISABLED": "Built-in platform AI capabilities are disabled or missing model credentials.",
     "CONFIG_DAEMON_LOCKED": "Another background service instance is already running and holds the host lock.",
@@ -155,7 +167,8 @@
   "approval": {
     "browser_action": "Run controlled built-in browser action {tool}",
     "automation_action": "Confirm automation action {tool}",
-    "bamboo_tool": "Bamboo requests to invoke tool {tool}"
+    "bamboo_tool": "Bamboo requests to invoke tool {tool}",
+    "archive_session": "Assistant proposes archiving this conversation after the current turn"
   },
   "automation": {
     "default_title": "Automation Task",

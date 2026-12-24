@@ -394,6 +394,12 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	patch.AutoArchiveIdleDays = req.AutoArchiveIdleDays
 	patch.ArchivedWorktreeMaxCount = req.ArchivedWorktreeMaxCount
 	patch.ArchivedWorktreeTTLDays = req.ArchivedWorktreeTtlDays
+	if req.ArchiveSnapshotRetentionDays != nil {
+		if err := contracts.ValidateArchiveSnapshotRetentionDays(req.ArchiveSnapshotRetentionDays); err != nil {
+			return nil, mapConfigErrorCtx(ctx, err)
+		}
+		patch.ArchiveSnapshotRetentionDays = req.ArchiveSnapshotRetentionDays
+	}
 	browserMutated := false
 	if req.AllowBrowserInternalCookies != nil {
 		patch.AllowBrowserInternalCookies = req.AllowBrowserInternalCookies

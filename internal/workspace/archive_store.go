@@ -51,7 +51,7 @@ func (g archiveGit) patches(a archiveManifest) (archivePatches, error) {
 	s := a.State
 	left := archivePatchLimit
 	for i, pair := range [][2]string{{a.Base, s.Head}, {s.Head, s.Work}, {s.Head, s.Index}} {
-		if pair[0] == pair[1] {
+		if pair[0] == "" || pair[1] == "" || pair[0] == pair[1] {
 			continue
 		}
 		if i == 2 && s.Index == s.Work {
@@ -159,9 +159,12 @@ func cloneArchiveMountSnapshot(src *corev1.ArchiveGitMountSnapshot) *corev1.Arch
 		HasCommittedPatch:    src.HasCommittedPatch,
 		HasUncommittedPatch:  src.HasUncommittedPatch,
 		PatchBundleBytes:     src.PatchBundleBytes,
-		PinnedHeadRef:        src.PinnedHeadRef,
-		PinnedWorktreeRef:    src.PinnedWorktreeRef,
-		SkippedLargeFiles:    slices.Clone(src.SkippedLargeFiles),
+		PinnedHeadRef:         src.PinnedHeadRef,
+		PinnedWorktreeRef:     src.PinnedWorktreeRef,
+		SkippedLargeFiles:     slices.Clone(src.SkippedLargeFiles),
+		SnapshotExpiresUnixMs: src.SnapshotExpiresUnixMs,
+		SnapshotPurgedUnixMs:  src.SnapshotPurgedUnixMs,
+		SnapshotSkipReason:    src.SnapshotSkipReason,
 	}
 	if len(src.ChangedFiles) > 0 {
 		dst.ChangedFiles = make([]*corev1.ArchiveGitFileStat, len(src.ChangedFiles))
@@ -454,7 +457,8 @@ func VerifyArchiveMount(ctx context.Context, root, sessionID string, m *corev1.A
 }
 
 // VerifyArchiveMountDiscardSkipped 仅允许丢弃归档清单中内容未变的超限文件。
-// 与 VerifyArchiveMount 一样，忽略规则不代表丢弃授权，未备份的忽略文件会阻止回收。
+// 与 VerifyArchiveMount 一样，受 .gitignore 忽略的常规构建产物与依赖缓存予以豁免，
+// 其余未跟踪新增文件、未提交源码改动及不可丢弃的嵌套仓/符号链接仍会阻止回收（design/0042 · BUG 0185 G6）。
 func VerifyArchiveMountDiscardSkipped(ctx context.Context, root, sessionID string, m *corev1.ArchiveGitMountSnapshot) error {
 	return verifyArchiveMount(ctx, root, sessionID, m, true)
 }
@@ -532,7 +536,11 @@ func removeArchiveFiles(root, sid, key, id string) error {
 }
 
 // DeleteArchiveMount 仅清理指定代次，不解引用符号 Ref，不操作分支或工作树。
+// 对未生成快照或已清空引用的挂载保持幂等无操作。
 func DeleteArchiveMount(ctx context.Context, root, sessionID string, m *corev1.ArchiveGitMountSnapshot) error {
+	if m != nil && strings.TrimSpace(m.PinnedHeadRef) == "" && strings.TrimSpace(m.PinnedWorktreeRef) == "" {
+		return nil
+	}
 	id, err := archiveID(sessionID, m)
 	if err != nil {
 		return err

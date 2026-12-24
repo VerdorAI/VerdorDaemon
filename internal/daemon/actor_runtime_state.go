@@ -29,6 +29,11 @@ func (a *SessionActor) resolveHarnessRuntimeState() corev1.HarnessRuntimeState {
 // buildRuntimeStateLocked 构造当前 Actor 的权威 SessionRuntimeState 副本，并刷新跨协程只读镜像。
 // 仅由 SessionActor 主循环 goroutine 调用。
 func (a *SessionActor) buildRuntimeStateLocked() *corev1.SessionRuntimeState {
+	turnEndArchivePending := a.pendingArchive != nil
+	turnEndArchiveAction := corev1.ArchiveWorktreeAction_ARCHIVE_WORKTREE_ACTION_UNSPECIFIED
+	if a.pendingArchive != nil {
+		turnEndArchiveAction = a.pendingArchive.worktreeAction
+	}
 	state := &corev1.SessionRuntimeState{
 		Revision:              a.runtimeStateRev,
 		ActiveTurnId:          a.session.ActiveTurnID,
@@ -41,6 +46,8 @@ func (a *SessionActor) buildRuntimeStateLocked() *corev1.SessionRuntimeState {
 		InterruptPending:      a.drainingTurnID != "",
 		Queue:                 a.delivery.snapshot(),
 		ApprovalExecutions:    a.SnapshotApprovalExecutions(),
+		TurnEndArchivePending: turnEndArchivePending,
+		TurnEndArchiveAction:  turnEndArchiveAction,
 	}
 	a.metaMu.Lock()
 	a.runtimeStateMirror = proto.Clone(state).(*corev1.SessionRuntimeState)

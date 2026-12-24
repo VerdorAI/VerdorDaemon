@@ -42,9 +42,6 @@ func bug0162Git(t *testing.T, dir string, args ...string) {
 }
 
 func TestBug0162ArchiveMainRepoNestedRepoAndWorktreeGuard(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("requires git")
-	}
 	ctx := t.Context()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -92,19 +89,26 @@ func TestBug0162ArchiveMainRepoNestedRepoAndWorktreeGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// 直挂主仓（is_worktree == false）免拍快照，仅记轻量 MainRepoNotices，绝不阻断且不写 refs/verdor/。
 	srv := NewSessionServer(p)
 	saved, err := srv.ArchiveSession(ctx, &corev1.ArchiveSessionRequest{SessionId: "sess-main"})
 	if err != nil {
 		t.Fatalf("expected direct main repo session archive to succeed, got %v", err)
 	}
-	if len(saved.Snapshot.GitMounts) != 1 || !slices.Contains(saved.Snapshot.GitMounts[0].SkippedLargeFiles, "reports/.miaoda-app_17hz9dyp0ub/") {
-		t.Fatalf("expected nested repo skipped metadata, got %+v", saved.Snapshot.GitMounts)
+	if len(saved.Snapshot.GitMounts) != 0 {
+		t.Fatalf("expected main repo exempt from GitMounts snapshot, got %+v", saved.Snapshot.GitMounts)
+	}
+	if len(saved.Snapshot.MainRepoNotices) != 1 || !saved.Snapshot.MainRepoNotices[0].IsDirty {
+		t.Fatalf("expected dirty main repo notice, got %+v", saved.Snapshot.MainRepoNotices)
+	}
+	if _, statErr := os.Stat(filepath.Join(origin, ".git", "refs", "verdor")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected zero refs/verdor writes in main repo, statErr=%v", statErr)
 	}
 	if data, err := os.ReadFile(filepath.Join(nested, "keep.txt")); err != nil || string(data) != "keep\n" {
 		t.Fatalf("expected user file intact, data=%q err=%v", data, err)
 	}
 
-	// 独占 Worktree 同样允许归档，但回收必须被安全门禁阻止（含 forceDiscardSkippedLargeFiles=true）。
+	// 独占 Worktree 同样允许 KEEP_WORKTREE 归档，但回收必须被安全门禁阻止（含 forceDiscardSkippedLargeFiles=true）。
 	wt := filepath.Join(base, ".verdor-worktrees", "switchboard-wt")
 	bug0162Git(t, origin, "worktree", "add", "-b", "wt-nested", wt)
 	wtNested := filepath.Join(wt, "reports", ".nested-wt")
@@ -125,8 +129,12 @@ func TestBug0162ArchiveMainRepoNestedRepoAndWorktreeGuard(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.ArchiveSession(ctx, &corev1.ArchiveSessionRequest{SessionId: "sess-wt"}); err != nil {
+	wtSaved, err := srv.ArchiveSession(ctx, &corev1.ArchiveSessionRequest{SessionId: "sess-wt"})
+	if err != nil {
 		t.Fatalf("expected worktree session archive to succeed, got %v", err)
+	}
+	if len(wtSaved.Snapshot.GitMounts) != 1 || !slices.Contains(wtSaved.Snapshot.GitMounts[0].SkippedLargeFiles, "reports/.nested-wt/") {
+		t.Fatalf("expected worktree nested repo skipped metadata, got %+v", wtSaved.Snapshot.GitMounts)
 	}
 	_, err = srv.ReclaimArchivedWorktree(ctx, &corev1.ReclaimArchivedWorktreeRequest{SessionId: "sess-wt"})
 	info := extractErrorInfo(t, err)
@@ -150,48 +158,83 @@ func TestBug0162ArchiveFailureReturnsStructuredErrorInfoAndLogsWarn(t *testing.T
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	defer slog.SetDefault(prev)
 
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := filepath.Join(base, "conflict-repo")
+	if err := os.Mkdir(origin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bug0162Git(t, origin, "init", "-b", "main")
+	bug0162Git(t, origin, "config", "user.name", "Test")
+	bug0162Git(t, origin, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(origin, "a.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bug0162Git(t, origin, "add", ".")
+	bug0162Git(t, origin, "commit", "-m", "initial")
+
+	wt := filepath.Join(base, ".verdor-worktrees", "conflict-repo-wt")
+	bug0162Git(t, origin, "worktree", "add", "-b", "feat/c", wt)
+	if err := os.WriteFile(filepath.Join(origin, "a.txt"), []byte("main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bug0162Git(t, origin, "commit", "-am", "main edit")
+	if err := os.WriteFile(filepath.Join(wt, "a.txt"), []byte("feat\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bug0162Git(t, wt, "commit", "-am", "feat edit")
+	_ = exec.CommandContext(ctx, "git", "-C", wt, "merge", "main").Run()
+
 	p, closePool := openArchiveTestPool(t, t.TempDir())
 	defer closePool()
-	missingDir := filepath.Join(t.TempDir(), "missing-repo")
 	if err := p.store.CreateSession(ctx, &contracts.SessionRecord{
-		SessionID:     "sess-missing",
-		Title:         "Missing repo",
-		WorkspaceRoot: missingDir,
-		EffectiveCWD:  missingDir,
+		SessionID:      "sess-conflict",
+		Title:          "Conflict worktree",
+		WorkspaceRoot:  origin,
+		EffectiveCWD:   wt,
+		WorktreePath:   wt,
+		WorktreeBranch: "feat/c",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.store.CreateSession(ctx, &contracts.SessionRecord{
 		SessionID:       "sess-child",
-		ParentSessionID: "sess-missing",
+		ParentSessionID: "sess-conflict",
 		SubSessionDepth: 1,
-		WorkspaceRoot:   missingDir,
-		EffectiveCWD:    missingDir,
+		WorkspaceRoot:   origin,
+		EffectiveCWD:    wt,
+		WorktreePath:    wt,
+		WorktreeBranch:  "feat/c",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	srv := NewSessionServer(p)
-	_, err := srv.ArchiveSession(ctx, &corev1.ArchiveSessionRequest{SessionId: "sess-missing"})
+	_, err = srv.ArchiveSession(ctx, &corev1.ArchiveSessionRequest{
+		SessionId:      "sess-conflict",
+		WorktreeAction: corev1.ArchiveWorktreeAction_ARCHIVE_WORKTREE_ACTION_SNAPSHOT_AND_REMOVE,
+	})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("expected FailedPrecondition, got %v", err)
 	}
 	info := extractErrorInfo(t, err)
-	if info.GetReason() != "ARCHIVE_SNAPSHOT_MISSING_DIR" || info.GetDomain() != ErrorDomainVerdor || info.GetMetadata()["mount_alias"] != "missing-repo" {
+	if info.GetReason() != string(contracts.ReasonArchiveWorktreeConflict) || info.GetDomain() != ErrorDomainVerdor || info.GetMetadata()["mount_alias"] != "conflict-repo" {
 		t.Fatalf("unexpected error info: %+v", info)
 	}
 
 	_, err = srv.ArchiveSession(ctx, &corev1.ArchiveSessionRequest{SessionId: "sess-child", Force: true})
 	info = extractErrorInfo(t, err)
-	if info.GetReason() != "ARCHIVE_PARENT_REQUIRED" {
+	if info.GetReason() != string(contracts.ReasonArchiveParentRequired) {
 		t.Fatalf("expected ARCHIVE_PARENT_REQUIRED, got %+v", info)
 	}
 
 	logs := buf.String()
 	for _, needle := range []string{
 		"archive operation failed",
-		"session_id=sess-missing",
-		"reason=ARCHIVE_SNAPSHOT_MISSING_DIR",
+		"session_id=sess-conflict",
+		"reason=ARCHIVE_WORKTREE_CONFLICT",
 		"session_id=sess-child",
 		"force=true",
 		"reason=ARCHIVE_PARENT_REQUIRED",

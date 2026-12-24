@@ -12,6 +12,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"google.golang.org/grpc/codes"
@@ -177,6 +178,7 @@ type SessionActor struct {
 	externalSubagents      map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
 	cachedCommands         atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
 	pendingModeSwitch      *pendingPermissionModeSwitch                // 待在工具完成安全边界触发的权限模式重启续跑任务
+	pendingArchive         *pendingTurnEndArchive                      // 当前单轮内存态 AI 受控归档预约（绝不落盘，满足 design/0042 E7）
 	pendingWorkspaceSync   *pendingWorkspaceSyncTask                   // 待在工具完成安全边界触发的共享 ACP 挂载目录重建续跑任务
 	workspaceSyncDebounce  time.Duration                               // 动态挂载拓扑变更的防抖动合并窗口（默认 800ms，防连续加项目连发多条消息）
 	workspaceSyncTimer     *time.Timer                                 // 活跃防抖计时器（仅由 Actor 主循环读写）
@@ -212,8 +214,9 @@ type SessionActor struct {
 	userRenamedMirror  bool                        // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
 	capsMirror          *corev1.HarnessCapabilities // 当前生效能力位图镜像（供跨协程无竞态查询）
 	approvalExecsMirror []*corev1.ApprovalExecution // 审批副作用执行状态只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0107）
-	runtimeStateMirror  *corev1.SessionRuntimeState // 权威 SessionRuntimeState 只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0112）
-	lastHibernateDone   chan struct{}               // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
+	runtimeStateMirror   *corev1.SessionRuntimeState // 权威 SessionRuntimeState 只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0112）
+	pendingArchiveMirror *pendingTurnEndArchive      // 当前单轮回合结束归档预约只读镜像（不含回调，供 MCP 工具幂等查询）
+	lastHibernateDone    chan struct{}               // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
 	reopenDone          chan struct{}               // 当前后台异步重建 HarnessSession 的完成信号通道（供 EnsureHarness 等待收敛，避免并发双开）
 	evictDone          chan struct{}               // 冷淘汰从池映射表摘除完毕后关闭的完成信号通道
 	evictDoneOnce      sync.Once                   // 确保 evictDone 仅关闭一次
@@ -240,7 +243,8 @@ type SessionActor struct {
 	reopenResultCh         chan reopenHarnessResult         // 后台异步重建 HarnessSession 结果回投通道（BUG 0108）
 	wakeDispatchCh         chan wakeTurnDispatchResult      // 乐观落库回合的后台异步唤醒完成回投通道
 	extApprovalCh          chan externalApprovalRequest     // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
-	extApprovalResolvedCh chan externalApprovalResolvedReq // 外部工具审批断线取消后向 Actor 写回结束帧的通道
+	extApprovalResolvedCh  chan externalApprovalResolvedReq // 外部工具审批断线取消后向 Actor 写回结束帧的通道
+	turnEndArchiveCh       chan scheduleTurnEndArchiveReq   // 串行登记回合结束自动归档预约的通道（design/0042 §6）
 	sysNoticeCh           chan systemNoticeReq             // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
 	subStateCh            chan subSessionStateSyncReq      // 串行同步更新子会话私有状态与镜像的通道
 	liveFrameCh           chan *corev1.SessionServerFrame  // 实时镜像帧直推通道（用于父会话活流接收直属子审批事件，不修改父 LatestSeq）
@@ -325,6 +329,22 @@ type externalApprovalResolvedReq struct {
 	clientID          string
 	skipParentForward bool
 	respCh            chan error
+}
+
+// pendingTurnEndArchive 保存当前单轮内存态的 AI 受控归档预约（design/0042 §6）。
+// 该状态严格不落盘：Daemon 重启或 Actor 卸载即自动失效（E7 守卫）。
+type pendingTurnEndArchive struct {
+	turnID         string
+	worktreeAction corev1.ArchiveWorktreeAction
+	reason         string
+	executeFn      func(ctx context.Context, action corev1.ArchiveWorktreeAction) error
+}
+
+type scheduleTurnEndArchiveReq struct {
+	ctx            context.Context
+	expectedTurnID string
+	entry          *pendingTurnEndArchive
+	respCh         chan error
 }
 
 // NewSessionActor 根据 cfg 创建并立即启动专属于单个会话的 [SessionActor] 事件循环协程。
@@ -448,6 +468,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		wakeDispatchCh:                make(chan wakeTurnDispatchResult, 4),
 		extApprovalCh:                 make(chan externalApprovalRequest, 32),
 		extApprovalResolvedCh:         make(chan externalApprovalResolvedReq, 32),
+		turnEndArchiveCh:              make(chan scheduleTurnEndArchiveReq, 8),
 		sysNoticeCh:                   make(chan systemNoticeReq, 32),
 		subStateCh:                    make(chan subSessionStateSyncReq, 32),
 		liveFrameCh:                   make(chan *corev1.SessionServerFrame, 64),
@@ -1505,6 +1526,186 @@ func (a *SessionActor) NotifyExternalApprovalResolved(
 	return a.notifyExternalApprovalResolvedWithOpts(ctx, rec, approvalID, decision, clientID, false)
 }
 
+// PendingTurnEndArchive 线程安全地查询当前单轮内存态是否已登记获批的回合结束自动归档预约。
+func (a *SessionActor) PendingTurnEndArchive() (turnID string, action corev1.ArchiveWorktreeAction, reason string, ok bool) {
+	if a == nil {
+		return "", corev1.ArchiveWorktreeAction_ARCHIVE_WORKTREE_ACTION_UNSPECIFIED, "", false
+	}
+	a.metaMu.RLock()
+	mirror := a.pendingArchiveMirror
+	a.metaMu.RUnlock()
+	if mirror == nil {
+		return "", corev1.ArchiveWorktreeAction_ARCHIVE_WORKTREE_ACTION_UNSPECIFIED, "", false
+	}
+	return mirror.turnID, mirror.worktreeAction, mirror.reason, true
+}
+
+// ScheduleTurnEndArchive 通过 Actor 单线程循环登记本轮结束后的自动归档预约并立即广播 RuntimeStateChangedEvent。
+//
+// 安全契约：
+//   - 仅存于当前 Actor 单轮内存态（绝不落盘，满足 E7）；
+//   - 校验目标回合未发生漂移且严禁登记 FORCE_REMOVE_WITHOUT_SNAPSHOT；
+//   - 不在持锁状态下调用外部 RPC。
+func (a *SessionActor) ScheduleTurnEndArchive(
+	ctx context.Context,
+	turnID string,
+	worktreeAction corev1.ArchiveWorktreeAction,
+	reason string,
+	executeFn func(ctx context.Context, action corev1.ArchiveWorktreeAction) error,
+) error {
+	if a == nil {
+		return status.Error(codes.Unavailable, "session actor unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if worktreeAction == corev1.ArchiveWorktreeAction_ARCHIVE_WORKTREE_ACTION_FORCE_REMOVE_WITHOUT_SNAPSHOT {
+		return errorWithReason(
+			codes.PermissionDenied,
+			string(contracts.ReasonArchiveAIForceForbidden),
+			"AI agents cannot force-remove a worktree without a snapshot",
+		)
+	}
+	if worktreeAction == corev1.ArchiveWorktreeAction_ARCHIVE_WORKTREE_ACTION_UNSPECIFIED {
+		worktreeAction = corev1.ArchiveWorktreeAction_ARCHIVE_WORKTREE_ACTION_SNAPSHOT_AND_REMOVE
+	}
+	respCh := make(chan error, 1)
+	req := scheduleTurnEndArchiveReq{
+		ctx:            ctx,
+		expectedTurnID: turnID,
+		entry: &pendingTurnEndArchive{
+			turnID:         turnID,
+			worktreeAction: worktreeAction,
+			reason:         reason,
+			executeFn:      executeFn,
+		},
+		respCh: respCh,
+	}
+	select {
+	case a.turnEndArchiveCh <- req:
+	case <-a.doneCh:
+		if a.isEvicting() {
+			return errActorEvicting
+		}
+		return status.Error(codes.Unavailable, "session actor closed")
+	case <-ctx.Done():
+		return mapDomainError(ctx.Err())
+	}
+	select {
+	case err := <-respCh:
+		return err
+	case <-a.doneCh:
+		if a.isEvicting() {
+			return errActorEvicting
+		}
+		return status.Error(codes.Unavailable, "session actor closed")
+	case <-ctx.Done():
+		return mapDomainError(ctx.Err())
+	}
+}
+
+func (a *SessionActor) handleScheduleTurnEndArchive(req scheduleTurnEndArchiveReq) error {
+	if a.evicting {
+		return errActorEvicting
+	}
+	if req.entry == nil {
+		return status.Error(codes.InvalidArgument, "pending archive entry is required")
+	}
+	if req.entry.worktreeAction == corev1.ArchiveWorktreeAction_ARCHIVE_WORKTREE_ACTION_FORCE_REMOVE_WITHOUT_SNAPSHOT {
+		return errorWithReason(
+			codes.PermissionDenied,
+			string(contracts.ReasonArchiveAIForceForbidden),
+			"AI agents cannot force-remove a worktree without a snapshot",
+		)
+	}
+	if req.expectedTurnID != a.session.ActiveTurnID {
+		return errorWithReason(
+			codes.FailedPrecondition,
+			string(contracts.ReasonTurnChanged),
+			"turn state changed before archive approval completed",
+		)
+	}
+	a.setPendingArchiveLocked(req.entry)
+	a.publishRuntimeStateChanged()
+	return nil
+}
+
+func (a *SessionActor) setPendingArchiveLocked(entry *pendingTurnEndArchive) {
+	a.pendingArchive = entry
+	var mirror *pendingTurnEndArchive
+	if entry != nil {
+		mirror = &pendingTurnEndArchive{
+			turnID:         entry.turnID,
+			worktreeAction: entry.worktreeAction,
+			reason:         entry.reason,
+		}
+	}
+	a.metaMu.Lock()
+	a.pendingArchiveMirror = mirror
+	a.metaMu.Unlock()
+}
+
+func (a *SessionActor) clearPendingArchiveLocked(
+	emitNotice bool,
+	ctx context.Context,
+	level string,
+	code string,
+	params map[string]string,
+) bool {
+	if a.pendingArchive == nil {
+		return false
+	}
+	a.setPendingArchiveLocked(nil)
+	a.publishRuntimeStateChanged()
+	if emitNotice && strings.TrimSpace(code) != "" {
+		a.emitTurnEndArchiveNoticeLocked(ctx, a.session.ActiveTurnID, level, code, params)
+	}
+	return true
+}
+
+func (a *SessionActor) emitTurnEndArchiveNoticeLocked(
+	ctx context.Context,
+	turnID string,
+	level string,
+	code string,
+	params map[string]string,
+) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return
+	}
+	level = strings.TrimSpace(level)
+	if level == "" {
+		level = "info"
+	}
+	loc := a.resolveNoticeLocale(ctx)
+	msg := i18n.T(loc, "notices."+code, params)
+	safeParams := sanitizeTurnEndArchiveNoticeParams(code, params, a.currentProjectionDir())
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: time.Now().UnixMilli(),
+		TurnId:          turnID,
+		Event: &corev1.SessionServerFrame_SystemNotice{
+			SystemNotice: &corev1.SystemNoticeEvent{
+				Level:   level,
+				Code:    code,
+				Message: msg,
+				Params:  safeParams,
+			},
+		},
+	}
+	noticeCtx := ctx
+	if noticeCtx == nil || noticeCtx.Err() != nil {
+		var cancel context.CancelFunc
+		noticeCtx, cancel = a.contextWithStop(defaultControlRPCTimeout)
+		defer cancel()
+	}
+	if _, err := a.persistAndFanout(noticeCtx, "system_notice", frame, nil, nil); err != nil {
+		// 若持久化临时异常（例如 E1 persistErr），仍向在线订阅者直推通知帧，确保前端立即可见。
+		a.fanoutLiveFrame(frame)
+	}
+}
+
 func (a *SessionActor) notifyExternalApprovalResolvedWithOpts(
 	ctx context.Context,
 	rec *contracts.ApprovalRecord,
@@ -1690,6 +1891,8 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 			req.respCh <- a.handleExternalApproval(req.ctx, req.rec)
 		case req := <-a.extApprovalResolvedCh:
 			req.respCh <- a.handleExternalApprovalResolved(req)
+		case req := <-a.turnEndArchiveCh:
+			req.respCh <- a.handleScheduleTurnEndArchive(req)
 		case req := <-a.sysNoticeCh:
 			req.respCh <- a.handleDeliverSystemNotice(req)
 		case req := <-a.subStateCh:
@@ -1745,11 +1948,19 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 		case req := <-a.contCheckCh:
 			req.respCh <- a.handleCheckContinuationReady(req)
 		case req := <-a.contBeginCh:
-			req.respCh <- a.handleBeginContinuation(req)
+			resp := a.handleBeginContinuation(req)
+			if resp.err == nil && a.pendingArchive != nil {
+				a.clearPendingArchiveLocked(true, req.ctx, "info", "turn_end_archive_cancelled", nil)
+			}
+			req.respCh <- resp
 		case req := <-a.contUpdateCh:
 			req.respCh <- a.handleUpdateContinuationPhase(req)
 		case req := <-a.contCommitCh:
-			req.respCh <- a.handleCommitContinuationSwitch(req)
+			err := a.handleCommitContinuationSwitch(req)
+			if err == nil && a.pendingArchive != nil {
+				a.clearPendingArchiveLocked(true, req.ctx, "info", "turn_end_archive_cancelled", nil)
+			}
+			req.respCh <- err
 		case req := <-a.contAbortCh:
 			req.respCh <- a.handleAbortContinuation(req)
 		case req := <-a.contCancelCh:

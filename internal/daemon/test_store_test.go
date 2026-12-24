@@ -34,24 +34,26 @@ type memStore struct {
 	projects       map[string]*contracts.ProjectRecord
 	mounts         map[string]*contracts.ProjectMountRecord
 	mountRevisions []*contracts.ProjectMountRevisionRecord
-	tagDefs        map[string]*contracts.TagDefinitionRecord
-	tagBindings    map[string][]*contracts.SessionTagBindingRecord
-	contextDeltas  map[string][]*contracts.ContextDeltaRecord
+	tagDefs         map[string]*contracts.TagDefinitionRecord
+	tagBindings     map[string][]*contracts.SessionTagBindingRecord
+	repoTagBindings map[string][]string
+	contextDeltas   map[string][]*contracts.ContextDeltaRecord
 }
 
 func newMemStore() *memStore {
 	return &memStore{
-		sessions:      make(map[string]*contracts.SessionRecord),
-		recaps:        make(map[string]*memRecapEntry),
-		events:        make(map[string][]*contracts.StoredEvent),
-		messages:      make(map[string][]*contracts.StoredMessage),
-		approvals:     make(map[string]*contracts.ApprovalRecord),
-		repos:         make(map[string]*contracts.RegisteredRepoRecord),
-		projects:      make(map[string]*contracts.ProjectRecord),
-		mounts:        make(map[string]*contracts.ProjectMountRecord),
-		tagDefs:       make(map[string]*contracts.TagDefinitionRecord),
-		tagBindings:   make(map[string][]*contracts.SessionTagBindingRecord),
-		contextDeltas: make(map[string][]*contracts.ContextDeltaRecord),
+		sessions:        make(map[string]*contracts.SessionRecord),
+		recaps:          make(map[string]*memRecapEntry),
+		events:          make(map[string][]*contracts.StoredEvent),
+		messages:        make(map[string][]*contracts.StoredMessage),
+		approvals:       make(map[string]*contracts.ApprovalRecord),
+		repos:           make(map[string]*contracts.RegisteredRepoRecord),
+		projects:        make(map[string]*contracts.ProjectRecord),
+		mounts:          make(map[string]*contracts.ProjectMountRecord),
+		tagDefs:         make(map[string]*contracts.TagDefinitionRecord),
+		tagBindings:     make(map[string][]*contracts.SessionTagBindingRecord),
+		repoTagBindings: make(map[string][]string),
+		contextDeltas:   make(map[string][]*contracts.ContextDeltaRecord),
 	}
 }
 
@@ -616,7 +618,158 @@ func (s *memStore) DeleteRegisteredRepo(_ context.Context, repoID string) error 
 		return contracts.ErrNotFound
 	}
 	delete(s.repos, repoID)
+	delete(s.repoTagBindings, repoID)
 	return nil
+}
+
+func (s *memStore) GetRepoTags(_ context.Context, repoID string) ([]*contracts.RepoTagRefRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.repoTagsLocked(repoID), nil
+}
+
+func (s *memStore) ReplaceRepoTags(_ context.Context, repoID string, tagIDs []string) ([]*contracts.RepoTagRefRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	repo, ok := s.repos[repoID]
+	if !ok {
+		return nil, contracts.ErrNotFound
+	}
+	seen := make(map[string]struct{}, len(tagIDs))
+	var unique []string
+	for _, raw := range tagIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, dup := seen[tid]; dup {
+			continue
+		}
+		seen[tid] = struct{}{}
+		unique = append(unique, tid)
+	}
+	if len(unique) > contracts.MaxRepoTags {
+		return nil, contracts.ErrInvalidArgument
+	}
+	for _, tid := range unique {
+		if _, exists := s.tagDefs[tid]; !exists {
+			return nil, contracts.ErrNotFound
+		}
+	}
+	s.repoTagBindings[repoID] = unique
+	refs := s.repoTagsLocked(repoID)
+	repo.TagRefs = refs
+	repo.Tags = memRepoTagNames(refs)
+	return refs, nil
+}
+
+func (s *memStore) BatchUpdateRepoTags(_ context.Context, repoIDs, addTagIDs, removeTagIDs []string) (*contracts.BatchUpdateRepoTagsResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(repoIDs) == 0 || len(repoIDs) > contracts.MaxBatchTargets {
+		return nil, contracts.ErrInvalidArgument
+	}
+	addSet := make(map[string]struct{}, len(addTagIDs))
+	var uniqueAdd []string
+	for _, raw := range addTagIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, ok := s.tagDefs[tid]; !ok {
+			return nil, contracts.ErrNotFound
+		}
+		if _, dup := addSet[tid]; !dup {
+			addSet[tid] = struct{}{}
+			uniqueAdd = append(uniqueAdd, tid)
+		}
+	}
+	removeSet := make(map[string]struct{}, len(removeTagIDs))
+	for _, raw := range removeTagIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, alsoAdd := addSet[tid]; !alsoAdd {
+			removeSet[tid] = struct{}{}
+		}
+	}
+	res := &contracts.BatchUpdateRepoTagsResult{}
+	seenRepo := make(map[string]struct{}, len(repoIDs))
+	for _, rawRID := range repoIDs {
+		rid := strings.TrimSpace(rawRID)
+		if rid == "" {
+			continue
+		}
+		if _, dup := seenRepo[rid]; dup {
+			continue
+		}
+		seenRepo[rid] = struct{}{}
+		repo, ok := s.repos[rid]
+		if !ok {
+			continue
+		}
+		var kept []string
+		keptSet := make(map[string]struct{})
+		removed := false
+		for _, tid := range s.repoTagBindings[rid] {
+			if _, rm := removeSet[tid]; rm {
+				removed = true
+				continue
+			}
+			kept = append(kept, tid)
+			keptSet[tid] = struct{}{}
+		}
+		var toAdd []string
+		for _, tid := range uniqueAdd {
+			if _, exists := keptSet[tid]; !exists {
+				toAdd = append(toAdd, tid)
+			}
+		}
+		if len(kept)+len(toAdd) > contracts.MaxRepoTags {
+			res.SkippedLimitCount++
+			toAdd = nil
+		}
+		if removed || len(toAdd) > 0 {
+			s.repoTagBindings[rid] = append(kept, toAdd...)
+			refs := s.repoTagsLocked(rid)
+			repo.TagRefs = refs
+			repo.Tags = memRepoTagNames(refs)
+			res.UpdatedCount++
+			res.UpdatedRepoIDs = append(res.UpdatedRepoIDs, rid)
+		}
+	}
+	return res, nil
+}
+
+func (s *memStore) repoTagsLocked(repoID string) []*contracts.RepoTagRefRecord {
+	var out []*contracts.RepoTagRefRecord
+	for _, tid := range s.repoTagBindings[repoID] {
+		def, ok := s.tagDefs[tid]
+		if !ok {
+			continue
+		}
+		out = append(out, &contracts.RepoTagRefRecord{
+			TagID:      def.TagID,
+			Name:       def.Name,
+			Icon:       def.Icon,
+			ColorToken: def.ColorToken,
+		})
+	}
+	return out
+}
+
+func memRepoTagNames(refs []*contracts.RepoTagRefRecord) []string {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(refs))
+	for _, r := range refs {
+		if r != nil {
+			out = append(out, r.Name)
+		}
+	}
+	return out
 }
 
 func (s *memStore) CreateProject(_ context.Context, rec *contracts.ProjectRecord) error {
@@ -1055,7 +1208,308 @@ func (s *memStore) DeleteTagDefinition(_ context.Context, tagID string) error {
 		}
 		s.tagBindings[sid] = kept
 	}
+	for rid, list := range s.repoTagBindings {
+		var kept []string
+		for _, id := range list {
+			if id != tid {
+				kept = append(kept, id)
+			}
+		}
+		s.repoTagBindings[rid] = kept
+		if repo, ok := s.repos[rid]; ok {
+			refs := s.repoTagsLocked(rid)
+			repo.TagRefs = refs
+			repo.Tags = memRepoTagNames(refs)
+		}
+	}
 	return nil
+}
+
+func (s *memStore) BatchDeleteTagDefinitions(_ context.Context, tagIDs []string) (*contracts.BatchDeleteTagDefinitionsResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	drop := make(map[string]struct{}, len(tagIDs))
+	var existing []string
+	for _, raw := range tagIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, dup := drop[tid]; dup {
+			continue
+		}
+		drop[tid] = struct{}{}
+		if _, ok := s.tagDefs[tid]; ok {
+			existing = append(existing, tid)
+		}
+	}
+	if len(drop) == 0 || len(drop) > contracts.MaxBatchTagDefs {
+		return nil, contracts.ErrInvalidArgument
+	}
+	res := &contracts.BatchDeleteTagDefinitionsResult{
+		DeletedTagIDs: existing,
+		DeletedCount:  uint32(len(existing)),
+	}
+	existingSet := make(map[string]struct{}, len(existing))
+	for _, tid := range existing {
+		existingSet[tid] = struct{}{}
+		delete(s.tagDefs, tid)
+	}
+	for sid, list := range s.tagBindings {
+		var kept []*contracts.SessionTagBindingRecord
+		touched := false
+		for _, b := range list {
+			if _, rm := existingSet[b.TagID]; rm {
+				res.DetachedSessionBindings++
+				touched = true
+				continue
+			}
+			kept = append(kept, b)
+		}
+		if touched {
+			res.AffectedSessionCount++
+			s.tagBindings[sid] = kept
+		}
+	}
+	for rid, list := range s.repoTagBindings {
+		var kept []string
+		touched := false
+		for _, id := range list {
+			if _, rm := existingSet[id]; rm {
+				res.DetachedRepoBindings++
+				touched = true
+				continue
+			}
+			kept = append(kept, id)
+		}
+		if touched {
+			res.AffectedRepoCount++
+			s.repoTagBindings[rid] = kept
+			if repo, ok := s.repos[rid]; ok {
+				refs := s.repoTagsLocked(rid)
+				repo.TagRefs = refs
+				repo.Tags = memRepoTagNames(refs)
+			}
+		}
+	}
+	return res, nil
+}
+
+func (s *memStore) MergeTagDefinitions(_ context.Context, sourceTagIDs []string, targetTagID string) (*contracts.MergeTagDefinitionsResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	targetID := strings.TrimSpace(targetTagID)
+	if targetID == "" {
+		return nil, contracts.ErrInvalidArgument
+	}
+	targetDef, ok := s.tagDefs[targetID]
+	if !ok {
+		return nil, contracts.ErrNotFound
+	}
+	srcSet := make(map[string]struct{}, len(sourceTagIDs))
+	var sources []string
+	for _, raw := range sourceTagIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" || tid == targetID {
+			continue
+		}
+		if _, dup := srcSet[tid]; dup {
+			continue
+		}
+		srcSet[tid] = struct{}{}
+		sources = append(sources, tid)
+	}
+	if len(sources) == 0 || len(sources) > contracts.MaxMergeSourceTags {
+		return nil, contracts.ErrInvalidArgument
+	}
+	for _, src := range sources {
+		if _, exists := s.tagDefs[src]; !exists {
+			return nil, contracts.ErrNotFound
+		}
+	}
+	var affectedSessions, affectedRepos uint32
+	for sid, list := range s.tagBindings {
+		hasTarget := false
+		matched := false
+		var earliestTs int64
+		origin := contracts.TagOriginAI
+		var model, reason string
+		var kept []*contracts.SessionTagBindingRecord
+		for _, b := range list {
+			if b.TagID == targetID {
+				hasTarget = true
+			}
+			if _, isSrc := srcSet[b.TagID]; isSrc {
+				if !matched || b.CreatedUnixMs < earliestTs {
+					earliestTs = b.CreatedUnixMs
+					if origin != contracts.TagOriginUser {
+						model = b.TaggedByModel
+						reason = b.Reason
+					}
+				}
+				matched = true
+				if b.Origin == contracts.TagOriginUser {
+					origin = contracts.TagOriginUser
+					model = ""
+					reason = ""
+				}
+				continue
+			}
+			kept = append(kept, b)
+		}
+		if matched {
+			affectedSessions++
+			if !hasTarget {
+				kept = append(kept, &contracts.SessionTagBindingRecord{
+					SessionID:     sid,
+					TagID:         targetID,
+					Name:          targetDef.Name,
+					Icon:          targetDef.Icon,
+					ColorToken:    targetDef.ColorToken,
+					Origin:        origin,
+					TaggedByModel: model,
+					Reason:        reason,
+					CreatedUnixMs: earliestTs,
+				})
+			}
+			s.tagBindings[sid] = kept
+		}
+	}
+	for rid, list := range s.repoTagBindings {
+		hasTarget := false
+		matched := false
+		var kept []string
+		for _, id := range list {
+			if id == targetID {
+				hasTarget = true
+			}
+			if _, isSrc := srcSet[id]; isSrc {
+				matched = true
+				continue
+			}
+			kept = append(kept, id)
+		}
+		if matched {
+			affectedRepos++
+			if !hasTarget {
+				kept = append(kept, targetID)
+			}
+			s.repoTagBindings[rid] = kept
+			if repo, exists := s.repos[rid]; exists {
+				refs := s.repoTagsLocked(rid)
+				repo.TagRefs = refs
+				repo.Tags = memRepoTagNames(refs)
+			}
+		}
+	}
+	for _, src := range sources {
+		delete(s.tagDefs, src)
+	}
+	cp := *targetDef
+	return &contracts.MergeTagDefinitionsResult{
+		TargetTag:            &cp,
+		MergedSourceCount:    uint32(len(sources)),
+		AffectedSessionCount: affectedSessions,
+		AffectedRepoCount:    affectedRepos,
+	}, nil
+}
+
+func (s *memStore) BatchUpdateSessionTags(_ context.Context, sessionIDs, addTagIDs, removeTagIDs []string) (*contracts.BatchUpdateSessionTagsResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(sessionIDs) == 0 || len(sessionIDs) > contracts.MaxBatchTargets {
+		return nil, contracts.ErrInvalidArgument
+	}
+	addSet := make(map[string]struct{}, len(addTagIDs))
+	var uniqueAdd []string
+	for _, raw := range addTagIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, ok := s.tagDefs[tid]; !ok {
+			return nil, contracts.ErrNotFound
+		}
+		if _, dup := addSet[tid]; !dup {
+			addSet[tid] = struct{}{}
+			uniqueAdd = append(uniqueAdd, tid)
+		}
+	}
+	removeSet := make(map[string]struct{}, len(removeTagIDs))
+	for _, raw := range removeTagIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, alsoAdd := addSet[tid]; !alsoAdd {
+			removeSet[tid] = struct{}{}
+		}
+	}
+	res := &contracts.BatchUpdateSessionTagsResult{}
+	seenSess := make(map[string]struct{}, len(sessionIDs))
+	now := time.Now().UnixMilli()
+	for _, rawSID := range sessionIDs {
+		sid := strings.TrimSpace(rawSID)
+		if sid == "" {
+			continue
+		}
+		if _, dup := seenSess[sid]; dup {
+			continue
+		}
+		seenSess[sid] = struct{}{}
+		sess, ok := s.sessions[sid]
+		if !ok || sess.ArchivedUnixMs != 0 {
+			res.SkippedArchivedCount++
+			continue
+		}
+		existing := s.sessionTagsLocked(sid)
+		var kept []*contracts.SessionTagBindingRecord
+		var removed []*contracts.SessionTagBindingRecord
+		keptSet := make(map[string]struct{}, len(existing))
+		for _, b := range existing {
+			if _, rm := removeSet[b.TagID]; rm {
+				removed = append(removed, b)
+				continue
+			}
+			kept = append(kept, b)
+			keptSet[b.TagID] = struct{}{}
+		}
+		var toAdd []string
+		for _, tid := range uniqueAdd {
+			if _, exists := keptSet[tid]; !exists {
+				toAdd = append(toAdd, tid)
+			}
+		}
+		if len(kept)+len(toAdd) > contracts.MaxSessionTags {
+			res.SkippedLimitCount++
+			toAdd = nil
+		}
+		var added []*contracts.SessionTagBindingRecord
+		for i, tid := range toAdd {
+			def := s.tagDefs[tid]
+			b := &contracts.SessionTagBindingRecord{
+				SessionID:     sid,
+				TagID:         tid,
+				Name:          def.Name,
+				Icon:          def.Icon,
+				ColorToken:    def.ColorToken,
+				Origin:        contracts.TagOriginUser,
+				CreatedUnixMs: now + int64(i),
+			}
+			kept = append(kept, b)
+			added = append(added, b)
+		}
+		if len(removed) > 0 || len(added) > 0 {
+			s.tagBindings[sid] = kept
+			res.UpdatedCount++
+			res.Changes = append(res.Changes, &contracts.SessionTagBatchChange{
+				SessionID: sid,
+				Added:     added,
+				Removed:   removed,
+			})
+		}
+	}
+	return res, nil
 }
 
 func (s *memStore) GetSessionTags(_ context.Context, sessionID string) ([]*contracts.SessionTagBindingRecord, error) {

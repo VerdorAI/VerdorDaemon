@@ -137,12 +137,12 @@ func (p *DaemonCorePool) MCPToolFilter() contracts.MCPToolFilterFunc {
 		filtered := make([]contracts.MCPToolDefinition, 0, len(tools))
 		for _, t := range tools {
 			if !isTopLevel {
-				if isSubSessionOrchestrationTool(t.Name) || isComputerToolName(t.Name) || isAutomationWriteOrRunToolName(t.Name) {
+				if isSubSessionOrchestrationTool(t.Name) || isSessionArchiveTool(t.Name) || isComputerToolName(t.Name) || isAutomationWriteOrRunToolName(t.Name) {
 					continue
 				}
 			}
 			if isAutoOrigin {
-				if isComputerToolName(t.Name) || isBrowserToolName(t.Name) || isAutomationWriteOrRunToolName(t.Name) {
+				if isSessionArchiveTool(t.Name) || isComputerToolName(t.Name) || isBrowserToolName(t.Name) || isAutomationWriteOrRunToolName(t.Name) {
 					continue
 				}
 			}

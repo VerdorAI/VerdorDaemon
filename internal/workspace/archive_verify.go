@@ -50,22 +50,50 @@ func skippedFingerprint(ctx context.Context, root *os.Root, name string, before 
 	return fmt.Sprintf("%o:%d:%x", after.Mode(), after.Size(), h.Sum(nil)), nil
 }
 
-// 以实际目录为准，不依赖 git status 或 ignore 规则。未覆盖文件、不可读目录和
-// 嵌套仓库均阻止回收；不跟随软链，只豁免顶层 Git 自身的元数据。
+// 以实际目录为准核验归档覆盖度：通过 `git ls-files --others --ignored --exclude-standard --directory -z`
+// 豁免被 .gitignore 明确忽略的常规构建产物与依赖缓存（如 node_modules/、dist/、target/、.DS_Store），
+// 同时继续严格拦阻未被 .gitignore 忽略的未跟踪新文件、已变动源码、不可读目录以及未获确认丢弃的跳过大文件/嵌套仓库；
+// 不跟随软链，豁免顶层 Git 自身的元数据（design/0042 §3.2 · BUG 0185 G6）。
 func (g archiveGit) verifyArchiveCoverage(s archiveState) error {
 	out, err := g.git("ls-tree", "-r", "--name-only", "-z", s.Work)
 	if err != nil {
 		return err
 	}
 	covered := make(map[string]bool)
-	for name := range strings.SplitSeq(out, "\x00") {
-		if name != "" {
-			covered[name] = true
+	coveredDirs := make(map[string]bool)
+	markCovered := func(name string) {
+		if name == "" {
+			return
+		}
+		covered[name] = true
+		for idx := strings.LastIndexByte(name, '/'); idx > 0; idx = strings.LastIndexByte(name[:idx], '/') {
+			coveredDirs[name[:idx]] = true
 		}
 	}
-	for _, name := range s.Skipped {
-		covered[name] = true
+	for name := range strings.SplitSeq(out, "\x00") {
+		markCovered(name)
 	}
+	for _, name := range s.Skipped {
+		markCovered(name)
+	}
+
+	ignoredOut, err := g.git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+	if err != nil {
+		return err
+	}
+	ignoredDirs := make(map[string]bool)
+	ignoredFiles := make(map[string]bool)
+	for entry := range strings.SplitSeq(ignoredOut, "\x00") {
+		if entry == "" {
+			continue
+		}
+		if dir, isDir := strings.CutSuffix(entry, "/"); isDir {
+			ignoredDirs[dir] = true
+		} else {
+			ignoredFiles[entry] = true
+		}
+	}
+
 	root, err := os.OpenRoot(g.dir)
 	if err != nil {
 		return err
@@ -78,6 +106,9 @@ func (g archiveGit) verifyArchiveCoverage(s archiveState) error {
 		if err := g.ctx.Err(); err != nil {
 			return err
 		}
+		if name == "." {
+			return nil
+		}
 		if name == ".git" {
 			if d.IsDir() {
 				return fs.SkipDir
@@ -85,13 +116,20 @@ func (g archiveGit) verifyArchiveCoverage(s archiveState) error {
 			return nil
 		}
 		if d.IsDir() {
+			// 被 .gitignore 整体忽略且不含任何已追踪/已归档文件的目录（如 node_modules/、dist/、target/）直接跳过。
+			if ignoredDirs[name] && !coveredDirs[name] {
+				return fs.SkipDir
+			}
 			return nil
 		}
-		if !covered[name] {
-			return fmt.Errorf("file not covered by archive: %q", name)
+		if covered[name] {
+			delete(covered, name)
+			return nil
 		}
-		delete(covered, name)
-		return nil
+		if ignoredFiles[name] {
+			return nil
+		}
+		return fmt.Errorf("file not covered by archive: %q", name)
 	})
 	if err != nil {
 		return err

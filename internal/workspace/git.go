@@ -380,6 +380,10 @@ func (m *Manager) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePat
 	wtPath = filepath.Clean(wtPath)
 	if resolved, rerr := filepath.EvalSymlinks(wtPath); rerr == nil {
 		wtPath = resolved
+	} else if errors.Is(rerr, os.ErrNotExist) {
+		if parentResolved, perr := filepath.EvalSymlinks(filepath.Dir(wtPath)); perr == nil {
+			wtPath = filepath.Join(parentResolved, filepath.Base(wtPath))
+		}
 	}
 
 	// 破坏性移除操作必须强一致查询权威 worktree 列表，绝不依赖展示层长缓存。
@@ -398,7 +402,7 @@ func (m *Manager) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePat
 	if target == nil {
 		return fmt.Errorf("%w: worktree %q not found in repository %s", contracts.ErrNotFound, wtPath, topLevel)
 	}
-	if target.IsMain {
+	if target.IsMain || wtPath == topLevel {
 		return fmt.Errorf("%w: cannot remove main git worktree %s", contracts.ErrPreconditionFailed, wtPath)
 	}
 
@@ -420,17 +424,66 @@ func (m *Manager) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePat
 
 	args := []string{"worktree", "remove"}
 	if force {
-		args = append(args, "--force")
+		// 双 --force 可稳定移除未干净、冲突态、空仓、已锁定或含子模块的异常独占工作树（plan/0085 1B.3）。
+		args = append(args, "--force", "--force")
 	}
 	args = append(args, wtPath)
 
 	if _, stderr, err := runGit(ctx, topLevel, args...); err != nil {
-		return fmt.Errorf("git worktree remove failed: %w (%s)", err, strings.TrimSpace(stderr))
+		if !force {
+			return fmt.Errorf("git worktree remove failed: %w (%s)", err, strings.TrimSpace(stderr))
+		}
+		if fallbackErr := forceCleanupLinkedWorktree(ctx, topLevel, wtPath); fallbackErr != nil {
+			return fmt.Errorf("git worktree remove failed: %w (%s); fallback cleanup failed: %v", err, strings.TrimSpace(stderr), fallbackErr)
+		}
 	}
 	m.gitCache.invalidateWorktreesForRepo(topLevel, root, wtPath)
 	m.gitCache.invalidateStatus(root)
 	m.gitCache.invalidateStatus(topLevel)
 	m.gitCache.evictRoot(wtPath)
+	return nil
+}
+
+// forceCleanupLinkedWorktree 仅在已通过 git worktree list 验证为非主工作树且 force=true 时作为兜底：
+// 严格核验目标目录非符号链接且顶层 `.git` 为常规链接工作树文件（绝非主仓 `.git` 目录），
+// 修正只读条目权限后清理目录并执行 `git worktree prune`。
+func forceCleanupLinkedWorktree(ctx context.Context, topLevel, wtPath string) error {
+	if wtPath == "" || wtPath == topLevel || !filepath.IsAbs(wtPath) {
+		return fmt.Errorf("%w: unsafe worktree path", contracts.ErrPreconditionFailed)
+	}
+	st, err := os.Lstat(wtPath)
+	if errors.Is(err, os.ErrNotExist) {
+		_, _, _ = runGit(ctx, topLevel, "worktree", "prune")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: refusing non-directory or symlink worktree target", contracts.ErrPreconditionFailed)
+	}
+	gitMeta, err := os.Lstat(filepath.Join(wtPath, ".git"))
+	if err != nil || !gitMeta.Mode().IsRegular() {
+		return fmt.Errorf("%w: refusing cleanup without linked worktree .git file", contracts.ErrPreconditionFailed)
+	}
+	_ = filepath.WalkDir(wtPath, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		} else {
+			_ = os.Chmod(p, 0o600)
+		}
+		return nil
+	})
+	if err := os.RemoveAll(wtPath); err != nil {
+		return err
+	}
+	_, _, _ = runGit(ctx, topLevel, "worktree", "prune")
 	return nil
 }
 

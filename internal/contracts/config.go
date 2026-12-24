@@ -129,9 +129,10 @@ type SettingsConfig struct {
 	Locale                   string `json:"locale,omitempty"`                      // 节点默认界面与服务语言偏好："" | "system" | "zh-CN" | "en-US"（design/0080）
 	MergeSteering            bool   `json:"merge_steering,omitempty"`              // 合并插队消息；默认逐条处理
 	MergeFollowUp            bool   `json:"merge_follow_up,omitempty"`             // 合并排队消息；默认逐条处理
-	AutoArchiveIdleDays      uint32 `json:"auto_archive_idle_days,omitempty"`      // 0 关闭，仅支持 7、14、30 天
-	ArchivedWorktreeMaxCount uint32 `json:"archived_worktree_max_count,omitempty"` // 0 不限制，不隐式启用回收
-	ArchivedWorktreeTTLDays  uint32 `json:"archived_worktree_ttl_days,omitempty"`  // 0 关闭到期回收
+	AutoArchiveIdleDays          uint32  `json:"auto_archive_idle_days,omitempty"`           // 0 关闭，仅支持 7、14、30 天
+	ArchivedWorktreeMaxCount     uint32  `json:"archived_worktree_max_count,omitempty"`      // 0 不限制，不隐式启用回收
+	ArchivedWorktreeTTLDays      uint32  `json:"archived_worktree_ttl_days,omitempty"`       // 0 关闭到期回收
+	ArchiveSnapshotRetentionDays *uint32 `json:"archive_snapshot_retention_days,omitempty"`  // nil 默认 30 天，0 暂不自动释放，允许 0..365（design/0042）
 
 	DefaultProvider      string                           `json:"default_provider,omitempty"`       // 默认选用的模型提供商 ID
 	DefaultModel         string                           `json:"default_model,omitempty"`          // 默认选用的模型 ID；设置时须同时配置 DefaultProvider
@@ -152,6 +153,47 @@ type SettingsConfig struct {
 	Browser              *BrowserConfig                   `json:"browser,omitempty"`                // 内置浏览器共享 Cookie 复用开关配置（见 design/0013、design/0015）
 	ComputerUse          *ComputerUseConfig               `json:"computer_use,omitempty"`           // 本机单窗口桌面控制与单窗截图开关配置（见 design/0062，默认关闭）
 	Automation           *AutomationConfig                `json:"automation,omitempty"`             // 节点级周期核对与自动化运行总控配置（见 design/0065，Webhook 严格默认关闭）
+}
+
+// ==============================
+// 已归档代码快照保留期配置（design/0042）
+// ==============================
+
+// 已归档受管工作树 Git 快照默认与最大保留天数常量（0 表示暂不自动释放）。
+const (
+	DefaultArchiveSnapshotRetentionDays uint32 = 30  // 默认保留 30 天后自动释放隐藏 Ref 与补丁包，永久保留对话正文
+	MaxArchiveSnapshotRetentionDays     uint32 = 365 // 允许配置的最大保留天数上限
+)
+
+// ResolveArchiveSnapshotRetentionDays 解析可选的归档快照保留天数；nil 回退默认 30 天，0 表示暂不自动释放。
+func ResolveArchiveSnapshotRetentionDays(days *uint32) uint32 {
+	if days == nil {
+		return DefaultArchiveSnapshotRetentionDays
+	}
+	if *days > MaxArchiveSnapshotRetentionDays {
+		return MaxArchiveSnapshotRetentionDays
+	}
+	return *days
+}
+
+// ValidateArchiveSnapshotRetentionDays 校验可选的归档快照保留天数是否在 [0, 365] 合法区间内。
+func ValidateArchiveSnapshotRetentionDays(days *uint32) error {
+	if days == nil {
+		return nil
+	}
+	if *days > MaxArchiveSnapshotRetentionDays {
+		return NewCodedError(
+			ErrConfigInvalid,
+			ReasonConfigArchiveRetentionOutOfRange,
+			fmt.Sprintf("archive_snapshot_retention_days must be between 0 and %d (got %d)", MaxArchiveSnapshotRetentionDays, *days),
+			map[string]string{"limit": strconv.FormatUint(uint64(MaxArchiveSnapshotRetentionDays), 10)},
+		).WithViolations(NewFieldViolation(
+			"archive_snapshot_retention_days",
+			ReasonConfigArchiveRetentionOutOfRange,
+			map[string]string{"limit": strconv.FormatUint(uint64(MaxArchiveSnapshotRetentionDays), 10)},
+		))
+	}
+	return nil
 }
 
 // ==============================
@@ -758,9 +800,10 @@ type SettingsPatch struct {
 	Locale                      *string // 非 nil 时更新顶层语言偏好（"" | "system" | "zh-CN" | "en-US"，未知回落 "system"）
 	MergeSteering               *bool
 	MergeFollowUp               *bool
-	AutoArchiveIdleDays         *uint32
-	ArchivedWorktreeMaxCount    *uint32
-	ArchivedWorktreeTTLDays     *uint32
+	AutoArchiveIdleDays          *uint32
+	ArchivedWorktreeMaxCount     *uint32
+	ArchivedWorktreeTTLDays      *uint32
+	ArchiveSnapshotRetentionDays *uint32
 	DefaultProvider             *string                   // 非 nil 时更新默认模型提供商 ID
 	DefaultModel                *string                   // 非 nil 时更新默认模型 ID
 	DefaultThinkingLevel        *string                   // 非 nil 时更新默认思考级别

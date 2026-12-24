@@ -62,6 +62,11 @@ const (
 	ReasonArchiveWorktreeDirty            ErrorReason = "ARCHIVE_WORKTREE_DIRTY"
 	ReasonArchiveWorktreeShared           ErrorReason = "ARCHIVE_WORKTREE_SHARED"
 	ReasonArchiveWorktreeUnmanaged        ErrorReason = "ARCHIVE_WORKTREE_UNMANAGED"
+	ReasonArchiveWorktreeConflict         ErrorReason = "ARCHIVE_WORKTREE_CONFLICT"
+	ReasonArchiveWorktreeUnbornHead       ErrorReason = "ARCHIVE_WORKTREE_UNBORN_HEAD"
+	ReasonArchiveForceConfirmRequired     ErrorReason = "ARCHIVE_FORCE_CONFIRM_REQUIRED"
+	ReasonArchiveAIForceForbidden         ErrorReason = "ARCHIVE_AI_FORCE_FORBIDDEN"
+	ReasonArchiveSnapshotExpired          ErrorReason = "ARCHIVE_SNAPSHOT_EXPIRED"
 )
 
 // 新增业务域细粒度错误原因码（遵循 <DOMAIN>_<SUBJECT>_<CONDITION> 命名约定）。
@@ -105,6 +110,7 @@ const (
 	ReasonConfigRemoteUpdateForbidden       ErrorReason = "CONFIG_REMOTE_UPDATE_FORBIDDEN"
 	ReasonConfigDefaultModelMissingProvider ErrorReason = "CONFIG_DEFAULT_MODEL_MISSING_PROVIDER"
 	ReasonConfigRollbackLimitOutOfRange     ErrorReason = "CONFIG_ROLLBACK_LIMIT_OUT_OF_RANGE"
+	ReasonConfigArchiveRetentionOutOfRange  ErrorReason = "CONFIG_ARCHIVE_RETENTION_OUT_OF_RANGE"
 	ReasonConfigAutomationLimitOutOfRange   ErrorReason = "CONFIG_AUTOMATION_LIMIT_OUT_OF_RANGE"
 	ReasonConfigCapabilityDisabled          ErrorReason = "CONFIG_CAPABILITY_DISABLED"
 	ReasonConfigDaemonLocked                ErrorReason = "CONFIG_DAEMON_LOCKED"
@@ -189,6 +195,11 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonArchiveWorktreeDirty,
 	ReasonArchiveWorktreeShared,
 	ReasonArchiveWorktreeUnmanaged,
+	ReasonArchiveWorktreeConflict,
+	ReasonArchiveWorktreeUnbornHead,
+	ReasonArchiveForceConfirmRequired,
+	ReasonArchiveAIForceForbidden,
+	ReasonArchiveSnapshotExpired,
 	ReasonProjectPathContainsVerdorRoot,
 	ReasonProjectPathInsideVerdorRoot,
 	ReasonProjectPathNotFound,
@@ -219,6 +230,7 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonConfigRemoteUpdateForbidden,
 	ReasonConfigDefaultModelMissingProvider,
 	ReasonConfigRollbackLimitOutOfRange,
+	ReasonConfigArchiveRetentionOutOfRange,
 	ReasonConfigAutomationLimitOutOfRange,
 	ReasonConfigCapabilityDisabled,
 	ReasonConfigDaemonLocked,

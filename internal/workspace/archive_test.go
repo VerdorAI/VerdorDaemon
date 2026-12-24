@@ -208,14 +208,22 @@ func TestArchiveDiscardSkipped(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(wt, "private"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{".env", "private/secret", "new"} {
-		archiveWrite(t, wt, name, "secret")
-		if verify() == nil {
-			t.Fatalf("discarded %s", name)
+	// BUG 0185 G6：.gitignore 明确忽略的常规构建产物与缓存豁免覆盖检查，未忽略的新增文件仍必须拦截。
+	for _, ignored := range []string{".env", "private/secret"} {
+		archiveWrite(t, wt, ignored, "ignored")
+		if err := verify(); err != nil {
+			t.Fatalf("expected gitignored %s to be allowed, got: %v", ignored, err)
 		}
-		if err := os.Remove(filepath.Join(wt, name)); err != nil {
+		if err := os.Remove(filepath.Join(wt, ignored)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	archiveWrite(t, wt, "new", "unignored")
+	if verify() == nil {
+		t.Fatal("discarded unignored new file")
+	}
+	if err := os.Remove(filepath.Join(wt, "new")); err != nil {
+		t.Fatal(err)
 	}
 	archiveWrite(t, wt, "large", strings.Repeat("y", archiveFileLimit+1))
 	if verify() == nil {
@@ -231,11 +239,26 @@ func TestArchiveDiscardSkipped(t *testing.T) {
 func TestArchiveIgnoredBeforeCapture(t *testing.T) {
 	root, origin, wt := archiveFixture(t)
 	ctx := t.Context()
-	archiveWrite(t, wt, ".gitignore", ".env\n")
-	archiveWrite(t, wt, ".env", "secret")
+	archiveWrite(t, wt, ".gitignore", "node_modules/\ndist/\n.DS_Store\n")
+	if err := os.MkdirAll(filepath.Join(wt, "node_modules", "pkg"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wt, "dist"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	archiveWrite(t, wt, "node_modules/pkg/index.js", "module.exports = 1;\n")
+	archiveWrite(t, wt, "dist/app.js", "console.log(1);\n")
+	archiveWrite(t, wt, ".DS_Store", "junk")
 	m := archiveCapture(t, root, origin, wt)
-	if VerifyArchiveMount(ctx, root, "sid", m) == nil || VerifyArchiveMountDiscardSkipped(ctx, root, "sid", m) == nil {
-		t.Fatal("ignored private file allowed")
+	if err := VerifyArchiveMount(ctx, root, "sid", m); err != nil {
+		t.Fatalf("expected gitignored build artifacts to pass VerifyArchiveMount, got: %v", err)
+	}
+	if err := VerifyArchiveMountDiscardSkipped(ctx, root, "sid", m); err != nil {
+		t.Fatalf("expected gitignored build artifacts to pass VerifyArchiveMountDiscardSkipped, got: %v", err)
+	}
+	archiveWrite(t, wt, "untracked.txt", "must-block\n")
+	if VerifyArchiveMount(ctx, root, "sid", m) == nil {
+		t.Fatal("expected unignored untracked file to block VerifyArchiveMount")
 	}
 }
 

@@ -463,8 +463,8 @@ func TestPoolSessionSkillsMCPBridgeLifecycleAndDeltaInjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("adapter.ListTools: %v", err)
 	}
-	if len(tools) != 12 {
-		t.Fatalf("expected 12 tools (verdor_list_registered_repos + request_project_mount + 8 orchestration tools + 2 plugin tools), got %+v", tools)
+	if len(tools) != 13 {
+		t.Fatalf("expected 13 tools (verdor_list_registered_repos + request_project_mount + request_session_archive + 8 orchestration tools + 2 plugin tools), got %+v", tools)
 	}
 
 	// 0) 只读发现工具 verdor_list_registered_repos 实时返回项目库元数据且绝不泄露物理路径。

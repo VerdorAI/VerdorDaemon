@@ -27,7 +27,7 @@ func TestSessionArchiveMigrationAndListing(t *testing.T) {
 	_, err := s.sqlDB.Exec(`DROP TABLE session_archive_git_mounts; DROP TABLE session_archive_snapshots;
  DROP INDEX idx_sessions_archive_pending; DROP INDEX idx_sessions_archive_page; DROP INDEX idx_sessions_archived_updated;
  ALTER TABLE sessions DROP COLUMN events_compacted_unix_ms; ALTER TABLE sessions DROP COLUMN archived_unix_ms;
- DELETE FROM schema_migrations WHERE version=17;`)
+ DELETE FROM schema_migrations WHERE version IN (17, 34);`)
 	archiveOK(t, err)
 	archiveOK(t, s.Close())
 	s, err = Open(path)

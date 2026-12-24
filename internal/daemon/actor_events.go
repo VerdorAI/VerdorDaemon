@@ -706,10 +706,49 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			clearedDecisionWaitOnAbnormalSettle = true
 		}
 		waitingDecision := a.isWaitingForDecision()
-		hasPendingApprovals := len(a.harnessApprovalIDs) > 0 || a.hasPendingApprovalsInLoop()
-		canAdvance := persistErr == nil && turnID != "" && turnID == a.session.ActiveTurnID && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil && !hasPendingApprovals && !waitingDecision
-		if waitingDecision || hasPendingApprovals {
-			// 等待用户答复（如非阻塞 ask_question）或待审批属于中间态而非完整收尾：
+		hasPendingApprovals := a.hasPendingApprovalsForTurnEndArchiveInLoop(ctx)
+		activeTurnBeforeSettle := a.session.ActiveTurnID
+		var (
+			turnEndArchiveToRun    *pendingTurnEndArchive
+			turnEndArchiveAbortLvl string
+			turnEndArchiveAbortCod string
+			pendingArchiveCleared  bool
+		)
+		if scheduled := a.pendingArchive; scheduled != nil {
+			matchedTurn := turnID != "" && (scheduled.turnID == turnID || (activeTurnBeforeSettle != "" && scheduled.turnID == activeTurnBeforeSettle))
+			a.setPendingArchiveLocked(nil)
+			pendingArchiveCleared = true
+			if matchedTurn {
+				// 严格按 design/0042 §6.3 逐项核验七道「出问题中止」守卫（E1–E5；E7 由单轮内存态+turnID 天然保证；E6 在异步执行期兜底）。
+				switch {
+				case finalStatus != corev1.TurnStatus_TURN_STATUS_COMPLETED || persistErr != nil:
+					// E1：本轮未正常完成或落盘异常
+					turnEndArchiveAbortLvl = "warning"
+					turnEndArchiveAbortCod = "turn_end_archive_aborted_turn"
+				case waitingDecision || hasPendingApprovals:
+					// E2：仍在等待人工决策（如 ask_question）或存在未决审批
+					turnEndArchiveAbortLvl = "warning"
+					turnEndArchiveAbortCod = "turn_end_archive_aborted_waiting"
+				case a.hasPendingTurnEndQueueInLoop(ctx):
+					// E3：存在未消费待发/插队/追问队列
+					turnEndArchiveAbortLvl = "info"
+					turnEndArchiveAbortCod = "turn_end_archive_aborted_queue"
+				case a.pendingModeSwitch != nil || a.continuationOp != nil || strings.TrimSpace(a.session.PendingContinuationID) != "":
+					// E4：存在待执行权限模式切换或跨渠道接续
+					turnEndArchiveAbortLvl = "info"
+					turnEndArchiveAbortCod = "turn_end_archive_cancelled"
+				case a.hasActiveChildSessionsInLoop(ctx):
+					// E5：仍有运行中或待审批直属子会话
+					turnEndArchiveAbortLvl = "warning"
+					turnEndArchiveAbortCod = "turn_end_archive_aborted_subsession"
+				default:
+					turnEndArchiveToRun = scheduled
+				}
+			}
+		}
+		canAdvance := persistErr == nil && turnID != "" && turnID == a.session.ActiveTurnID && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil && !hasPendingApprovals && !waitingDecision && turnEndArchiveToRun == nil
+		if waitingDecision || hasPendingApprovals || turnEndArchiveToRun != nil {
+			// 等待用户答复（如非阻塞 ask_question）、待审批或本轮即将自动归档时，
 			// 禁止触发回合后高阶合并总结（对话回顾 / 下一步推荐 / 自动打标），并取消残余防抖排期。
 			if a.recaps != nil {
 				a.recaps.pause(a.sessionID)
@@ -750,10 +789,13 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.activeTurnAskQuestionToolIDs = nil
 		a.activeTurnPrevWaitingForDecision = false
 		a.activeTurnPrevWaitingDecisionTurnID = ""
-		if restoredDecisionWait || clearedDecisionWaitOnAbnormalSettle {
+		if restoredDecisionWait || clearedDecisionWaitOnAbnormalSettle || pendingArchiveCleared {
 			a.publishRuntimeStateChanged()
 		} else {
 			a.buildRuntimeStateLocked()
+		}
+		if turnEndArchiveAbortCod != "" {
+			a.emitTurnEndArchiveNoticeLocked(ctx, turnID, turnEndArchiveAbortLvl, turnEndArchiveAbortCod, nil)
 		}
 		// 父回合结算后同步收敛内存态孤儿 running/requires_action 子代理为 unknown，与冷 SQLite 水合保持严格一致。
 		for _, snap := range a.externalSubagents {
@@ -856,6 +898,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 		}
 		a.autoHandoverNewSessionIfNeeded(ctx, nowMs)
+		if turnEndArchiveToRun != nil {
+			a.launchTurnEndArchiveAsync(turnEndArchiveToRun, a.resolveNoticeLocale(ctx))
+		}
 
 	case contracts.CanonicalEventSystemNotice:
 		frame := &corev1.SessionServerFrame{
@@ -1244,12 +1289,125 @@ func (a *SessionActor) handleDeliverSystemNotice(req systemNoticeReq) error {
 				Level:   level,
 				Code:    req.code,
 				Message: req.message,
-				Params:  redact.SanitizeErrorMetadata(req.params),
+				Params:  sanitizeTurnEndArchiveNoticeParams(req.code, req.params, a.currentProjectionDir()),
 			},
 		},
 	}
 	_, err := a.persistAndFanout(req.ctx, "system_notice", frame, nil, nil)
 	return err
+}
+
+func (a *SessionActor) hasPendingApprovalsForTurnEndArchiveInLoop(ctx context.Context) bool {
+	if len(a.harnessApprovalIDs) > 0 || a.hasPendingApprovalsInLoop() {
+		return true
+	}
+	if a.approvals == nil && a.store != nil {
+		checkCtx := ctx
+		if checkCtx == nil || checkCtx.Err() != nil {
+			var cancel context.CancelFunc
+			checkCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+		}
+		pending, err := a.store.ListPendingApprovals(checkCtx, a.sessionID)
+		if err != nil {
+			return true
+		}
+		return len(pending) > 0
+	}
+	return false
+}
+
+func (a *SessionActor) hasPendingTurnEndQueueInLoop(ctx context.Context) bool {
+	if len(a.delivery.pending) > 0 ||
+		len(a.delivery.steering) > 0 ||
+		len(a.delivery.steerQueued) > 0 ||
+		len(a.delivery.steerDeferred) > 0 ||
+		len(a.delivery.boundary.items) > 0 ||
+		a.delivery.boundary.stopping != "" ||
+		len(a.delivery.engineSteer) > 0 ||
+		len(a.delivery.engineFollow) > 0 ||
+		len(a.queuedTurns) > 0 ||
+		a.queuedTurnCount.Load() > 0 {
+		return true
+	}
+	ds := a.delivery.store
+	if ds == nil && a.store != nil {
+		ds, _ = a.store.(contracts.DeliveryStore)
+	}
+	if ds != nil {
+		checkCtx := ctx
+		if checkCtx == nil || checkCtx.Err() != nil {
+			var cancel context.CancelFunc
+			checkCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+		}
+		rows, err := ds.ListDeliveries(checkCtx, a.sessionID)
+		if err != nil {
+			return true
+		}
+		for _, r := range rows {
+			switch r.State {
+			case "pending", "dispatching", "unknown":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *SessionActor) hasActiveChildSessionsInLoop(ctx context.Context) bool {
+	if a.store == nil {
+		return false
+	}
+	checkCtx := ctx
+	if checkCtx == nil || checkCtx.Err() != nil {
+		var cancel context.CancelFunc
+		checkCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+	}
+	cnt, err := a.store.CountActiveChildSessions(checkCtx, a.sessionID)
+	if err != nil {
+		// 查询异常采取 Fail-Closed，避免在子会话状态未知时自动归档。
+		return true
+	}
+	return cnt > 0
+}
+
+// launchTurnEndArchiveAsync 在 Actor 事件循环外的独立协程中执行已获人工审批且通过 E1–E5 守卫的自动归档，
+// 严禁在 Actor 回调中同步阻塞 ArchiveSession；执行期触发异常（E6）时绝不降级强删，保持会话活跃并推送告警通知。
+func (a *SessionActor) launchTurnEndArchiveAsync(scheduled *pendingTurnEndArchive, noticeLocale string) {
+	if scheduled == nil || scheduled.executeFn == nil {
+		return
+	}
+	execFn := scheduled.executeFn
+	action := scheduled.worktreeAction
+	sid := a.sessionID
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if noticeLocale != "" {
+			bgCtx = i18n.WithLocale(bgCtx, noticeLocale)
+		}
+		if err := execFn(bgCtx, action); err != nil {
+			params := extractTurnEndArchiveFailureParams(err)
+			msg := i18n.T(noticeLocale, "notices.turn_end_archive_aborted_worktree", nil)
+			noticeCtx, nCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer nCancel()
+			if deliverErr := a.DeliverSystemNoticeWithParams(
+				noticeCtx,
+				"warning",
+				"turn_end_archive_aborted_worktree",
+				msg,
+				params,
+			); deliverErr != nil {
+				slog.Warn("failed to deliver E6 turn-end archive abort notice",
+					"session_id", sid,
+					"error", sanitizeLogError(deliverErr),
+					"archive_error", sanitizeLogError(err),
+				)
+			}
+		}
+	}()
 }
 
 func classifyTurnSettledError(

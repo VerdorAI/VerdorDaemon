@@ -19,9 +19,14 @@ type maintenanceFixture struct {
 	cfg                 contracts.SettingsConfig
 	compactBefore       int64
 	archived, reclaimed []string
+	purged              []string
+	expiredSnapshots    []*corev1.SessionArchiveSnapshot
 	scans               int
 }
 
+func (f *maintenanceFixture) Paths() contracts.Paths {
+	return contracts.Paths{}
+}
 func (f *maintenanceFixture) Settings(context.Context) (*contracts.SettingsConfig, error) {
 	cfg := f.cfg
 	return &cfg, nil
@@ -29,6 +34,28 @@ func (f *maintenanceFixture) Settings(context.Context) (*contracts.SettingsConfi
 func (f *maintenanceFixture) CompactArchivedSessions(_ context.Context, before int64) error {
 	f.compactBefore = before
 	return nil
+}
+func (f *maintenanceFixture) ListExpiredArchiveSnapshots(_ context.Context, nowMs int64, limit int) ([]*corev1.SessionArchiveSnapshot, error) {
+	var out []*corev1.SessionArchiveSnapshot
+	for _, snap := range f.expiredSnapshots {
+		if snap != nil && snap.SnapshotExpiresUnixMs > 0 && snap.SnapshotPurgedUnixMs == 0 && snap.SnapshotExpiresUnixMs <= nowMs {
+			out = append(out, snap)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+func (f *maintenanceFixture) MarkArchiveSnapshotPurged(_ context.Context, sessionID string, generationMs, purgedMs int64, updated *corev1.SessionArchiveSnapshot) (bool, error) {
+	f.purged = append(f.purged, sessionID)
+	for i, snap := range f.expiredSnapshots {
+		if snap != nil && snap.SessionId == sessionID && snap.ArchivedUnixMs == generationMs && snap.SnapshotPurgedUnixMs == 0 {
+			f.expiredSnapshots[i] = updated
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type maintenanceOps struct{ *maintenanceFixture }

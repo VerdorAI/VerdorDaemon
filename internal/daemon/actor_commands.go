@@ -173,9 +173,36 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 		return a.handleTakeoverSession(ctx, cmdID, client, cmd.TakeoverSession)
 	case *corev1.SendSessionCommandRequest_ReleaseSessionControl:
 		return a.handleReleaseSessionControl(ctx, cmdID, client, cmd.ReleaseSessionControl)
+	case *corev1.SendSessionCommandRequest_CancelPendingArchive:
+		return a.handleCancelPendingArchive(ctx, cmdID, cmd.CancelPendingArchive)
 	default:
 		return nil, status.Error(codes.InvalidArgument, "command payload is required")
 	}
+}
+
+func (a *SessionActor) handleCancelPendingArchive(ctx context.Context, cmdID string, _ *corev1.CancelPendingArchiveCommand) (*corev1.SendSessionCommandResponse, error) {
+	hadPending := a.pendingArchive != nil
+	if hadPending {
+		a.clearPendingArchiveLocked(true, ctx, "info", "turn_end_archive_cancelled", nil)
+	} else {
+		a.publishRuntimeStateChanged()
+	}
+	msg := "pending turn-end archive cancelled"
+	if !hadPending {
+		msg = "no pending turn-end archive"
+	}
+	a.idemp.Put(cmdID, cmdAckRecord{
+		seq:     a.session.LatestSeq,
+		turnID:  a.session.ActiveTurnID,
+		message: msg,
+	})
+	return &corev1.SendSessionCommandResponse{
+		Status:      corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:         a.session.LatestSeq,
+		TurnId:      a.session.ActiveTurnID,
+		Message:     msg,
+		ClientCmdId: cmdID,
+	}, nil
 }
 
 func (a *SessionActor) handleCancelSubagent(ctx context.Context, cmdID string, cmd *corev1.CancelSubagentCommand) (*corev1.SendSessionCommandResponse, error) {
@@ -743,13 +770,21 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	// 若上游因未决提问拒单结算失败，将在 TurnSettled 自动恢复并广播（BUG 0159）。
 	a.waitingForDecision = false
 	a.waitingDecisionTurnID = ""
+	clearedStalePendingArchive := false
+	if a.pendingArchive != nil && a.pendingArchive.turnID != turnID {
+		a.setPendingArchiveLocked(nil)
+		clearedStalePendingArchive = true
+	}
 	a.consumeTopologyUpdates(len(topoUpdates))
 
 	a.recordAndFanout(frame)
-	if prevWaitingForDecision {
+	if prevWaitingForDecision || clearedStalePendingArchive {
 		a.publishRuntimeStateChanged()
 	} else {
 		a.buildRuntimeStateLocked()
+	}
+	if clearedStalePendingArchive {
+		a.emitTurnEndArchiveNoticeLocked(ctx, turnID, "info", "turn_end_archive_aborted_queue", nil)
 	}
 	a.idemp.Put(cmdID, cmdAckRecord{
 		seq:            seq,
@@ -970,7 +1005,14 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 	a.session.ActiveTurnID = ""
 	a.setActiveTurnID("")
 	a.session.TurnStatus = abortedStatus
+	hadPendingArchive := a.pendingArchive != nil
+	if hadPendingArchive {
+		a.setPendingArchiveLocked(nil)
+	}
 	a.publishRuntimeStateChanged()
+	if hadPendingArchive {
+		a.emitTurnEndArchiveNoticeLocked(ctx, turnID, "warning", "turn_end_archive_aborted_turn", nil)
+	}
 	if a.noticeBus != nil {
 		// BUG 0112：中断后立即向全局 NoticeBus 广播 turn_aborted，使未订阅该会话的侧栏与其他端实时脱离 RUNNING。
 		a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
@@ -1500,7 +1542,11 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 	cfgSess, ok := a.harness.(contracts.ConfigOptionsSession)
 	if !ok {
 		if isModeOpt && a.onReopenHarness != nil {
-			return a.handlePermissionModeSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue())
+			resp, switchErr := a.handlePermissionModeSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue())
+			if switchErr == nil && a.pendingArchive != nil {
+				a.clearPendingArchiveLocked(true, ctx, "info", "turn_end_archive_cancelled", nil)
+			}
+			return resp, switchErr
 		}
 		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support runtime config options", a.session.HarnessKind.String())
 	}
@@ -1510,7 +1556,11 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 	cfgCancel()
 	if err != nil {
 		if errors.Is(err, contracts.ErrModeSwitchRequiresRestart) && isModeOpt && a.onReopenHarness != nil {
-			return a.handlePermissionModeSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue())
+			resp, switchErr := a.handlePermissionModeSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue())
+			if switchErr == nil && a.pendingArchive != nil {
+				a.clearPendingArchiveLocked(true, ctx, "info", "turn_end_archive_cancelled", nil)
+			}
+			return resp, switchErr
 		}
 		return nil, mapDomainError(err)
 	}

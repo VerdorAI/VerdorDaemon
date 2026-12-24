@@ -101,6 +101,11 @@ func (a *DaemonMCPToolAdapter) ListTools(ctx context.Context, sessionID string) 
 	// 同时在 CallTool 入口执行服务端二次深度校验（双重防线）。
 	defs = append(defs, BuiltinSubSessionMCPToolDefs()...)
 
+	// 仅向顶层非自动化主会话暴露 AI 受控归档工具 request_session_archive，并与 MCPToolFilter 形成双重防线（design/0042 §6.1）。
+	if parentID, depth, found := a.pool.resolveSessionLineage(ctx, sessionID); found && depth == 0 && parentID == "" && !a.pool.IsAutomationOriginatedSession(ctx, sessionID) {
+		defs = append(defs, BuiltinSessionArchiveMCPToolDef())
+	}
+
 	if a.tagTools != nil {
 		if tagDefs, tagErr := a.tagTools.ListTools(ctx, sessionID); tagErr == nil && len(tagDefs) > 0 {
 			defs = append(defs, tagDefs...)
@@ -166,6 +171,18 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 
 	if toolName == ToolNameRequestProjectMount {
 		out, err := a.pool.ExecuteProjectMountTool(ctx, sessionID, "", req.ArgumentsJSON)
+		if err != nil {
+			msg := out
+			if strings.TrimSpace(msg) == "" {
+				msg = err.Error()
+			}
+			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
+		}
+		return contracts.MCPToolCallResult{Content: out}, nil
+	}
+
+	if toolName == MCPToolRequestSessionArchive {
+		out, err := a.pool.ExecuteSessionArchiveTool(ctx, sessionID, "", req.ArgumentsJSON)
 		if err != nil {
 			msg := out
 			if strings.TrimSpace(msg) == "" {

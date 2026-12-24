@@ -415,6 +415,8 @@ type SessionArchiveStore interface {
 	GetSessionArchiveSnapshot(ctx context.Context, id string) (*corev1.SessionArchiveSnapshot, error)
 	UpdateSessionArchiveSnapshot(ctx context.Context, snapshot *corev1.SessionArchiveSnapshot) error
 	CompactArchivedSessions(ctx context.Context, beforeMs int64) error
+	ListExpiredArchiveSnapshots(ctx context.Context, nowMs int64, limit int) ([]*corev1.SessionArchiveSnapshot, error)
+	MarkArchiveSnapshotPurged(ctx context.Context, sessionID string, generationMs, purgedMs int64, updated *corev1.SessionArchiveSnapshot) (bool, error)
 }
 
 // SessionStatusUpdate 指定在 [Store.AppendEventTx] 同一事务内随事件同步更新的可变会话字段。

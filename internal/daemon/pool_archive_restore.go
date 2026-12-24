@@ -32,7 +32,23 @@ func (p *DaemonCorePool) archiveOrphanProjection(ctx context.Context, id string)
 	p.noticeBus.PublishProjectTopologyChanged(id, "archived", "", "", "", "", "")
 }
 
-// UnarchiveSession 恢复归档时的项目投影，不唤醒引擎或改写会话排序时间。
+func isArchiveMountSnapshotUnavailable(m *corev1.ArchiveGitMountSnapshot) bool {
+	if m == nil {
+		return true
+	}
+	switch m.CurrentWorktreeState {
+	case archiveRemovedNoSnapshot, archiveSnapshotExpired:
+		return true
+	}
+	return m.SnapshotPurgedUnixMs > 0 || strings.TrimSpace(m.PinnedHeadRef) == ""
+}
+
+// UnarchiveSession 恢复归档时的项目投影与受管工作树，不唤醒引擎或改写会话排序时间。
+//
+// 遵循 design/0042 §4.2 恢复降级收敛：
+//   - 无受管工作树（自由对话 / 仅直挂主仓，含历史旧版 is_worktree == false 挂载）或目录仍在磁盘（PRESENT）时零阻力原位恢复；
+//   - REMOVED_WITHOUT_SNAPSHOT / SNAPSHOT_EXPIRED 挂载拒绝 RESTORE_EXACT_SNAPSHOT_WORKTREE（返回 ARCHIVE_SNAPSHOT_EXPIRED），
+//     支持 RECREATE_ON_MAIN_WITH_SNAPSHOT（基于最新主分支新建干净工作树）与 ATTACH_MAIN_BRANCH_DIRECTLY。
 func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.UnarchiveSessionRequest) (resp *corev1.UnarchiveSessionResponse, err error) {
 	id := req.GetSessionId()
 	defer func() {
@@ -59,7 +75,7 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 		return resp, nil
 	}
 	if rec.ParentSessionID != "" {
-		return nil, errorWithReason(codes.FailedPrecondition, "ARCHIVE_PARENT_REQUIRED", "restore the parent session instead")
+		return nil, errorWithReason(codes.FailedPrecondition, string(contracts.ReasonArchiveParentRequired), "restore the parent session instead")
 	}
 	children, err := p.store.ListChildSessions(ctx, id)
 	if err != nil {
@@ -93,11 +109,12 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 		}
 		changed := false
 		for _, m := range snap.GitMounts {
-			if !m.IsWorktree {
+			// 历史旧版与当前直挂主仓（is_worktree == false）一律跳过，绝不触碰目录或执行重置。
+			if m == nil || !m.IsWorktree {
 				continue
 			}
 			if info, err := os.Lstat(m.CapturedTargetPath); err == nil {
-				if !info.IsDir() || m.CurrentWorktreeState == archiveMissing {
+				if !info.IsDir() || m.CurrentWorktreeState != archivePresent {
 					return nil, status.Error(codes.FailedPrecondition, "worktree path was replaced")
 				}
 				if _, _, err := workspace.RestoreArchiveMount(ctx, p.archiveRoot(), r.SessionID, m, respKeepExisting, ""); err != nil {
@@ -114,10 +131,21 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 			if mode == respKeepExisting {
 				return nil, errorWithReason(codes.FailedPrecondition, "WORKTREE_MISSING", "original worktree is missing; select a recovery mode")
 			}
+			if mode == corev1.ArchiveRecoveryMode_ARCHIVE_RECOVERY_MODE_RESTORE_EXACT_SNAPSHOT_WORKTREE && isArchiveMountSnapshotUnavailable(m) {
+				return nil, errorWithReason(
+					codes.FailedPrecondition,
+					string(contracts.ReasonArchiveSnapshotExpired),
+					"archive snapshot is expired or unavailable; exact snapshot restore is not possible",
+				)
+			}
 			path := recovered[m.CapturedTargetPath]
 			if path == "" {
 				target, conflicts, err := workspace.RestoreArchiveMount(ctx, p.archiveRoot(), r.SessionID, m, mode, req.TargetBranch)
 				if err != nil {
+					var ce *contracts.CodedError
+					if errors.As(err, &ce) {
+						return nil, mapDomainError(err)
+					}
 					return nil, status.Errorf(codes.FailedPrecondition, "restore %s failed (retained path %q): %v", m.MountKey, target, err)
 				}
 				path = target
