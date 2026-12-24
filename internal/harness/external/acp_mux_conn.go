@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -369,7 +368,7 @@ func newACPMuxConnection(
 
 	handler := &acpMuxClientHandler{conn: mc}
 	conn := acp.NewClientSideConnection(handler, stdinW, stdoutR)
-	conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	conn.SetLogger(newACPSDKLogger("acp_mux", cfg.ProviderID, label))
 	mc.conn = conn
 
 	go mc.watchProcess()

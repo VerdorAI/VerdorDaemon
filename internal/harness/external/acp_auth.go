@@ -556,6 +556,7 @@ func (c *ACPAuthCoordinator) startAuthACPProcess(
 	proc := &managedAuthACPProc{stdinW: stdinW, stdoutR: stdoutR, mp: mp}
 	handler := &authClientHandler{providerID: pid, send: send}
 	conn := acp.NewClientSideConnection(handler, stdinW, stdoutR)
+	conn.SetLogger(newACPSDKLogger("acp_auth", pid, pid+"-auth"))
 
 	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

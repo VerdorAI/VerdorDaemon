@@ -1043,6 +1043,7 @@ func warmupACPLaunchConfigWithAuth(
 		events:        make(chan contracts.CanonicalEvent, 8),
 	}
 	conn := acp.NewClientSideConnection(&acpClientHandler{sess: dummySess}, stdinW, stdoutR)
+	conn.SetLogger(newACPSDKLogger("acp_warmup", cfg.ProviderID, cfg.Label))
 	warmupCfg := cfg
 	warmupCfg.EnableTerminalHost = false
 	initResp, err := initACPConnection(ctx, conn, warmupCfg)

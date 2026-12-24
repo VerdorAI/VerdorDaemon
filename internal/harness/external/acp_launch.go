@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -175,7 +173,7 @@ func OpenACPSession(
 
 	clientHandler := &acpClientHandler{sess: sess}
 	conn := acp.NewClientSideConnection(clientHandler, stdinW, stdoutR)
-	conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	conn.SetLogger(newACPSDKLogger("acp_dedicated", cfg.ProviderID, label))
 	sess.conn = conn
 
 	// 立即启动进程退出守望协程，确保握手阶段的早期崩溃可被准确观测和清理。
