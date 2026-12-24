@@ -238,12 +238,14 @@ func (a *SessionActor) touchActivity() {
 }
 
 // clearHarnessAndSetHibernateDone 在同一把 metaMu 锁内原子发布后台休眠屏障并清空活跃句柄，
-// 消除“句柄已清空但新唤醒尚未看到休眠屏障”的竞态窗口。
+// 随后同步清空回退协调器中的旧引擎策略引用，避免休眠后下一次发消息预打点仍访问已关闭的旧连接，
+// 同时消除“句柄已清空但新唤醒尚未看到休眠屏障”的竞态窗口。
 func (a *SessionActor) clearHarnessAndSetHibernateDone(done chan struct{}) {
 	a.metaMu.Lock()
 	a.lastHibernateDone = done
 	a.harness = nil
 	a.metaMu.Unlock()
+	a.syncRollbackCoordinator(nil)
 }
 
 func (a *SessionActor) currentHibernateDone() chan struct{} {
