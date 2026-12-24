@@ -879,6 +879,10 @@ func (m *CheckpointManager) captureSingleMount(
 		snap.Kind = contracts.MountCheckpointShadowBare
 		snap.GitCommonDir = bareDir
 		snap.IsWorktree = false
+		if pinRef != "" {
+			// 影子裸库本身已按 (sessionID, mountKey) 隔离，压缩引用名防 Windows 260 字符 MAX_PATH 触发 Filename too long。
+			snap.PinnedRef = compactShadowBarePinRef(pinRef)
+		}
 
 		tmpIdx, cleanup, err := m.prepareTempIndexPath()
 		if err != nil {
@@ -1346,10 +1350,12 @@ func (m *CheckpointManager) runScopedGit(
 	callCtx, cancel := context.WithTimeout(ctx, m.gitTimeout)
 	defer cancel()
 
-	cmdArgs := args
+	cmdArgs := make([]string, 0, len(args)+4)
+	cmdArgs = append(cmdArgs, "-c", "core.longpaths=true")
 	if workTree != "" && gitDir == "" {
-		cmdArgs = append([]string{"-C", workTree}, args...)
+		cmdArgs = append(cmdArgs, "-C", workTree)
 	}
+	cmdArgs = append(cmdArgs, args...)
 	cmd := utility.NewHiddenCommandContext(callCtx, "git", cmdArgs...)
 	if workTree != "" {
 		cmd.Dir = workTree
@@ -1412,7 +1418,12 @@ func (m *CheckpointManager) ensureShadowBareRepo(ctx context.Context, sessionID,
 		return "", err
 	}
 	sum := sha256.Sum256([]byte(mountKey))
-	bareDir := filepath.Join(rootDir, sanitizeRefSegment(mountKey)+"-"+hex.EncodeToString(sum[:4])+".git")
+	legacyBareDir := filepath.Join(rootDir, sanitizeRefSegment(mountKey)+"-"+hex.EncodeToString(sum[:4])+".git")
+	bareDir := filepath.Join(rootDir, "m-"+hex.EncodeToString(sum[:8])+".git")
+	// 若旧版本已建有长路径影子裸库，继续复用保持存量检查点可读；新建统一使用短目录名规避 Windows MAX_PATH 限制。
+	if _, err := os.Stat(filepath.Join(legacyBareDir, "HEAD")); err == nil {
+		bareDir = legacyBareDir
+	}
 	if _, err := os.Stat(filepath.Join(bareDir, "HEAD")); err != nil {
 		if err := ensurePrivateDir0700(bareDir); err != nil {
 			return "", err
@@ -1437,6 +1448,11 @@ func (m *CheckpointManager) sessionShadowRootDir(sanitizedSessionID string) stri
 		return ""
 	}
 	return filepath.Join(m.daemonDir, "checkpoints", sanitizedSessionID)
+}
+
+func compactShadowBarePinRef(fullRef string) string {
+	sum := sha256.Sum256([]byte(fullRef))
+	return fmt.Sprintf("%s/s/%s", checkpointRefPrefix, hex.EncodeToString(sum[:8]))
 }
 
 func (m *CheckpointManager) isShadowBareDir(dir string) bool {

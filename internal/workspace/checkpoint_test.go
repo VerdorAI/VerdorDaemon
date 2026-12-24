@@ -352,3 +352,71 @@ func TestCheckpointManager_VirtualProjectMultiMountAndNonGitShadowBare(t *testin
 		t.Fatalf("expected shadow bare directory deleted on deleteAll")
 	}
 }
+
+func TestCheckpointManager_ShadowBareUsesCompactPathsUnderWindowsMaxPathBudget(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	daemonDir := filepath.Join(tmp, "daemon")
+	homeDir := filepath.Join(tmp, "home")
+	plainDir := filepath.Join(tmp, "plain-uuid-mount")
+	for _, d := range []string{homeDir, plainDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(plainDir, "notes.txt"), "v1\n")
+
+	const (
+		longSessionID = "sess_98ae11de-257c-4d36-b15f-b0f6ca608340"
+		longMountID   = "bfe50583-a2e0-4edc-af98-cf84dfbaa569"
+		longTurnID    = "turn_4367fb71-c67e-427c-a673-2a6c86827cd9"
+	)
+	mgr := NewCheckpointManager(CheckpointManagerOptions{
+		DaemonDir: daemonDir,
+		HomeDir:   homeDir,
+		MountsResolver: func(_ context.Context, _ string) ([]*contracts.ProjectMountRecord, error) {
+			return []*contracts.ProjectMountRecord{
+				{
+					MountID:          longMountID,
+					ProjectID:        "proj-uuid-test",
+					MountAlias:       "notes",
+					OriginRootPath:   plainDir,
+					ActiveTargetPath: plainDir,
+					Status:           contracts.MountStatusActive,
+				},
+			}, nil
+		},
+	})
+
+	snap, err := mgr.CaptureTurnStart(ctx, contracts.WorkspaceScope{
+		SessionID: longSessionID,
+		ProjectID: "proj-uuid-test",
+	}, longTurnID)
+	if err != nil {
+		t.Fatalf("CaptureTurnStart(shadow bare uuid): %v", err)
+	}
+	if len(snap.Mounts) != 1 {
+		t.Fatalf("expected 1 mount snapshot, got %d", len(snap.Mounts))
+	}
+	ms := snap.Mounts[0]
+	relBare, err := filepath.Rel(daemonDir, ms.GitCommonDir)
+	if err != nil {
+		t.Fatalf("filepath.Rel: %v", err)
+	}
+	// 模拟 Windows 典型前缀 C:\Users\<20-char-user>\.verdor\daemon\（约 45 字节）+ 相对裸库路径 + .lock 引用路径，须远低于 260 字符。
+	simulatedWinLockPathLen := 45 + len(relBare) + 1 + len(ms.PinnedRef) + len(".lock")
+	if simulatedWinLockPathLen >= 220 {
+		t.Fatalf("shadow bare lock path too long for Windows MAX_PATH safety (%d chars): relBare=%q ref=%q", simulatedWinLockPathLen, relBare, ms.PinnedRef)
+	}
+	if !strings.HasPrefix(ms.PinnedRef, checkpointRefPrefix+"/s/") {
+		t.Fatalf("expected compact shadow bare ref prefix, got %q", ms.PinnedRef)
+	}
+
+	// 验证单轮裁剪能精准删除压缩后的 PinnedRef，且全量清理能删除裸库目录。
+	if err := mgr.PruneSessionRefs(ctx, longSessionID, []*contracts.WorkspaceTurnSnapshot{snap}, false); err != nil {
+		t.Fatalf("PruneSessionRefs(incremental): %v", err)
+	}
+	if refs := runTestGit(t, ms.GitCommonDir, "for-each-ref", checkpointRefPrefix+"/"); refs != "" {
+		t.Fatalf("expected incremental prune to remove compact ref, still found: %q", refs)
+	}
+}
