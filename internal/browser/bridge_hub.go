@@ -90,13 +90,18 @@ type ClientBridgeHub struct {
 
 	stateRev atomic.Uint64
 
-	mu      sync.RWMutex
-	clients map[string]*attachedBrowserClient
-	tabs    map[string]*boundTabRecord // key = tabID
-	pending map[string]*pendingBrowserRequest
+	mu       sync.RWMutex
+	clients  map[string]*attachedBrowserClient
+	tabs     map[string]*boundTabRecord // key = sessionTabKey(ownerSessionID, tabID)，仅存放受控/暂停态绑定
+	openTabs map[string]*boundTabRecord // key = sessionTabKey(ownerSessionID, tabID)，存放桌面端已打开的空闲标签（AI 可按需直选控制）
+	pending  map[string]*pendingBrowserRequest
 }
 
 var _ contracts.BrowserBackend = (*ClientBridgeHub)(nil)
+
+func sessionTabMapKey(sessionID, tabID string) string {
+	return strings.TrimSpace(sessionID) + "\x00" + strings.TrimSpace(tabID)
+}
 
 // NewClientBridgeHub 构造 [ClientBridgeHub] 实例。
 func NewClientBridgeHub(opts BridgeHubOptions) *ClientBridgeHub {
@@ -105,6 +110,7 @@ func NewClientBridgeHub(opts BridgeHubOptions) *ClientBridgeHub {
 		publishNotice: opts.PublishNotice,
 		clients:       make(map[string]*attachedBrowserClient),
 		tabs:          make(map[string]*boundTabRecord),
+		openTabs:      make(map[string]*boundTabRecord),
 		pending:       make(map[string]*pendingBrowserRequest),
 	}
 }
@@ -236,8 +242,8 @@ func (h *ClientBridgeHub) ExecuteCommand(ctx context.Context, req contracts.Brow
 	var awakenedBinding *contracts.BrowserTabBinding
 	h.mu.Lock()
 	h.pending[req.RequestID] = pending
-	if action != "open" && action != "close_tab" && strings.TrimSpace(req.TabID) != "" {
-		if rec, ok := h.tabs[strings.TrimSpace(req.TabID)]; ok &&
+	if action != "open" && action != "list_tabs" && action != "close_tab" && strings.TrimSpace(req.TabID) != "" {
+		if rec, ok := h.tabs[sessionTabMapKey(sessionID, req.TabID)]; ok &&
 			rec.binding.OwnerSessionID == sessionID &&
 			rec.binding.ControlState == contracts.BrowserControlStateAgentStandby {
 			rec.binding.ControlState = contracts.BrowserControlStateAgentControlled
@@ -342,7 +348,8 @@ func (h *ClientBridgeHub) UpdateTabControl(ctx context.Context, sessionID, tabID
 	}
 
 	h.mu.Lock()
-	rec, ok := h.tabs[tabID]
+	tabKey := sessionTabMapKey(sessionID, tabID)
+	rec, ok := h.tabs[tabKey]
 	if !ok || rec.binding.OwnerSessionID != sessionID {
 		h.mu.Unlock()
 		return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
@@ -372,7 +379,7 @@ func (h *ClientBridgeHub) UpdateTabControl(ctx context.Context, sessionID, tabID
 		rec.binding.ControlState = contracts.BrowserControlStateIdle
 		rec.binding.ControlEpoch++
 		rec.binding.PauseReason = "reclaimed"
-		delete(h.tabs, tabID)
+		delete(h.tabs, tabKey)
 	}
 	if action == "pause" || action == "reclaim" {
 		for reqID, p := range h.pending {
@@ -396,12 +403,12 @@ func (h *ClientBridgeHub) UpdateTabControl(ctx context.Context, sessionID, tabID
 		// 下发失败时回滚乐观状态变更，避免 Daemon 与桌面端失步。
 		h.mu.Lock()
 		if action == "reclaim" {
-			h.tabs[tabID] = &boundTabRecord{
+			h.tabs[tabKey] = &boundTabRecord{
 				clientID:             rec.clientID,
 				connectionGeneration: rec.connectionGeneration,
 				binding:              prevBinding,
 			}
-		} else if cur, exists := h.tabs[tabID]; exists && cur == rec {
+		} else if cur, exists := h.tabs[tabKey]; exists && cur == rec {
 			cur.binding = prevBinding
 		}
 		h.mu.Unlock()
@@ -451,14 +458,14 @@ func (h *ClientBridgeHub) StandbySession(_ context.Context, sessionID, reason st
 		}
 	}
 	if !sessionHasWildcardPending {
-		for tabID, rec := range h.tabs {
+		for _, rec := range h.tabs {
 			if rec.binding.OwnerSessionID != sessionID {
 				continue
 			}
 			if rec.binding.ControlState != contracts.BrowserControlStateAgentControlled {
 				continue
 			}
-			if busyTabs[tabID] {
+			if busyTabs[rec.binding.TabID] {
 				continue
 			}
 			c := h.clients[rec.clientID]
@@ -521,13 +528,18 @@ func (h *ClientBridgeHub) ReleaseSession(_ context.Context, sessionID string) {
 			}
 		}
 	}
-	for tabID, rec := range h.tabs {
+	for tabKey, rec := range h.tabs {
 		if rec.binding.OwnerSessionID != sessionID {
 			continue
 		}
-		delete(h.tabs, tabID)
+		delete(h.tabs, tabKey)
 		if c := h.clients[rec.clientID]; c != nil {
 			items = append(items, releaseItem{client: c, binding: rec.binding})
+		}
+	}
+	for tabKey, rec := range h.openTabs {
+		if rec.binding.OwnerSessionID == sessionID {
+			delete(h.openTabs, tabKey)
 		}
 	}
 	h.mu.Unlock()
@@ -625,7 +637,7 @@ func (h *ClientBridgeHub) RevokeAll(_ context.Context, reason string) {
 	}
 }
 
-// ResolveBindingForSession 在审批发起前解析并冻结当前会话目标标签页的精确绑定快照（支持显式或唯一隐式 tab_id）。
+// ResolveBindingForSession 在审批发起前解析并冻结当前会话目标标签页的精确绑定快照（支持显式或唯一隐式 tab_id，含已打开的空闲标签）。
 func (h *ClientBridgeHub) ResolveBindingForSession(sessionID, tabID string) (contracts.BrowserTabBinding, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	tabID = strings.TrimSpace(tabID)
@@ -633,20 +645,26 @@ func (h *ClientBridgeHub) ResolveBindingForSession(sessionID, tabID string) (con
 	defer h.mu.RUnlock()
 
 	if tabID != "" {
-		rec, ok := h.tabs[tabID]
-		if !ok || rec.binding.OwnerSessionID != sessionID {
-			return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
+		tabKey := sessionTabMapKey(sessionID, tabID)
+		if rec, ok := h.tabs[tabKey]; ok && rec.binding.OwnerSessionID == sessionID {
+			if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
+				return contracts.BrowserTabBinding{}, contracts.ErrBrowserPausedByHuman
+			}
+			if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
+				return contracts.BrowserTabBinding{}, contracts.ErrBrowserDevToolsAttached
+			}
+			if !isAgentOwnedState(rec.binding.ControlState) {
+				return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
+			}
+			return rec.binding, nil
 		}
-		if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
-			return contracts.BrowserTabBinding{}, contracts.ErrBrowserPausedByHuman
+		if rec, ok := h.openTabs[tabKey]; ok && rec.binding.OwnerSessionID == sessionID {
+			if c := h.clients[rec.clientID]; c != nil && c.connectionGeneration == rec.connectionGeneration {
+				return rec.binding, nil
+			}
+			return contracts.BrowserTabBinding{}, contracts.ErrBrowserClientUnavailable
 		}
-		if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
-			return contracts.BrowserTabBinding{}, contracts.ErrBrowserDevToolsAttached
-		}
-		if !isAgentOwnedState(rec.binding.ControlState) {
-			return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
-		}
-		return rec.binding, nil
+		return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
 	}
 
 	var matched []contracts.BrowserTabBinding
@@ -666,6 +684,21 @@ func (h *ClientBridgeHub) ResolveBindingForSession(sessionID, tabID string) (con
 	if len(matched) > 1 {
 		return contracts.BrowserTabBinding{}, fmt.Errorf("%w: session has multiple controlled tabs; specify tab_id explicitly", contracts.ErrInvalidArgument)
 	}
+	var openMatched []contracts.BrowserTabBinding
+	for _, rec := range h.openTabs {
+		if rec.binding.OwnerSessionID != sessionID {
+			continue
+		}
+		if c := h.clients[rec.clientID]; c != nil && c.connectionGeneration == rec.connectionGeneration {
+			openMatched = append(openMatched, rec.binding)
+		}
+	}
+	if len(openMatched) == 1 {
+		return openMatched[0], nil
+	}
+	if len(openMatched) > 1 {
+		return contracts.BrowserTabBinding{}, fmt.Errorf("%w: session has multiple open tabs; call verdor_browser_list_tabs and specify tab_id explicitly", contracts.ErrInvalidArgument)
+	}
 	return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
 }
 
@@ -679,26 +712,36 @@ func (h *ClientBridgeHub) VerifyBindingSnapshot(sessionID, tabID string, expecte
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	rec, ok := h.tabs[tabID]
-	if !ok || rec.binding.OwnerSessionID != sessionID {
-		return contracts.ErrBrowserTabNotFound
+	tabKey := sessionTabMapKey(sessionID, tabID)
+	rec, ok := h.tabs[tabKey]
+	if ok && rec.binding.OwnerSessionID == sessionID {
+		if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
+			return contracts.ErrBrowserPausedByHuman
+		}
+		if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
+			return contracts.ErrBrowserDevToolsAttached
+		}
+		if !isAgentOwnedState(rec.binding.ControlState) {
+			return contracts.ErrBrowserTabNotFound
+		}
+		if expectedEpoch > 0 && rec.binding.ControlEpoch != expectedEpoch {
+			return contracts.ErrBrowserPausedByHuman
+		}
+		if expectedHost != "" && !strings.EqualFold(strings.TrimSpace(rec.binding.DisplayHost), expectedHost) {
+			return contracts.ErrBrowserPausedByHuman
+		}
+		return nil
 	}
-	if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
-		return contracts.ErrBrowserPausedByHuman
+	if openRec, openOK := h.openTabs[tabKey]; openOK && openRec.binding.OwnerSessionID == sessionID {
+		if expectedEpoch > 0 {
+			return contracts.ErrBrowserPausedByHuman
+		}
+		if expectedHost != "" && !strings.EqualFold(strings.TrimSpace(openRec.binding.DisplayHost), expectedHost) {
+			return contracts.ErrBrowserPausedByHuman
+		}
+		return nil
 	}
-	if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
-		return contracts.ErrBrowserDevToolsAttached
-	}
-	if !isAgentOwnedState(rec.binding.ControlState) {
-		return contracts.ErrBrowserTabNotFound
-	}
-	if expectedEpoch > 0 && rec.binding.ControlEpoch != expectedEpoch {
-		return contracts.ErrBrowserPausedByHuman
-	}
-	if expectedHost != "" && !strings.EqualFold(strings.TrimSpace(rec.binding.DisplayHost), expectedHost) {
-		return contracts.ErrBrowserPausedByHuman
-	}
-	return nil
+	return contracts.ErrBrowserTabNotFound
 }
 
 // VerifyBindingForSession 校验指定会话是否仍拥有目标 tab_id 的有效受控绑定及控制代次（兼容薄封装）。
@@ -731,9 +774,14 @@ func (h *ClientBridgeHub) unregisterClient(client *attachedBrowserClient) {
 }
 
 func (h *ClientBridgeHub) cleanupClientStateLocked(client *attachedBrowserClient) {
-	for tabID, rec := range h.tabs {
+	for tabKey, rec := range h.tabs {
 		if rec.clientID == client.clientID && rec.connectionGeneration == client.connectionGeneration {
-			delete(h.tabs, tabID)
+			delete(h.tabs, tabKey)
+		}
+	}
+	for tabKey, rec := range h.openTabs {
+		if rec.clientID == client.clientID && rec.connectionGeneration == client.connectionGeneration {
+			delete(h.openTabs, tabKey)
 		}
 	}
 	for reqID, p := range h.pending {
@@ -778,33 +826,55 @@ func (h *ClientBridgeHub) handleClientFrame(client *attachedBrowserClient, frame
 			return
 		}
 		client.activeSessionID = strings.TrimSpace(hb.GetActiveSessionId())
-		// 按心跳快照对账本客户端名下的受控标签，支持重连后恢复绑定且绝不越权修改其他客户端标签。
-		reported := make(map[string]struct{}, len(hb.GetTabs()))
+		// 按心跳快照对账本客户端名下的受控标签与已打开空闲标签，支持重连后恢复且绝不越权修改其他客户端标签。
+		reportedControlled := make(map[string]struct{}, len(hb.GetTabs()))
+		reportedOpen := make(map[string]struct{}, len(hb.GetTabs()))
 		for _, tb := range hb.GetTabs() {
 			if tb == nil || strings.TrimSpace(tb.GetTabId()) == "" {
 				continue
 			}
 			binding := protoToBinding(tb)
-			if binding.ControlState == contracts.BrowserControlStateIdle || binding.OwnerSessionID == "" {
+			if binding.OwnerSessionID == "" {
 				continue
 			}
-			if existing, ok := h.tabs[binding.TabID]; ok && existing.clientID != client.clientID {
+			tabKey := sessionTabMapKey(binding.OwnerSessionID, binding.TabID)
+			if binding.ControlState == contracts.BrowserControlStateIdle {
+				if existing, ok := h.openTabs[tabKey]; ok && existing.clientID != client.clientID {
+					continue
+				}
+				reportedOpen[tabKey] = struct{}{}
+				h.openTabs[tabKey] = &boundTabRecord{
+					clientID:             client.clientID,
+					connectionGeneration: client.connectionGeneration,
+					binding:              binding,
+				}
+				continue
+			}
+			if existing, ok := h.tabs[tabKey]; ok && existing.clientID != client.clientID {
 				continue
 			} else if ok && existing.connectionGeneration == client.connectionGeneration && binding.ControlEpoch < existing.binding.ControlEpoch {
-				reported[binding.TabID] = struct{}{}
+				reportedControlled[tabKey] = struct{}{}
 				continue
 			}
-			reported[binding.TabID] = struct{}{}
-			h.tabs[binding.TabID] = &boundTabRecord{
+			reportedControlled[tabKey] = struct{}{}
+			delete(h.openTabs, tabKey)
+			h.tabs[tabKey] = &boundTabRecord{
 				clientID:             client.clientID,
 				connectionGeneration: client.connectionGeneration,
 				binding:              binding,
 			}
 		}
-		for tabID, rec := range h.tabs {
+		for tabKey, rec := range h.tabs {
 			if rec.clientID == client.clientID && rec.connectionGeneration == client.connectionGeneration {
-				if _, stillAlive := reported[tabID]; !stillAlive {
-					delete(h.tabs, tabID)
+				if _, stillAlive := reportedControlled[tabKey]; !stillAlive {
+					delete(h.tabs, tabKey)
+				}
+			}
+		}
+		for tabKey, rec := range h.openTabs {
+			if rec.clientID == client.clientID && rec.connectionGeneration == client.connectionGeneration {
+				if _, stillAlive := reportedOpen[tabKey]; !stillAlive {
+					delete(h.openTabs, tabKey)
 				}
 			}
 		}
@@ -821,7 +891,8 @@ func (h *ClientBridgeHub) handleClientFrame(client *attachedBrowserClient, frame
 			h.mu.Unlock()
 			return
 		}
-		existing, exists := h.tabs[binding.TabID]
+		tabKey := sessionTabMapKey(binding.OwnerSessionID, binding.TabID)
+		existing, exists := h.tabs[tabKey]
 		if exists && existing.clientID != client.clientID {
 			h.mu.Unlock()
 			return
@@ -832,11 +903,26 @@ func (h *ClientBridgeHub) handleClientFrame(client *attachedBrowserClient, frame
 		}
 		if binding.ControlState == contracts.BrowserControlStateIdle || binding.OwnerSessionID == "" {
 			if exists {
-				delete(h.tabs, binding.TabID)
+				delete(h.tabs, tabKey)
+			}
+			if binding.OwnerSessionID == "" || binding.PauseReason == "surface_destroyed" || binding.PauseReason == "closed_by_agent" || binding.PauseReason == "lru_evicted" {
+				delete(h.openTabs, tabKey)
+			} else if binding.HandedOffFromUser || binding.DisplayHost != "" {
+				// 取消控制后标签仍停留在桌面浏览器中，回归空闲可选集合供 AI 下次按需挑选。
+				idleBinding := binding
+				idleBinding.ControlState = contracts.BrowserControlStateIdle
+				idleBinding.ControlEpoch = 0
+				idleBinding.PauseReason = ""
+				h.openTabs[tabKey] = &boundTabRecord{
+					clientID:             client.clientID,
+					connectionGeneration: client.connectionGeneration,
+					binding:              idleBinding,
+				}
 			}
 			shouldEmit = true
 		} else {
-			h.tabs[binding.TabID] = &boundTabRecord{
+			delete(h.openTabs, tabKey)
+			h.tabs[tabKey] = &boundTabRecord{
 				clientID:             client.clientID,
 				connectionGeneration: client.connectionGeneration,
 				binding:              binding,
@@ -876,30 +962,38 @@ func (h *ClientBridgeHub) resolveTargetClient(sessionID, tabID, action string) (
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
-	// 1. 已有 tab_id 动作严格按精确绑定路由，绝不跨端回落（P0-11）。
-	if tabID != "" {
-		rec, ok := h.tabs[tabID]
-		if !ok || rec.binding.OwnerSessionID != sessionID {
-			return nil, "", 0, contracts.ErrBrowserTabNotFound
+	// 1. 已有 tab_id 动作严格按 (sessionID, tabID) 精确路由（优先受控绑定，其次已打开空闲标签按需自动接管），绝不跨端回落（P0-11）。
+	if tabID != "" && action != "list_tabs" {
+		tabKey := sessionTabMapKey(sessionID, tabID)
+		if rec, ok := h.tabs[tabKey]; ok && rec.binding.OwnerSessionID == sessionID {
+			if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
+				return nil, "", 0, contracts.ErrBrowserPausedByHuman
+			}
+			if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
+				return nil, "", 0, contracts.ErrBrowserDevToolsAttached
+			}
+			if !isAgentOwnedState(rec.binding.ControlState) {
+				return nil, "", 0, contracts.ErrBrowserTabNotFound
+			}
+			client := h.clients[rec.clientID]
+			if client == nil || client.connectionGeneration != rec.connectionGeneration {
+				return nil, "", 0, contracts.ErrBrowserClientUnavailable
+			}
+			return client, tabID, rec.binding.ControlEpoch, nil
 		}
-		if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
-			return nil, "", 0, contracts.ErrBrowserPausedByHuman
+		if rec, ok := h.openTabs[tabKey]; ok && rec.binding.OwnerSessionID == sessionID {
+			client := h.clients[rec.clientID]
+			if client == nil || client.connectionGeneration != rec.connectionGeneration {
+				return nil, "", 0, contracts.ErrBrowserClientUnavailable
+			}
+			return client, tabID, 0, nil
 		}
-		if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
-			return nil, "", 0, contracts.ErrBrowserDevToolsAttached
-		}
-		if !isAgentOwnedState(rec.binding.ControlState) {
-			return nil, "", 0, contracts.ErrBrowserTabNotFound
-		}
-		client := h.clients[rec.clientID]
-		if client == nil || client.connectionGeneration != rec.connectionGeneration {
-			return nil, "", 0, contracts.ErrBrowserClientUnavailable
-		}
-		return client, tabID, rec.binding.ControlEpoch, nil
+		return nil, "", 0, contracts.ErrBrowserTabNotFound
 	}
 
-	// 2. 未指定 tab_id 且非 open 动作：仅当本会话存在唯一活跃受控标签时回填该 tab_id，多标签则明确要求指定。
-	if action != "open" {
+	// 2. 未指定 tab_id 且非 open / list_tabs 动作：
+	//    优先匹配本会话唯一受控标签；若无受控标签则回落匹配本会话唯一已打开空闲标签，多标签时要求显式指定 tab_id。
+	if action != "open" && action != "list_tabs" {
 		var matched []*boundTabRecord
 		var matchedClients []*attachedBrowserClient
 		for _, rec := range h.tabs {
@@ -929,23 +1023,47 @@ func (h *ClientBridgeHub) resolveTargetClient(sessionID, tabID, action string) (
 		if len(matched) > 1 {
 			return nil, "", 0, fmt.Errorf("%w: multiple controlled tabs belong to this session; please pass tab_id", contracts.ErrInvalidArgument)
 		}
+
+		var openMatched []*boundTabRecord
+		var openClients []*attachedBrowserClient
+		for _, rec := range h.openTabs {
+			if rec.binding.OwnerSessionID != sessionID {
+				continue
+			}
+			c := h.clients[rec.clientID]
+			if c == nil || c.connectionGeneration != rec.connectionGeneration {
+				continue
+			}
+			openMatched = append(openMatched, rec)
+			openClients = append(openClients, c)
+		}
+		if len(openMatched) == 1 {
+			return openClients[0], openMatched[0].binding.TabID, 0, nil
+		}
+		if len(openMatched) > 1 {
+			return nil, "", 0, fmt.Errorf("%w: multiple open tabs belong to this session; call verdor_browser_list_tabs and pass tab_id", contracts.ErrInvalidArgument)
+		}
 		return nil, "", 0, contracts.ErrBrowserTabNotFound
 	}
 
-	// 3. open 新建动作：优先沿用本会话所在客户端 -> 按 active_session_id 匹配 -> 唯一在线 desktop_electron 客户端。
+	// 3. open / list_tabs 动作：优先沿用本会话所在客户端（含受控或已打开标签） -> 按 active_session_id 匹配 -> 唯一在线 desktop_electron 客户端。
 	var ownedClients []*attachedBrowserClient
 	seenOwned := make(map[string]struct{})
-	for _, rec := range h.tabs {
-		if rec.binding.OwnerSessionID != sessionID {
-			continue
-		}
-		if c := h.clients[rec.clientID]; c != nil && c.connectionGeneration == rec.connectionGeneration {
-			if _, dup := seenOwned[c.clientID]; !dup {
-				seenOwned[c.clientID] = struct{}{}
-				ownedClients = append(ownedClients, c)
+	collectOwned := func(source map[string]*boundTabRecord) {
+		for _, rec := range source {
+			if rec.binding.OwnerSessionID != sessionID {
+				continue
+			}
+			if c := h.clients[rec.clientID]; c != nil && c.connectionGeneration == rec.connectionGeneration {
+				if _, dup := seenOwned[c.clientID]; !dup {
+					seenOwned[c.clientID] = struct{}{}
+					ownedClients = append(ownedClients, c)
+				}
 			}
 		}
 	}
+	collectOwned(h.tabs)
+	collectOwned(h.openTabs)
 	if len(ownedClients) == 1 {
 		return ownedClients[0], "", 0, nil
 	}

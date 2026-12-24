@@ -150,15 +150,32 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 		expectedEpoch = uint64(rawEpoch)
 	}
 
-	// L0 list_tabs 直接从后端状态快照返回，避免无桌面端时额外往返。
+	// L0 list_tabs：在线桌面端实时返回当前会话全部已打开标签（含未受控手动标签、完整 URL/标题与控制态），
+	// 无在线桌面端或旧版桌面端不支持 list_tabs 时优雅降级为 Status 快照。
 	if action == "list_tabs" {
 		st := p.backend.Status(ctx, sessionID)
+		var liveTabs any = st.SessionTabs
+		if st.DesktopClientAvailable {
+			if liveResp, liveErr := p.backend.ExecuteCommand(ctx, contracts.BrowserCommandRequest{
+				SessionID: sessionID,
+				Action:    "list_tabs",
+			}); liveErr == nil && liveResp.OK && strings.TrimSpace(liveResp.ResultJSON) != "" {
+				var parsed map[string]any
+				if uErr := json.Unmarshal([]byte(liveResp.ResultJSON), &parsed); uErr == nil {
+					if rawTabs, hasTabs := parsed["tabs"]; hasTabs && rawTabs != nil {
+						liveTabs = rawTabs
+					}
+				}
+			} else if errors.Is(liveErr, contracts.ErrBrowserAmbiguousClient) {
+				return errToolResult(formatBrowserErrorForModel(liveErr)), liveErr
+			}
+		}
 		b, _ := json.Marshal(map[string]any{
 			"desktop_client_available": st.DesktopClientAvailable,
 			"browser_use_enabled":      st.BrowserUseEnabled,
-			"tabs":                     st.SessionTabs,
+			"tabs":                     liveTabs,
 		})
-		return contracts.MCPToolCallResult{Content: string(b)}, nil
+		return contracts.MCPToolCallResult{Content: untrustedWebNoticeHeader + string(b)}, nil
 	}
 
 	// URL 协议硬白名单与外域授权判定。
@@ -422,7 +439,7 @@ func formatBrowserErrorForModel(err error) string {
 var baseBrowserToolDefs = []contracts.MCPToolDefinition{
 	{
 		Name:            "verdor_browser_list_tabs",
-		Description:     "List built-in browser tabs currently bound to this session and check desktop browser availability.",
+		Description:     "List all open built-in browser tabs in this session (including user-opened and AI-controlled tabs) with tab_id, url, title, display_host, and control_state. You can directly pick any tab_id and pass it to other verdor_browser_* tools to inspect or control it without manual handoff.",
 		InputSchemaJSON: `{"type":"object","properties":{}}`,
 		Source:          "builtin",
 	},
@@ -434,13 +451,13 @@ var baseBrowserToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:            "verdor_browser_navigate",
-		Description:     "Navigate a session-bound browser tab to an http/https URL or perform back/forward/reload.",
+		Description:     "Navigate an open built-in browser tab in this session to an http/https URL or perform back/forward/reload (automatically attaches AI control if the tab is idle).",
 		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"url":{"type":"string"},"action":{"type":"string","enum":["back","forward","reload"]}}}`,
 		Source:          "builtin",
 	},
 	{
 		Name:            "verdor_browser_snapshot",
-		Description:     "Capture a compact Accessibility Tree snapshot with epoch-tagged element refs (e.g. e1@3). Password inputs are redacted.",
+		Description:     "Capture a compact Accessibility Tree snapshot with epoch-tagged element refs (e.g. e1@3) from any open tab in this session (automatically attaches control if idle). Password inputs are redacted.",
 		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"interactive_only":{"type":"boolean"},"viewport_only":{"type":"boolean"},"scope_selector":{"type":"string"}}}`,
 		Source:          "builtin",
 	},
@@ -470,19 +487,19 @@ var baseBrowserToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:            "verdor_browser_wait",
-		Description:     "Wait up to 15000ms for a selector, text, network idle, or fixed delay on a session-bound browser tab.",
+		Description:     "Wait up to 15000ms for a selector, text, network idle, or fixed delay on an open browser tab in this session.",
 		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"selector":{"type":"string"},"text":{"type":"string"},"network_idle":{"type":"boolean"},"ms":{"type":"integer"}}}`,
 		Source:          "builtin",
 	},
 	{
 		Name:            "verdor_browser_screenshot",
-		Description:     "Capture an aspect-ratio-compressed screenshot of the viewport or an element ref, returning exact viewport/image dimensions and coordinate scale factors for proportional pointing.",
+		Description:     "Capture an aspect-ratio-compressed screenshot of the viewport or an element ref on an open tab in this session, returning exact viewport/image dimensions and coordinate scale factors for proportional pointing.",
 		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"full_page":{"type":"boolean"},"ref":{"type":"string"},"max_dimension":{"type":"integer","minimum":320,"maximum":2048},"quality":{"type":"integer","minimum":40,"maximum":95}}}`,
 		Source:          "builtin",
 	},
 	{
 		Name:            "verdor_browser_console",
-		Description:     "Read recent console messages and uncaught exceptions captured during controlled browsing.",
+		Description:     "Read recent console messages and uncaught exceptions captured on a browser tab in this session.",
 		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"level":{"type":"string","enum":["all","warning","error"]},"limit":{"type":"integer"}}}`,
 		Source:          "builtin",
 	},
@@ -494,13 +511,13 @@ var baseBrowserToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:            "verdor_browser_close_tab",
-		Description:     "Close a session-bound browser tab, or pass keep_open=true to cancel/release AI control while leaving the tab open for the user (user handed-off tabs are always kept open).",
-		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string","description":"Target controlled tab_id (optional when only one tab is bound to this session)."},"keep_open":{"type":"boolean","description":"If true, only cancel/release AI control and leave the browser tab open for the user instead of closing it."}}}`,
+		Description:     "Close an AI-opened browser tab, or pass keep_open=true to release AI control while leaving the tab open for the user (user-opened tabs are always kept open and only released from AI control).",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string","description":"Target browser tab_id (optional when only one tab is available in this session)."},"keep_open":{"type":"boolean","description":"If true, only release AI control and leave the browser tab open for the user instead of closing it."}}}`,
 		Source:          "builtin",
 	},
 	{
 		Name:            "verdor_browser_evaluate",
-		Description:     "Evaluate a JavaScript expression in the controlled page context (requires explicit user approval).",
+		Description:     "Evaluate a JavaScript expression in the target page context (requires explicit user approval).",
 		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"expression":{"type":"string"}},"required":["expression"]}`,
 		Source:          "builtin",
 	},

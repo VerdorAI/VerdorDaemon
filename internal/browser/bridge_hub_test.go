@@ -415,3 +415,112 @@ func TestClientBridgeHub_StandbyOnTurnEndAndAutoResumeOnNextCommand(t *testing.T
 		t.Fatalf("expected standby and re-awakened notices, sawStandby=%v sawReawakened=%v", sawStandby, sawReawakened)
 	}
 }
+
+func TestClientBridgeHub_OpenIdleTabsAutoAttachAndSessionIsolation(t *testing.T) {
+	cfg := newStubBrowserConfigMgr(true, false)
+	hub := NewClientBridgeHub(BridgeHubOptions{ConfigManager: cfg})
+
+	stream, cleanup := attachTestClient(t, hub, "desk-open", 11, "sess-1")
+	defer cleanup()
+
+	// 心跳上报两个不同会话里同名 tab-1 的未受控（idle）打开标签页。
+	stream.recvCh <- &corev1.BrowserClientFrame{
+		Payload: &corev1.BrowserClientFrame_Heartbeat{
+			Heartbeat: &corev1.BrowserClientHeartbeat{
+				ActiveSessionId:      "sess-1",
+				ConnectionGeneration: 11,
+				Tabs: []*corev1.BrowserTabBinding{
+					{
+						TabId:          "tab-1",
+						OwnerSessionId: "sess-1",
+						ControlState:   corev1.BrowserControlState_BROWSER_CONTROL_STATE_IDLE,
+						DisplayHost:    "github.com",
+						Title:          "Issue #934",
+					},
+					{
+						TabId:          "tab-1",
+						OwnerSessionId: "sess-2",
+						ControlState:   corev1.BrowserControlState_BROWSER_CONTROL_STATE_IDLE,
+						DisplayHost:    "docs.verdor.dev",
+						Title:          "Verdor Docs",
+					},
+				},
+			},
+		},
+	}
+
+	// 等待心跳同步生效：校验 ResolveBindingForSession 可直接冻结未受控打开标签且按会话严格隔离。
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if b1, err := hub.ResolveBindingForSession("sess-1", "tab-1"); err == nil && b1.DisplayHost == "github.com" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	b1, err := hub.ResolveBindingForSession("sess-1", "tab-1")
+	if err != nil || b1.DisplayHost != "github.com" || b1.ControlEpoch != 0 {
+		t.Fatalf("expected sess-1 idle tab resolved, got %+v err=%v", b1, err)
+	}
+	b2, err := hub.ResolveBindingForSession("sess-2", "tab-1")
+	if err != nil || b2.DisplayHost != "docs.verdor.dev" {
+		t.Fatalf("expected sess-2 idle tab isolated, got %+v err=%v", b2, err)
+	}
+	if err := hub.VerifyBindingSnapshot("sess-1", "tab-1", 0, "github.com"); err != nil {
+		t.Fatalf("expected VerifyBindingSnapshot pass for idle open tab, got %v", err)
+	}
+	if _, err := hub.ResolveBindingForSession("sess-3", "tab-1"); !errors.Is(err, contracts.ErrBrowserTabNotFound) {
+		t.Fatalf("expected ErrBrowserTabNotFound for unrelated session, got %v", err)
+	}
+
+	// 1. list_tabs 实时下发到在线桌面端。
+	go func() {
+		f := <-stream.sendCh
+		req := f.GetCommandRequest()
+		if req.GetAction() != "list_tabs" || req.GetSessionId() != "sess-1" {
+			return
+		}
+		stream.recvCh <- &corev1.BrowserClientFrame{
+			Payload: &corev1.BrowserClientFrame_CommandResponse{
+				CommandResponse: &corev1.BrowserCommandResponse{
+					RequestId:  req.GetRequestId(),
+					Ok:         true,
+					ResultJson: `{"tabs":[{"tab_id":"tab-1","url":"https://github.com/org/repo/issues/934","title":"Issue #934","control_state":"idle"}]}`,
+				},
+			},
+		}
+	}()
+	listResp, err := hub.ExecuteCommand(context.Background(), contracts.BrowserCommandRequest{
+		SessionID: "sess-1",
+		Action:    "list_tabs",
+	})
+	if err != nil || !listResp.OK {
+		t.Fatalf("expected list_tabs success, got resp=%+v err=%v", listResp, err)
+	}
+
+	// 2. AI 无需人工 handoff，直接选中 idle 标签 tab-1 执行 snapshot。
+	go func() {
+		f := <-stream.sendCh
+		req := f.GetCommandRequest()
+		if req.GetAction() != "snapshot" || req.GetTabId() != "tab-1" || req.GetSessionId() != "sess-1" {
+			return
+		}
+		stream.recvCh <- &corev1.BrowserClientFrame{
+			Payload: &corev1.BrowserClientFrame_CommandResponse{
+				CommandResponse: &corev1.BrowserCommandResponse{
+					RequestId:  req.GetRequestId(),
+					Ok:         true,
+					ResultJson: `{"tab_id":"tab-1","snapshot_epoch":1}`,
+				},
+			},
+		}
+	}()
+	snapResp, err := hub.ExecuteCommand(context.Background(), contracts.BrowserCommandRequest{
+		SessionID: "sess-1",
+		TabID:     "tab-1",
+		Action:    "snapshot",
+	})
+	if err != nil || !snapResp.OK {
+		t.Fatalf("expected auto-attach snapshot on idle open tab to succeed, got resp=%+v err=%v", snapResp, err)
+	}
+}

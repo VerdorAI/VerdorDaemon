@@ -272,3 +272,52 @@ func TestBrowserToolProvider_L3AllowlistAndScreenshotImageBlock(t *testing.T) {
 		t.Fatalf("unexpected serialized MCP blocks: %+v", serialized)
 	}
 }
+
+func TestBrowserToolProvider_ListTabsLiveQueryAndFallback(t *testing.T) {
+	backend := &stubBrowserBackend{
+		status: contracts.BrowserControlStatusSummary{
+			DesktopClientAvailable: true,
+			BrowserUseEnabled:      true,
+			SessionTabs: []contracts.BrowserTabBinding{
+				{TabID: "bound-1", OwnerSessionID: "s1", DisplayHost: "localhost:5173", Title: "Bound"},
+			},
+		},
+		resp: contracts.BrowserCommandResponse{
+			OK:         true,
+			ResultJSON: `{"tabs":[{"tab_id":"tab-1","url":"https://github.com/a/b","title":"Issue #1","control_state":"idle"}]}`,
+		},
+	}
+	cfg := &stubBrowserCfg{enabled: true, fullCDP: false}
+	p, err := NewBrowserToolProvider(BrowserToolProviderOptions{
+		Backend:       backend,
+		ConfigManager: cfg,
+	})
+	if err != nil {
+		t.Fatalf("NewBrowserToolProvider: %v", err)
+	}
+
+	// 在线桌面端返回实时全量标签（包含用户手动打开的 idle 标签与完整 URL）。
+	res, err := p.CallTool(context.Background(), contracts.MCPToolCallRequest{
+		SessionID: "s1",
+		ToolName:  "verdor_browser_list_tabs",
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("expected list_tabs live query success, got res=%+v err=%v", res, err)
+	}
+	if backend.lastReq.Action != "list_tabs" {
+		t.Fatalf("expected backend ExecuteCommand list_tabs, got %q", backend.lastReq.Action)
+	}
+	if !strings.HasPrefix(res.Content, untrustedWebNoticeHeader) || !strings.Contains(res.Content, "https://github.com/a/b") {
+		t.Fatalf("expected untrusted notice and full tab URL in list_tabs output, got %s", res.Content)
+	}
+
+	// 旧桌面端不支持 list_tabs 时，优雅降级回退至 Status.SessionTabs。
+	backend.err = errors.New("UNSUPPORTED_ACTION")
+	fallbackRes, err := p.CallTool(context.Background(), contracts.MCPToolCallRequest{
+		SessionID: "s1",
+		ToolName:  "verdor_browser_list_tabs",
+	})
+	if err != nil || fallbackRes.IsError || !strings.Contains(fallbackRes.Content, "bound-1") {
+		t.Fatalf("expected fallback to Status.SessionTabs, got res=%+v err=%v", fallbackRes, err)
+	}
+}
