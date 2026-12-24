@@ -210,6 +210,8 @@ message GetConfigSummaryResponse {
   optional string automation_webhook_listen_addr = 36;
   optional uint32 automation_max_concurrent_runs = 37;
   string locale = 38;
+  uint32 archive_snapshot_retention_days = 39;
+  bool archive_preview_supported = 40;
 }
 
 message UpdateSettingsRequest {
@@ -240,6 +242,7 @@ message UpdateSettingsRequest {
   optional string automation_webhook_listen_addr = 25;
   optional uint32 automation_max_concurrent_runs = 26;
   optional string locale = 27;
+  optional uint32 archive_snapshot_retention_days = 28;
 }
 
 message UpdateSettingsResponse {

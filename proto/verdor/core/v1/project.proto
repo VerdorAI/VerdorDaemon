@@ -15,6 +15,7 @@ service ProjectService {
   rpc SuggestRepoDescription(SuggestRepoDescriptionRequest) returns (SuggestRepoDescriptionResponse);
   rpc ApplyRepoName(ApplyRepoNameRequest) returns (ApplyRepoNameResponse);
   rpc UnregisterRepo(UnregisterRepoRequest) returns (UnregisterRepoResponse);
+  rpc BatchUpdateRepoTags(BatchUpdateRepoTagsRequest) returns (BatchUpdateRepoTagsResponse);
 
   // 设备专属的项目清单；仅用户显式加入时改变已有会话的挂载。
   rpc ListWorkspacePresets(ListWorkspacePresetsRequest) returns (ListWorkspacePresetsResponse);
@@ -101,6 +102,13 @@ message RepoContextFile {
   int64 size_bytes = 3;
 }
 
+message RepoTagRef {
+  string tag_id = 1;
+  string name = 2;
+  string icon = 3;
+  string color_token = 4;
+}
+
 message RegisteredRepo {
   string repo_id = 1;
   string display_name = 2;
@@ -113,6 +121,7 @@ message RegisteredRepo {
   RepoGitMeta git_meta = 9;
   string icon_data_url = 10;
   string icon_source = 11;
+  repeated RepoTagRef tag_refs = 12;
 }
 
 message InspectRegisteredRepoRequest {
@@ -157,6 +166,7 @@ message RegisterRepoRequest {
   string description = 3;
   repeated string tags = 4;
   bool generate_description = 5;
+  repeated string tag_ids = 6; // 非空优先按全局 tag_id 绑定；为空兼容解析 tags 字符串
 }
 
 message RegisterRepoResponse {
@@ -200,10 +210,23 @@ message UpdateRegisteredRepoRequest {
   repeated string tags = 5;
   bool update_tags = 6; // 区分未传与清空 tags
   uint64 expected_revision = 7; // Zero for legacy clients.
+  repeated string tag_ids = 8;
+  bool update_tag_ids = 9; // true 时按全局 tag_id 替换项目标签绑定并同步 tags 镜像
 }
 
 message UpdateRegisteredRepoResponse {
   RegisteredRepo repo = 1;
+}
+
+message BatchUpdateRepoTagsRequest {
+  repeated string repo_ids = 1;
+  repeated string add_tag_ids = 2;
+  repeated string remove_tag_ids = 3;
+}
+
+message BatchUpdateRepoTagsResponse {
+  uint32 updated_count = 1;
+  uint32 skipped_limit_count = 2;
 }
 
 message UnregisterRepoRequest {

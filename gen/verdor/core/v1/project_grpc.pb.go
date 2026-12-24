@@ -27,6 +27,7 @@ const (
 	ProjectService_SuggestRepoDescription_FullMethodName = "/verdor.core.v1.ProjectService/SuggestRepoDescription"
 	ProjectService_ApplyRepoName_FullMethodName          = "/verdor.core.v1.ProjectService/ApplyRepoName"
 	ProjectService_UnregisterRepo_FullMethodName         = "/verdor.core.v1.ProjectService/UnregisterRepo"
+	ProjectService_BatchUpdateRepoTags_FullMethodName    = "/verdor.core.v1.ProjectService/BatchUpdateRepoTags"
 	ProjectService_ListWorkspacePresets_FullMethodName   = "/verdor.core.v1.ProjectService/ListWorkspacePresets"
 	ProjectService_SaveWorkspacePreset_FullMethodName    = "/verdor.core.v1.ProjectService/SaveWorkspacePreset"
 	ProjectService_DeleteWorkspacePreset_FullMethodName  = "/verdor.core.v1.ProjectService/DeleteWorkspacePreset"
@@ -57,6 +58,7 @@ type ProjectServiceClient interface {
 	SuggestRepoDescription(ctx context.Context, in *SuggestRepoDescriptionRequest, opts ...grpc.CallOption) (*SuggestRepoDescriptionResponse, error)
 	ApplyRepoName(ctx context.Context, in *ApplyRepoNameRequest, opts ...grpc.CallOption) (*ApplyRepoNameResponse, error)
 	UnregisterRepo(ctx context.Context, in *UnregisterRepoRequest, opts ...grpc.CallOption) (*UnregisterRepoResponse, error)
+	BatchUpdateRepoTags(ctx context.Context, in *BatchUpdateRepoTagsRequest, opts ...grpc.CallOption) (*BatchUpdateRepoTagsResponse, error)
 	// 设备专属的项目清单；仅用户显式加入时改变已有会话的挂载。
 	ListWorkspacePresets(ctx context.Context, in *ListWorkspacePresetsRequest, opts ...grpc.CallOption) (*ListWorkspacePresetsResponse, error)
 	SaveWorkspacePreset(ctx context.Context, in *SaveWorkspacePresetRequest, opts ...grpc.CallOption) (*SaveWorkspacePresetResponse, error)
@@ -157,6 +159,16 @@ func (c *projectServiceClient) UnregisterRepo(ctx context.Context, in *Unregiste
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UnregisterRepoResponse)
 	err := c.cc.Invoke(ctx, ProjectService_UnregisterRepo_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) BatchUpdateRepoTags(ctx context.Context, in *BatchUpdateRepoTagsRequest, opts ...grpc.CallOption) (*BatchUpdateRepoTagsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchUpdateRepoTagsResponse)
+	err := c.cc.Invoke(ctx, ProjectService_BatchUpdateRepoTags_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -308,6 +320,7 @@ type ProjectServiceServer interface {
 	SuggestRepoDescription(context.Context, *SuggestRepoDescriptionRequest) (*SuggestRepoDescriptionResponse, error)
 	ApplyRepoName(context.Context, *ApplyRepoNameRequest) (*ApplyRepoNameResponse, error)
 	UnregisterRepo(context.Context, *UnregisterRepoRequest) (*UnregisterRepoResponse, error)
+	BatchUpdateRepoTags(context.Context, *BatchUpdateRepoTagsRequest) (*BatchUpdateRepoTagsResponse, error)
 	// 设备专属的项目清单；仅用户显式加入时改变已有会话的挂载。
 	ListWorkspacePresets(context.Context, *ListWorkspacePresetsRequest) (*ListWorkspacePresetsResponse, error)
 	SaveWorkspacePreset(context.Context, *SaveWorkspacePresetRequest) (*SaveWorkspacePresetResponse, error)
@@ -357,6 +370,9 @@ func (UnimplementedProjectServiceServer) ApplyRepoName(context.Context, *ApplyRe
 }
 func (UnimplementedProjectServiceServer) UnregisterRepo(context.Context, *UnregisterRepoRequest) (*UnregisterRepoResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UnregisterRepo not implemented")
+}
+func (UnimplementedProjectServiceServer) BatchUpdateRepoTags(context.Context, *BatchUpdateRepoTagsRequest) (*BatchUpdateRepoTagsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchUpdateRepoTags not implemented")
 }
 func (UnimplementedProjectServiceServer) ListWorkspacePresets(context.Context, *ListWorkspacePresetsRequest) (*ListWorkspacePresetsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListWorkspacePresets not implemented")
@@ -558,6 +574,24 @@ func _ProjectService_UnregisterRepo_Handler(srv interface{}, ctx context.Context
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ProjectServiceServer).UnregisterRepo(ctx, req.(*UnregisterRepoRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_BatchUpdateRepoTags_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchUpdateRepoTagsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).BatchUpdateRepoTags(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_BatchUpdateRepoTags_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).BatchUpdateRepoTags(ctx, req.(*BatchUpdateRepoTagsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -834,6 +868,10 @@ var ProjectService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UnregisterRepo",
 			Handler:    _ProjectService_UnregisterRepo_Handler,
+		},
+		{
+			MethodName: "BatchUpdateRepoTags",
+			Handler:    _ProjectService_BatchUpdateRepoTags_Handler,
 		},
 		{
 			MethodName: "ListWorkspacePresets",

@@ -28,6 +28,7 @@ const (
 	SessionService_RegenerateSessionTitle_FullMethodName      = "/verdor.core.v1.SessionService/RegenerateSessionTitle"
 	SessionService_SuggestSessionTags_FullMethodName          = "/verdor.core.v1.SessionService/SuggestSessionTags"
 	SessionService_ListSessionMessages_FullMethodName         = "/verdor.core.v1.SessionService/ListSessionMessages"
+	SessionService_PreviewArchiveSession_FullMethodName       = "/verdor.core.v1.SessionService/PreviewArchiveSession"
 	SessionService_ArchiveSession_FullMethodName              = "/verdor.core.v1.SessionService/ArchiveSession"
 	SessionService_UnarchiveSession_FullMethodName            = "/verdor.core.v1.SessionService/UnarchiveSession"
 	SessionService_GetSessionArchiveSnapshot_FullMethodName   = "/verdor.core.v1.SessionService/GetSessionArchiveSnapshot"
@@ -40,6 +41,9 @@ const (
 	SessionService_ListTagDefinitions_FullMethodName          = "/verdor.core.v1.SessionService/ListTagDefinitions"
 	SessionService_UpsertTagDefinition_FullMethodName         = "/verdor.core.v1.SessionService/UpsertTagDefinition"
 	SessionService_DeleteTagDefinition_FullMethodName         = "/verdor.core.v1.SessionService/DeleteTagDefinition"
+	SessionService_BatchDeleteTagDefinitions_FullMethodName   = "/verdor.core.v1.SessionService/BatchDeleteTagDefinitions"
+	SessionService_MergeTagDefinitions_FullMethodName         = "/verdor.core.v1.SessionService/MergeTagDefinitions"
+	SessionService_BatchUpdateSessionTags_FullMethodName      = "/verdor.core.v1.SessionService/BatchUpdateSessionTags"
 	SessionService_ListSessionForkPoints_FullMethodName       = "/verdor.core.v1.SessionService/ListSessionForkPoints"
 	SessionService_ForkSession_FullMethodName                 = "/verdor.core.v1.SessionService/ForkSession"
 	SessionService_RollbackSession_FullMethodName             = "/verdor.core.v1.SessionService/RollbackSession"
@@ -79,6 +83,7 @@ type SessionServiceClient interface {
 	RegenerateSessionTitle(ctx context.Context, in *RegenerateSessionTitleRequest, opts ...grpc.CallOption) (*RegenerateSessionTitleResponse, error)
 	SuggestSessionTags(ctx context.Context, in *SuggestSessionTagsRequest, opts ...grpc.CallOption) (*SuggestSessionTagsResponse, error)
 	ListSessionMessages(ctx context.Context, in *ListSessionMessagesRequest, opts ...grpc.CallOption) (*ListSessionMessagesResponse, error)
+	PreviewArchiveSession(ctx context.Context, in *PreviewArchiveSessionRequest, opts ...grpc.CallOption) (*PreviewArchiveSessionResponse, error)
 	ArchiveSession(ctx context.Context, in *ArchiveSessionRequest, opts ...grpc.CallOption) (*ArchiveSessionResponse, error)
 	UnarchiveSession(ctx context.Context, in *UnarchiveSessionRequest, opts ...grpc.CallOption) (*UnarchiveSessionResponse, error)
 	GetSessionArchiveSnapshot(ctx context.Context, in *GetSessionArchiveSnapshotRequest, opts ...grpc.CallOption) (*GetSessionArchiveSnapshotResponse, error)
@@ -92,6 +97,9 @@ type SessionServiceClient interface {
 	ListTagDefinitions(ctx context.Context, in *ListTagDefinitionsRequest, opts ...grpc.CallOption) (*ListTagDefinitionsResponse, error)
 	UpsertTagDefinition(ctx context.Context, in *UpsertTagDefinitionRequest, opts ...grpc.CallOption) (*UpsertTagDefinitionResponse, error)
 	DeleteTagDefinition(ctx context.Context, in *DeleteTagDefinitionRequest, opts ...grpc.CallOption) (*DeleteTagDefinitionResponse, error)
+	BatchDeleteTagDefinitions(ctx context.Context, in *BatchDeleteTagDefinitionsRequest, opts ...grpc.CallOption) (*BatchDeleteTagDefinitionsResponse, error)
+	MergeTagDefinitions(ctx context.Context, in *MergeTagDefinitionsRequest, opts ...grpc.CallOption) (*MergeTagDefinitionsResponse, error)
+	BatchUpdateSessionTags(ctx context.Context, in *BatchUpdateSessionTagsRequest, opts ...grpc.CallOption) (*BatchUpdateSessionTagsResponse, error)
 	ListSessionForkPoints(ctx context.Context, in *ListSessionForkPointsRequest, opts ...grpc.CallOption) (*ListSessionForkPointsResponse, error)
 	ForkSession(ctx context.Context, in *ForkSessionRequest, opts ...grpc.CallOption) (*ForkSessionResponse, error)
 	RollbackSession(ctx context.Context, in *RollbackSessionRequest, opts ...grpc.CallOption) (*RollbackSessionResponse, error)
@@ -214,6 +222,16 @@ func (c *sessionServiceClient) ListSessionMessages(ctx context.Context, in *List
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListSessionMessagesResponse)
 	err := c.cc.Invoke(ctx, SessionService_ListSessionMessages_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) PreviewArchiveSession(ctx context.Context, in *PreviewArchiveSessionRequest, opts ...grpc.CallOption) (*PreviewArchiveSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PreviewArchiveSessionResponse)
+	err := c.cc.Invoke(ctx, SessionService_PreviewArchiveSession_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -343,6 +361,36 @@ func (c *sessionServiceClient) DeleteTagDefinition(ctx context.Context, in *Dele
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(DeleteTagDefinitionResponse)
 	err := c.cc.Invoke(ctx, SessionService_DeleteTagDefinition_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) BatchDeleteTagDefinitions(ctx context.Context, in *BatchDeleteTagDefinitionsRequest, opts ...grpc.CallOption) (*BatchDeleteTagDefinitionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchDeleteTagDefinitionsResponse)
+	err := c.cc.Invoke(ctx, SessionService_BatchDeleteTagDefinitions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) MergeTagDefinitions(ctx context.Context, in *MergeTagDefinitionsRequest, opts ...grpc.CallOption) (*MergeTagDefinitionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MergeTagDefinitionsResponse)
+	err := c.cc.Invoke(ctx, SessionService_MergeTagDefinitions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) BatchUpdateSessionTags(ctx context.Context, in *BatchUpdateSessionTagsRequest, opts ...grpc.CallOption) (*BatchUpdateSessionTagsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchUpdateSessionTagsResponse)
+	err := c.cc.Invoke(ctx, SessionService_BatchUpdateSessionTags_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -557,6 +605,7 @@ type SessionServiceServer interface {
 	RegenerateSessionTitle(context.Context, *RegenerateSessionTitleRequest) (*RegenerateSessionTitleResponse, error)
 	SuggestSessionTags(context.Context, *SuggestSessionTagsRequest) (*SuggestSessionTagsResponse, error)
 	ListSessionMessages(context.Context, *ListSessionMessagesRequest) (*ListSessionMessagesResponse, error)
+	PreviewArchiveSession(context.Context, *PreviewArchiveSessionRequest) (*PreviewArchiveSessionResponse, error)
 	ArchiveSession(context.Context, *ArchiveSessionRequest) (*ArchiveSessionResponse, error)
 	UnarchiveSession(context.Context, *UnarchiveSessionRequest) (*UnarchiveSessionResponse, error)
 	GetSessionArchiveSnapshot(context.Context, *GetSessionArchiveSnapshotRequest) (*GetSessionArchiveSnapshotResponse, error)
@@ -570,6 +619,9 @@ type SessionServiceServer interface {
 	ListTagDefinitions(context.Context, *ListTagDefinitionsRequest) (*ListTagDefinitionsResponse, error)
 	UpsertTagDefinition(context.Context, *UpsertTagDefinitionRequest) (*UpsertTagDefinitionResponse, error)
 	DeleteTagDefinition(context.Context, *DeleteTagDefinitionRequest) (*DeleteTagDefinitionResponse, error)
+	BatchDeleteTagDefinitions(context.Context, *BatchDeleteTagDefinitionsRequest) (*BatchDeleteTagDefinitionsResponse, error)
+	MergeTagDefinitions(context.Context, *MergeTagDefinitionsRequest) (*MergeTagDefinitionsResponse, error)
+	BatchUpdateSessionTags(context.Context, *BatchUpdateSessionTagsRequest) (*BatchUpdateSessionTagsResponse, error)
 	ListSessionForkPoints(context.Context, *ListSessionForkPointsRequest) (*ListSessionForkPointsResponse, error)
 	ForkSession(context.Context, *ForkSessionRequest) (*ForkSessionResponse, error)
 	RollbackSession(context.Context, *RollbackSessionRequest) (*RollbackSessionResponse, error)
@@ -626,6 +678,9 @@ func (UnimplementedSessionServiceServer) SuggestSessionTags(context.Context, *Su
 func (UnimplementedSessionServiceServer) ListSessionMessages(context.Context, *ListSessionMessagesRequest) (*ListSessionMessagesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListSessionMessages not implemented")
 }
+func (UnimplementedSessionServiceServer) PreviewArchiveSession(context.Context, *PreviewArchiveSessionRequest) (*PreviewArchiveSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PreviewArchiveSession not implemented")
+}
 func (UnimplementedSessionServiceServer) ArchiveSession(context.Context, *ArchiveSessionRequest) (*ArchiveSessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ArchiveSession not implemented")
 }
@@ -661,6 +716,15 @@ func (UnimplementedSessionServiceServer) UpsertTagDefinition(context.Context, *U
 }
 func (UnimplementedSessionServiceServer) DeleteTagDefinition(context.Context, *DeleteTagDefinitionRequest) (*DeleteTagDefinitionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteTagDefinition not implemented")
+}
+func (UnimplementedSessionServiceServer) BatchDeleteTagDefinitions(context.Context, *BatchDeleteTagDefinitionsRequest) (*BatchDeleteTagDefinitionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchDeleteTagDefinitions not implemented")
+}
+func (UnimplementedSessionServiceServer) MergeTagDefinitions(context.Context, *MergeTagDefinitionsRequest) (*MergeTagDefinitionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MergeTagDefinitions not implemented")
+}
+func (UnimplementedSessionServiceServer) BatchUpdateSessionTags(context.Context, *BatchUpdateSessionTagsRequest) (*BatchUpdateSessionTagsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchUpdateSessionTags not implemented")
 }
 func (UnimplementedSessionServiceServer) ListSessionForkPoints(context.Context, *ListSessionForkPointsRequest) (*ListSessionForkPointsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListSessionForkPoints not implemented")
@@ -892,6 +956,24 @@ func _SessionService_ListSessionMessages_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SessionService_PreviewArchiveSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PreviewArchiveSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).PreviewArchiveSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_PreviewArchiveSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).PreviewArchiveSession(ctx, req.(*PreviewArchiveSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _SessionService_ArchiveSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ArchiveSessionRequest)
 	if err := dec(in); err != nil {
@@ -1097,6 +1179,60 @@ func _SessionService_DeleteTagDefinition_Handler(srv interface{}, ctx context.Co
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(SessionServiceServer).DeleteTagDefinition(ctx, req.(*DeleteTagDefinitionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_BatchDeleteTagDefinitions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchDeleteTagDefinitionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).BatchDeleteTagDefinitions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_BatchDeleteTagDefinitions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).BatchDeleteTagDefinitions(ctx, req.(*BatchDeleteTagDefinitionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_MergeTagDefinitions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MergeTagDefinitionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).MergeTagDefinitions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_MergeTagDefinitions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).MergeTagDefinitions(ctx, req.(*MergeTagDefinitionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_BatchUpdateSessionTags_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchUpdateSessionTagsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).BatchUpdateSessionTags(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_BatchUpdateSessionTags_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).BatchUpdateSessionTags(ctx, req.(*BatchUpdateSessionTagsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1458,6 +1594,10 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _SessionService_ListSessionMessages_Handler,
 		},
 		{
+			MethodName: "PreviewArchiveSession",
+			Handler:    _SessionService_PreviewArchiveSession_Handler,
+		},
+		{
 			MethodName: "ArchiveSession",
 			Handler:    _SessionService_ArchiveSession_Handler,
 		},
@@ -1500,6 +1640,18 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteTagDefinition",
 			Handler:    _SessionService_DeleteTagDefinition_Handler,
+		},
+		{
+			MethodName: "BatchDeleteTagDefinitions",
+			Handler:    _SessionService_BatchDeleteTagDefinitions_Handler,
+		},
+		{
+			MethodName: "MergeTagDefinitions",
+			Handler:    _SessionService_MergeTagDefinitions_Handler,
+		},
+		{
+			MethodName: "BatchUpdateSessionTags",
+			Handler:    _SessionService_BatchUpdateSessionTags_Handler,
 		},
 		{
 			MethodName: "ListSessionForkPoints",
