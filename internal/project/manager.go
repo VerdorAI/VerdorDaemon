@@ -507,6 +507,53 @@ func (m *Manager) GetProject(ctx context.Context, projectID string) (*contracts.
 	}, nil
 }
 
+// RenameProject 更新指定虚拟项目的展示名，并原子刷新投影根目录内的 .verdor-project.json 快照。
+// 已归档项目保持只读拒绝改名；若目标展示名与现值一致则幂等返回当前详情不产生冗余写盘。
+func (m *Manager) RenameProject(ctx context.Context, projectID, displayName string) (*contracts.ProjectDetails, error) {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return nil, fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
+	}
+	nextName := strings.TrimSpace(displayName)
+	if nextName == "" {
+		return nil, fmt.Errorf("%w: display_name is required", contracts.ErrInvalidArgument)
+	}
+
+	m.topoMu.Lock()
+	defer m.topoMu.Unlock()
+
+	proj, err := m.store.GetProject(ctx, pid)
+	if err != nil {
+		return nil, err
+	}
+	if proj.ArchivedUnixMs != 0 {
+		return nil, fmt.Errorf("%w: archived project %q is read-only", contracts.ErrPreconditionFailed, pid)
+	}
+	mounts, err := m.store.ListProjectMounts(ctx, pid, false)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(proj.DisplayName) == nextName {
+		return &contracts.ProjectDetails{
+			Project: proj,
+			Mounts:  mounts,
+		}, nil
+	}
+
+	proj.DisplayName = nextName
+	proj.UpdatedUnixMs = m.now().UnixMilli()
+	if err := m.store.UpdateProject(ctx, proj); err != nil {
+		return nil, err
+	}
+	if err := m.writeProjectSnapshotLocked(proj, mounts); err != nil {
+		return nil, err
+	}
+	return &contracts.ProjectDetails{
+		Project: proj,
+		Mounts:  mounts,
+	}, nil
+}
+
 // DeleteProject 归档或彻底删除指定虚拟项目；目标不存在时返回 (false, nil)。
 //
 // 当 archiveOnly 为 true 时归档项目；仍有活跃会话引用时保留投影链接。

@@ -436,6 +436,9 @@ type ProjectManager interface {
 	// GetProject 查询指定虚拟项目的完整元数据与挂载列表。
 	GetProject(ctx context.Context, projectID string) (*ProjectDetails, error)
 
+	// RenameProject 更新指定虚拟项目的展示名并原子刷新投影目录内的 .verdor-project.json 快照。
+	RenameProject(ctx context.Context, projectID, displayName string) (*ProjectDetails, error)
+
 	// DeleteProject 归档或删除虚拟项目（仅安全单层摘除投影子软链/Junction 与投影目录，严禁追随删除用户原仓）。
 	DeleteProject(ctx context.Context, projectID string, archiveOnly bool) (bool, error)
 

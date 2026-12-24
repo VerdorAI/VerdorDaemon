@@ -209,6 +209,28 @@ func (m *mockProjectManager) GetProject(_ context.Context, projectID string) (*c
 	return cloneProjectDetails(d), nil
 }
 
+func (m *mockProjectManager) RenameProject(_ context.Context, projectID, displayName string) (*contracts.ProjectDetails, error) {
+	pid := strings.TrimSpace(projectID)
+	nextName := strings.TrimSpace(displayName)
+	if pid == "" || nextName == "" {
+		return nil, contracts.ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.projects[pid]
+	if !ok {
+		return nil, contracts.ErrNotFound
+	}
+	if d.Project.ArchivedUnixMs != 0 {
+		return nil, contracts.ErrPreconditionFailed
+	}
+	if strings.TrimSpace(d.Project.DisplayName) != nextName {
+		d.Project.DisplayName = nextName
+		d.Project.UpdatedUnixMs = time.Now().UnixMilli()
+	}
+	return cloneProjectDetails(d), nil
+}
+
 func (m *mockProjectManager) DeleteProject(_ context.Context, projectID string, archiveOnly bool) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -1996,9 +1996,14 @@ func (p *DaemonCorePool) applyAutoSessionTitle(ctx context.Context, sessionID, t
 	p.mu.RLock()
 	actor := p.actors[sessionID]
 	p.mu.RUnlock()
+	projectID := strings.TrimSpace(rec.ProjectID)
 	if actor != nil {
 		actor.MarkAutoTitleUpdated(titleVal, contracts.SessionTitleSourceBamboo)
+		if actorProjID := strings.TrimSpace(actor.ProjectID()); actorProjID != "" {
+			projectID = actorProjID
+		}
 	}
+	syncOwnedProjectDisplayName(ctx, p.store, p.projectManager(), p.noticeBus, sessionID, projectID, titleVal)
 	if p.noticeBus != nil {
 		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 			SessionId:  sessionID,

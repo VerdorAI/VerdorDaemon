@@ -986,3 +986,53 @@ func assertFileContains(t *testing.T, path, expectedSubstr string) {
 		t.Fatalf("file %q content = %q, want substring %q", path, string(raw), expectedSubstr)
 	}
 }
+
+func TestRenameProjectUpdatesStoreAndSnapshot(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+
+	details, err := env.mgr.CreateProject(ctx, "初始预览标题", nil)
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	pid := details.Project.ProjectID
+	snapPath := filepath.Join(details.Project.ProjectionDir, projectSnapshotFilename)
+	assertFileContains(t, snapPath, `"display_name": "初始预览标题"`)
+
+	env.advanceClock(2000)
+	renamed, err := env.mgr.RenameProject(ctx, pid, "精炼后的对话标题")
+	if err != nil {
+		t.Fatalf("RenameProject: %v", err)
+	}
+	if renamed.Project.DisplayName != "精炼后的对话标题" {
+		t.Fatalf("DisplayName = %q, want %q", renamed.Project.DisplayName, "精炼后的对话标题")
+	}
+
+	persisted, err := env.mgr.GetProject(ctx, pid)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if persisted.Project.DisplayName != "精炼后的对话标题" {
+		t.Fatalf("persisted DisplayName = %q, want %q", persisted.Project.DisplayName, "精炼后的对话标题")
+	}
+	assertFileContains(t, snapPath, `"display_name": "精炼后的对话标题"`)
+
+	// 同名幂等调用不推进 updated_unix_ms。
+	updatedBefore := persisted.Project.UpdatedUnixMs
+	env.advanceClock(3000)
+	same, err := env.mgr.RenameProject(ctx, pid, "  精炼后的对话标题  ")
+	if err != nil {
+		t.Fatalf("idempotent RenameProject: %v", err)
+	}
+	if same.Project.UpdatedUnixMs != updatedBefore {
+		t.Fatalf("expected idempotent rename to keep UpdatedUnixMs=%d, got %d", updatedBefore, same.Project.UpdatedUnixMs)
+	}
+
+	// 归档后的虚拟项目保持只读拒绝改名。
+	if _, err := env.mgr.DeleteProject(ctx, pid, true); err != nil {
+		t.Fatalf("DeleteProject(archiveOnly): %v", err)
+	}
+	if _, err := env.mgr.RenameProject(ctx, pid, "尝试修改归档项目"); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed for archived project, got %v", err)
+	}
+}

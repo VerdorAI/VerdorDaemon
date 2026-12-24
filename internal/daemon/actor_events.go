@@ -1017,6 +1017,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.session.TitleSource = contracts.SessionTitleSourceHarness
 		a.session.TitleIsPreview = false
 		a.MarkAutoTitleUpdated(newTitle, contracts.SessionTitleSourceHarness)
+		syncOwnedProjectDisplayName(ctx, a.store, a.projects, a.noticeBus, a.sessionID, a.ProjectID(), newTitle)
 		if a.noticeBus != nil {
 			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 				SessionId:  a.sessionID,

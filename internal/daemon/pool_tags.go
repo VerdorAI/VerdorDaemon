@@ -237,6 +237,21 @@ func (p *DaemonCorePool) UpdateSessionMetadata(ctx context.Context, req *corev1.
 		}
 	}
 
+	// 4.5 当会话标题更新时，若该会话独占其绑定的虚拟项目，则同步刷新 projects.display_name 与 .verdor-project.json。
+	if basicUpd.Title != nil && strings.TrimSpace(newProjectID) != "" {
+		if renamedDetails, ok := syncOwnedProjectDisplayName(
+			ctx,
+			p.store,
+			p.projectManager(),
+			p.noticeBus,
+			sessionID,
+			newProjectID,
+			*basicUpd.Title,
+		); ok && latestProjDetails == nil && renamedDetails != nil {
+			latestProjDetails = renamedDetails
+		}
+	}
+
 	// 5. 同步内存活跃 Actor 镜像与沙盒白名单。
 	p.mu.RLock()
 	actor := p.actors[sessionID]
@@ -390,6 +405,57 @@ func FormatContextDeltaPrefix(deltas []*contracts.ContextDeltaRecord) string {
 // ==============================
 // 私有项目挂载差异同步与文案辅助
 // ==============================
+
+// syncOwnedProjectDisplayName 在会话独占其关联虚拟项目时，将最新会话标题同步写回
+// projects.display_name 与投影目录 .verdor-project.json，并广播 project_topology_changed(renamed)。
+// 若多个会话共享同一虚拟项目（例如 Fork 分叉或旧版单仓兼容项目），保持共享项目原名不被单会话覆盖。
+func syncOwnedProjectDisplayName(
+	ctx context.Context,
+	store contracts.Store,
+	pm contracts.ProjectManager,
+	noticeBus *NoticeBus,
+	sessionID string,
+	projectID string,
+	newTitle string,
+) (*contracts.ProjectDetails, bool) {
+	sid := strings.TrimSpace(sessionID)
+	pid := strings.TrimSpace(projectID)
+	title := strings.TrimSpace(newTitle)
+	if sid == "" || pid == "" || title == "" || store == nil || pm == nil {
+		return nil, false
+	}
+
+	existing, err := pm.GetProject(ctx, pid)
+	if err != nil || existing == nil || existing.Project == nil || existing.Project.ArchivedUnixMs != 0 {
+		return nil, false
+	}
+	if strings.TrimSpace(existing.Project.DisplayName) == title {
+		return nil, false
+	}
+
+	peers, _, err := store.ListSessionsByProject(ctx, pid, 0, 0)
+	if err != nil {
+		return nil, false
+	}
+	for _, peer := range peers {
+		if peer != nil && strings.TrimSpace(peer.SessionID) != sid {
+			return nil, false
+		}
+	}
+
+	details, err := pm.RenameProject(ctx, pid, title)
+	if err != nil {
+		return nil, false
+	}
+	if noticeBus != nil {
+		layoutMode := existing.Project.LayoutMode
+		if details != nil && details.Project != nil && details.Project.LayoutMode != "" {
+			layoutMode = details.Project.LayoutMode
+		}
+		noticeBus.PublishProjectTopologyChanged(pid, "renamed", "", "", "", "", layoutMode)
+	}
+	return details, true
+}
 
 type mountedReposSyncResult struct {
 	details              *contracts.ProjectDetails
