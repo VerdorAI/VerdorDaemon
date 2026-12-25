@@ -2,19 +2,24 @@
   "schemaVersion": 1,
   "id": "verdor-github",
   "displayName": "GitHub",
-  "version": "0.1.0",
-  "description": "连接 GitHub 仓库的 Pull Request、Issue 与 CI 检查状态，提供右侧面板、链接识别转义与悬浮卡片、斜杠指令、# 扩展引用、提交说明草稿与受审批 AI 工具。",
+  "version": "0.2.0",
+  "description": "连接 GitHub 仓库的 Pull Request、Issue、提交与 CI 检查，提供无框右侧工作台、两栏代码差异审阅、免装 gh 设备码授权、链接卡片直开、看板双向状态跟踪、斜杠指令、# 引用与受审批 AI 工具。",
   "i18n": {
     "en-US": {
-      "description": "Connect GitHub Pull Requests, Issues, and CI checks with a native side panel, rich link cards, slash commands, # context mentions, commit message drafts, and approval-gated AI tools.",
+      "description": "Connect GitHub Pull Requests, Issues, Commits, and CI checks with an edge-to-edge side workbench, two-column code diff review, OAuth Device Flow sign-in, direct link cards, session board status tracking, slash commands, # mentions, and approval-gated AI tools.",
       "tools": {
-        "get_pull_request": "Fetch title, status, review, and merge details for a GitHub Pull Request",
-        "list_pull_requests": "List Pull Requests for the target or linked GitHub repository (supports state filter and pagination)",
+        "get_pull_request": "Fetch title, status, review decision, checks summary, and merge details for a GitHub Pull Request",
+        "list_pull_requests": "List Pull Requests for the target or linked GitHub repository (supports state, author, head branch, and limit)",
+        "get_pull_request_files": "List changed files, statuses, and line stats for a GitHub Pull Request",
+        "get_pull_request_diff": "Fetch unified diff patches for an entire GitHub Pull Request or a specific file path (with size guard)",
+        "get_commit_changes": "Fetch commit metadata, changed files, and optional unified diff (prioritizes local Git repository before falling back to GitHub API)",
+        "list_repo_commits": "List recent commits for the repository branch (combines local unpushed markers with GitHub remote commits)",
         "get_issue": "Fetch title, body summary, labels, and status for a GitHub Issue",
         "list_issues": "List Issues for the target or linked GitHub repository (automatically excludes Pull Requests)",
         "get_pr_checks": "Query GitHub Actions / Check Runs results for a Pull Request, branch, or commit SHA",
         "inspect_repo_git": "Combine authorized repository Git status with GitHub remote metadata, branches, changed files, unpushed commits, and worktrees",
         "comment_issue_or_pr": "Post a comment to a GitHub Issue or Pull Request (requires approval)",
+        "review_pull_request_line": "Post an inline review comment on a specific file and line of a Pull Request, or reply to an existing review comment (requires approval)",
         "create_issue": "Create a new Issue in the target or linked GitHub repository (requires approval)",
         "create_pull_request": "Create a Pull Request from the current or specified branch in a GitHub repository (requires approval)"
       }
@@ -38,6 +43,7 @@
     "uses": [
       "host.http@v1",
       "host.secret@v1",
+      "host.auth@v1",
       "host.storage@v1",
       "host.git@v1",
       "host.project@v1",
@@ -49,18 +55,41 @@
   },
   "permissions": [
     "network:api.github.com",
+    "network:github.com",
     "secret:github_token",
+    "auth:account",
     "storage:own",
     "git:status",
     "git:diff",
+    "git:history",
     "git:worktrees",
     "project:read",
     "workspace:read",
+    "session:read",
     "session:context",
     "session:state",
+    "ui:toast",
+    "ui:sheet",
     "ui:open_tab",
-    "events:workspace",
-    "events:project"
+    "ui:navigate",
+    "events:project",
+    "events:workspace"
+  ],
+  "settings": [
+    {
+      "key": "oauth_client_id",
+      "type": "string",
+      "required": false,
+      "title": "GitHub OAuth App Client ID",
+      "description": "可选：配置自定义 GitHub OAuth App Client ID 以启用设备码授权登录。"
+    },
+    {
+      "key": "github_host",
+      "type": "string",
+      "required": false,
+      "title": "GitHub 主机名",
+      "description": "可选：默认 github.com，可配置为自建 GitHub Enterprise 主机名。"
+    }
   ],
   "links": [
     {
@@ -71,7 +100,9 @@
         "http://github.com/{owner}/{repo}/pull/{number}",
         "http://github.com/{owner}/{repo}/pull/{number}/*"
       ],
-      "icon": "git-pull-request"
+      "icon": "git-pull-request",
+      "openViewIdTemplate": "pr-{{owner}}/{{repo}}#{{number}}",
+      "openSheet": true
     },
     {
       "id": "verdor-github-issue",
@@ -81,7 +112,9 @@
         "http://github.com/{owner}/{repo}/issues/{number}",
         "http://github.com/{owner}/{repo}/issues/{number}/*"
       ],
-      "icon": "circle-dot"
+      "icon": "circle-dot",
+      "openViewIdTemplate": "issue-{{owner}}/{{repo}}#{{number}}",
+      "openSheet": true
     },
     {
       "id": "verdor-github-commit",
@@ -91,7 +124,9 @@
         "http://github.com/{owner}/{repo}/commit/{sha}",
         "http://github.com/{owner}/{repo}/commit/{sha}/*"
       ],
-      "icon": "git-commit-horizontal"
+      "icon": "git-commit-horizontal",
+      "openViewIdTemplate": "commit-{{owner}}/{{repo}}@{{sha}}",
+      "openSheet": true
     }
   ],
   "rightSide": {
@@ -99,18 +134,83 @@
     "title": "GitHub",
     "icon": "GitPullRequest",
     "uiMode": "declarative",
+    "chromeMode": "edge",
+    "keepAlive": true,
     "sheet": {
       "enabled": true,
       "policy": "sheet-on-select",
-      "defaultWidthRatio": 0.70
+      "defaultWidthRatio": 0.75
     },
+    "views": [
+      {
+        "viewId": "main",
+        "idPattern": "main",
+        "slot": "compact",
+        "chromeMode": "edge",
+        "title": "GitHub",
+        "skeletonKind": "compact_list",
+        "staleAfterMs": 30000
+      },
+      {
+        "viewId": "pr-*",
+        "idPattern": "pr-*",
+        "slot": "sheet",
+        "chromeMode": "edge",
+        "skeletonKind": "code_review",
+        "staleAfterMs": 30000,
+        "optimisticTitleTemplate": "#{{number}} {{title}}",
+        "optimisticSubtitleTemplate": "{{head}} → {{base}}"
+      },
+      {
+        "viewId": "issue-*",
+        "idPattern": "issue-*",
+        "slot": "sheet",
+        "chromeMode": "edge",
+        "skeletonKind": "document",
+        "staleAfterMs": 30000,
+        "optimisticTitleTemplate": "#{{number}} {{title}}",
+        "optimisticSubtitleTemplate": "{{repo}} · Issue"
+      },
+      {
+        "viewId": "commit-*",
+        "idPattern": "commit-*",
+        "slot": "sheet",
+        "chromeMode": "edge",
+        "skeletonKind": "code_review",
+        "staleAfterMs": 60000,
+        "optimisticTitleTemplate": "@{{shortSha}} {{title}}",
+        "optimisticSubtitleTemplate": "{{repo}} · {{author}}"
+      }
+    ],
     "mobileFallback": "declarative",
     "tuiFallback": "declarative"
   },
+  "slashCommands": [
+    {
+      "name": "pr",
+      "description": "查看指定编号 PR 详情或列出当前仓库开放中 PR",
+      "argumentHint": "[编号]"
+    },
+    {
+      "name": "issue",
+      "description": "查看指定编号 Issue 详情或列出当前仓库开放中 Issue",
+      "argumentHint": "[编号]"
+    },
+    {
+      "name": "checks",
+      "description": "查看指定 PR 或当前分支的 GitHub CI 检查结果",
+      "argumentHint": "[PR编号或分支]"
+    },
+    {
+      "name": "diff",
+      "description": "快速打开当前分支关联 PR 或最近提交的代码差异摘要",
+      "argumentHint": "[PR编号或提交SHA]"
+    }
+  ],
   "tools": [
     {
       "name": "get_pull_request",
-      "description": "获取指定或当前关联 GitHub 仓库 Pull Request 的标题、状态、评审与合并信息",
+      "description": "获取指定或当前关联 GitHub 仓库 Pull Request 的标题、状态、评审裁决、检查汇总与合并信息",
       "requiresApproval": false,
       "inputSchema": {
         "type": "object",
@@ -124,7 +224,7 @@
     },
     {
       "name": "list_pull_requests",
-      "description": "列出指定或当前关联 GitHub 仓库的 Pull Request 列表（支持 state 与分页）",
+      "description": "列出指定或当前关联 GitHub 仓库的 Pull Request 列表（支持 state、author、head 与数量上限）",
       "requiresApproval": false,
       "inputSchema": {
         "type": "object",
@@ -132,7 +232,70 @@
           "owner": { "type": "string" },
           "repo": { "type": "string" },
           "state": { "type": "string", "enum": ["open", "closed", "all"] },
+          "author": { "type": "string" },
+          "head": { "type": "string" },
           "limit": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "name": "get_pull_request_files",
+      "description": "读取指定 Pull Request 的全部变更文件清单、状态码与增删行统计",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "number": { "type": "integer", "description": "Pull Request 编号" },
+          "limit": { "type": "integer", "description": "最大文件数（上限 300）" }
+        },
+        "required": ["number"]
+      }
+    },
+    {
+      "name": "get_pull_request_diff",
+      "description": "读取指定 Pull Request 整体或单个文件的标准 Unified Diff 补丁片段（含体积安全截断）",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "number": { "type": "integer", "description": "Pull Request 编号" },
+          "path": { "type": "string", "description": "可选：仅读取指定相对路径文件的 Unified Diff" },
+          "maxBytes": { "type": "integer", "description": "可选：最大返回字节数（上限 262144）" }
+        },
+        "required": ["number"]
+      }
+    },
+    {
+      "name": "get_commit_changes",
+      "description": "读取本地或远端指定 Commit（默认 HEAD）的提交元数据、变更文件列表与可选单文件 Unified Diff（优先走本地 Git 零网络读取）",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "mountId": { "type": "string" },
+          "sha": { "type": "string", "description": "提交 SHA 或引用（省略时默认 HEAD）" },
+          "path": { "type": "string", "description": "可选：需要获取完整 Unified Diff 的单文件路径" }
+        }
+      }
+    },
+    {
+      "name": "list_repo_commits",
+      "description": "读取当前仓库分支的近期提交历史（优先结合本地未推送标记，自动回退远端提交列表）",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "mountId": { "type": "string" },
+          "branch": { "type": "string", "description": "可选：目标分支或引用" },
+          "limit": { "type": "integer", "description": "返回条数（上限 50）" }
         }
       }
     },
@@ -201,6 +364,27 @@
           "repo": { "type": "string" },
           "number": { "type": "integer" },
           "body": { "type": "string" }
+        },
+        "required": ["number", "body"]
+      }
+    },
+    {
+      "name": "review_pull_request_line",
+      "description": "在指定 Pull Request 的文件与行号上发表行内审阅评论，或回复既有审阅评论（须人工审批）",
+      "requiresApproval": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "number": { "type": "integer", "description": "Pull Request 编号" },
+          "path": { "type": "string", "description": "仓库内相对文件路径（新建行内评论时必填）" },
+          "line": { "type": "integer", "description": "1-based 目标行号（新建行内评论时必填）" },
+          "startLine": { "type": "integer", "description": "可选：多行批注起始行号" },
+          "side": { "type": "string", "enum": ["RIGHT", "LEFT"], "description": "差异侧（默认 RIGHT）" },
+          "commitId": { "type": "string", "description": "可选：关联提交 SHA（省略时取 PR 最新 HEAD）" },
+          "inReplyTo": { "type": "integer", "description": "可选：要回复的已有审阅评论 ID" },
+          "body": { "type": "string", "description": "审阅评论正文（Markdown）" }
         },
         "required": ["number", "body"]
       }

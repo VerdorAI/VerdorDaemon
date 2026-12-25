@@ -12,23 +12,47 @@ import (
 )
 
 // ==============================
-// ai.tools@v1 能力实现（6 只读 + 3 审批写操作）
+// ai.tools@v1 能力实现（10 只读 + 4 审批写操作 · spec/0005、design/0078 §8）
 // ==============================
 
-// Tools 返回暴露给 AI 模型的 9 个 GitHub 协同工具定义（写操作全部锁定 RequiresApproval=true）。
+// Tools 返回暴露给 AI 模型的 14 个 GitHub 协同工具定义（10 个只读查询工具 + 4 个强制 HITL 审批写操作工具）。
 func (p *Plugin) Tools() []*pluginv1.ToolDefinition {
 	return []*pluginv1.ToolDefinition{
 		{
 			Name:             "get_pull_request",
-			Description:      "获取指定或当前关联 GitHub 仓库 Pull Request 的标题、状态、评审与合并信息",
+			Description:      "获取指定或当前关联 GitHub 仓库 Pull Request 的标题、状态、评审裁决、检查汇总与合并信息",
 			RequiresApproval: false,
 			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"number":{"type":"integer"}},"required":["number"]}`,
 		},
 		{
 			Name:             "list_pull_requests",
-			Description:      "列出指定或当前关联 GitHub 仓库的 Pull Request 列表（支持 state 与分页）",
+			Description:      "列出指定或当前关联 GitHub 仓库的 Pull Request 列表（支持 state、author、head 与数量上限）",
 			RequiresApproval: false,
-			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"state":{"type":"string","enum":["open","closed","all"]},"limit":{"type":"integer"}}}`,
+			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"state":{"type":"string","enum":["open","closed","all"]},"author":{"type":"string"},"head":{"type":"string"},"limit":{"type":"integer"}}}`,
+		},
+		{
+			Name:             "get_pull_request_files",
+			Description:      "读取指定 Pull Request 的全部变更文件清单、状态码与增删行统计",
+			RequiresApproval: false,
+			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"number":{"type":"integer"},"limit":{"type":"integer"}},"required":["number"]}`,
+		},
+		{
+			Name:             "get_pull_request_diff",
+			Description:      "读取指定 Pull Request 整体或单个文件的标准 Unified Diff 补丁片段（含体积安全截断）",
+			RequiresApproval: false,
+			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"number":{"type":"integer"},"path":{"type":"string"},"maxBytes":{"type":"integer"}},"required":["number"]}`,
+		},
+		{
+			Name:             "get_commit_changes",
+			Description:      "读取本地或远端指定 Commit（默认 HEAD）的提交元数据、变更文件列表与可选单文件 Unified Diff（优先走本地 Git 零网络读取）",
+			RequiresApproval: false,
+			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"mountId":{"type":"string"},"sha":{"type":"string"},"path":{"type":"string"}}}`,
+		},
+		{
+			Name:             "list_repo_commits",
+			Description:      "读取当前仓库分支的近期提交历史（优先结合本地未推送标记，自动回退远端提交列表）",
+			RequiresApproval: false,
+			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"mountId":{"type":"string"},"branch":{"type":"string"},"limit":{"type":"integer"}}}`,
 		},
 		{
 			Name:             "get_issue",
@@ -61,6 +85,12 @@ func (p *Plugin) Tools() []*pluginv1.ToolDefinition {
 			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"number":{"type":"integer"},"body":{"type":"string"}},"required":["number","body"]}`,
 		},
 		{
+			Name:             "review_pull_request_line",
+			Description:      "在指定 Pull Request 的文件与行号上发表行内审阅评论，或回复既有审阅评论（须人工审批）",
+			RequiresApproval: true,
+			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"number":{"type":"integer"},"path":{"type":"string"},"line":{"type":"integer"},"startLine":{"type":"integer"},"side":{"type":"string","enum":["RIGHT","LEFT"]},"commitId":{"type":"string"},"inReplyTo":{"type":"integer"},"body":{"type":"string"}},"required":["number","body"]}`,
+		},
+		{
 			Name:             "create_issue",
 			Description:      "在指定或当前关联 GitHub 仓库创建新的 Issue（须人工审批）",
 			RequiresApproval: true,
@@ -75,96 +105,151 @@ func (p *Plugin) Tools() []*pluginv1.ToolDefinition {
 	}
 }
 
-// CallTool 分发并执行指定的 GitHub AI 工具，所有外部请求与宿主读取均经由 host 回调完成。
+// CallTool 分发并执行指定的 GitHub AI 工具，所有外部网络与宿主域读取均经由 host 回调完成；
+// 当 10 个单实体工具在非空 `session_id` 下成功执行时，自动幂等登记至当前会话看板「状态」分组（design/0078 §8.2）。
 func (p *Plugin) CallTool(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
 	ctx, loc := withRequestLocale(ctx, req.GetLocale())
+	sid := strings.TrimSpace(req.GetSessionId())
+	input := req.GetInputJson()
+
 	switch req.GetToolName() {
 	case "get_pull_request":
-		return p.toolGetPullRequest(ctx, host, req.GetInputJson())
+		return p.toolGetPullRequest(ctx, host, sid, input)
 	case "list_pull_requests":
-		return p.toolListPullRequests(ctx, host, req.GetInputJson())
+		return p.toolListPullRequests(ctx, host, input)
+	case "get_pull_request_files":
+		return p.toolGetPullRequestFiles(ctx, host, sid, input)
+	case "get_pull_request_diff":
+		return p.toolGetPullRequestDiff(ctx, host, sid, input)
+	case "get_commit_changes":
+		return p.toolGetCommitChanges(ctx, host, sid, input)
+	case "list_repo_commits":
+		return p.toolListRepoCommits(ctx, host, input)
 	case "get_issue":
-		return p.toolGetIssue(ctx, host, req.GetInputJson())
+		return p.toolGetIssue(ctx, host, sid, input)
 	case "list_issues":
-		return p.toolListIssues(ctx, host, req.GetInputJson())
+		return p.toolListIssues(ctx, host, input)
 	case "get_pr_checks":
-		return p.toolGetPRChecks(ctx, host, req.GetInputJson())
+		return p.toolGetPRChecks(ctx, host, sid, input)
 	case "inspect_repo_git":
-		return p.toolInspectRepoGit(ctx, host, req.GetInputJson())
+		return p.toolInspectRepoGit(ctx, host, input)
 	case "comment_issue_or_pr":
-		return p.toolCommentIssueOrPR(ctx, host, req.GetInputJson())
+		return p.toolCommentIssueOrPR(ctx, host, sid, input)
+	case "review_pull_request_line":
+		return p.toolReviewPullRequestLine(ctx, host, sid, input)
 	case "create_issue":
-		return p.toolCreateIssue(ctx, host, req.GetInputJson())
+		return p.toolCreateIssue(ctx, host, sid, input)
 	case "create_pull_request":
-		return p.toolCreatePullRequest(ctx, host, req.GetInputJson())
+		return p.toolCreatePullRequest(ctx, host, sid, input)
 	default:
 		return toolErr(t(loc, "tools.err_unknown", map[string]string{"tool": req.GetToolName()})), nil
 	}
 }
 
-func (p *Plugin) toolGetPullRequest(ctx context.Context, host *pluginsdk.HostClient, inputJSON string) (*pluginv1.CallToolResponse, error) {
+// ==============================
+// 私有只读与审批写操作工具实现
+// ==============================
+
+func (p *Plugin) toolGetPullRequest(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
+	loc := pluginsdk.LocaleFromContext(ctx)
 	var in struct {
 		Owner  string `json:"owner"`
 		Repo   string `json:"repo"`
 		Number int    `json:"number"`
 	}
 	if err := json.Unmarshal([]byte(inputJSON), &in); err != nil || in.Number <= 0 {
-		return toolErr(t(pluginsdk.LocaleFromContext(ctx), "tools.err_invalid_pr_number", nil)), nil
+		return toolErr(t(loc, "tools.err_invalid_pr_number", nil)), nil
 	}
 	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
 	if err != nil {
 		return toolErr(err.Error()), nil
 	}
-	pr, err := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, in.Number)
-	if err != nil {
-		return toolErr(err.Error()), nil
+	bundle, err := p.fetchPullRequestBundle(ctx, host, target.Owner, target.Repo, in.Number)
+	if err != nil || bundle == nil || bundle.PR == nil {
+		if err != nil {
+			return toolErr(err.Error()), nil
+		}
+		return toolErr(t(loc, "client.err_not_found", nil)), nil
 	}
+	pr := bundle.PR
+	cs := summarizeCheckRuns(bundle.Checks, loc)
+	p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, pr))
+
 	return toolJSON(map[string]any{
-		"repo":       target.Slug(),
-		"number":     pr.Number,
-		"title":      pr.Title,
-		"state":      prDisplayState(pr),
-		"draft":      pr.Draft,
-		"merged":     pr.Merged || pr.MergedAt != "",
-		"author":     pr.User.Login,
-		"head":       pr.Head.Ref,
-		"base":       pr.Base.Ref,
-		"additions":  pr.Additions,
-		"deletions":  pr.Deletions,
-		"comments":   pr.Comments,
-		"url":        pr.HTMLURL,
-		"body":       truncateText(pr.Body, 4000),
-		"updated_at": pr.UpdatedAt,
+		"repo":                  target.Slug(),
+		"number":                pr.Number,
+		"title":                 pr.Title,
+		"state":                 prDisplayState(pr),
+		"draft":                 pr.Draft,
+		"merged":                pr.Merged || pr.MergedAt != "",
+		"author":                pr.User.Login,
+		"head":                  pr.Head.Ref,
+		"head_sha":              pr.Head.SHA,
+		"base":                  pr.Base.Ref,
+		"additions":             pr.Additions,
+		"deletions":             pr.Deletions,
+		"changed_files":         pr.ChangedFiles,
+		"comments":              pr.Comments,
+		"review_decision":       pr.ReviewDecision,
+		"review_comments_count": len(bundle.ReviewComments),
+		"checks_summary":        cs.Text,
+		"via_graphql":           bundle.ViaGraphQL,
+		"url":                   pr.HTMLURL,
+		"body":                  truncateText(pr.Body, 4000),
+		"updated_at":            pr.UpdatedAt,
 	}), nil
 }
 
 func (p *Plugin) toolListPullRequests(ctx context.Context, host *pluginsdk.HostClient, inputJSON string) (*pluginv1.CallToolResponse, error) {
 	var in struct {
-		Owner string `json:"owner"`
-		Repo  string `json:"repo"`
-		State string `json:"state"`
-		Limit int    `json:"limit"`
+		Owner  string `json:"owner"`
+		Repo   string `json:"repo"`
+		State  string `json:"state"`
+		Author string `json:"author"`
+		Head   string `json:"head"`
+		Limit  int    `json:"limit"`
 	}
 	_ = json.Unmarshal([]byte(inputJSON), &in)
 	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
 	if err != nil {
 		return toolErr(err.Error()), nil
 	}
-	prs, err := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, in.State, in.Limit)
+	fetchLim := in.Limit
+	if (in.Author != "" || in.Head != "") && (fetchLim <= 0 || fetchLim < 30) {
+		fetchLim = 30
+	}
+	prs, err := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, in.State, fetchLim)
 	if err != nil {
 		return toolErr(err.Error()), nil
 	}
+	authorFilter := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.Author), "@"))
+	headFilter := strings.TrimSpace(in.Head)
+	if idx := strings.IndexByte(headFilter, ':'); idx >= 0 {
+		headFilter = headFilter[idx+1:]
+	}
+
 	items := make([]map[string]any, 0, len(prs))
 	for _, pr := range prs {
+		if authorFilter != "" && !strings.EqualFold(pr.User.Login, authorFilter) {
+			continue
+		}
+		if headFilter != "" && !strings.EqualFold(pr.Head.Ref, headFilter) {
+			continue
+		}
 		items = append(items, map[string]any{
-			"number": pr.Number,
-			"title":  pr.Title,
-			"state":  prDisplayState(&pr),
-			"author": pr.User.Login,
-			"head":   pr.Head.Ref,
-			"base":   pr.Base.Ref,
-			"url":    pr.HTMLURL,
+			"number":    pr.Number,
+			"title":     pr.Title,
+			"state":     prDisplayState(&pr),
+			"author":    pr.User.Login,
+			"head":      pr.Head.Ref,
+			"base":      pr.Base.Ref,
+			"additions": pr.Additions,
+			"deletions": pr.Deletions,
+			"url":       pr.HTMLURL,
 		})
+		if in.Limit > 0 && len(items) >= in.Limit {
+			break
+		}
 	}
 	return toolJSON(map[string]any{
 		"repo":  target.Slug(),
@@ -173,7 +258,200 @@ func (p *Plugin) toolListPullRequests(ctx context.Context, host *pluginsdk.HostC
 	}), nil
 }
 
-func (p *Plugin) toolGetIssue(ctx context.Context, host *pluginsdk.HostClient, inputJSON string) (*pluginv1.CallToolResponse, error) {
+func (p *Plugin) toolGetPullRequestFiles(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
+	loc := pluginsdk.LocaleFromContext(ctx)
+	var in struct {
+		Owner  string `json:"owner"`
+		Repo   string `json:"repo"`
+		Number int    `json:"number"`
+		Limit  int    `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(inputJSON), &in); err != nil || in.Number <= 0 {
+		return toolErr(t(loc, "tools.err_invalid_pr_number", nil)), nil
+	}
+	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
+	if err != nil {
+		return toolErr(err.Error()), nil
+	}
+	files, truncated, err := p.fetchPullRequestFiles(ctx, host, target.Owner, target.Repo, in.Number, in.Limit)
+	if err != nil {
+		return toolErr(err.Error()), nil
+	}
+
+	out := make([]map[string]any, 0, len(files))
+	for _, f := range files {
+		norm := normalizeGitFileStatus(f.Status)
+		isBin := f.Patch == "" && f.Additions == 0 && f.Deletions == 0 && f.Changes == 0 && norm != "A" && norm != "D" && norm != "R"
+		out = append(out, map[string]any{
+			"path":          f.Filename,
+			"previous_path": f.PreviousFilename,
+			"status":        norm,
+			"additions":     f.Additions,
+			"deletions":     f.Deletions,
+			"changes":       f.Changes,
+			"is_binary":     isBin,
+		})
+	}
+
+	p.trackPRByNumberBestEffort(ctx, host, sessionID, target, in.Number)
+	return toolJSON(map[string]any{
+		"repo":      target.Slug(),
+		"number":    in.Number,
+		"count":     len(out),
+		"truncated": truncated,
+		"files":     out,
+	}), nil
+}
+
+func (p *Plugin) toolGetPullRequestDiff(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
+	loc := pluginsdk.LocaleFromContext(ctx)
+	var in struct {
+		Owner    string `json:"owner"`
+		Repo     string `json:"repo"`
+		Number   int    `json:"number"`
+		Path     string `json:"path"`
+		MaxBytes int    `json:"maxBytes"`
+	}
+	if err := json.Unmarshal([]byte(inputJSON), &in); err != nil || in.Number <= 0 {
+		return toolErr(t(loc, "tools.err_invalid_pr_number", nil)), nil
+	}
+	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
+	if err != nil {
+		return toolErr(err.Error()), nil
+	}
+	maxBytes := in.MaxBytes
+	if maxBytes <= 0 || maxBytes > maxDiffSliceBytes {
+		maxBytes = maxDiffSliceBytes
+	}
+
+	filePath := strings.TrimSpace(in.Path)
+	if filePath != "" {
+		single, sErr := p.buildSinglePRFileDiffPayload(ctx, host, target, in.Number, filePath)
+		if sErr != nil {
+			return toolErr(sErr.Error()), nil
+		}
+		diffText, _ := single["unifiedDiff"].(string)
+		clamped, trunc := clampUnifiedDiffBytes(diffText, maxBytes)
+		single["unifiedDiff"] = clamped
+		single["patch"] = clamped
+		if trunc {
+			single["truncated"] = true
+		}
+		p.trackPRByNumberBestEffort(ctx, host, sessionID, target, in.Number)
+		return toolJSON(single), nil
+	}
+
+	rawDiff, dErr := p.fetchPullRequestRawDiff(ctx, host, target.Owner, target.Repo, in.Number)
+	if dErr != nil || (!strings.Contains(rawDiff, "diff --git ") && !strings.Contains(rawDiff, "@@ ")) {
+		files, _, fErr := p.fetchPullRequestFiles(ctx, host, target.Owner, target.Repo, in.Number, maxPRFilesCount)
+		if fErr != nil {
+			if dErr != nil {
+				return toolErr(dErr.Error()), nil
+			}
+			return toolErr(fErr.Error()), nil
+		}
+		var sb strings.Builder
+		for _, f := range files {
+			if f.Patch == "" {
+				continue
+			}
+			sb.WriteString(ensureUnifiedDiffHeader(f.PreviousFilename, f.Filename, normalizeGitFileStatus(f.Status), f.Patch))
+			if !strings.HasSuffix(f.Patch, "\n") {
+				sb.WriteByte('\n')
+			}
+			if sb.Len() > maxBytes {
+				break
+			}
+		}
+		rawDiff = sb.String()
+	}
+
+	clamped, truncated := clampUnifiedDiffBytes(rawDiff, maxBytes)
+	p.trackPRByNumberBestEffort(ctx, host, sessionID, target, in.Number)
+	return toolJSON(map[string]any{
+		"repo":      target.Slug(),
+		"number":    in.Number,
+		"diff":      clamped,
+		"truncated": truncated,
+	}), nil
+}
+
+func (p *Plugin) toolGetCommitChanges(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
+	var in struct {
+		Owner   string `json:"owner"`
+		Repo    string `json:"repo"`
+		MountID string `json:"mountId"`
+		SHA     string `json:"sha"`
+		Path    string `json:"path"`
+	}
+	_ = json.Unmarshal([]byte(inputJSON), &in)
+	target, err := p.resolveTargetRepoOrLocalMount(ctx, host, in.Owner, in.Repo, in.MountID)
+	if err != nil {
+		return toolErr(err.Error()), nil
+	}
+	sha := strings.TrimSpace(in.SHA)
+	if sha == "" {
+		sha = "HEAD"
+	}
+
+	meta, files, truncated, err := p.resolveCommitChanges(ctx, host, target, sha)
+	if err != nil {
+		return toolErr(err.Error()), nil
+	}
+
+	result := map[string]any{
+		"repo":      target.Slug(),
+		"mount_id":  target.MountID,
+		"sha":       meta.Hash,
+		"short_sha": meta.ShortHash,
+		"subject":   meta.Subject,
+		"author":    meta.AuthorName,
+		"source":    meta.Source,
+		"unpushed":  meta.Unpushed,
+		"additions": meta.Additions,
+		"deletions": meta.Deletions,
+		"truncated": truncated,
+		"files":     files,
+	}
+	if fp := strings.TrimSpace(in.Path); fp != "" {
+		single, sErr := p.resolveCommitSingleFileDiff(ctx, host, target, meta.Hash, fp)
+		if sErr != nil {
+			return toolErr(sErr.Error()), nil
+		}
+		result["file_diff"] = single
+	}
+
+	p.autoTrackMCPEntity(ctx, host, sessionID, buildCommitBoardTrack(target, meta.Hash, meta.Subject, meta.URL))
+	return toolJSON(result), nil
+}
+
+func (p *Plugin) toolListRepoCommits(ctx context.Context, host *pluginsdk.HostClient, inputJSON string) (*pluginv1.CallToolResponse, error) {
+	var in struct {
+		Owner   string `json:"owner"`
+		Repo    string `json:"repo"`
+		MountID string `json:"mountId"`
+		Branch  string `json:"branch"`
+		Limit   int    `json:"limit"`
+	}
+	_ = json.Unmarshal([]byte(inputJSON), &in)
+	target, err := p.resolveTargetRepoOrLocalMount(ctx, host, in.Owner, in.Repo, in.MountID)
+	if err != nil {
+		return toolErr(err.Error()), nil
+	}
+	commits, err := p.listUnifiedCommits(ctx, host, target, in.Branch, in.Limit)
+	if err != nil {
+		return toolErr(err.Error()), nil
+	}
+	return toolJSON(map[string]any{
+		"repo":     target.Slug(),
+		"mount_id": target.MountID,
+		"branch":   firstNonEmpty(strings.TrimSpace(in.Branch), target.Branch),
+		"count":    len(commits),
+		"commits":  commits,
+	}), nil
+}
+
+func (p *Plugin) toolGetIssue(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
 	var in struct {
 		Owner  string `json:"owner"`
 		Repo   string `json:"repo"`
@@ -196,6 +474,8 @@ func (p *Plugin) toolGetIssue(ctx context.Context, host *pluginsdk.HostClient, i
 			labels = append(labels, l.Name)
 		}
 	}
+	p.autoTrackMCPEntity(ctx, host, sessionID, buildIssueBoardTrack(target, issue))
+
 	return toolJSON(map[string]any{
 		"repo":       target.Slug(),
 		"number":     issue.Number,
@@ -243,7 +523,7 @@ func (p *Plugin) toolListIssues(ctx context.Context, host *pluginsdk.HostClient,
 	}), nil
 }
 
-func (p *Plugin) toolGetPRChecks(ctx context.Context, host *pluginsdk.HostClient, inputJSON string) (*pluginv1.CallToolResponse, error) {
+func (p *Plugin) toolGetPRChecks(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
 	var in struct {
 		Owner  string `json:"owner"`
 		Repo   string `json:"repo"`
@@ -256,21 +536,19 @@ func (p *Plugin) toolGetPRChecks(ctx context.Context, host *pluginsdk.HostClient
 		return toolErr(err.Error()), nil
 	}
 	ref := strings.TrimSpace(in.Ref)
-	if ref == "" && in.Number > 0 {
+	var trackedPR *ghPullRequest
+	if in.Number > 0 {
 		pr, pErr := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, in.Number)
 		if pErr != nil {
 			return toolErr(pErr.Error()), nil
 		}
-		ref = strings.TrimSpace(pr.Head.SHA)
+		trackedPR = pr
 		if ref == "" {
-			ref = strings.TrimSpace(pr.Head.Ref)
+			ref = firstNonEmpty(strings.TrimSpace(pr.Head.SHA), strings.TrimSpace(pr.Head.Ref))
 		}
 	}
 	if ref == "" {
-		ref = strings.TrimSpace(target.HeadSHA)
-		if ref == "" {
-			ref = strings.TrimSpace(target.Branch)
-		}
+		ref = firstNonEmpty(strings.TrimSpace(target.HeadSHA), strings.TrimSpace(target.Branch))
 	}
 	loc := pluginsdk.LocaleFromContext(ctx)
 	if ref == "" {
@@ -282,6 +560,12 @@ func (p *Plugin) toolGetPRChecks(ctx context.Context, host *pluginsdk.HostClient
 		return toolErr(err.Error()), nil
 	}
 	summary := summarizeCheckRuns(runs.CheckRuns, loc)
+	if trackedPR != nil {
+		p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, trackedPR))
+	} else if ghCommitSHARe.MatchString(ref) {
+		p.autoTrackMCPEntity(ctx, host, sessionID, buildCommitBoardTrack(target, ref, "", ""))
+	}
+
 	return toolJSON(map[string]any{
 		"repo":        target.Slug(),
 		"ref":         ref,
@@ -342,7 +626,7 @@ func (p *Plugin) toolInspectRepoGit(ctx context.Context, host *pluginsdk.HostCli
 	return toolJSON(result), nil
 }
 
-func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostClient, inputJSON string) (*pluginv1.CallToolResponse, error) {
+func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
 	var in struct {
 		Owner  string `json:"owner"`
 		Repo   string `json:"repo"`
@@ -361,8 +645,8 @@ func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostC
 		ID      int64  `json:"id"`
 		HTMLURL string `json:"html_url"`
 	}
-	ep := buildRepoEndpoint(target.Owner, target.Repo, fmt.Sprintf("/issues/%d/comments", in.Number), nil)
-	if err := p.githubPostJSON(ctx, host, ep, map[string]string{"body": in.Body}, &created); err != nil {
+	apiPath := buildRepoPath(target.Owner, target.Repo, fmt.Sprintf("/issues/%d/comments", in.Number), nil)
+	if err := p.githubPostPath(ctx, host, apiPath, map[string]string{"body": in.Body}, &created); err != nil {
 		return toolErr(err.Error()), nil
 	}
 	p.invalidateHTTPCache()
@@ -370,6 +654,8 @@ func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostC
 		"repo":   target.Slug(),
 		"number": strconv.Itoa(in.Number),
 	}))
+	p.trackCommentedIssueOrPR(ctx, host, sessionID, target, in.Number, created.HTMLURL)
+
 	return toolJSON(map[string]any{
 		"repo":       target.Slug(),
 		"number":     in.Number,
@@ -378,7 +664,95 @@ func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostC
 	}), nil
 }
 
-func (p *Plugin) toolCreateIssue(ctx context.Context, host *pluginsdk.HostClient, inputJSON string) (*pluginv1.CallToolResponse, error) {
+func (p *Plugin) toolReviewPullRequestLine(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
+	var in struct {
+		Owner     string `json:"owner"`
+		Repo      string `json:"repo"`
+		Number    int    `json:"number"`
+		Path      string `json:"path"`
+		Line      int    `json:"line"`
+		StartLine int    `json:"startLine"`
+		Side      string `json:"side"`
+		CommitID  string `json:"commitId"`
+		InReplyTo int64  `json:"inReplyTo"`
+		Body      string `json:"body"`
+	}
+	loc := pluginsdk.LocaleFromContext(ctx)
+	if err := json.Unmarshal([]byte(inputJSON), &in); err != nil || in.Number <= 0 || strings.TrimSpace(in.Body) == "" {
+		return toolErr(t(loc, "tools.err_invalid_review_line", nil)), nil
+	}
+	filePath := strings.TrimSpace(in.Path)
+	if in.InReplyTo <= 0 && (filePath == "" || in.Line <= 0) {
+		return toolErr(t(loc, "tools.err_invalid_review_line", nil)), nil
+	}
+
+	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
+	if err != nil {
+		return toolErr(err.Error()), nil
+	}
+
+	var (
+		apiPath string
+		payload map[string]any
+		pr      *ghPullRequest
+	)
+	if in.InReplyTo > 0 {
+		apiPath = buildRepoPath(target.Owner, target.Repo, fmt.Sprintf("/pulls/%d/comments/%d/replies", in.Number, in.InReplyTo), nil)
+		payload = map[string]any{"body": in.Body}
+	} else {
+		commitID := strings.TrimSpace(in.CommitID)
+		if fetched, pErr := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, in.Number); pErr == nil && fetched != nil {
+			pr = fetched
+			if commitID == "" {
+				commitID = strings.TrimSpace(fetched.Head.SHA)
+			}
+		}
+		side := strings.ToUpper(strings.TrimSpace(in.Side))
+		if side != "LEFT" {
+			side = "RIGHT"
+		}
+		apiPath = buildRepoPath(target.Owner, target.Repo, fmt.Sprintf("/pulls/%d/comments", in.Number), nil)
+		payload = map[string]any{
+			"body": in.Body,
+			"path": filePath,
+			"line": in.Line,
+			"side": side,
+		}
+		if commitID != "" {
+			payload["commit_id"] = commitID
+		}
+		if in.StartLine > 0 && in.StartLine < in.Line {
+			payload["start_line"] = in.StartLine
+			payload["start_side"] = side
+		}
+	}
+
+	var created ghReviewComment
+	if err := p.githubPostPath(ctx, host, apiPath, payload, &created); err != nil {
+		return toolErr(err.Error()), nil
+	}
+	p.invalidateHTTPCache()
+	p.notifyViewRefresh(ctx, host, t(loc, "tools.toast_pr_reviewed", map[string]string{
+		"repo":   target.Slug(),
+		"number": strconv.Itoa(in.Number),
+	}))
+	if pr != nil {
+		p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, pr))
+	} else {
+		p.trackPRByNumberBestEffort(ctx, host, sessionID, target, in.Number)
+	}
+
+	return toolJSON(map[string]any{
+		"repo":       target.Slug(),
+		"number":     in.Number,
+		"comment_id": created.ID,
+		"path":       firstNonEmpty(created.Path, filePath),
+		"line":       max(created.Line, in.Line),
+		"url":        created.HTMLURL,
+	}), nil
+}
+
+func (p *Plugin) toolCreateIssue(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
 	var in struct {
 		Owner  string   `json:"owner"`
 		Repo   string   `json:"repo"`
@@ -402,13 +776,18 @@ func (p *Plugin) toolCreateIssue(ctx context.Context, host *pluginsdk.HostClient
 		payload["labels"] = in.Labels
 	}
 	var created ghIssue
-	if err := p.githubPostJSON(ctx, host, buildRepoEndpoint(target.Owner, target.Repo, "/issues", nil), payload, &created); err != nil {
+	if err := p.githubPostPath(ctx, host, buildRepoPath(target.Owner, target.Repo, "/issues", nil), payload, &created); err != nil {
 		return toolErr(err.Error()), nil
+	}
+	if created.Title == "" {
+		created.Title = strings.TrimSpace(in.Title)
 	}
 	p.invalidateHTTPCache()
 	p.notifyViewRefresh(ctx, host, t(loc, "tools.toast_issue_created", map[string]string{
 		"number": strconv.Itoa(created.Number),
 	}))
+	p.autoTrackMCPEntity(ctx, host, sessionID, buildIssueBoardTrack(target, &created))
+
 	return toolJSON(map[string]any{
 		"repo":   target.Slug(),
 		"number": created.Number,
@@ -417,7 +796,7 @@ func (p *Plugin) toolCreateIssue(ctx context.Context, host *pluginsdk.HostClient
 	}), nil
 }
 
-func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.HostClient, inputJSON string) (*pluginv1.CallToolResponse, error) {
+func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
 	var in struct {
 		Owner string `json:"owner"`
 		Repo  string `json:"repo"`
@@ -435,17 +814,11 @@ func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.Host
 	if err != nil {
 		return toolErr(err.Error()), nil
 	}
-	head := strings.TrimSpace(in.Head)
-	if head == "" {
-		head = strings.TrimSpace(target.Branch)
-	}
+	head := firstNonEmpty(strings.TrimSpace(in.Head), strings.TrimSpace(target.Branch))
 	if head == "" {
 		return toolErr(t(loc, "tools.err_missing_head_branch", nil)), nil
 	}
-	base := strings.TrimSpace(in.Base)
-	if base == "" {
-		base = "main"
-	}
+	base := firstNonEmpty(strings.TrimSpace(in.Base), "main")
 	body := strings.TrimSpace(in.Body)
 	if body == "" && host != nil && target.MountID != "" {
 		// 经 host.workspace@v1 只读检测仓库内 PR 模板，辅助补全初始正文。
@@ -466,13 +839,19 @@ func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.Host
 		"draft": in.Draft,
 	}
 	var created ghPullRequest
-	if err := p.githubPostJSON(ctx, host, buildRepoEndpoint(target.Owner, target.Repo, "/pulls", nil), payload, &created); err != nil {
+	if err := p.githubPostPath(ctx, host, buildRepoPath(target.Owner, target.Repo, "/pulls", nil), payload, &created); err != nil {
 		return toolErr(err.Error()), nil
 	}
+	if created.Title == "" {
+		created.Title = strings.TrimSpace(in.Title)
+	}
+	created.Draft = in.Draft || created.Draft
 	p.invalidateHTTPCache()
 	p.notifyViewRefresh(ctx, host, t(loc, "tools.toast_pr_created", map[string]string{
 		"number": strconv.Itoa(created.Number),
 	}))
+	p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, &created))
+
 	return toolJSON(map[string]any{
 		"repo":   target.Slug(),
 		"number": created.Number,
@@ -484,8 +863,68 @@ func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.Host
 }
 
 // ==============================
-// 私有工具响应与状态摘要辅助
+// 私有看板自动登记、仓库回退与状态摘要辅助
 // ==============================
+
+func (p *Plugin) resolveTargetRepoOrLocalMount(ctx context.Context, host *pluginsdk.HostClient, explicitOwner, explicitRepo, mountHint string) (resolvedRepo, error) {
+	target, err := p.resolveTargetRepo(ctx, host, explicitOwner, explicitRepo, mountHint)
+	if err == nil {
+		return target, nil
+	}
+	if strings.TrimSpace(explicitOwner) == "" && host != nil {
+		if sumResp, sErr := host.Git().GetSummary(ctx, &pluginv1.GetGitSummaryRequest{MountId: strings.TrimSpace(mountHint)}); sErr == nil && sumResp != nil && sumResp.GetSummary() != nil {
+			sum := sumResp.GetSummary()
+			if sum.GetMountId() != "" {
+				return resolvedRepo{
+					MountID:    sum.GetMountId(),
+					MountAlias: sum.GetMountAlias(),
+					Branch:     sum.GetBranch(),
+					HeadSHA:    sum.GetHeadSha(),
+				}, nil
+			}
+		}
+	}
+	return resolvedRepo{}, err
+}
+
+func (p *Plugin) trackPRByNumberBestEffort(ctx context.Context, host *pluginsdk.HostClient, sessionID string, target resolvedRepo, num int) {
+	if strings.TrimSpace(sessionID) == "" || num <= 0 {
+		return
+	}
+	if pr, err := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num); err == nil && pr != nil {
+		p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, pr))
+		return
+	}
+	p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, &ghPullRequest{Number: num, State: "open"}))
+}
+
+func (p *Plugin) trackCommentedIssueOrPR(ctx context.Context, host *pluginsdk.HostClient, sessionID string, target resolvedRepo, num int, commentURL string) {
+	if strings.TrimSpace(sessionID) == "" || num <= 0 {
+		return
+	}
+	if strings.Contains(commentURL, "/pull/") {
+		p.trackPRByNumberBestEffort(ctx, host, sessionID, target, num)
+		return
+	}
+	if pr, err := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num); err == nil && pr != nil && pr.Number == num {
+		p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, pr))
+		return
+	}
+	if issue, err := p.fetchIssue(ctx, host, target.Owner, target.Repo, num); err == nil && issue != nil {
+		p.autoTrackMCPEntity(ctx, host, sessionID, buildIssueBoardTrack(target, issue))
+		return
+	}
+	p.autoTrackMCPEntity(ctx, host, sessionID, buildIssueBoardTrack(target, &ghIssue{Number: num, State: "open"}))
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
 
 type checkSummary struct {
 	Text string
@@ -537,7 +976,11 @@ func prDisplayState(pr *ghPullRequest) string {
 	if pr.Draft {
 		return "draft"
 	}
-	return strings.ToLower(strings.TrimSpace(pr.State))
+	st := strings.ToLower(strings.TrimSpace(pr.State))
+	if st == "" {
+		return "open"
+	}
+	return st
 }
 
 func toolJSON(v any) *pluginv1.CallToolResponse {

@@ -16,28 +16,32 @@ import (
 // ==============================
 
 const (
-	// PluginID 为官方内置 GitHub 插件的全局唯一保留标识符。
+	// PluginID 为官方内置 GitHub 插件的全局唯一保留标识符（design/0078）。
 	PluginID = "verdor-github"
-	// PluginVersion 为当前内置 GitHub 插件的语义版本号。
-	PluginVersion = "0.1.0"
+	// PluginVersion 为当前内置 GitHub 插件的语义版本号（v0.2.0 对应 spec/0005 与 design/0078 v2）。
+	PluginVersion = "0.2.0"
 )
 
-// Plugin 实现官方内置 GitHub 插件的全部公开 Provider 接口，
-// 所有外部网络、密钥、存储、Git、项目与事件交互均通过按次注入的 [pluginsdk.HostClient] 完成。
+// Plugin 实现官方内置 GitHub 插件的全部公开 Provider 接口（含 [pluginsdk.DataQueryProvider] 与 [pluginsdk.BoardStatusTracker]），
+// 所有外部网络、认证账号、密钥、存储、Git、项目与事件交互均通过按次注入的 [pluginsdk.HostClient] 完成。
 type Plugin struct {
 	server  *pluginsdk.Server
 	dataRev atomic.Uint64
 
-	mu                   sync.Mutex
-	httpCache            map[string]cachedHTTPResponse // 按 URL 缓存最近响应与 ETag，减少 GitHub API 配额消耗
-	watchedProjectScopes map[string]bool               // 记录已动态挂载 events:workspace 监听的项目作用域键
-	lastRefreshAt        time.Time                     // 工作区事件触发刷新视图的防抖时间戳
+	mu                     sync.Mutex
+	httpCache              map[string]cachedHTTPResponse // 按凭据指纹 + 方法 + URL + Accept 缓存 GET 响应与 ETag
+	watchedProjectScopes   map[string]bool               // 记录已动态挂载 events:workspace 监听的项目作用域键
+	lastRefreshAt          time.Time                     // 工作区与 Git HEAD/分支事件触发刷新的防抖时间戳
+	deviceAuth             *deviceAuthSession            // 单实例 OAuth Device Flow 状态机与后台轮询句柄
+	deviceAuthSeq          uint64                        // 单调递增的设备授权会话序号，防止旧轮询协程写脏新会话
+	devicePollBaseInterval time.Duration                 // 仅供单测覆写轮询等待基准；生产环境为 0（严格按 RFC 8628 秒级退避）
 }
 
 type cachedHTTPResponse struct {
-	etag      string
-	body      []byte
-	fetchedAt time.Time
+	etag        string
+	contentType string
+	body        []byte
+	fetchedAt   time.Time
 }
 
 // NewPlugin 构造就绪的官方内置 GitHub [Plugin] 实例并装配公开 [pluginsdk.Server]。
@@ -63,6 +67,7 @@ func NewPlugin() *Plugin {
 		UsedAbilities: []string{
 			pluginsdk.AbilityHostHTTP,
 			pluginsdk.AbilityHostSecret,
+			pluginsdk.AbilityHostAuth,
 			pluginsdk.AbilityHostStorage,
 			pluginsdk.AbilityHostGit,
 			pluginsdk.AbilityHostProject,
@@ -79,6 +84,8 @@ func NewPlugin() *Plugin {
 		SlashCommands: p,
 		Mentions:      p,
 		CommitMessage: p,
+		DataQueries:   p,
+		BoardTracker:  p,
 	})
 	return p
 }
@@ -88,14 +95,10 @@ func (p *Plugin) Server() *pluginsdk.Server {
 	return p.server
 }
 
-// OnActivate 在内置插件启用或权限变更时重置内存态并执行阶段一事件订阅（仅订阅全局 events:project；
-// 依赖具体挂载的 events:workspace 将在进入活跃项目作用域后由 ensureWorkspaceEventSubscription 按项目动态挂载）。
+// OnActivate 在内置插件启用或权限变更时重置内存态、终止残留轮询并执行阶段一事件订阅
+// （仅订阅全局 events:project；依赖具体挂载的 events:workspace 在进入活跃项目作用域后动态升级）。
 func (p *Plugin) OnActivate(ctx context.Context, host *pluginsdk.HostClient) error {
-	p.mu.Lock()
-	p.httpCache = make(map[string]cachedHTTPResponse)
-	p.watchedProjectScopes = make(map[string]bool)
-	p.lastRefreshAt = time.Time{}
-	p.mu.Unlock()
+	p.resetRuntimeState()
 
 	if host == nil {
 		return nil
@@ -110,19 +113,32 @@ func (p *Plugin) OnActivate(ctx context.Context, host *pluginsdk.HostClient) err
 	return nil
 }
 
-// OnDeactivate 在内置插件停用、撤权或守护进程退出时清理内存缓存与订阅状态。
+// OnDeactivate 在内置插件停用、撤权或守护进程退出时立即取消后台 Device Flow 轮询并清理内存缓存。
 func (p *Plugin) OnDeactivate(_ context.Context) error {
-	p.mu.Lock()
-	p.httpCache = make(map[string]cachedHTTPResponse)
-	p.watchedProjectScopes = make(map[string]bool)
-	p.lastRefreshAt = time.Time{}
-	p.mu.Unlock()
+	p.resetRuntimeState()
 	return nil
 }
 
 // ==============================
-// 私有两阶段工作区事件订阅与诊断日志辅助
+// 私有运行态清理、两阶段工作区事件订阅与诊断日志辅助
 // ==============================
+
+func (p *Plugin) resetRuntimeState() {
+	var cancel context.CancelFunc
+	p.mu.Lock()
+	if p.deviceAuth != nil && p.deviceAuth.cancel != nil {
+		cancel = p.deviceAuth.cancel
+	}
+	p.deviceAuth = nil
+	p.deviceAuthSeq++
+	p.httpCache = make(map[string]cachedHTTPResponse)
+	p.watchedProjectScopes = make(map[string]bool)
+	p.lastRefreshAt = time.Time{}
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
 
 // ensureWorkspaceEventSubscription 在首次进入含有效挂载的授权项目作用域时，
 // 幂等升级订阅至 `events:project` + `events:workspace`，避免全局激活时因空 mountIDs 导致监听落空。

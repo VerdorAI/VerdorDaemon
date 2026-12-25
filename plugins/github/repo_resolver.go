@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -12,10 +13,11 @@ import (
 )
 
 // ==============================
-// 关联 GitHub 仓库解析器
+// 关联 GitHub 仓库与挂载解析器
 // ==============================
 
 type resolvedRepo struct {
+	Host       string
 	Owner      string
 	Repo       string
 	MountID    string
@@ -32,6 +34,7 @@ type repoCandidate struct {
 	MountID    string `json:"mountId,omitempty"`
 	MountAlias string `json:"mountAlias,omitempty"`
 	Branch     string `json:"branch,omitempty"`
+	HeadSHA    string `json:"headSha,omitempty"`
 }
 
 func (r resolvedRepo) Slug() string {
@@ -41,16 +44,28 @@ func (r resolvedRepo) Slug() string {
 	return r.Owner + "/" + r.Repo
 }
 
+func (r resolvedRepo) WebHost() string {
+	if strings.TrimSpace(r.Host) != "" {
+		return r.Host
+	}
+	return defaultGitHubHost
+}
+
+func (r resolvedRepo) RepoWebURL() string {
+	if r.Slug() == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://%s/%s/%s", r.WebHost(), r.Owner, r.Repo)
+}
+
 // resolveTargetRepo 按优先级解析目标 GitHub 仓库：
-// 1. 显式传入的 owner/repo；
-// 2. 插件私有设置 `default_repo`（`host.storage@v1`）；
-// 3. 当前授权项目与挂载的脱敏 `host.git@v1` 远端标识（`remote_host == "github.com"`）。
+//  1. 显式传入的 owner/repo（同时自动匹配当前项目内同名远端的本地 MountID / Branch）；
+//  2. 插件私有按项目设置 `default_repo:<projectID>`（`host.storage@v1`）；
+//  3. 当前授权项目与挂载的脱敏 `host.git@v1` 远端标识（`remote_host` 匹配 `github.com` 或配置的 `github_host`）。
 func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClient, explicitOwner, explicitRepo, mountHint string) (resolvedRepo, error) {
+	ghHost := p.resolveGitHubHost(ctx, host)
 	owner := strings.TrimSpace(explicitOwner)
 	repo := strings.TrimSpace(explicitRepo)
-	if owner != "" && repo != "" {
-		return resolvedRepo{Owner: owner, Repo: repo, Source: "explicit"}, nil
-	}
 
 	var (
 		projectID  string
@@ -59,7 +74,6 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 	)
 
 	if host != nil {
-		// 尽最大努力读取会话与项目拓扑，收集全部 GitHub 候选挂载并触发阶段二工作区事件监听。
 		if scResp, err := host.Session().GetContext(ctx, &pluginv1.GetSessionContextRequest{}); err == nil && scResp != nil && scResp.GetContext() != nil {
 			projectID = strings.TrimSpace(scResp.GetContext().GetProjectId())
 		}
@@ -84,7 +98,7 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 					continue
 				}
 				sum := sumResp.GetSummary()
-				if !strings.EqualFold(strings.TrimSpace(sum.GetRemoteHost()), "github.com") {
+				if !isMatchingGitHubRemoteHost(sum.GetRemoteHost(), ghHost) {
 					continue
 				}
 				o, r, ok := splitRepoSlug(sum.GetRemoteSlug())
@@ -100,10 +114,12 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 						MountID:    mt.GetMountId(),
 						MountAlias: mt.GetMountAlias(),
 						Branch:     sum.GetBranch(),
+						HeadSHA:    sum.GetHeadSha(),
 					})
 				}
 				if primary.Owner == "" || (mountHint != "" && mt.GetMountId() == mountHint) {
 					primary = resolvedRepo{
+						Host:       ghHost,
 						Owner:      o,
 						Repo:       r,
 						MountID:    mt.GetMountId(),
@@ -117,9 +133,10 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 			}
 		} else if sumResp, sErr := host.Git().GetSummary(ctx, &pluginv1.GetGitSummaryRequest{MountId: mountHint}); sErr == nil && sumResp != nil && sumResp.GetSummary() != nil {
 			sum := sumResp.GetSummary()
-			if strings.EqualFold(strings.TrimSpace(sum.GetRemoteHost()), "github.com") {
+			if isMatchingGitHubRemoteHost(sum.GetRemoteHost(), ghHost) {
 				if o, r, ok := splitRepoSlug(sum.GetRemoteSlug()); ok {
 					primary = resolvedRepo{
+						Host:       ghHost,
 						Owner:      o,
 						Repo:       r,
 						MountID:    sum.GetMountId(),
@@ -134,6 +151,7 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 						MountID:    sum.GetMountId(),
 						MountAlias: sum.GetMountAlias(),
 						Branch:     sum.GetBranch(),
+						HeadSHA:    sum.GetHeadSha(),
 					})
 				}
 			}
@@ -142,20 +160,40 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 		if projectID != "" {
 			p.ensureWorkspaceEventSubscription(ctx, host, projectID)
 		}
+	}
 
-		// 按项目作用域读取手动绑定仓库（避免项目 A 绑定的仓库劫持项目 B 的自动远端识别）。
+	// 1. 显式传入 owner/repo 时，保留已识别的本地同名仓库挂载信息（供本地 Git 零网络读取与 ui:navigate 使用）。
+	if owner != "" && repo != "" {
+		res := resolvedRepo{
+			Host:       ghHost,
+			Owner:      owner,
+			Repo:       repo,
+			Source:     "explicit",
+			ProjectID:  projectID,
+			Candidates: candidates,
+		}
+		for _, c := range candidates {
+			if strings.EqualFold(c.Slug, owner+"/"+repo) {
+				res.MountID = c.MountID
+				res.MountAlias = c.MountAlias
+				res.Branch = c.Branch
+				res.HeadSHA = c.HeadSHA
+				break
+			}
+		}
+		return res, nil
+	}
+
+	// 2. 按项目作用域读取手动绑定仓库。
+	if host != nil {
 		settingKey := defaultRepoSettingKey(projectID)
 		if rawSetting, found, sErr := host.Storage().GetSetting(ctx, settingKey); sErr == nil && found {
-			var savedSlug string
-			if json.Unmarshal([]byte(rawSetting), &savedSlug) == nil {
+			if savedSlug := parseSettingString(rawSetting); savedSlug != "" {
 				if o, r, ok := splitRepoSlug(savedSlug); ok {
 					res := resolvedRepo{
+						Host:       ghHost,
 						Owner:      o,
 						Repo:       r,
-						MountID:    primary.MountID,
-						MountAlias: primary.MountAlias,
-						Branch:     primary.Branch,
-						HeadSHA:    primary.HeadSHA,
 						Source:     "setting",
 						ProjectID:  projectID,
 						Candidates: candidates,
@@ -165,6 +203,7 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 							res.MountID = c.MountID
 							res.MountAlias = c.MountAlias
 							res.Branch = c.Branch
+							res.HeadSHA = c.HeadSHA
 							break
 						}
 					}
@@ -174,12 +213,26 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 		}
 	}
 
+	// 3. 回落到当前工作区 Git 远端仓库。
 	if primary.Owner != "" && primary.Repo != "" {
+		primary.Host = ghHost
 		primary.Candidates = candidates
 		return primary, nil
 	}
-	return resolvedRepo{ProjectID: projectID, Candidates: candidates},
+	return resolvedRepo{Host: ghHost, ProjectID: projectID, Candidates: candidates},
 		errors.New(t(pluginsdk.LocaleFromContext(ctx), "repo.err_not_found", nil))
+}
+
+func isMatchingGitHubRemoteHost(remoteHost, configuredHost string) bool {
+	rh := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(remoteHost), "."))
+	if rh == "" {
+		return false
+	}
+	if rh == defaultGitHubHost || rh == "www."+defaultGitHubHost {
+		return true
+	}
+	ch := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(configuredHost), "."))
+	return ch != "" && rh == ch
 }
 
 func defaultRepoSettingKey(projectID string) string {
@@ -217,11 +270,7 @@ func (p *Plugin) readFilterState(ctx context.Context, host *pluginsdk.HostClient
 	if err != nil || !found {
 		return "open"
 	}
-	var val string
-	if json.Unmarshal([]byte(raw), &val) != nil {
-		return "open"
-	}
-	return normalizeFilterState(val)
+	return normalizeFilterState(parseSettingString(raw))
 }
 
 func (p *Plugin) saveFilterState(ctx context.Context, host *pluginsdk.HostClient, projectID, state string) error {
@@ -279,14 +328,33 @@ func (p *Plugin) clearDefaultRepo(ctx context.Context, host *pluginsdk.HostClien
 	return err
 }
 
+func parseSettingString(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var decoded string
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err == nil {
+		return strings.TrimSpace(decoded)
+	}
+	return strings.Trim(trimmed, `"`)
+}
+
 func splitRepoSlug(raw string) (owner, repo string, ok bool) {
 	cleaned := strings.TrimSpace(raw)
-	cleaned = strings.TrimPrefix(cleaned, "https://github.com/")
-	cleaned = strings.TrimPrefix(cleaned, "http://github.com/")
+	if idx := strings.Index(cleaned, "://"); idx >= 0 {
+		rest := cleaned[idx+3:]
+		if slashIdx := strings.IndexByte(rest, '/'); slashIdx >= 0 {
+			cleaned = rest[slashIdx+1:]
+		}
+	}
 	cleaned = strings.TrimSuffix(cleaned, ".git")
 	cleaned = strings.Trim(cleaned, "/")
 	o, r, found := strings.Cut(cleaned, "/")
 	if !found || o == "" || r == "" || strings.Contains(r, "/") {
+		return "", "", false
+	}
+	if !ghOwnerRepoRe.MatchString(o) || !ghOwnerRepoRe.MatchString(r) {
 		return "", "", false
 	}
 	return o, r, true
