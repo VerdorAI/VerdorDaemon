@@ -110,6 +110,22 @@ type AccountUsageStore interface {
 	CountSessionsByProviderAccount(ctx context.Context, providerID, accountID string) (uint32, error)
 }
 
+// UsageWindowBounds 描述一次用量台账聚合查询的左闭右开时间窗口与趋势分桶粒度（design/0056）。
+//
+// SinceUnixMs <= 0 表示无下界；UntilUnixMs <= 0 表示无上界；
+// HourlyBuckets 为 true 时（今天 / 昨天 / 近 24 小时），趋势桶键按客户端时区格式化为 "2006-01-02T15:00"，否则为自然日 "2006-01-02"。
+type UsageWindowBounds struct {
+	SinceUnixMs   int64
+	UntilUnixMs   int64
+	HourlyBuckets bool
+}
+
+// WindowedUsageStore 是可选扩展接口，供支持有上界窗口（如「昨天」）与小时级趋势分桶的存储层实现（design/0056）。
+type WindowedUsageStore interface {
+	QueryUsageOverviewWindow(ctx context.Context, bounds UsageWindowBounds, tzOffsetMinutes int32) (*UsageOverviewAggregation, error)
+	QueryProviderAccountUsageDetailWindow(ctx context.Context, providerID, accountID string, bounds UsageWindowBounds, tzOffsetMinutes int32) (*ProviderUsageDetailAggregation, error)
+}
+
 // QuotaObserver 定义接收活跃会话旁路捕获配额快照的回调接口（由 UsageQuotaManager 实现）。
 type QuotaObserver interface {
 	// RecordObserved 异步接纳活跃会话被动捕获的配额快照（调用方严禁持锁调用）。

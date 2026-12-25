@@ -828,10 +828,10 @@ func (a *pluginHostAdapter) GetUsageSummary(ctx context.Context, scope pluginv1.
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "usage manager unavailable"))
 	}
 	rng := corev1.UsageTimeRange_USAGE_TIME_RANGE_30D
-	if windowDays <= 7 {
+	if windowDays <= 1 {
+		rng = corev1.UsageTimeRange_USAGE_TIME_RANGE_24H
+	} else if windowDays <= 7 {
 		rng = corev1.UsageTimeRange_USAGE_TIME_RANGE_7D
-	} else if windowDays > 30 {
-		rng = corev1.UsageTimeRange_USAGE_TIME_RANGE_ALL
 	}
 	overview, err := a.usageMgr.GetOverview(ctx, &corev1.GetUsageOverviewRequest{Range: rng})
 	if err != nil {

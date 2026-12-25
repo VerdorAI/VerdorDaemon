@@ -653,3 +653,69 @@ func TestQuotaCacheUpsertAndList(t *testing.T) {
 		t.Fatalf("unexpected decoded claude-code snapshot: %+v", &decoded)
 	}
 }
+
+func TestUsageWindowBounds_YesterdayAndHourlyBuckets(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openTestStore(t)
+
+	cst := time.FixedZone("CST", 8*3600)
+	yest10 := time.Date(2026, 12, 24, 10, 15, 0, 0, cst).UnixMilli()
+	yest18 := time.Date(2026, 12, 24, 18, 45, 0, 0, cst).UnixMilli()
+	today09 := time.Date(2026, 12, 25, 9, 20, 0, 0, cst).UnixMilli()
+
+	seed := []struct {
+		turnID string
+		ts     int64
+		tokens int
+	}{
+		{"t_y1", yest10, 1000},
+		{"t_y2", yest18, 2500},
+		{"t_td", today09, 9000},
+	}
+	for _, r := range seed {
+		if _, err := store.sqlDB.ExecContext(ctx, `
+INSERT INTO usage_turn_ledger (
+	session_id, turn_id, provider_id, harness_kind, model_provider, model_id,
+	project_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, thought_tokens,
+	cost_usd, cost_source, recorded_unix_ms
+) VALUES ('sess_win', ?, 'claude-code', 4, 'anthropic', 'claude-sonnet-4-5', '', ?, 0, 0, 0, 0, 1.0, 'estimated', ?)`,
+			r.turnID, r.tokens, r.ts,
+		); err != nil {
+			t.Fatalf("insert seed %s failed: %v", r.turnID, err)
+		}
+	}
+
+	yestStart := time.Date(2026, 12, 24, 0, 0, 0, 0, cst).UnixMilli()
+	todayStart := time.Date(2026, 12, 25, 0, 0, 0, 0, cst).UnixMilli()
+
+	// 1. 昨天左闭右开窗口严格排除今日 09:20 的 9000 Token，并产出 2 个小时分桶
+	yestOv, err := store.QueryUsageOverviewWindow(ctx, contracts.UsageWindowBounds{
+		SinceUnixMs:   yestStart,
+		UntilUnixMs:   todayStart,
+		HourlyBuckets: true,
+	}, 480)
+	if err != nil {
+		t.Fatalf("QueryUsageOverviewWindow(yesterday) failed: %v", err)
+	}
+	if yestOv.Summary.Total.InputTokens != 3500 || yestOv.Summary.TotalTurns != 2 {
+		t.Fatalf("expected yesterday input=3500 turns=2, got %+v", yestOv.Summary)
+	}
+	if len(yestOv.DailyBuckets) != 2 ||
+		yestOv.DailyBuckets[0].DayKey != "2026-12-24T10:00" ||
+		yestOv.DailyBuckets[1].DayKey != "2026-12-24T18:00" {
+		t.Fatalf("unexpected yesterday hourly buckets: %+v", yestOv.DailyBuckets)
+	}
+
+	// 2. 单助手明细同样遵循左闭右开窗口与小时分桶
+	yestDetail, err := store.QueryProviderAccountUsageDetailWindow(ctx, "claude-code", "", contracts.UsageWindowBounds{
+		SinceUnixMs:   yestStart,
+		UntilUnixMs:   todayStart,
+		HourlyBuckets: true,
+	}, 480)
+	if err != nil {
+		t.Fatalf("QueryProviderAccountUsageDetailWindow(yesterday) failed: %v", err)
+	}
+	if yestDetail.RangeTotals.Usage.InputTokens != 3500 || len(yestDetail.DailyBuckets) != 2 {
+		t.Fatalf("unexpected yesterday provider detail: %+v", yestDetail)
+	}
+}

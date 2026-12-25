@@ -436,12 +436,16 @@ func (m *QuotaManager) GetOverview(ctx context.Context, req *corev1.GetUsageOver
 	}
 	now := m.now()
 	nowMs := now.UnixMilli()
-	sinceUnixMs := resolveSinceUnixMs(req.GetRange(), now)
+	bounds := resolveUsageWindowBounds(req.GetRange(), now, req.GetTzOffsetMinutes())
 
 	var agg *contracts.UsageOverviewAggregation
 	if m.deps.Store != nil {
 		var err error
-		agg, err = m.deps.Store.QueryUsageOverview(ctx, sinceUnixMs, req.GetTzOffsetMinutes())
+		if winStore, ok := m.deps.Store.(contracts.WindowedUsageStore); ok && winStore != nil {
+			agg, err = winStore.QueryUsageOverviewWindow(ctx, bounds, req.GetTzOffsetMinutes())
+		} else {
+			agg, err = m.deps.Store.QueryUsageOverview(ctx, bounds.SinceUnixMs, req.GetTzOffsetMinutes())
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -781,7 +785,7 @@ func (m *QuotaManager) GetProviderDetail(ctx context.Context, req *corev1.GetPro
 	aid := contracts.NormalizeAccountID(rawAccountID)
 	scopeKey := accountScopeKey(pid, aid)
 	now := m.now()
-	sinceUnixMs := resolveSinceUnixMs(req.GetRange(), now)
+	bounds := resolveUsageWindowBounds(req.GetRange(), now, req.GetTzOffsetMinutes())
 
 	harnesses := m.listHarnesses(ctx)
 	metaByID := make(map[string]providerMeta, len(harnesses)+1)
@@ -857,10 +861,16 @@ func (m *QuotaManager) GetProviderDetail(ctx context.Context, req *corev1.GetPro
 			detail *contracts.ProviderUsageDetailAggregation
 			err    error
 		)
-		if acctStore, ok := m.deps.Store.(contracts.AccountUsageStore); ok && acctStore != nil && rawAccountID != "" {
-			detail, err = acctStore.QueryProviderAccountUsageDetail(ctx, pid, aid, sinceUnixMs, req.GetTzOffsetMinutes())
+		if winStore, ok := m.deps.Store.(contracts.WindowedUsageStore); ok && winStore != nil {
+			acctFilter := ""
+			if rawAccountID != "" {
+				acctFilter = aid
+			}
+			detail, err = winStore.QueryProviderAccountUsageDetailWindow(ctx, pid, acctFilter, bounds, req.GetTzOffsetMinutes())
+		} else if acctStore, ok := m.deps.Store.(contracts.AccountUsageStore); ok && acctStore != nil && rawAccountID != "" {
+			detail, err = acctStore.QueryProviderAccountUsageDetail(ctx, pid, aid, bounds.SinceUnixMs, req.GetTzOffsetMinutes())
 		} else {
-			detail, err = m.deps.Store.QueryProviderUsageDetail(ctx, pid, sinceUnixMs, req.GetTzOffsetMinutes())
+			detail, err = m.deps.Store.QueryProviderUsageDetail(ctx, pid, bounds.SinceUnixMs, req.GetTzOffsetMinutes())
 		}
 		if err != nil {
 			return nil, err
@@ -2097,16 +2107,48 @@ func enrichModelRows(in []*corev1.ModelUsageRow, metaByID map[string]providerMet
 	return out
 }
 
-func resolveSinceUnixMs(r corev1.UsageTimeRange, now time.Time) int64 {
+func resolveUsageWindowBounds(r corev1.UsageTimeRange, now time.Time, tzOffsetMinutes int32) contracts.UsageWindowBounds {
+	mins := tzOffsetMinutes
+	if mins < -14*60 {
+		mins = -14 * 60
+	} else if mins > 14*60 {
+		mins = 14 * 60
+	}
+	loc := time.FixedZone("client", int(mins)*60)
+	localNow := now.In(loc)
+	todayStart := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
+
 	switch r {
+	case corev1.UsageTimeRange_USAGE_TIME_RANGE_TODAY:
+		return contracts.UsageWindowBounds{
+			SinceUnixMs:   todayStart.UnixMilli(),
+			HourlyBuckets: true,
+		}
+	case corev1.UsageTimeRange_USAGE_TIME_RANGE_YESTERDAY:
+		yesterdayStart := todayStart.AddDate(0, 0, -1)
+		return contracts.UsageWindowBounds{
+			SinceUnixMs:   yesterdayStart.UnixMilli(),
+			UntilUnixMs:   todayStart.UnixMilli(),
+			HourlyBuckets: true,
+		}
+	case corev1.UsageTimeRange_USAGE_TIME_RANGE_24H:
+		return contracts.UsageWindowBounds{
+			SinceUnixMs:   now.Add(-24 * time.Hour).UnixMilli(),
+			HourlyBuckets: true,
+		}
 	case corev1.UsageTimeRange_USAGE_TIME_RANGE_30D:
-		return now.Add(-30 * 24 * time.Hour).UnixMilli()
-	case corev1.UsageTimeRange_USAGE_TIME_RANGE_ALL:
-		return 0
+		return contracts.UsageWindowBounds{
+			SinceUnixMs: now.Add(-30 * 24 * time.Hour).UnixMilli(),
+		}
 	case corev1.UsageTimeRange_USAGE_TIME_RANGE_7D, corev1.UsageTimeRange_USAGE_TIME_RANGE_UNSPECIFIED:
-		return now.Add(-7 * 24 * time.Hour).UnixMilli()
+		return contracts.UsageWindowBounds{
+			SinceUnixMs: now.Add(-7 * 24 * time.Hour).UnixMilli(),
+		}
 	default:
-		return now.Add(-7 * 24 * time.Hour).UnixMilli()
+		// 任何未知或已退役的历史枚举值（如旧版 tag=3）统一收敛至有界窗口，杜绝无下界全表扫描。
+		return contracts.UsageWindowBounds{
+			SinceUnixMs: now.Add(-30 * 24 * time.Hour).UnixMilli(),
+		}
 	}
 }
 

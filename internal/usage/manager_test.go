@@ -870,3 +870,39 @@ func TestQuotaManager_AutoRefreshAfter5MinTTLAndPeriodicPoll(t *testing.T) {
 		t.Fatalf("expected StartAutoRefresh to trigger background refresh, got %d", probeCalls.Load())
 	}
 }
+
+func TestResolveUsageWindowBounds_SixRanges(t *testing.T) {
+	t.Parallel()
+
+	// UTC+8 本地时间 2026-12-25 16:30:00 -> UTC 2026-12-25 08:30:00
+	cst := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 25, 16, 30, 0, 0, cst).UTC()
+	expectedTodayStart := time.Date(2026, 12, 25, 0, 0, 0, 0, cst).UnixMilli()
+	expectedYesterdayStart := time.Date(2026, 12, 24, 0, 0, 0, 0, cst).UnixMilli()
+
+	today := resolveUsageWindowBounds(corev1.UsageTimeRange_USAGE_TIME_RANGE_TODAY, now, 480)
+	if today.SinceUnixMs != expectedTodayStart || today.UntilUnixMs != 0 || !today.HourlyBuckets {
+		t.Fatalf("unexpected TODAY bounds: %+v (want since=%d)", today, expectedTodayStart)
+	}
+
+	yesterday := resolveUsageWindowBounds(corev1.UsageTimeRange_USAGE_TIME_RANGE_YESTERDAY, now, 480)
+	if yesterday.SinceUnixMs != expectedYesterdayStart || yesterday.UntilUnixMs != expectedTodayStart || !yesterday.HourlyBuckets {
+		t.Fatalf("unexpected YESTERDAY bounds: %+v (want [%d, %d))", yesterday, expectedYesterdayStart, expectedTodayStart)
+	}
+
+	last24h := resolveUsageWindowBounds(corev1.UsageTimeRange_USAGE_TIME_RANGE_24H, now, 480)
+	if last24h.SinceUnixMs != now.Add(-24*time.Hour).UnixMilli() || last24h.UntilUnixMs != 0 || !last24h.HourlyBuckets {
+		t.Fatalf("unexpected 24H bounds: %+v", last24h)
+	}
+
+	d7 := resolveUsageWindowBounds(corev1.UsageTimeRange_USAGE_TIME_RANGE_7D, now, 480)
+	if d7.SinceUnixMs != now.Add(-7*24*time.Hour).UnixMilli() || d7.HourlyBuckets {
+		t.Fatalf("unexpected 7D bounds: %+v", d7)
+	}
+
+	// 历史已退役的枚举值 3（原 ALL）必须被强制收敛至 30 天有界窗口，绝不允许 SinceUnixMs == 0 无界全表扫描
+	legacyTag3 := resolveUsageWindowBounds(corev1.UsageTimeRange(3), now, 480)
+	if legacyTag3.SinceUnixMs != now.Add(-30*24*time.Hour).UnixMilli() || legacyTag3.HourlyBuckets {
+		t.Fatalf("expected legacy tag 3 capped to 30D bounded window, got %+v", legacyTag3)
+	}
+}

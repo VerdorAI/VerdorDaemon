@@ -18,8 +18,9 @@ import (
 // ==============================
 
 var (
-	_ contracts.UsageStore        = (*SQLiteStore)(nil)
-	_ contracts.AccountUsageStore = (*SQLiteStore)(nil)
+	_ contracts.UsageStore         = (*SQLiteStore)(nil)
+	_ contracts.AccountUsageStore  = (*SQLiteStore)(nil)
+	_ contracts.WindowedUsageStore = (*SQLiteStore)(nil)
 )
 
 const (
@@ -36,6 +37,15 @@ const (
 func (s *SQLiteStore) QueryUsageOverview(
 	ctx context.Context,
 	sinceUnixMs int64,
+	tzOffsetMinutes int32,
+) (*contracts.UsageOverviewAggregation, error) {
+	return s.QueryUsageOverviewWindow(ctx, contracts.UsageWindowBounds{SinceUnixMs: sinceUnixMs}, tzOffsetMinutes)
+}
+
+// QueryUsageOverviewWindow 在单次只读事务内按左闭右开时间窗口 bounds 与客户端时区偏移聚合全量本地消耗统计与日/小时趋势桶（design/0056）。
+func (s *SQLiteStore) QueryUsageOverviewWindow(
+	ctx context.Context,
+	bounds contracts.UsageWindowBounds,
 	tzOffsetMinutes int32,
 ) (*contracts.UsageOverviewAggregation, error) {
 	tx, err := s.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -62,10 +72,20 @@ SELECT
 	l.recorded_unix_ms
 FROM usage_turn_ledger l
 LEFT JOIN projects p ON l.project_id != '' AND p.project_id = l.project_id`
-	var args []any
-	if sinceUnixMs > 0 {
-		query += ` WHERE l.recorded_unix_ms >= ?`
-		args = append(args, sinceUnixMs)
+	var (
+		clauses []string
+		args    []any
+	)
+	if bounds.SinceUnixMs > 0 {
+		clauses = append(clauses, `l.recorded_unix_ms >= ?`)
+		args = append(args, bounds.SinceUnixMs)
+	}
+	if bounds.UntilUnixMs > 0 {
+		clauses = append(clauses, `l.recorded_unix_ms < ?`)
+		args = append(args, bounds.UntilUnixMs)
+	}
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, ` AND `)
 	}
 
 	rows, err := tx.QueryContext(ctx, query, args...)
@@ -183,8 +203,12 @@ LEFT JOIN projects p ON l.project_id != '' AND p.project_id = l.project_id`
 			pAcc.sessions[sessionID] = struct{}{}
 		}
 
-		// 3. 按客户端时区自然日分桶。
-		dayKey := time.UnixMilli(recordedMs).In(loc).Format("2006-01-02")
+		// 3. 按客户端时区自然日或小时分桶。
+		bucketFormat := "2006-01-02"
+		if bounds.HourlyBuckets {
+			bucketFormat = "2006-01-02T15:00"
+		}
+		dayKey := time.UnixMilli(recordedMs).In(loc).Format(bucketFormat)
 		bucket, ok := dailyMap[dayKey]
 		if !ok {
 			bucket = &corev1.UsageDailyBucket{
@@ -330,6 +354,23 @@ func (s *SQLiteStore) QueryProviderAccountUsageDetail(
 	sinceUnixMs int64,
 	tzOffsetMinutes int32,
 ) (*contracts.ProviderUsageDetailAggregation, error) {
+	return s.QueryProviderAccountUsageDetailWindow(
+		ctx,
+		providerID,
+		accountID,
+		contracts.UsageWindowBounds{SinceUnixMs: sinceUnixMs},
+		tzOffsetMinutes,
+	)
+}
+
+// QueryProviderAccountUsageDetailWindow 在单次只读事务内按逻辑助手、可选账号与左闭右开时间窗口 bounds 聚合消耗明细与日/小时趋势桶（design/0056、design/0068）。
+func (s *SQLiteStore) QueryProviderAccountUsageDetailWindow(
+	ctx context.Context,
+	providerID string,
+	accountID string,
+	bounds contracts.UsageWindowBounds,
+	tzOffsetMinutes int32,
+) (*contracts.ProviderUsageDetailAggregation, error) {
 	normProvider := contracts.NormalizeProviderID(providerID)
 	if normProvider == "" {
 		return nil, fmt.Errorf("%w: provider_id is required", contracts.ErrInvalidArgument)
@@ -379,9 +420,13 @@ WHERE l.provider_id = ?`
 			args = append(args, normAccount)
 		}
 	}
-	if sinceUnixMs > 0 {
+	if bounds.SinceUnixMs > 0 {
 		query += ` AND l.recorded_unix_ms >= ?`
-		args = append(args, sinceUnixMs)
+		args = append(args, bounds.SinceUnixMs)
+	}
+	if bounds.UntilUnixMs > 0 {
+		query += ` AND l.recorded_unix_ms < ?`
+		args = append(args, bounds.UntilUnixMs)
 	}
 
 	rows, err := tx.QueryContext(ctx, query, args...)
@@ -512,8 +557,12 @@ WHERE l.provider_id = ?`
 			}
 		}
 
-		// 4. 每日趋势桶。
-		dayKey := time.UnixMilli(recordedMs).In(loc).Format("2006-01-02")
+		// 4. 每日或每小时趋势桶。
+		detailBucketFmt := "2006-01-02"
+		if bounds.HourlyBuckets {
+			detailBucketFmt = "2006-01-02T15:00"
+		}
+		dayKey := time.UnixMilli(recordedMs).In(loc).Format(detailBucketFmt)
 		bucket, ok := dailyMap[dayKey]
 		if !ok {
 			bucket = &corev1.UsageDailyBucket{

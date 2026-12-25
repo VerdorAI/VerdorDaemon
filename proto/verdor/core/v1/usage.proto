@@ -16,12 +16,16 @@ service UsageService {
   rpc GetProviderUsageDetail(GetProviderUsageDetailRequest) returns (GetProviderUsageDetailResponse);
 }
 
-// UsageTimeRange selects the local SQLite ledger aggregation window.
+// UsageTimeRange selects the bounded local SQLite ledger aggregation window (unbounded full-table ALL is retired).
 enum UsageTimeRange {
+  reserved 3;
+  reserved "USAGE_TIME_RANGE_ALL";
   USAGE_TIME_RANGE_UNSPECIFIED = 0;
   USAGE_TIME_RANGE_7D = 1;
   USAGE_TIME_RANGE_30D = 2;
-  USAGE_TIME_RANGE_ALL = 3;
+  USAGE_TIME_RANGE_TODAY = 4;
+  USAGE_TIME_RANGE_YESTERDAY = 5;
+  USAGE_TIME_RANGE_24H = 6;
 }
 
 // QuotaSupportKind categorizes how a signed-in provider reports subscription limits.
