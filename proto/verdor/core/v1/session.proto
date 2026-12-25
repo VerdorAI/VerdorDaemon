@@ -522,6 +522,8 @@ message SessionRuntimeState {
   repeated ApprovalExecution approval_executions = 11;
   bool turn_end_archive_pending = 12;
   ArchiveWorktreeAction turn_end_archive_action = 13;
+  string prompt_suggestion = 14;
+  string prompt_suggestion_turn_id = 15;
 }
 
 message RuntimeStateChangedEvent {
