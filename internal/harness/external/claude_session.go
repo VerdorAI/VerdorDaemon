@@ -1120,8 +1120,13 @@ func (s *claudeSession) handleRateLimitEventFrame(line []byte) {
 		email = s.initResult.Account.Email
 	}
 	s.stateMu.Unlock()
-	if email != "" && snap.MaskedAccount == "" {
-		snap.MaskedAccount = maskQuotaAccountIdentity(email)
+	if email != "" {
+		if snap.AccountIdentityHash == "" {
+			snap.AccountIdentityHash = contracts.ComputeQuotaAccountIdentityHash("claude-code", email)
+		}
+		if snap.MaskedAccount == "" {
+			snap.MaskedAccount = maskQuotaAccountIdentity(email)
+		}
 	}
 	s.emitter.Emit(contracts.CanonicalEvent{
 		Kind:            contracts.CanonicalEventQuotaObserved,

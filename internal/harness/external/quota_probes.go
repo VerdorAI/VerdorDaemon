@@ -69,12 +69,13 @@ func (d *AntigravityDriver) ProbeAccountQuota(
 		hasOAuth    bool
 		hasAPIKey   bool
 		maskedIdent string
+		identHash   string
 	)
 	if managedNonDefault {
 		geminiDir = filepath.Join(strings.TrimSpace(account.IsolatedDir), ".gemini")
 		hasOAuth = hasAntigravityAuthInDir(geminiDir)
 		hasAPIKey = account.AuthMode == contracts.HarnessAccountAuthModeEnvProfile || hasAntigravityAccountEnvCreds(account)
-		maskedIdent = inspectAntigravityObservedIdentity(geminiDir)
+		maskedIdent, identHash = inspectAntigravityObservedIdentity(geminiDir)
 	} else {
 		homeDir := resolveQuotaProbeHomeDir(deps)
 		geminiDir = filepath.Join(homeDir, ".gemini")
@@ -84,24 +85,25 @@ func (d *AntigravityDriver) ProbeAccountQuota(
 			filepath.Join(homeDir, ".config", "antigravity", "auth.json"),
 		)
 		hasAPIKey = lookupEnvOrConfigOption(cfg, "ANTIGRAVITY_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY") != ""
-		maskedIdent = inspectAntigravityObservedIdentity(geminiDir)
+		maskedIdent, identHash = inspectAntigravityObservedIdentity(geminiDir)
 	}
 
 	if hasAPIKey && !hasOAuth {
 		return &corev1.ProviderQuotaSnapshot{
-			ProviderId:      "antigravity",
-			AccountId:       accountID,
-			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
-			DisplayName:     "Google Antigravity",
-			IconKey:         "antigravity",
-			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
-			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
-			PlanLabel:       "API Key",
-			MaskedAccount:   maskedIdent,
-			DataSource:      "local",
-			FetchedAtUnixMs: now,
-			StatusMessage:   i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_pay_as_you_go", nil),
+			ProviderId:          "antigravity",
+			AccountId:           accountID,
+			HarnessKind:         corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			DisplayName:         "Google Antigravity",
+			IconKey:             "antigravity",
+			AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+			SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
+			FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
+			PlanLabel:           "API Key",
+			MaskedAccount:       maskedIdent,
+			AccountIdentityHash: identHash,
+			DataSource:          "local",
+			FetchedAtUnixMs:     now,
+			StatusMessage:       i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_pay_as_you_go", nil),
 		}, nil
 	}
 
@@ -136,6 +138,9 @@ func (d *AntigravityDriver) ProbeAccountQuota(
 			if strings.TrimSpace(snap.MaskedAccount) == "" && maskedIdent != "" {
 				snap.MaskedAccount = maskedIdent
 			}
+			if strings.TrimSpace(snap.AccountIdentityHash) == "" && identHash != "" {
+				snap.AccountIdentityHash = identHash
+			}
 			return snap, nil
 		}
 	}
@@ -145,18 +150,19 @@ func (d *AntigravityDriver) ProbeAccountQuota(
 		authState = corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED
 	}
 	return &corev1.ProviderQuotaSnapshot{
-		ProviderId:      "antigravity",
-		AccountId:       accountID,
-		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
-		DisplayName:     "Google Antigravity",
-		IconKey:         "antigravity",
-		AuthState:       authState,
-		SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LOCAL_ONLY,
-		FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
-		MaskedAccount:   maskedIdent,
-		DataSource:      "local",
-		FetchedAtUnixMs: now,
-		StatusMessage:   i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_local_only", nil),
+		ProviderId:          "antigravity",
+		AccountId:           accountID,
+		HarnessKind:         corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		DisplayName:         "Google Antigravity",
+		IconKey:             "antigravity",
+		AuthState:           authState,
+		SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LOCAL_ONLY,
+		FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
+		MaskedAccount:       maskedIdent,
+		AccountIdentityHash: identHash,
+		DataSource:          "local",
+		FetchedAtUnixMs:     now,
+		StatusMessage:       i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_local_only", nil),
 	}, nil
 }
 

@@ -2,7 +2,10 @@ package contracts
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
@@ -130,4 +133,35 @@ type WindowedUsageStore interface {
 type QuotaObserver interface {
 	// RecordObserved 异步接纳活跃会话被动捕获的配额快照（调用方严禁持锁调用）。
 	RecordObserved(ctx context.Context, providerID string, snapshot *corev1.ProviderQuotaSnapshot)
+}
+
+// ComputeQuotaAccountIdentityHash 在脱敏前为订阅配额账号计算稳定的 32 位小写十六进制匿名主体哈希（design/0082）。
+//
+// 规范：SHA256("verdor-quota-subject-v1:" + normProvider + ":" + normRaw)[:16] hex。
+// 当任一入参为空或 rawIdentity 已含掩码字符（'*' 或 '•'）时返回空字符串，防止脱敏碰撞。
+func ComputeQuotaAccountIdentityHash(providerID, rawIdentity string) string {
+	normProvider := strings.ToLower(strings.TrimSpace(providerID))
+	normRaw := strings.ToLower(strings.TrimSpace(rawIdentity))
+	if normProvider == "" || normRaw == "" {
+		return ""
+	}
+	if strings.ContainsAny(normRaw, "*•") {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("verdor-quota-subject-v1:" + normProvider + ":" + normRaw))
+	return hex.EncodeToString(sum[:16])
+}
+
+// IsValidQuotaAccountIdentityHash 判断 s 是否为合法的 32 位小写十六进制账号主体哈希。
+func IsValidQuotaAccountIdentityHash(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"google.golang.org/protobuf/proto"
 )
@@ -35,6 +36,19 @@ func SanitizeSnapshot(in *corev1.ProviderQuotaSnapshot) *corev1.ProviderQuotaSna
 	out, ok := proto.Clone(in).(*corev1.ProviderQuotaSnapshot)
 	if !ok || out == nil {
 		return nil
+	}
+	// 优先保留探针脱敏前计算好的合法 32 位小写 hex account_identity_hash；
+	// 否则剥离非法值，并在 MaskedAccount 尚未脱敏时先兜底补算再执行掩码脱敏（design/0082）。
+	rawHash := strings.ToLower(strings.TrimSpace(out.AccountIdentityHash))
+	if contracts.IsValidQuotaAccountIdentityHash(rawHash) {
+		out.AccountIdentityHash = rawHash
+	} else {
+		out.AccountIdentityHash = ""
+		if out.MaskedAccount != "" {
+			if fallback := contracts.ComputeQuotaAccountIdentityHash(out.ProviderId, out.MaskedAccount); fallback != "" {
+				out.AccountIdentityHash = fallback
+			}
+		}
 	}
 	if out.MaskedAccount != "" {
 		trimmed := strings.TrimSpace(out.MaskedAccount)

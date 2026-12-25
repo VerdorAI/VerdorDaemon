@@ -616,28 +616,30 @@ func (d *CodexDriver) ProbeAccountQuota(
 				AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
 				SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
 				FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
-				PlanLabel:       "API Key",
-				MaskedAccount:   localMeta.maskedEmail,
-				DataSource:      "local",
-				FetchedAtUnixMs: now,
-				StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+				PlanLabel:           "API Key",
+				MaskedAccount:       localMeta.maskedEmail,
+				AccountIdentityHash: localMeta.identityHash,
+				DataSource:          "local",
+				FetchedAtUnixMs:     now,
+				StatusMessage:       "当前使用 API 密钥按量计费，无订阅配额窗口",
 			}, nil
 		}
 	} else {
 		localMeta = inspectCodexLocalAuth(cfg, deps)
 		if !localMeta.hasChatGPTSession && (localMeta.hasAPIKey || hasCodexCredentialsInConfig(cfg, nil)) {
 			return &corev1.ProviderQuotaSnapshot{
-				ProviderId:      "codex",
-				AccountId:       accountID,
-				HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
-				DisplayName:     "Codex",
-				IconKey:         "codex",
-				AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-				SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
-				FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
-				PlanLabel:       "API Key",
-				MaskedAccount:   localMeta.maskedEmail,
-				DataSource:      "local",
+				ProviderId:          "codex",
+				AccountId:           accountID,
+				HarnessKind:         corev1.HarnessKind_HARNESS_KIND_CODEX,
+				DisplayName:         "Codex",
+				IconKey:             "codex",
+				AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+				SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
+				FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
+				PlanLabel:           "API Key",
+				MaskedAccount:       localMeta.maskedEmail,
+				AccountIdentityHash: localMeta.identityHash,
+				DataSource:          "local",
 				FetchedAtUnixMs: now,
 				StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
 			}, nil
@@ -669,11 +671,12 @@ func (d *CodexDriver) ProbeAccountQuota(
 			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
 			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
 			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
-			PlanLabel:       localMeta.planLabel,
-			MaskedAccount:   localMeta.maskedEmail,
-			DataSource:      "local",
-			FetchedAtUnixMs: now,
-			DiagnosticCode:  "NO_WARM_SESSION",
+			PlanLabel:           localMeta.planLabel,
+			MaskedAccount:       localMeta.maskedEmail,
+			AccountIdentityHash: localMeta.identityHash,
+			DataSource:          "local",
+			FetchedAtUnixMs:     now,
+			DiagnosticCode:      "NO_WARM_SESSION",
 			StatusMessage:   "暂无活跃 Codex 会话，发起对话后将自动同步实时额度",
 		}, nil
 	}
@@ -708,7 +711,7 @@ func probeCodexRateLimitsFromConn(
 
 	rawLimits, rpcErr := conn.call(callCtx, "account/rateLimits/read", map[string]any{})
 	var accEmail, accPlan, accAuthMode string
-	if rpcErr == nil && (localMeta.maskedEmail == "" || localMeta.planLabel == "") {
+	if rpcErr == nil && (localMeta.maskedEmail == "" || localMeta.identityHash == "" || localMeta.planLabel == "") {
 		if accRaw, accErr := conn.call(callCtx, "account/read", codexGetAccountParams{RefreshToken: false}); accErr == nil && len(accRaw) > 0 {
 			var accResp codexGetAccountResponse
 			if json.Unmarshal(accRaw, &accResp) == nil {
@@ -738,6 +741,9 @@ func probeCodexRateLimitsFromConn(
 			if snap.MaskedAccount == "" {
 				snap.MaskedAccount = localMeta.maskedEmail
 			}
+			if snap.AccountIdentityHash == "" {
+				snap.AccountIdentityHash = localMeta.identityHash
+			}
 			if snap.PlanLabel == "" {
 				snap.PlanLabel = utility.FirstNonBlank(formatCodexPlanLabel(accPlan), localMeta.planLabel)
 			}
@@ -749,32 +755,34 @@ func probeCodexRateLimitsFromConn(
 	errLower := strings.ToLower(rpcErr.Error())
 	if strings.Contains(errLower, "unauth") || strings.Contains(errLower, "401") || strings.Contains(errLower, "login") {
 		return &corev1.ProviderQuotaSnapshot{
-			ProviderId:      "codex",
-			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
-			DisplayName:     "Codex",
-			IconKey:         "codex",
-			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED,
-			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
-			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED,
-			PlanLabel:       localMeta.planLabel,
-			MaskedAccount:   localMeta.maskedEmail,
-			DataSource:      "rpc",
-			FetchedAtUnixMs: now,
-			DiagnosticCode:  "AUTH_EXPIRED",
-			StatusMessage:   "Codex 登录凭据已失效，请重新登录后再试",
+			ProviderId:          "codex",
+			HarnessKind:         corev1.HarnessKind_HARNESS_KIND_CODEX,
+			DisplayName:         "Codex",
+			IconKey:             "codex",
+			AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED,
+			SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+			FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED,
+			PlanLabel:           localMeta.planLabel,
+			MaskedAccount:       localMeta.maskedEmail,
+			AccountIdentityHash: localMeta.identityHash,
+			DataSource:          "rpc",
+			FetchedAtUnixMs:     now,
+			DiagnosticCode:      "AUTH_EXPIRED",
+			StatusMessage:       "Codex 登录凭据已失效，请重新登录后再试",
 		}
 	}
 	return &corev1.ProviderQuotaSnapshot{
-		ProviderId:      "codex",
-		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
-		DisplayName:     "Codex",
-		IconKey:         "codex",
-		AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-		SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
-		FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
-		PlanLabel:       localMeta.planLabel,
-		MaskedAccount:   localMeta.maskedEmail,
-		DataSource:      "rpc",
+		ProviderId:          "codex",
+		HarnessKind:         corev1.HarnessKind_HARNESS_KIND_CODEX,
+		DisplayName:         "Codex",
+		IconKey:             "codex",
+		AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+		SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+		FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
+		PlanLabel:           localMeta.planLabel,
+		MaskedAccount:       localMeta.maskedEmail,
+		AccountIdentityHash: localMeta.identityHash,
+		DataSource:          "rpc",
 		FetchedAtUnixMs: now,
 		DiagnosticCode:  "RPC_UNAVAILABLE",
 		StatusMessage:   "暂时无法从 Codex 读取订阅额度，请稍后重试",
@@ -1111,6 +1119,7 @@ type codexLocalAuthMeta struct {
 	hasChatGPTSession bool
 	hasAPIKey         bool
 	maskedEmail       string
+	identityHash      string
 	planLabel         string
 }
 
@@ -1170,6 +1179,7 @@ func inspectCodexLocalAuthInDir(codexHome string) codexLocalAuthMeta {
 			rawPlan = jwtPlan
 		}
 	}
+	meta.identityHash = contracts.ComputeQuotaAccountIdentityHash("codex", rawEmail)
 	meta.maskedEmail = maskQuotaAccountIdentity(rawEmail)
 	meta.planLabel = formatCodexPlanLabel(rawPlan)
 	return meta

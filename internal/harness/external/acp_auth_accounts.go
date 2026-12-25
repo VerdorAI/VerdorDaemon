@@ -430,7 +430,7 @@ func (c *ACPAuthCoordinator) postAuthObserveAccount(
 ) (maskedIdentity, planLabel, duplicateOfLabel string) {
 	switch pid {
 	case "antigravity":
-		maskedIdentity = inspectAntigravityObservedIdentity(checkDir)
+		maskedIdentity, _ = inspectAntigravityObservedIdentity(checkDir)
 		if maskedIdentity == "" {
 			if target, _, err := c.resolveAuthLaunchTarget(ctx, pid); err == nil && target.binaryPath != "" {
 				if loggedIn, statusIdentity, checked := inspectAntigravityLoginStatus(ctx, target.binaryPath, account); checked && loggedIn {

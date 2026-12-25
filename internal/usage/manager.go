@@ -1831,6 +1831,11 @@ func isAccountIdentityChanged(prev *corev1.ProviderQuotaSnapshot, next *corev1.P
 	if prev == nil || next == nil {
 		return false
 	}
+	ha := strings.ToLower(strings.TrimSpace(prev.AccountIdentityHash))
+	hb := strings.ToLower(strings.TrimSpace(next.AccountIdentityHash))
+	if contracts.IsValidQuotaAccountIdentityHash(ha) && contracts.IsValidQuotaAccountIdentityHash(hb) {
+		return ha != hb
+	}
 	a := strings.TrimSpace(prev.MaskedAccount)
 	b := strings.TrimSpace(next.MaskedAccount)
 	if a == "" || b == "" {
@@ -2321,6 +2326,9 @@ func mergePreservedMeta(dst *corev1.ProviderQuotaSnapshot, prev *corev1.Provider
 	}
 	if dst.MaskedAccount == "" {
 		dst.MaskedAccount = prev.MaskedAccount
+	}
+	if dst.AccountIdentityHash == "" {
+		dst.AccountIdentityHash = prev.AccountIdentityHash
 	}
 	if dst.DisplayName == "" {
 		dst.DisplayName = prev.DisplayName

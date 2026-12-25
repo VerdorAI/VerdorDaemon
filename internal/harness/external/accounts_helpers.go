@@ -86,10 +86,10 @@ func buildAntigravityShortLivedEnv(base []string, account *contracts.ResolvedHar
 	return applyAccountEnv(env, account)
 }
 
-// inspectAntigravityObservedIdentity 只读提取指定 .gemini 目录下已登录的脱敏邮箱身份（拒绝符号链接，绝不泄露 Token）。
-func inspectAntigravityObservedIdentity(geminiDir string) string {
+// inspectAntigravityObservedIdentity 只读提取指定 .gemini 目录下已登录的脱敏邮箱身份及脱敏前主体哈希（拒绝符号链接，绝不泄露 Token）。
+func inspectAntigravityObservedIdentity(geminiDir string) (maskedIdentity string, identityHash string) {
 	if strings.TrimSpace(geminiDir) == "" {
-		return ""
+		return "", ""
 	}
 	raw, err := readRegularFileNoSymlink(filepath.Join(geminiDir, "google_accounts.json"), quotaMaxLocalFileBytes)
 	if err == nil && len(raw) > 0 {
@@ -99,10 +99,10 @@ func inspectAntigravityObservedIdentity(geminiDir string) string {
 		}
 		if json.Unmarshal(raw, &doc) == nil {
 			if email := strings.TrimSpace(doc.Active); email != "" {
-				return maskQuotaAccountIdentity(email)
+				return maskQuotaAccountIdentity(email), contracts.ComputeQuotaAccountIdentityHash("antigravity", email)
 			}
 			if email := strings.TrimSpace(doc.Email); email != "" {
-				return maskQuotaAccountIdentity(email)
+				return maskQuotaAccountIdentity(email), contracts.ComputeQuotaAccountIdentityHash("antigravity", email)
 			}
 		}
 	}
@@ -114,17 +114,17 @@ func inspectAntigravityObservedIdentity(geminiDir string) string {
 		}
 		if json.Unmarshal(raw, &doc) == nil {
 			if email := strings.TrimSpace(doc.Email); email != "" {
-				return maskQuotaAccountIdentity(email)
+				return maskQuotaAccountIdentity(email), contracts.ComputeQuotaAccountIdentityHash("antigravity", email)
 			}
 			if doc.IDToken != "" {
 				email, _ := extractRedactedClaimsFromJWT(doc.IDToken)
 				if email != "" {
-					return maskQuotaAccountIdentity(email)
+					return maskQuotaAccountIdentity(email), contracts.ComputeQuotaAccountIdentityHash("antigravity", email)
 				}
 			}
 		}
 	}
-	return ""
+	return "", ""
 }
 
 const (

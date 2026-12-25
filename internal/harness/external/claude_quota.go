@@ -74,29 +74,33 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 	var (
 		accessToken     string
 		planLabel       string
+		maskedIdent     string
+		identHash       string
 		symlinkRejected bool
 	)
 	if managedNonDefault {
-		accessToken, planLabel, symlinkRejected = loadClaudeAccountOAuthCredentialLocal(account)
+		accessToken, planLabel, maskedIdent, identHash, symlinkRejected = loadClaudeAccountOAuthCredentialLocal(account)
 		if accessToken == "" && !symlinkRejected && (account.AuthMode == contracts.HarnessAccountAuthModeEnvProfile || hasClaudeAccountAPIKeyOnly(account)) {
 			return &corev1.ProviderQuotaSnapshot{
-				ProviderId:      "claude-code",
-				AccountId:       accountID,
-				AccountLabel:    account.Label,
-				HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
-				DisplayName:     "Claude Code",
-				IconKey:         "claude-code",
-				AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-				SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
-				FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
-				PlanLabel:       "API Key",
-				DataSource:      "local",
-				FetchedAtUnixMs: nowMs,
-				StatusMessage:   i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_pay_as_you_go", nil),
+				ProviderId:          "claude-code",
+				AccountId:           accountID,
+				AccountLabel:        account.Label,
+				HarnessKind:         corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+				DisplayName:         "Claude Code",
+				IconKey:             "claude-code",
+				AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+				SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
+				FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
+				PlanLabel:           "API Key",
+				MaskedAccount:       maskedIdent,
+				AccountIdentityHash: identHash,
+				DataSource:          "local",
+				FetchedAtUnixMs:     nowMs,
+				StatusMessage:       i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_pay_as_you_go", nil),
 			}, nil
 		}
 	} else {
-		accessToken, planLabel, symlinkRejected = loadClaudeOAuthCredentialLocal(ctx, cfg, deps)
+		accessToken, planLabel, maskedIdent, identHash, symlinkRejected = loadClaudeOAuthCredentialLocal(ctx, cfg, deps)
 	}
 	loc := i18n.LocaleFromContext(ctx)
 	if accessToken == "" {
@@ -227,6 +231,12 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 		}
 		snap.FetchStatus = corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_OK
 		snap.DataSource = "oauth_api"
+		if strings.TrimSpace(snap.MaskedAccount) == "" && maskedIdent != "" {
+			snap.MaskedAccount = maskedIdent
+		}
+		if strings.TrimSpace(snap.AccountIdentityHash) == "" && identHash != "" {
+			snap.AccountIdentityHash = identHash
+		}
 		return snap, nil
 
 	case resp.StatusCode == http.StatusTooManyRequests:
@@ -244,6 +254,8 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 			SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
 			FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_RATE_LIMITED,
 			PlanLabel:           planLabel,
+			MaskedAccount:       maskedIdent,
+			AccountIdentityHash: identHash,
 			DataSource:          "oauth_api",
 			FetchedAtUnixMs:     nowMs,
 			CooldownUntilUnixMs: cooldownUntil,
@@ -254,32 +266,36 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return &corev1.ProviderQuotaSnapshot{
-			ProviderId:      "claude-code",
-			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
-			DisplayName:     "Claude Code",
-			IconKey:         "claude-code",
-			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED,
-			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
-			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED,
-			PlanLabel:       planLabel,
-			DataSource:      "oauth_api",
-			FetchedAtUnixMs: nowMs,
-			DiagnosticCode:  "AUTH_EXPIRED",
-			StatusMessage:   i18n.T(loc, "harness.quota_claude_expired", nil),
+			ProviderId:          "claude-code",
+			HarnessKind:         corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+			DisplayName:         "Claude Code",
+			IconKey:             "claude-code",
+			AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED,
+			SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+			FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED,
+			PlanLabel:           planLabel,
+			MaskedAccount:       maskedIdent,
+			AccountIdentityHash: identHash,
+			DataSource:          "oauth_api",
+			FetchedAtUnixMs:     nowMs,
+			DiagnosticCode:      "AUTH_EXPIRED",
+			StatusMessage:       i18n.T(loc, "harness.quota_claude_expired", nil),
 		}, nil
 
 	default:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return &corev1.ProviderQuotaSnapshot{
-			ProviderId:      "claude-code",
-			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
-			DisplayName:     "Claude Code",
-			IconKey:         "claude-code",
-			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
-			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
-			PlanLabel:       planLabel,
-			DataSource:      "oauth_api",
+			ProviderId:          "claude-code",
+			HarnessKind:         corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+			DisplayName:         "Claude Code",
+			IconKey:             "claude-code",
+			AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+			SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+			FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
+			PlanLabel:           planLabel,
+			MaskedAccount:       maskedIdent,
+			AccountIdentityHash: identHash,
+			DataSource:          "oauth_api",
 			FetchedAtUnixMs: nowMs,
 			DiagnosticCode:  fmt.Sprintf("UPSTREAM_HTTP_%d", resp.StatusCode),
 			StatusMessage:   i18n.T(loc, "harness.quota_claude_unavailable", nil),
@@ -300,6 +316,11 @@ type claudeOAuthCredentialDoc struct {
 	SubscriptionSnake  string                 `json:"subscription_type"`
 	RateLimitTier      string                 `json:"rateLimitTier"`
 	RateLimitTierSnake string                 `json:"rate_limit_tier"`
+	Email              string                 `json:"email"`
+	EmailAddress       string                 `json:"emailAddress"`
+	EmailAddressSnake  string                 `json:"email_address"`
+	AccountUUID        string                 `json:"accountUuid"`
+	AccountUUIDSnake   string                 `json:"account_uuid"`
 }
 
 type claudeOAuthTokenEntry struct {
@@ -309,22 +330,40 @@ type claudeOAuthTokenEntry struct {
 	SubscriptionSnake  string `json:"subscription_type"`
 	RateLimitTier      string `json:"rateLimitTier"`
 	RateLimitTierSnake string `json:"rate_limit_tier"`
+	Email              string `json:"email"`
+	EmailAddress       string `json:"emailAddress"`
+	EmailAddressSnake  string `json:"email_address"`
+	AccountUUID        string `json:"accountUuid"`
+	AccountUUIDSnake   string `json:"account_uuid"`
 }
 
 func loadClaudeOAuthCredentialLocal(
 	ctx context.Context,
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
-) (accessToken string, planLabel string, symlinkRejected bool) {
+) (accessToken string, planLabel string, maskedIdent string, identHash string, symlinkRejected bool) {
+	homeDir := resolveQuotaProbeHomeDir(deps)
+	var fileMasked, fileHash string
+	if homeDir != "" {
+		fileMasked, fileHash = inspectClaudeLocalAccountIdentity(filepath.Join(homeDir, ".claude.json"))
+	}
+
 	if claudeKeychainReader != nil {
 		if raw, err := claudeKeychainReader(ctx); err == nil && len(raw) > 0 {
 			if tok, plan := parseClaudeOAuthCredentialJSON(raw); tok != "" {
-				return tok, plan, false
+				m, h := parseClaudeOAuthIdentityJSON(raw)
+				if m == "" {
+					m = fileMasked
+				}
+				if h == "" {
+					h = fileHash
+				}
+				return tok, plan, m, h, false
 			}
 		}
 	}
 
-	if homeDir := resolveQuotaProbeHomeDir(deps); homeDir != "" {
+	if homeDir != "" {
 		credPath := filepath.Join(homeDir, ".claude", ".credentials.json")
 		raw, err := readRegularFileNoSymlink(credPath, quotaMaxLocalFileBytes)
 		if err != nil {
@@ -333,15 +372,66 @@ func loadClaudeOAuthCredentialLocal(
 			}
 		} else if len(raw) > 0 {
 			if tok, plan := parseClaudeOAuthCredentialJSON(raw); tok != "" {
-				return tok, plan, false
+				m, h := parseClaudeOAuthIdentityJSON(raw)
+				if m == "" {
+					m = fileMasked
+				}
+				if h == "" {
+					h = fileHash
+				}
+				return tok, plan, m, h, false
 			}
 		}
 	}
 
 	if envTok := lookupEnvOrConfigOption(cfg, "CLAUDE_CODE_OAUTH_TOKEN"); envTok != "" {
-		return envTok, "", false
+		return envTok, "", fileMasked, fileHash, false
 	}
-	return "", "", symlinkRejected
+	return "", "", fileMasked, fileHash, symlinkRejected
+}
+
+func parseClaudeOAuthIdentityJSON(raw []byte) (maskedIdent string, identHash string) {
+	var doc claudeOAuthCredentialDoc
+	if json.Unmarshal(raw, &doc) != nil {
+		return "", ""
+	}
+	var rawIdent string
+	entry := doc.ClaudeAiOauth
+	if entry == nil {
+		entry = doc.ClaudeAiOauthSnake
+	}
+	if entry != nil {
+		rawIdent = firstNonEmptyQuotaStr(entry.Email, entry.EmailAddress, entry.EmailAddressSnake, entry.AccountUUID, entry.AccountUUIDSnake)
+	}
+	if rawIdent == "" {
+		rawIdent = firstNonEmptyQuotaStr(doc.Email, doc.EmailAddress, doc.EmailAddressSnake, doc.AccountUUID, doc.AccountUUIDSnake)
+	}
+	if rawIdent == "" {
+		return "", ""
+	}
+	return maskQuotaAccountIdentity(rawIdent), contracts.ComputeQuotaAccountIdentityHash("claude-code", rawIdent)
+}
+
+func inspectClaudeLocalAccountIdentity(claudeJSONPath string) (maskedIdent string, identHash string) {
+	raw, err := readRegularFileNoSymlink(claudeJSONPath, quotaMaxLocalFileBytes)
+	if err != nil || len(raw) == 0 {
+		return "", ""
+	}
+	var doc struct {
+		OAuthAccount *struct {
+			EmailAddress string `json:"emailAddress"`
+			Email        string `json:"email"`
+			AccountUUID  string `json:"accountUuid"`
+		} `json:"oauthAccount"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || doc.OAuthAccount == nil {
+		return "", ""
+	}
+	rawIdent := firstNonEmptyQuotaStr(doc.OAuthAccount.EmailAddress, doc.OAuthAccount.Email, doc.OAuthAccount.AccountUUID)
+	if rawIdent == "" {
+		return "", ""
+	}
+	return maskQuotaAccountIdentity(rawIdent), contracts.ComputeQuotaAccountIdentityHash("claude-code", rawIdent)
 }
 
 func parseClaudeOAuthCredentialJSON(raw []byte) (accessToken string, planLabel string) {
@@ -428,11 +518,13 @@ func hasClaudeAccountAPIKeyOnly(account *contracts.ResolvedHarnessAccount) bool 
 
 // loadClaudeAccountOAuthCredentialLocal 仅读取受管非默认账号自身隔离目录 .credentials.json 及账号级环境变量，
 // 严禁读取宿主机默认 macOS Keychain（Claude Code-credentials）以彻底杜绝跨账号凭据串号。
-func loadClaudeAccountOAuthCredentialLocal(account *contracts.ResolvedHarnessAccount) (accessToken string, planLabel string, symlinkRejected bool) {
+func loadClaudeAccountOAuthCredentialLocal(account *contracts.ResolvedHarnessAccount) (accessToken string, planLabel string, maskedIdent string, identHash string, symlinkRejected bool) {
 	if account == nil {
-		return "", "", false
+		return "", "", "", "", false
 	}
+	var fileMasked, fileHash string
 	if isoDir := strings.TrimSpace(account.IsolatedDir); isoDir != "" {
+		fileMasked, fileHash = inspectClaudeLocalAccountIdentity(filepath.Join(isoDir, ".claude.json"))
 		for _, name := range []string{".credentials.json", "credentials.json"} {
 			credPath := filepath.Join(isoDir, name)
 			raw, err := readRegularFileNoSymlink(credPath, quotaMaxLocalFileBytes)
@@ -444,13 +536,20 @@ func loadClaudeAccountOAuthCredentialLocal(account *contracts.ResolvedHarnessAcc
 			}
 			if len(raw) > 0 {
 				if tok, plan := parseClaudeOAuthCredentialJSON(raw); tok != "" {
-					return tok, plan, false
+					m, h := parseClaudeOAuthIdentityJSON(raw)
+					if m == "" {
+						m = fileMasked
+					}
+					if h == "" {
+						h = fileHash
+					}
+					return tok, plan, m, h, false
 				}
 			}
 		}
 	}
 	if envTok := strings.TrimSpace(account.Env["CLAUDE_CODE_OAUTH_TOKEN"]); envTok != "" {
-		return envTok, "", false
+		return envTok, "", fileMasked, fileHash, false
 	}
-	return "", "", symlinkRejected
+	return "", "", fileMasked, fileHash, symlinkRejected
 }
