@@ -431,12 +431,17 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		}
 		updTitle, _ := upd.Title.Value()
 		updTitle = strings.TrimSpace(updTitle)
+		prevToolName := toolName
 		prevWasGenericName := toolName == "" || (toolKind != "" && toolName == string(toolKind))
-		if n, ok := upd.Name.Value(); ok && strings.TrimSpace(n) != "" {
-			toolName = strings.TrimSpace(n)
-		} else if updTitle != "" && prevWasGenericName {
+		updName, hasUpdName := upd.Name.Value()
+		updName = strings.TrimSpace(updName)
+		upgradedAskByTitle := updTitle != "" && !isACPAskQuestionToolName(prevToolName) && isACPAskQuestionToolName(updTitle)
+		if hasUpdName && updName != "" {
+			toolName = updName
+		} else if updTitle != "" && (prevWasGenericName || upgradedAskByTitle) {
 			toolName = updTitle
 		}
+		nameEnriched := toolName != "" && toolName != prevToolName && (prevWasGenericName || upgradedAskByTitle || (hasUpdName && updName != ""))
 		if effectiveSubID == "" && cc.IsSubagent && linkedSubID == "" && !nativeActive {
 			linkedSubID = "meta:" + tcID
 			recTier = "meta_transcript"
@@ -540,7 +545,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		}
 
 		effectiveInput := utility.FirstNonBlank(enrichedInput, prevInput)
-		if enrichedInput != "" || (linkedSubID != "" && recTier == "acp_native") || promotedHeuristic {
+		if enrichedInput != "" || nameEnriched || (linkedSubID != "" && recTier == "acp_native") || promotedHeuristic {
 			sess.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventToolCallStarted,
 				ToolCallID:       tcID,
@@ -1374,4 +1379,23 @@ func extractGenericACPCommandSpec(inputJSON, toolName string) (command string, t
 		command = strings.TrimSpace(toolName)
 	}
 	return command, title
+}
+
+func isACPAskQuestionToolName(name string) bool {
+	norm := strings.ToLower(strings.TrimSpace(name))
+	if norm == "" {
+		return false
+	}
+	if idx := strings.LastIndex(norm, "__"); idx >= 0 {
+		norm = norm[idx+2:]
+	}
+	if idx := strings.LastIndex(norm, ":"); idx >= 0 {
+		norm = norm[idx+1:]
+	}
+	switch norm {
+	case "ask_question", "askuserquestion", "ask_user_question", "ask-user-question", "request_user_input", "requestuserinput":
+		return true
+	default:
+		return false
+	}
 }

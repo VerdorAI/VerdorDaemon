@@ -254,9 +254,10 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					return
 				}
 				// BUG 0130：快速完成的工具可能先收到 tool_result 再收到完整 tool_use 入参；
-				// 若此前仅落盘了占位 {} 或 {"path":"..."}，允许原位补全 ToolUse.InputJson 并下发富化帧，
-				// 不重开 activeToolCalls、不改变完成态与决策等待态。
-				if ev.SubagentID != "" || !a.backfillFinishedToolInput(ev.ToolCallID, ev.ToolName, &inputJSON) {
+				// 若此前仅落盘了占位 {} 或 {"path":"..."}，或后到帧才揭示真实 ask_question 工具名，
+				// 允许原位补全 ToolUse（及匹配 ToolResult）并下发富化帧，不重开 activeToolCalls。
+				changed, upgradedToAsk := a.backfillFinishedToolInput(ev.ToolCallID, ev.ToolName, &inputJSON)
+				if ev.SubagentID != "" || !changed {
 					return
 				}
 				frame := &corev1.SessionServerFrame{
@@ -275,7 +276,45 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 						},
 					},
 				}
-				_, _ = a.persistAndFanout(ctx, "tool_call_started", frame, nil, nil)
+				seqBackfill, _ := a.persistAndFanout(ctx, "tool_call_started", frame, nil, nil)
+				if upgradedToAsk {
+					_, isPrior := a.priorAskQuestionToolIDs[ev.ToolCallID]
+					if !isPrior {
+						var matchedResult *corev1.ToolResultContentBlock
+						for i := len(a.acc.blocks) - 1; i >= 0; i-- {
+							if tr := a.acc.blocks[i].GetToolResult(); tr != nil && tr.ToolCallId == ev.ToolCallID {
+								matchedResult = tr
+								break
+							}
+						}
+						if matchedResult != nil && !matchedResult.IsError && !isAskQuestionAnsweredOutput(matchedResult.Output) {
+							if a.activeTurnAskQuestionToolIDs == nil {
+								a.activeTurnAskQuestionToolIDs = make(map[string]struct{})
+							}
+							a.activeTurnAskQuestionToolIDs[ev.ToolCallID] = struct{}{}
+							prevWait := a.waitingForDecision
+							prevWaitTurn := a.waitingDecisionTurnID
+							a.waitingForDecision = true
+							a.waitingDecisionTurnID = turnID
+							if a.recaps != nil {
+								a.recaps.pause(a.sessionID)
+							}
+							if a.waitingForDecision != prevWait || a.waitingDecisionTurnID != prevWaitTurn {
+								a.publishRuntimeStateChanged()
+								if a.waitingForDecision != prevWait && a.noticeBus != nil {
+									a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+										SessionId:          a.sessionID,
+										Action:             "updated",
+										Title:              a.Title(),
+										TurnStatus:         a.session.TurnStatus,
+										LatestSeq:          seqBackfill,
+										WaitingForDecision: a.waitingForDecision,
+									})
+								}
+							}
+						}
+					}
+				}
 				return
 			}
 			a.activeToolCalls[slot] = struct{}{}
@@ -432,9 +471,24 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		} else if a.projects != nil && a.session.ProjectID != "" {
 			output = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), output, nowMs)
 		}
+		var upgradedAskName bool
+		var upgradedAskInput string
 		if ev.SubagentID == "" {
 			a.acc.flushProse()
 			a.acc.noteEventTime(nowMs)
+			if ev.ToolCallID != "" && isAskQuestionToolName(ev.ToolName) {
+				for i := len(a.acc.blocks) - 1; i >= 0; i-- {
+					tu := a.acc.blocks[i].GetToolUse()
+					if tu != nil && tu.ToolCallId == ev.ToolCallID {
+						if !isAskQuestionToolName(tu.ToolName) {
+							tu.ToolName = ev.ToolName
+							upgradedAskInput = tu.InputJson
+							upgradedAskName = true
+						}
+						break
+					}
+				}
+			}
 			a.acc.blocks = append(a.acc.blocks, &corev1.ContentBlock{
 				Block: &corev1.ContentBlock_ToolResult{
 					ToolResult: &corev1.ToolResultContentBlock{
@@ -445,6 +499,25 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					},
 				},
 			})
+		}
+		if upgradedAskName {
+			// 完成帧才揭示真实 ask_question 工具名时，在 ToolCallCompleted 之前补发一条富化 ToolCallStarted 帧，
+			// 确保在线前端时间线立即可将占位工具名升级为提问卡片。
+			enrichedFrame := &corev1.SessionServerFrame{
+				SessionId:       a.sessionID,
+				TimestampUnixMs: nowMs,
+				TurnId:          turnID,
+				Event: &corev1.SessionServerFrame_ToolCallStarted{
+					ToolCallStarted: &corev1.ToolCallStartedEvent{
+						ToolCallId:       ev.ToolCallID,
+						ToolName:         ev.ToolName,
+						InputJson:        upgradedAskInput,
+						SubagentId:       ev.SubagentID,
+						LinkedSubagentId: ev.LinkedSubagentID,
+					},
+				},
+			}
+			_, _ = a.persistAndFanout(ctx, "tool_call_started", enrichedFrame, nil, nil)
 		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -484,6 +557,16 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			startedInCurrentTurn := true
 			if ev.ToolCallID != "" {
 				_, startedInCurrentTurn = a.activeTurnAskQuestionToolIDs[ev.ToolCallID]
+				if !startedInCurrentTurn && tracked {
+					if _, isPrior := a.priorAskQuestionToolIDs[ev.ToolCallID]; !isPrior {
+						// 工具首帧以占位/通用名启动、完成帧才揭示 ask_question 名称时，按本回合新提问补录，杜绝误清等待态。
+						startedInCurrentTurn = true
+						if a.activeTurnAskQuestionToolIDs == nil {
+							a.activeTurnAskQuestionToolIDs = make(map[string]struct{})
+						}
+						a.activeTurnAskQuestionToolIDs[ev.ToolCallID] = struct{}{}
+					}
+				}
 			}
 			if ev.IsError || !startedInCurrentTurn || isAskQuestionAnsweredOutput(ev.Output) {
 				a.waitingForDecision = false
@@ -1609,32 +1692,50 @@ func storedEventToFrame(ev *contracts.StoredEvent) *corev1.SessionServerFrame {
 	return nil
 }
 
-// backfillFinishedToolInput 在快速完成的工具先收到 tool_result 后才收到完整 tool_use 入参时，
-// 仅当新入参比已有 ToolUse 块更完整时原位补全 InputJson，确保落库与历史水合不退化为 {"path":"..."}。
-func (a *SessionActor) backfillFinishedToolInput(toolCallID, toolName string, inputJSON *string) bool {
+// backfillFinishedToolInput 在快速完成的工具先收到 tool_result 后才收到完整 tool_use 入参或真实 ask_question 名称时，
+// 原位补全 InputJson 或将占位工具名升级为 ask_question（并同步更新匹配 ToolResult），确保落库与实时流不丢失提问卡片。
+func (a *SessionActor) backfillFinishedToolInput(toolCallID, toolName string, inputJSON *string) (changed bool, upgradedToAskQuestion bool) {
 	if toolCallID == "" || inputJSON == nil {
-		return false
+		return false, false
 	}
 	for i := len(a.acc.blocks) - 1; i >= 0; i-- {
 		tu := a.acc.blocks[i].GetToolUse()
 		if tu == nil || tu.ToolCallId != toolCallID {
 			continue
 		}
-		if !harness.IsRicherToolInput(tu.InputJson, *inputJSON) {
-			return false
+		askUpgrade := isAskQuestionToolName(toolName) && !isAskQuestionToolName(tu.ToolName)
+		richerInput := harness.IsRicherToolInput(tu.InputJson, *inputJSON)
+		if !richerInput && !askUpgrade {
+			return false, false
 		}
-		if toolName != "" && tu.ToolName == "" {
+		if askUpgrade {
+			tu.ToolName = toolName
+			for j := len(a.acc.blocks) - 1; j >= 0; j-- {
+				if tr := a.acc.blocks[j].GetToolResult(); tr != nil && tr.ToolCallId == toolCallID {
+					tr.ToolName = toolName
+					break
+				}
+			}
+		} else if toolName != "" && tu.ToolName == "" {
 			tu.ToolName = toolName
 		}
-		merged := harness.PreserveToolPath(tu.InputJson, *inputJSON)
-		if merged == tu.InputJson {
-			return false
+		if richerInput {
+			merged := harness.PreserveToolPath(tu.InputJson, *inputJSON)
+			if merged != tu.InputJson {
+				tu.InputJson = merged
+				*inputJSON = merged
+				changed = true
+			}
+		} else {
+			*inputJSON = tu.InputJson
 		}
-		tu.InputJson = merged
-		*inputJSON = merged
-		return true
+		if askUpgrade {
+			changed = true
+			upgradedToAskQuestion = true
+		}
+		return changed, upgradedToAskQuestion
 	}
-	return false
+	return false, false
 }
 
 // calibrateContextWindow 按四引擎统一键空间与 design/0069 五级优先级校准运行时上报的上下文窗口上限。

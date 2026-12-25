@@ -662,3 +662,83 @@ func TestAskQuestion_ResolveApprovalClearsWaitingForDecisionAndMatchesClaudeOutp
 		t.Fatalf("expected waitingForDecision=false right after ResolveApproval for AskUserQuestion, got %+v", rt)
 	}
 }
+
+func TestAskQuestion_DeferredNameInToolCallCompletedPreservesWaitingForDecision(t *testing.T) {
+	ctx := context.Background()
+	store, err := storage.Open(filepath.Join(t.TempDir(), "ask_deferred_name.db"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	rec := &contracts.SessionRecord{
+		SessionID:     "sess-ask-deferred-name",
+		WorkspaceRoot: t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+		CreatedUnixMs: 1000,
+		UpdatedUnixMs: 1000,
+	}
+	if err := store.CreateSession(ctx, rec); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	h := newMockHarnessSession(rec.HarnessKind, &corev1.HarnessCapabilities{})
+	a := NewSessionActor(SessionActorConfig{
+		Session: rec,
+		Harness: h,
+		Store:   store,
+	})
+	t.Cleanup(func() { _ = a.Close(ctx) })
+
+	ack, err := a.SendCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   rec.SessionID,
+		ClientCmdId: "cmd-ask-deferred-1",
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "帮我确认方案"},
+		},
+	}, ClientIdentity{Kind: "desktop", ID: "alice"})
+	if err != nil {
+		t.Fatalf("submit turn: %v", err)
+	}
+
+	// 模拟首帧以占位通用名 "other" 到达，完成帧才揭示真实工具名 "ask_question"
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventToolCallStarted,
+		TurnID:          ack.GetTurnId(),
+		ToolCallID:      "tc-deferred-ask-1",
+		ToolName:        "other",
+		InputJSON:       `{"questions":[{"question":"选择哪个方案？","options":["A","B"]}]}`,
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventToolCallCompleted,
+		TurnID:          ack.GetTurnId(),
+		ToolCallID:      "tc-deferred-ask-1",
+		ToolName:        "ask_question",
+		Output:          "",
+		IsError:         false,
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventTurnSettled,
+		TurnID:          ack.GetTurnId(),
+		TurnStatus:      corev1.TurnStatus_TURN_STATUS_COMPLETED,
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	waitActorIdle(t, a)
+
+	rt := a.SnapshotRuntimeState()
+	if !rt.GetWaitingForDecision() || rt.GetWaitingDecisionTurnId() != ack.GetTurnId() {
+		t.Fatalf("expected waitingForDecision=true turn=%q after deferred ask_question name, got %+v", ack.GetTurnId(), rt)
+	}
+
+	// 验证落盘消息里的 ToolUse 名称已被同步修正为 ask_question，供冷启动水合正确识别
+	msgs, err := store.ListAllActiveMessages(ctx, rec.SessionID)
+	if err != nil {
+		t.Fatalf("ListAllActiveMessages: %v", err)
+	}
+	_, derivedWaiting, derivedTurnID := deriveAskQuestionStateFromMessages(msgs)
+	if !derivedWaiting || derivedTurnID != ack.GetTurnId() {
+		t.Fatalf("expected persisted messages to derive waiting=true turn=%q, got waiting=%v turn=%q", ack.GetTurnId(), derivedWaiting, derivedTurnID)
+	}
+}
