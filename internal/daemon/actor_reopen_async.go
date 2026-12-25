@@ -17,10 +17,11 @@ import (
 // ==============================
 
 const (
-	defaultInterruptRPCTimeout  = 2 * time.Second  // 紧急停止 Interrupt 调用外部驱动的硬超时预算
-	defaultControlRPCTimeout    = 15 * time.Second // StartTurn / SetConfigOption / CancelSubagent 等控制面 RPC 硬超时
-	defaultNativeSteerTimeout   = 15 * time.Second // 原生 SteerTurn 驱动回执硬超时预算
-	defaultReopenHarnessTimeout = 30 * time.Second // 后台异步重建 HarnessSession 的硬超时预算
+	defaultInterruptRPCTimeout           = 2 * time.Second  // 紧急停止 Interrupt 调用外部驱动的硬超时预算
+	defaultControlRPCTimeout             = 15 * time.Second // StartTurn / SetConfigOption / CancelSubagent 等控制面 RPC 硬超时
+	defaultMidTurnEffortHotSwitchTimeout = 3 * time.Second  // 回合进行中热切模型/思考深度的快速超时预算（超时自动降级至安全边界切换）
+	defaultNativeSteerTimeout            = 15 * time.Second // 原生 SteerTurn 驱动回执硬超时预算
+	defaultReopenHarnessTimeout          = 30 * time.Second // 后台异步重建 HarnessSession 的硬超时预算
 )
 
 type reopenHarnessKind string
@@ -28,6 +29,10 @@ type reopenHarnessKind string
 const (
 	reopenKindModeIdle         reopenHarnessKind = "mode_idle"
 	reopenKindModeCutover      reopenHarnessKind = "mode_cutover"
+	reopenKindModelIdle        reopenHarnessKind = "model_idle"
+	reopenKindModelCutover     reopenHarnessKind = "model_cutover"
+	reopenKindEffortIdle       reopenHarnessKind = "effort_idle"
+	reopenKindEffortCutover    reopenHarnessKind = "effort_cutover"
 	reopenKindWorkspaceSync    reopenHarnessKind = "workspace_sync"
 	reopenKindWorkspaceCutover reopenHarnessKind = "workspace_cutover"
 )
@@ -36,6 +41,13 @@ type reopenHarnessSpec struct {
 	kind              reopenHarnessKind
 	targetMode        string
 	isYOLO            bool
+	modelOptionID     string
+	targetModel       string
+	effortOptionID    string
+	targetEffort      string
+	prevConfigOptions []*corev1.SessionConfigOption
+	prevModelProvider string
+	prevModelID       string
 	oldTurnID         string
 	interruptReason   string
 	needsContinueTurn bool
@@ -52,6 +64,8 @@ type reopenHarnessResult struct {
 	recSnapshot contracts.SessionRecord
 	dirty       bool
 	savedMode   string
+	savedModel  string
+	savedEffort string
 	err         error
 }
 
@@ -119,6 +133,9 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 	a.pendingWorkspaceSync = nil
 	a.stopWorkspaceSyncTimer()
 	a.reopeningHarness = true
+	a.reopeningFlag.Store(true)
+	specCopy := spec
+	a.activeReopenSpec = &specCopy
 	a.beginReopenWaiter()
 	a.harnessGen++
 	gen := a.harnessGen
@@ -140,9 +157,46 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 	} else {
 		savedMode = contracts.ExtractPermissionModeFromConfigOptions(recSnapshot.ConfigOptions)
 	}
+	savedEffort := strings.TrimSpace(spec.targetEffort)
+	if savedEffort != "" {
+		recSnapshot.ConfigOptions = contracts.EnsureEffortOption(recSnapshot.ConfigOptions, spec.effortOptionID, savedEffort)
+	} else {
+		savedEffort = contracts.ExtractEffortFromConfigOptions(recSnapshot.ConfigOptions)
+	}
+	savedModel := strings.TrimSpace(spec.targetModel)
+	if savedModel != "" {
+		recSnapshot.ConfigOptions = contracts.EnsureModelOption(recSnapshot.ConfigOptions, spec.modelOptionID, savedModel)
+		if p, m, ok := strings.Cut(savedModel, "::"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+			recSnapshot.ModelProvider, recSnapshot.ModelID = normalizeSessionModelPair(recSnapshot.HarnessKind, p, m)
+		} else if p, m, ok := strings.Cut(savedModel, "/"); recSnapshot.HarnessKind == corev1.HarnessKind_HARNESS_KIND_PI && ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+			recSnapshot.ModelProvider, recSnapshot.ModelID = normalizeSessionModelPair(recSnapshot.HarnessKind, p, m)
+		} else {
+			if recSnapshot.HarnessKind == corev1.HarnessKind_HARNESS_KIND_CODEX && !strings.EqualFold(strings.TrimSpace(recSnapshot.ModelID), savedModel) {
+				// Codex 切到无 provider:: 前缀的新模型时清空陈旧 ModelProvider，由驱动按 nativeConfig 重新解析目标提供商。
+				recSnapshot.ModelProvider = ""
+			}
+			recSnapshot.ModelID = savedModel
+		}
+	} else {
+		savedModel = contracts.ExtractModelFromConfigOptions(recSnapshot.ConfigOptions)
+	}
 	var reopenOpts map[string]string
 	if savedMode != "" {
 		reopenOpts = contracts.HarnessOptionsForPermissionMode(savedMode)
+	}
+	if effortOpts := contracts.HarnessOptionsForEffort(savedEffort); len(effortOpts) > 0 {
+		if reopenOpts == nil {
+			reopenOpts = make(map[string]string, len(effortOpts))
+		}
+		for k, v := range effortOpts {
+			reopenOpts[k] = v
+		}
+	}
+	if savedModel != "" && recSnapshot.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+		if reopenOpts == nil {
+			reopenOpts = make(map[string]string, 1)
+		}
+		reopenOpts["model"] = savedModel
 	}
 	reopenFn := a.onReopenHarness
 
@@ -176,6 +230,8 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 			recSnapshot: recSnapshot,
 			dirty:       dirty,
 			savedMode:   savedMode,
+			savedModel:  savedModel,
+			savedEffort: savedEffort,
 			err:         err,
 		}
 		select {
@@ -193,6 +249,8 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 	if a.evicting {
 		a.reopeningHarness = false
+		a.reopeningFlag.Store(false)
+		a.activeReopenSpec = nil
 		a.finishReopenWaiter()
 		if res.harness != nil || res.mcpToken != "" {
 			a.closeHarnessAsync(res.harness, res.mcpToken)
@@ -212,17 +270,31 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 	if res.err != nil {
 		a.setHarness(nil)
 		a.reopeningHarness = false
+		a.reopeningFlag.Store(false)
+		a.activeReopenSpec = nil
 		a.finishReopenWaiter()
+		// 异步重建失败时回滚乐观落盘的脏目标配置（含 ModelProvider/ModelID），彻底消除重启失败死锁，
+		// 并在 RuntimeStateChanged(DORMANT) 之前广播回滚后的配置快照以便客户端准确翻为失败态。
+		if (res.spec.targetMode != "" || res.spec.targetModel != "" || res.spec.targetEffort != "") && len(res.spec.prevConfigOptions) > 0 {
+			a.rollbackConfigOptionsAfterFailedReopen(ctx, res.spec)
+		}
 		a.publishRuntimeStateChanged()
 		slog.Warn("async harness reopen failed",
 			"session_id", a.sessionID,
 			"gen", res.gen,
 			"kind", string(res.spec.kind),
 			"target_mode", res.spec.targetMode,
+			"target_model", res.spec.targetModel,
+			"target_effort", res.spec.targetEffort,
 			"err", res.err,
 		)
-		if res.spec.kind == reopenKindModeCutover || res.spec.kind == reopenKindModeIdle {
+		switch res.spec.kind {
+		case reopenKindModeCutover, reopenKindModeIdle:
 			a.emitModeSwitchNotice(ctx, "error", "permission_mode_switch_failed", fmt.Sprintf("切换权限模式重启会话失败：%v", res.err))
+		case reopenKindModelCutover, reopenKindModelIdle:
+			a.emitModeSwitchNotice(ctx, "error", "model_switch_failed", fmt.Sprintf("切换模型重启会话失败：%v", res.err))
+		case reopenKindEffortCutover, reopenKindEffortIdle:
+			a.emitModeSwitchNotice(ctx, "error", "effort_switch_failed", fmt.Sprintf("切换思考深度重启会话失败：%v", res.err))
 		}
 		return
 	}
@@ -234,6 +306,8 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 	}
 	a.drainingTurnID = ""
 	a.reopeningHarness = false
+	a.reopeningFlag.Store(false)
+	a.activeReopenSpec = nil
 	a.finishReopenWaiter()
 	a.touchActivity()
 	a.publishRuntimeStateChanged()
@@ -248,19 +322,47 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 		a.session.EffectiveCWD = res.recSnapshot.EffectiveCWD
 	}
 
+	var mergedOpts []*corev1.SessionConfigOption
 	if cfgSess, ok := res.harness.(contracts.ConfigOptionsSession); ok {
 		if liveOpts := cfgSess.ConfigOptions(); len(liveOpts) > 0 {
-			mergedOpts := liveOpts
+			mergedOpts = liveOpts
 			if res.savedMode != "" {
-				mergedOpts = contracts.EnsureYOLOPermissionModeOption(liveOpts, res.savedMode)
+				mergedOpts = contracts.EnsureYOLOPermissionModeOption(mergedOpts, res.savedMode)
 			}
-			_, _, _ = a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, mergedOpts, a.session.ExternalSessionID)
-		} else if res.spec.targetMode != "" {
-			mergedOpts := contracts.EnsureYOLOPermissionModeOption(a.session.ConfigOptions, res.spec.targetMode)
-			_, _, _ = a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, mergedOpts, a.session.ExternalSessionID)
+			if res.savedModel != "" {
+				mergedOpts = contracts.ApplySavedModelToLiveConfigOptions(
+					mergedOpts,
+					res.spec.modelOptionID,
+					res.savedModel,
+					true,
+				)
+			}
+			if res.savedEffort != "" {
+				// 仅在显式切思考深度或非换模型重建（权限/工作区）时兜底保留合成思考深度选项；
+				// 换模型场景若新模型明确不支持思考深度（引擎未返回该选项），尊重引擎权威裁剪。
+				preserveEffortWhenAbsent := res.spec.targetEffort != "" || res.spec.targetModel == ""
+				mergedOpts = contracts.ApplySavedEffortToLiveConfigOptions(
+					mergedOpts,
+					res.spec.effortOptionID,
+					res.savedEffort,
+					preserveEffortWhenAbsent,
+				)
+			}
 		}
-	} else if res.spec.targetMode != "" {
-		mergedOpts := contracts.EnsureYOLOPermissionModeOption(a.session.ConfigOptions, res.spec.targetMode)
+	}
+	if len(mergedOpts) == 0 && (res.spec.targetMode != "" || res.spec.targetModel != "" || res.spec.targetEffort != "") {
+		mergedOpts = a.session.ConfigOptions
+		if res.spec.targetMode != "" {
+			mergedOpts = contracts.EnsureYOLOPermissionModeOption(mergedOpts, res.spec.targetMode)
+		}
+		if res.spec.targetModel != "" {
+			mergedOpts = contracts.EnsureModelOption(mergedOpts, res.spec.modelOptionID, res.spec.targetModel)
+		}
+		if res.spec.targetEffort != "" {
+			mergedOpts = contracts.EnsureEffortOption(mergedOpts, res.spec.effortOptionID, res.spec.targetEffort)
+		}
+	}
+	if len(mergedOpts) > 0 {
 		_, _, _ = a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, mergedOpts, a.session.ExternalSessionID)
 	}
 
@@ -292,4 +394,45 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 			a.emitModeSwitchNotice(ctx, "error", "permission_mode_resume_failed", fmt.Sprintf("自动继续未完成流程失败：%v", err))
 		}
 	}
+}
+
+// captureRollbackConfigSnapshot 捕获即将变更前的已知有效配置与模型对，用于异步重建失败时原子回滚。
+func (a *SessionActor) captureRollbackConfigSnapshot() ([]*corev1.SessionConfigOption, string, string) {
+	return contracts.CloneSessionConfigOptions(a.session.ConfigOptions), a.session.ModelProvider, a.session.ModelID
+}
+
+// rollbackConfigOptionsAfterFailedReopen 在异步重建失败后恢复切换前的有效 ConfigOptions 及模型元数据，
+// 防止无效模型/配置被持久化导致后续唤醒反复失败。
+func (a *SessionActor) rollbackConfigOptionsAfterFailedReopen(ctx context.Context, spec reopenHarnessSpec) {
+	prevOpts := contracts.CloneSessionConfigOptions(spec.prevConfigOptions)
+	prevProv := spec.prevModelProvider
+	prevModel := spec.prevModelID
+	if configOptionsEqual(a.session.ConfigOptions, prevOpts) &&
+		a.session.ModelProvider == prevProv &&
+		a.session.ModelID == prevModel {
+		return
+	}
+	nowMs := time.Now().UnixMilli()
+	a.session.ConfigOptions = prevOpts
+	a.setPermissionModeMirror(prevOpts)
+	a.session.ModelProvider = prevProv
+	a.session.ModelID = prevModel
+	a.setModelIDMirror(prevModel)
+	statusUpd := &contracts.SessionStatusUpdate{
+		ConfigOptions: &prevOpts,
+		ModelProvider: &prevProv,
+		ModelID:       &prevModel,
+		UpdatedUnixMs: nowMs,
+	}
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          a.session.ActiveTurnID,
+		Event: &corev1.SessionServerFrame_ConfigOptionsUpdated{
+			ConfigOptionsUpdated: &corev1.ConfigOptionsUpdatedEvent{
+				ConfigOptions: contracts.CloneSessionConfigOptions(prevOpts),
+			},
+		},
+	}
+	_, _ = a.persistAndFanout(ctx, "config_options_updated", frame, nil, statusUpd)
 }

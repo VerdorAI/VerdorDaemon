@@ -239,6 +239,10 @@ func (s *codexSession) SetConfigOption(
 		resumeModel        string
 		resumeApproval     string
 		resumeSandbox      string
+		prevModel          string
+		prevProvider       string
+		prevEffort         string
+		prevOpts           []*corev1.SessionConfigOption
 	)
 
 	s.stateMu.Lock()
@@ -248,13 +252,21 @@ func (s *codexSession) SetConfigOption(
 			s.stateMu.Unlock()
 			return nil, fmt.Errorf("%w: model value is required", contracts.ErrInvalidArgument)
 		}
-		s.currentModel = val
-		// 同步解析目标模型关联的第三方 modelProvider，并在跨提供商切换时通过 thread/resume 对齐线程提供商（BUG 0160）。
+		prevModel = s.currentModel
+		prevProvider = s.currentProvider
+		prevEffort = s.currentEffort
+		prevOpts = contracts.CloneSessionConfigOptions(s.configOptions)
+		// 同步解析目标模型关联的第三方 modelProvider，并在跨提供商切换时通过 thread/resume 对齐线程提供商（BUG 0160）；
+		// 若当前回合正在运行且发生跨提供商切换，因无法在活跃轮内执行 thread/resume，先回绝热切并交由 Actor 走安全边界重启。
 		if s.nativeConfig != nil {
 			nextProvider := s.nativeConfig.ResolveModelProvider(val)
 			if nextProvider != "" && !strings.EqualFold(nextProvider, s.currentProvider) {
+				if s.activeTurnID != "" {
+					s.stateMu.Unlock()
+					return nil, fmt.Errorf("%w: codex cross-provider model switch requires restart while turn is active", contracts.ErrModelSwitchRequiresRestart)
+				}
 				s.currentProvider = nextProvider
-				if s.activeTurnID == "" && s.threadID != "" && s.conn != nil && !s.conn.isClosed() {
+				if s.threadID != "" && s.conn != nil && !s.conn.isClosed() {
 					needProviderResume = true
 					resumeThreadID = s.threadID
 					resumeProvider = nextProvider
@@ -263,6 +275,7 @@ func (s *codexSession) SetConfigOption(
 				}
 			}
 		}
+		s.currentModel = val
 		// 切换模型后，若当前思考档位不在新模型支持清单中则对齐到默认档位。
 		for idx := range s.models {
 			if strings.EqualFold(s.models[idx].Model, val) || strings.EqualFold(s.models[idx].ID, val) {
@@ -310,7 +323,7 @@ func (s *codexSession) SetConfigOption(
 			rCtx = context.Background()
 		}
 		resumeCtx, cancel := context.WithTimeout(rCtx, 5*time.Second)
-		_, _ = s.conn.call(resumeCtx, "thread/resume", codexThreadResumeParams{
+		_, resumeErr := s.conn.call(resumeCtx, "thread/resume", codexThreadResumeParams{
 			ThreadID:              resumeThreadID,
 			CWD:                   s.effectiveCWD,
 			Model:                 resumeModel,
@@ -321,6 +334,18 @@ func (s *codexSession) SetConfigOption(
 			ExcludeTurns:          true,
 		})
 		cancel()
+		if resumeErr != nil {
+			s.stateMu.Lock()
+			s.currentModel = prevModel
+			s.currentProvider = prevProvider
+			s.currentEffort = prevEffort
+			s.configOptions = prevOpts
+			s.stateMu.Unlock()
+			if ctx != nil && ctx.Err() != nil {
+				return nil, fmt.Errorf("codex thread/resume: %w", resumeErr)
+			}
+			return nil, fmt.Errorf("%w: codex thread/resume: %v", contracts.ErrModelSwitchRequiresRestart, resumeErr)
+		}
 	}
 
 	return cloned, nil

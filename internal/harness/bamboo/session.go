@@ -133,7 +133,7 @@ func (s *BambooSession) SetConfigOption(ctx context.Context, optionID, value str
 	switch optID {
 	case "model":
 		s.providerID, s.modelID = selected.ProviderID, selected.ModelID
-	case "thought_level":
+	case "thought_level", "effort", "thinking", "reasoning_effort":
 		tl := normalizeThoughtLevel(val)
 		if tl == "" {
 			s.mu.Unlock()

@@ -94,7 +94,9 @@ const (
 	// Session 域新增。
 	ReasonSessionPendingQuestionTextOnly   ErrorReason = "SESSION_PENDING_QUESTION_TEXT_ONLY"
 	ReasonSessionNotFound                  ErrorReason = "SESSION_NOT_FOUND"
-	ReasonSessionModeSwitchRequiresRestart ErrorReason = "SESSION_MODE_SWITCH_REQUIRES_RESTART"
+	ReasonSessionModeSwitchRequiresRestart   ErrorReason = "SESSION_MODE_SWITCH_REQUIRES_RESTART"
+	ReasonSessionModelSwitchRequiresRestart  ErrorReason = "SESSION_MODEL_SWITCH_REQUIRES_RESTART"
+	ReasonSessionEffortSwitchRequiresRestart ErrorReason = "SESSION_EFFORT_SWITCH_REQUIRES_RESTART"
 	ReasonSessionAuthRequired              ErrorReason = "SESSION_AUTH_REQUIRED"
 
 	// Plugin 域。
@@ -219,6 +221,8 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonSessionPendingQuestionTextOnly,
 	ReasonSessionNotFound,
 	ReasonSessionModeSwitchRequiresRestart,
+	ReasonSessionModelSwitchRequiresRestart,
+	ReasonSessionEffortSwitchRequiresRestart,
 	ReasonSessionAuthRequired,
 	ReasonPluginSecretRequired,
 	ReasonPluginPermissionDenied,

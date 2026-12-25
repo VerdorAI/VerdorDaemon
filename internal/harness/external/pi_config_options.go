@@ -60,10 +60,22 @@ func (s *piSession) SetConfigOption(
 			ModelID:  modelID,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("pi set_model: %w", err)
+			if s.isDone() {
+				return nil, fmt.Errorf("%w: pi session is closed", contracts.ErrPreconditionFailed)
+			}
+			if ctx != nil && ctx.Err() != nil {
+				return nil, fmt.Errorf("pi set_model: %w", err)
+			}
+			if isInvalidConfigParamError(err) {
+				return nil, fmt.Errorf("%w: pi set_model: %v", contracts.ErrInvalidArgument, err)
+			}
+			return nil, fmt.Errorf("%w: pi set_model: %v", contracts.ErrModelSwitchRequiresRestart, err)
 		}
 		if !resp.Success {
-			return nil, fmt.Errorf("%w: pi set_model rejected: %s", contracts.ErrInvalidArgument, resp.Error)
+			if isInvalidConfigParamMessage(resp.Error) {
+				return nil, fmt.Errorf("%w: pi set_model rejected: %s", contracts.ErrInvalidArgument, resp.Error)
+			}
+			return nil, fmt.Errorf("%w: pi set_model rejected: %s", contracts.ErrModelSwitchRequiresRestart, resp.Error)
 		}
 
 		s.applySelectedModelResponse(resp.Data, provider, modelID)
@@ -93,10 +105,22 @@ func (s *piSession) SetConfigOption(
 			Level: normalized,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("pi set_thinking_level: %w", err)
+			if s.isDone() {
+				return nil, fmt.Errorf("%w: pi session is closed", contracts.ErrPreconditionFailed)
+			}
+			if ctx != nil && ctx.Err() != nil {
+				return nil, fmt.Errorf("pi set_thinking_level: %w", err)
+			}
+			if isInvalidConfigParamError(err) {
+				return nil, fmt.Errorf("%w: pi set_thinking_level: %v", contracts.ErrInvalidArgument, err)
+			}
+			return nil, fmt.Errorf("%w: pi set_thinking_level: %v", contracts.ErrEffortSwitchRequiresRestart, err)
 		}
 		if !resp.Success {
-			return nil, fmt.Errorf("%w: pi set_thinking_level rejected: %s", contracts.ErrInvalidArgument, resp.Error)
+			if isInvalidConfigParamMessage(resp.Error) {
+				return nil, fmt.Errorf("%w: pi set_thinking_level rejected: %s", contracts.ErrInvalidArgument, resp.Error)
+			}
+			return nil, fmt.Errorf("%w: pi set_thinking_level rejected: %s", contracts.ErrEffortSwitchRequiresRestart, resp.Error)
 		}
 		s.stateMu.Lock()
 		s.thinkingLevel = normalized

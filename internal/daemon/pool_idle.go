@@ -539,12 +539,12 @@ func commandRequiresHarnessWakeup(req *corev1.SendSessionCommandRequest) bool {
 		*corev1.SendSessionCommandRequest_FollowUp:
 		return true
 	case *corev1.SendSessionCommandRequest_SetConfigOption:
-		// BUG 0108: 休眠态权限模式修改直接落盘，严禁先冷启旧进程再销毁重启；仅其他实时配置项需唤醒。
+		// BUG 0108: 休眠态权限模式与思考深度修改直接落盘，严禁先冷启旧进程再销毁重启；仅其他实时配置项需唤醒。
 		opt := cmd.SetConfigOption
 		if opt == nil {
 			return false
 		}
-		if !opt.GetIsBool() && contracts.IsPermissionModeOption(nil, opt.GetOptionId()) {
+		if !opt.GetIsBool() && (contracts.IsPermissionModeOption(nil, opt.GetOptionId()) || contracts.IsEffortOption(nil, opt.GetOptionId())) {
 			return false
 		}
 		return true

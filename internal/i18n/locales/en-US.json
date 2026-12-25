@@ -96,6 +96,8 @@
     "SESSION_PENDING_QUESTION_TEXT_ONLY": "The current question accepts text only. Answer it before sending images or attachments.",
     "SESSION_NOT_FOUND": "The requested conversation was not found.",
     "SESSION_MODE_SWITCH_REQUIRES_RESTART": "The current engine cannot switch to this permission mode mid-conversation. Restart the conversation to apply it.",
+    "SESSION_MODEL_SWITCH_REQUIRES_RESTART": "The current engine cannot switch models mid-conversation and requires a safe session restart.",
+    "SESSION_EFFORT_SWITCH_REQUIRES_RESTART": "The current engine cannot switch thinking effort mid-conversation and requires a safe session restart.",
     "SESSION_AUTH_REQUIRED": "Sign in to the selected execution engine before continuing.",
     "PLUGIN_SECRET_REQUIRED": "Configure an access token in \"{plugin_name}\" settings before running this action.",
     "PLUGIN_PERMISSION_DENIED": "Plugin \"{plugin_name}\" lacks required permission. Enable it in plugin details.",

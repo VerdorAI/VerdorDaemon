@@ -389,6 +389,10 @@ func mapSentinel(err error) (codes.Code, contracts.ErrorReason) {
 		return codes.FailedPrecondition, contracts.ReasonConfigCapabilityDisabled
 	case errors.Is(err, contracts.ErrModeSwitchRequiresRestart):
 		return codes.FailedPrecondition, contracts.ReasonSessionModeSwitchRequiresRestart
+	case errors.Is(err, contracts.ErrModelSwitchRequiresRestart):
+		return codes.FailedPrecondition, contracts.ReasonSessionModelSwitchRequiresRestart
+	case errors.Is(err, contracts.ErrEffortSwitchRequiresRestart):
+		return codes.FailedPrecondition, contracts.ReasonSessionEffortSwitchRequiresRestart
 	case errors.Is(err, contracts.ErrAuthRequired):
 		return codes.FailedPrecondition, contracts.ReasonSessionAuthRequired
 	case errors.Is(err, contracts.ErrPreconditionFailed):

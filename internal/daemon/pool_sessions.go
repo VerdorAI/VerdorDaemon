@@ -1619,9 +1619,11 @@ func (p *DaemonCorePool) sendSessionCommandAs(ctx context.Context, req *corev1.S
 		if err != nil {
 			return nil, err
 		}
-		// 外部客户端向 AI_MANAGED 或只读核对态会话发送写指令时免唤醒直走 Actor 门禁拒绝，避免白白拉起休眠子进程。
+		// 外部客户端向 AI_MANAGED 或只读核对态会话发送写指令时免唤醒直走 Actor 门禁拒绝，避免白白拉起休眠子进程；
+		// 后台异步重建（reopening）期间收到 SetConfigOption 直接进入 Actor 合并最新目标并取消旧一代，避免在 EnsureHarness 上空等 30 秒。
 		skipWakeForAIManaged := !client.InternalParentMCP && actor.ControlMode() == corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED
-		if needsWake && !skipWakeForAIManaged && !actor.IsContinuationReadOnly() {
+		skipWakeForReopenConfig := req.GetSetConfigOption() != nil && actor.IsReopening()
+		if needsWake && !skipWakeForAIManaged && !skipWakeForReopenConfig && !actor.IsContinuationReadOnly() {
 			if err := actor.EnsureHarness(ctx); err != nil {
 				if errors.Is(err, errActorEvicting) {
 					if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {

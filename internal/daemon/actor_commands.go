@@ -1497,15 +1497,18 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 		}
 	}
 	isModeOpt := !cmd.GetIsBool() && contracts.IsPermissionModeOption(matchedOpt, cmd.GetOptionId())
+	isModelOpt := !cmd.GetIsBool() && contracts.IsModelOption(matchedOpt, cmd.GetOptionId())
+	isEffortOpt := !cmd.GetIsBool() && contracts.IsEffortOption(matchedOpt, cmd.GetOptionId())
 
 	if a.harness == nil {
-		// BUG 0108: 休眠态切换权限模式直接持久化新配置，严禁先冷启动旧进程再杀掉重启；
-		// 若当前正处于后台异步重启中（reopeningHarness），同步拉起新一代异步重启以覆盖旧目标权限。
+		// BUG 0108: 休眠态切换权限模式与思考深度直接持久化新配置，严禁先冷启动旧进程再杀掉重启；
+		// 若当前正处于后台异步重启中（reopeningHarness），同步拉起新一代异步重启以覆盖旧目标并保留续跑意图。
 		if isModeOpt {
 			targetValue := strings.TrimSpace(cmd.GetValue())
 			if targetValue == "" {
 				return nil, status.Error(codes.InvalidArgument, "permission mode value is required")
 			}
+			prevOpts, prevProv, prevModel := a.captureRollbackConfigSnapshot()
 			if targetValue != contracts.ExtractPermissionModeFromConfigOptions(a.session.ConfigOptions) {
 				a.pauseDeliveries()
 			}
@@ -1516,13 +1519,173 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 			}
 			msg := "permission mode updated while dormant"
 			if a.reopeningHarness && a.onReopenHarness != nil {
-				a.startAsyncReopen(reopenHarnessSpec{
-					kind:       reopenKindModeIdle,
-					targetMode: targetValue,
-					isYOLO:     contracts.IsYOLOPermissionMode(targetValue),
-				})
+				spec := reopenHarnessSpec{
+					kind:              reopenKindModeIdle,
+					targetMode:        targetValue,
+					isYOLO:            contracts.IsYOLOPermissionMode(targetValue),
+					prevConfigOptions: prevOpts,
+					prevModelProvider: prevProv,
+					prevModelID:       prevModel,
+				}
+				if a.activeReopenSpec != nil {
+					spec.modelOptionID = a.activeReopenSpec.modelOptionID
+					spec.targetModel = a.activeReopenSpec.targetModel
+					spec.effortOptionID = a.activeReopenSpec.effortOptionID
+					spec.targetEffort = a.activeReopenSpec.targetEffort
+					if len(a.activeReopenSpec.prevConfigOptions) > 0 {
+						spec.prevConfigOptions = a.activeReopenSpec.prevConfigOptions
+						spec.prevModelProvider = a.activeReopenSpec.prevModelProvider
+						spec.prevModelID = a.activeReopenSpec.prevModelID
+					}
+					if a.activeReopenSpec.needsContinueTurn {
+						spec.kind = reopenKindModeCutover
+						spec.needsContinueTurn = true
+						spec.resumePrompt = a.activeReopenSpec.resumePrompt
+						spec.resumeClientID = a.activeReopenSpec.resumeClientID
+						spec.resumeCmdPrefix = a.activeReopenSpec.resumeCmdPrefix
+					}
+				}
+				a.startAsyncReopen(spec)
 				msg = "permission mode switch rescheduled"
 			}
+			a.idemp.Put(cmdID, cmdAckRecord{
+				seq:     seq,
+				turnID:  "",
+				message: msg,
+			})
+			return &corev1.SendSessionCommandResponse{
+				Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+				Seq:     seq,
+				TurnId:  "",
+				Message: msg,
+			}, nil
+		}
+		if isEffortOpt {
+			targetValue := strings.TrimSpace(cmd.GetValue())
+			if targetValue == "" {
+				return nil, status.Error(codes.InvalidArgument, "effort value is required")
+			}
+			if matchedOpt != nil && len(matchedOpt.GetChoices()) > 0 {
+				canonical, ok := contracts.EffortChoiceMatches(matchedOpt.GetChoices(), targetValue)
+				if !ok {
+					return nil, status.Errorf(codes.InvalidArgument, "effort value %q is not valid for option %q", targetValue, cmd.GetOptionId())
+				}
+				targetValue = canonical
+			}
+			optID := strings.TrimSpace(cmd.GetOptionId())
+			prevOpts, prevProv, prevModel := a.captureRollbackConfigSnapshot()
+			updatedOpts := contracts.EnsureEffortOption(a.session.ConfigOptions, optID, targetValue)
+			seq, _, err := a.persistConfigOptionsIfChanged(ctx, "", updatedOpts, "")
+			if err != nil {
+				return nil, mapDomainError(err)
+			}
+			msg := "effort updated while dormant"
+			if a.reopeningHarness && a.onReopenHarness != nil {
+				spec := reopenHarnessSpec{
+					kind:              reopenKindEffortIdle,
+					effortOptionID:    optID,
+					targetEffort:      targetValue,
+					prevConfigOptions: prevOpts,
+					prevModelProvider: prevProv,
+					prevModelID:       prevModel,
+				}
+				if a.activeReopenSpec != nil {
+					spec.targetMode = a.activeReopenSpec.targetMode
+					spec.isYOLO = a.activeReopenSpec.isYOLO
+					spec.modelOptionID = a.activeReopenSpec.modelOptionID
+					spec.targetModel = a.activeReopenSpec.targetModel
+					if len(a.activeReopenSpec.prevConfigOptions) > 0 {
+						spec.prevConfigOptions = a.activeReopenSpec.prevConfigOptions
+						spec.prevModelProvider = a.activeReopenSpec.prevModelProvider
+						spec.prevModelID = a.activeReopenSpec.prevModelID
+					}
+					if a.activeReopenSpec.needsContinueTurn {
+						switch {
+						case spec.targetMode != "":
+							spec.kind = reopenKindModeCutover
+						case spec.targetModel != "":
+							spec.kind = reopenKindModelCutover
+						default:
+							spec.kind = reopenKindEffortCutover
+						}
+						spec.needsContinueTurn = true
+						spec.resumePrompt = a.activeReopenSpec.resumePrompt
+						spec.resumeClientID = a.activeReopenSpec.resumeClientID
+						spec.resumeCmdPrefix = a.activeReopenSpec.resumeCmdPrefix
+					} else if spec.targetMode != "" {
+						spec.kind = reopenKindModeIdle
+					} else if spec.targetModel != "" {
+						spec.kind = reopenKindModelIdle
+					}
+				}
+				a.startAsyncReopen(spec)
+				msg = "effort switch rescheduled"
+			}
+			a.idemp.Put(cmdID, cmdAckRecord{
+				seq:     seq,
+				turnID:  "",
+				message: msg,
+			})
+			return &corev1.SendSessionCommandResponse{
+				Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+				Seq:     seq,
+				TurnId:  "",
+				Message: msg,
+			}, nil
+		}
+		if isModelOpt && a.reopeningHarness && a.onReopenHarness != nil {
+			targetValue := strings.TrimSpace(cmd.GetValue())
+			if targetValue == "" {
+				return nil, status.Error(codes.InvalidArgument, "model value is required")
+			}
+			if matchedOpt != nil && len(matchedOpt.GetChoices()) > 0 {
+				canonical, ok := contracts.ModelChoiceMatches(matchedOpt.GetChoices(), targetValue)
+				if !ok {
+					return nil, status.Errorf(codes.InvalidArgument, "model value %q is not valid for option %q", targetValue, cmd.GetOptionId())
+				}
+				targetValue = canonical
+			}
+			optID := strings.TrimSpace(cmd.GetOptionId())
+			prevOpts, prevProv, prevModel := a.captureRollbackConfigSnapshot()
+			updatedOpts := contracts.EnsureModelOption(a.session.ConfigOptions, optID, targetValue)
+			seq, _, err := a.persistConfigOptionsIfChanged(ctx, "", updatedOpts, "")
+			if err != nil {
+				return nil, mapDomainError(err)
+			}
+			spec := reopenHarnessSpec{
+				kind:              reopenKindModelIdle,
+				modelOptionID:     optID,
+				targetModel:       targetValue,
+				prevConfigOptions: prevOpts,
+				prevModelProvider: prevProv,
+				prevModelID:       prevModel,
+			}
+			if a.activeReopenSpec != nil {
+				spec.targetMode = a.activeReopenSpec.targetMode
+				spec.isYOLO = a.activeReopenSpec.isYOLO
+				spec.effortOptionID = a.activeReopenSpec.effortOptionID
+				spec.targetEffort = a.activeReopenSpec.targetEffort
+				if len(a.activeReopenSpec.prevConfigOptions) > 0 {
+					spec.prevConfigOptions = a.activeReopenSpec.prevConfigOptions
+					spec.prevModelProvider = a.activeReopenSpec.prevModelProvider
+					spec.prevModelID = a.activeReopenSpec.prevModelID
+				}
+				if a.activeReopenSpec.needsContinueTurn {
+					if spec.targetMode != "" {
+						spec.kind = reopenKindModeCutover
+					} else {
+						spec.kind = reopenKindModelCutover
+					}
+					spec.needsContinueTurn = true
+					spec.resumePrompt = a.activeReopenSpec.resumePrompt
+					spec.resumeClientID = a.activeReopenSpec.resumeClientID
+					spec.resumeCmdPrefix = a.activeReopenSpec.resumeCmdPrefix
+				} else if spec.targetMode != "" {
+					spec.kind = reopenKindModeIdle
+				}
+			}
+			a.startAsyncReopen(spec)
+			msg := "model switch rescheduled"
 			a.idemp.Put(cmdID, cmdAckRecord{
 				seq:     seq,
 				turnID:  "",
@@ -1541,7 +1704,7 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 
-	if isModeOpt && (len(a.delivery.steering) > 0 || a.delivery.boundary.stopping != "") {
+	if isModeOpt && (a.delivery.hasActiveSteer() || len(a.delivery.steerDeferred) > 0 || a.delivery.boundary.stopping != "") {
 		return nil, status.Error(codes.FailedPrecondition, "delivery handoff in progress; retry the permission change after release")
 	}
 	cfgSess, ok := a.harness.(contracts.ConfigOptionsSession)
@@ -1553,15 +1716,55 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 			}
 			return resp, switchErr
 		}
+		if isModelOpt && a.onReopenHarness != nil {
+			resp, switchErr := a.handleModelSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue(), matchedOpt)
+			if switchErr == nil && a.pendingArchive != nil {
+				a.clearPendingArchiveLocked(true, ctx, "info", "turn_end_archive_cancelled", nil)
+			}
+			return resp, switchErr
+		}
+		if isEffortOpt && a.onReopenHarness != nil {
+			resp, switchErr := a.handleEffortSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue(), matchedOpt)
+			if switchErr == nil && a.pendingArchive != nil {
+				a.clearPendingArchiveLocked(true, ctx, "info", "turn_end_archive_cancelled", nil)
+			}
+			return resp, switchErr
+		}
 		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support runtime config options", a.session.HarnessKind.String())
 	}
 
-	cfgCtx, cfgCancel := withBoundedTimeout(ctx, defaultControlRPCTimeout)
+	cfgTimeout := defaultControlRPCTimeout
+	if (isEffortOpt || isModelOpt) && a.session.ActiveTurnID != "" {
+		// 热切优先：回合进行中切模型或思考深度优先尝试原生热切，但用短超时防止阻塞在 prompt 的代理拖死主循环，
+		// 超时或拒单后平滑降级至工具安全边界重启续跑。
+		cfgTimeout = defaultMidTurnEffortHotSwitchTimeout
+	}
+	cfgCtx, cfgCancel := withBoundedTimeout(ctx, cfgTimeout)
 	updated, err := cfgSess.SetConfigOption(cfgCtx, cmd.GetOptionId(), cmd.GetValue(), cmd.GetBoolValue(), cmd.GetIsBool())
 	cfgCancel()
 	if err != nil {
 		if errors.Is(err, contracts.ErrModeSwitchRequiresRestart) && isModeOpt && a.onReopenHarness != nil {
 			resp, switchErr := a.handlePermissionModeSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue())
+			if switchErr == nil && a.pendingArchive != nil {
+				a.clearPendingArchiveLocked(true, ctx, "info", "turn_end_archive_cancelled", nil)
+			}
+			return resp, switchErr
+		}
+		modelNeedsFallback := isModelOpt && a.onReopenHarness != nil && ctx.Err() == nil &&
+			(errors.Is(err, contracts.ErrModelSwitchRequiresRestart) ||
+				(a.session.ActiveTurnID != "" && errors.Is(err, context.DeadlineExceeded)))
+		if modelNeedsFallback {
+			resp, switchErr := a.handleModelSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue(), matchedOpt)
+			if switchErr == nil && a.pendingArchive != nil {
+				a.clearPendingArchiveLocked(true, ctx, "info", "turn_end_archive_cancelled", nil)
+			}
+			return resp, switchErr
+		}
+		effortNeedsFallback := isEffortOpt && a.onReopenHarness != nil && ctx.Err() == nil &&
+			(errors.Is(err, contracts.ErrEffortSwitchRequiresRestart) ||
+				(a.session.ActiveTurnID != "" && errors.Is(err, context.DeadlineExceeded)))
+		if effortNeedsFallback {
+			resp, switchErr := a.handleEffortSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue(), matchedOpt)
 			if switchErr == nil && a.pendingArchive != nil {
 				a.clearPendingArchiveLocked(true, ctx, "info", "turn_end_archive_cancelled", nil)
 			}
@@ -1638,6 +1841,7 @@ func (a *SessionActor) persistConfigOptionsIfChanged(
 			provider, modelID := normalizeSessionModelPair(a.session.HarnessKind, p, m)
 			a.session.ModelProvider = provider
 			a.session.ModelID = modelID
+			a.setModelIDMirror(modelID)
 			statusUpd.ModelProvider = &provider
 			statusUpd.ModelID = &modelID
 		} else if p, m, ok := strings.Cut(modelVal, "/"); a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_PI && ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
@@ -1645,10 +1849,18 @@ func (a *SessionActor) persistConfigOptionsIfChanged(
 			provider, modelID := normalizeSessionModelPair(a.session.HarnessKind, p, m)
 			a.session.ModelProvider = provider
 			a.session.ModelID = modelID
+			a.setModelIDMirror(modelID)
 			statusUpd.ModelProvider = &provider
 			statusUpd.ModelID = &modelID
 		} else {
+			if a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_CODEX && !strings.EqualFold(strings.TrimSpace(a.session.ModelID), modelVal) && a.session.ModelProvider != "" {
+				// Codex 切换到不带 provider:: 前缀的新模型时清空陈旧 ModelProvider，由重启或唤醒时按 nativeConfig 重新解析。
+				emptyProv := ""
+				a.session.ModelProvider = ""
+				statusUpd.ModelProvider = &emptyProv
+			}
 			a.session.ModelID = modelVal
+			a.setModelIDMirror(modelVal)
 			statusUpd.ModelID = &modelVal
 		}
 	}
@@ -1671,17 +1883,7 @@ func (a *SessionActor) persistConfigOptionsIfChanged(
 }
 
 func extractModelIDFromConfigOptions(opts []*corev1.SessionConfigOption) string {
-	for _, opt := range opts {
-		if opt == nil || opt.GetKind() != "select" {
-			continue
-		}
-		if strings.EqualFold(opt.GetCategory(), "model") || strings.EqualFold(opt.GetId(), "model") {
-			if val := strings.TrimSpace(opt.GetCurrentValue()); val != "" {
-				return val
-			}
-		}
-	}
-	return ""
+	return contracts.ExtractModelFromConfigOptions(opts)
 }
 
 // ==============================

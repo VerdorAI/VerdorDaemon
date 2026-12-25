@@ -193,7 +193,7 @@ func (d *PiDriver) Open(
 
 	permMode := resolvePiInitialPermissionMode(opts, cfg, bridgeAttempted)
 	thinkingLevel := resolvePiInitialThinking(opts, cfg)
-	targetProvider, targetModelID := splitPiCompositeModel(opts.ModelProvider, opts.ModelID)
+	targetProvider, targetModelID := resolvePiInitialModel(opts)
 
 	var appendSystemPromptFile string
 	effectiveSystemPrompt := composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary)
@@ -520,7 +520,7 @@ func buildPiArgs(
 		args = append(args, "--session", extID)
 	}
 
-	provider, modelID := splitPiCompositeModel(opts.ModelProvider, opts.ModelID)
+	provider, modelID := resolvePiInitialModel(opts)
 	if modelID != "" {
 		if provider != "" {
 			args = append(args, "--provider", provider, "--model", modelID)
@@ -751,4 +751,16 @@ func extractPiTurnImages(input contracts.TurnInput) []piRPCImage {
 		})
 	}
 	return images
+}
+
+// resolvePiInitialModel 优先采用重启/切换传入的 HarnessOptions["model"] 覆写（兼容 provider::model 与 provider/model），
+// 未指定时回退至 SessionRecord 的 ModelProvider / ModelID。
+func resolvePiInitialModel(opts contracts.OpenSessionOptions) (string, string) {
+	if override := strings.TrimSpace(optionValue(opts.HarnessOptions, "model")); override != "" {
+		if p, m, ok := strings.Cut(override, "::"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+			return splitPiCompositeModel(p, m)
+		}
+		return splitPiCompositeModel("", override)
+	}
+	return splitPiCompositeModel(opts.ModelProvider, opts.ModelID)
 }

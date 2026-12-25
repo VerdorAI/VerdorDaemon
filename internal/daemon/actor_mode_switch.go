@@ -24,6 +24,13 @@ type pendingPermissionModeSwitch struct {
 	optionID          string
 	targetValue       string
 	isYOLO            bool
+	modelOptionID     string
+	targetModel       string
+	effortOptionID    string
+	targetEffort      string
+	prevConfigOptions []*corev1.SessionConfigOption
+	prevModelProvider string
+	prevModelID       string
 	resumePrompt      string
 	needsContinueTurn bool
 }
@@ -42,17 +49,46 @@ func (a *SessionActor) handlePermissionModeSwitch(
 	if targetValue == "" {
 		return nil, status.Error(codes.InvalidArgument, "permission mode value is required")
 	}
+	if a.delivery.hasActiveSteer() || len(a.delivery.steerDeferred) > 0 || a.delivery.boundary.stopping != "" {
+		return nil, status.Error(codes.FailedPrecondition, "delivery handoff in progress; retry the permission change after release")
+	}
 	if a.onReopenHarness == nil {
 		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support runtime permission mode restart", a.session.HarnessKind.String())
 	}
 
 	isYOLO := contracts.IsYOLOPermissionMode(targetValue)
+	resumePrompt := contracts.DefaultModeSwitchResumePrompt
+	if loc := a.lastRecordedClientLocale(); loc != "" {
+		resumePrompt = contracts.ModeSwitchResumePrompt(loc)
+	}
+	prevOpts, prevProv, prevModel := a.captureRollbackConfigSnapshot()
 	pending := &pendingPermissionModeSwitch{
 		optionID:          optionID,
 		targetValue:       targetValue,
 		isYOLO:            isYOLO,
-		resumePrompt:      contracts.DefaultModeSwitchResumePrompt,
+		prevConfigOptions: prevOpts,
+		prevModelProvider: prevProv,
+		prevModelID:       prevModel,
+		resumePrompt:      resumePrompt,
 		needsContinueTurn: a.session.ActiveTurnID != "",
+	}
+	if existing := a.pendingModeSwitch; existing != nil {
+		if existing.targetModel != "" {
+			pending.modelOptionID = existing.modelOptionID
+			pending.targetModel = existing.targetModel
+		}
+		if existing.targetEffort != "" {
+			pending.effortOptionID = existing.effortOptionID
+			pending.targetEffort = existing.targetEffort
+		}
+		if len(existing.prevConfigOptions) > 0 {
+			pending.prevConfigOptions = existing.prevConfigOptions
+			pending.prevModelProvider = existing.prevModelProvider
+			pending.prevModelID = existing.prevModelID
+		}
+		if existing.resumePrompt != "" {
+			pending.resumePrompt = existing.resumePrompt
+		}
 	}
 
 	// 场景 A：会话当前空闲，立刻持久化目标权限配置并在 Actor 主循环外异步重启底层 Harness，
@@ -63,11 +99,33 @@ func (a *SessionActor) handlePermissionModeSwitch(
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		a.startAsyncReopen(reopenHarnessSpec{
-			kind:       reopenKindModeIdle,
-			targetMode: pending.targetValue,
-			isYOLO:     pending.isYOLO,
-		})
+		spec := reopenHarnessSpec{
+			kind:              reopenKindModeIdle,
+			targetMode:        pending.targetValue,
+			isYOLO:            pending.isYOLO,
+			prevConfigOptions: prevOpts,
+			prevModelProvider: prevProv,
+			prevModelID:       prevModel,
+		}
+		if a.reopeningHarness && a.activeReopenSpec != nil {
+			spec.modelOptionID = a.activeReopenSpec.modelOptionID
+			spec.targetModel = a.activeReopenSpec.targetModel
+			spec.effortOptionID = a.activeReopenSpec.effortOptionID
+			spec.targetEffort = a.activeReopenSpec.targetEffort
+			if len(a.activeReopenSpec.prevConfigOptions) > 0 {
+				spec.prevConfigOptions = a.activeReopenSpec.prevConfigOptions
+				spec.prevModelProvider = a.activeReopenSpec.prevModelProvider
+				spec.prevModelID = a.activeReopenSpec.prevModelID
+			}
+			if a.activeReopenSpec.needsContinueTurn {
+				spec.kind = reopenKindModeCutover
+				spec.needsContinueTurn = true
+				spec.resumePrompt = a.activeReopenSpec.resumePrompt
+				spec.resumeClientID = a.activeReopenSpec.resumeClientID
+				spec.resumeCmdPrefix = a.activeReopenSpec.resumeCmdPrefix
+			}
+		}
+		a.startAsyncReopen(spec)
 		ackMsg := "permission mode switch scheduled"
 		a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: "", message: ackMsg})
 		return &corev1.SendSessionCommandResponse{
@@ -92,6 +150,7 @@ func (a *SessionActor) handlePermissionModeSwitch(
 
 	a.pauseDeliveries()
 	a.pendingModeSwitch = pending
+	a.publishRuntimeStateChanged()
 
 	// 场景 C：存在在途工具调用，等待本次工具调用全部完成后再于安全边界掐断重启并续跑。
 	if len(a.activeToolCalls) > 0 {
@@ -116,6 +175,311 @@ func (a *SessionActor) handlePermissionModeSwitch(
 		return nil, mapDomainError(err)
 	}
 	ackMsg := "permission mode switched and turn resumed"
+	a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: a.session.ActiveTurnID, message: ackMsg})
+	return &corev1.SendSessionCommandResponse{
+		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:     seq,
+		TurnId:  a.session.ActiveTurnID,
+		Message: ackMsg,
+	}, nil
+}
+
+// handleEffortSwitch 复用权限模式无缝切换状态机，承接底层 Harness 不支持或运行中拒绝热切思考深度（Effort）时的静默安全边界降级：
+//   - 会话空闲：直接持久化新思考深度并在 Actor 主循环外异步重建同会话，不发射任何多余 system_notice；
+//   - 轮次运行中且存在在途工具调用：静默挂起至工具全部落盘后的安全边界再同会话重启并自动续跑；
+//   - 轮次运行中且无在途工具调用：立即结算前半轮、同会话带上新思考深度异步重启并自动续跑。
+func (a *SessionActor) handleEffortSwitch(
+	ctx context.Context,
+	cmdID string,
+	optionID string,
+	rawValue string,
+	matchedOpt *corev1.SessionConfigOption,
+) (*corev1.SendSessionCommandResponse, error) {
+	targetValue := strings.TrimSpace(rawValue)
+	if targetValue == "" {
+		return nil, status.Error(codes.InvalidArgument, "effort value is required")
+	}
+	if matchedOpt != nil && len(matchedOpt.GetChoices()) > 0 {
+		canonical, ok := contracts.EffortChoiceMatches(matchedOpt.GetChoices(), targetValue)
+		if !ok {
+			return nil, status.Errorf(codes.InvalidArgument, "effort value %q is not valid for option %q", targetValue, optionID)
+		}
+		targetValue = canonical
+	}
+	if a.delivery.hasActiveSteer() || len(a.delivery.steerDeferred) > 0 || a.delivery.boundary.stopping != "" {
+		return nil, status.Error(codes.FailedPrecondition, "delivery handoff in progress; retry the effort change after release")
+	}
+	if a.onReopenHarness == nil {
+		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support runtime effort restart", a.session.HarnessKind.String())
+	}
+
+	optID := strings.TrimSpace(optionID)
+	if optID == "" {
+		optID = contracts.DefaultEffortOptionID
+	}
+	prevOpts, prevProv, prevModel := a.captureRollbackConfigSnapshot()
+
+	// 场景 A：会话当前空闲，立刻持久化目标思考深度并异步重建底层会话（完全静默，零 system_notice）。
+	if a.session.ActiveTurnID == "" {
+		updatedOpts := contracts.EnsureEffortOption(a.session.ConfigOptions, optID, targetValue)
+		seq, _, err := a.persistConfigOptionsIfChanged(ctx, "", updatedOpts, "")
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		spec := reopenHarnessSpec{
+			kind:              reopenKindEffortIdle,
+			effortOptionID:    optID,
+			targetEffort:      targetValue,
+			prevConfigOptions: prevOpts,
+			prevModelProvider: prevProv,
+			prevModelID:       prevModel,
+		}
+		if a.reopeningHarness && a.activeReopenSpec != nil {
+			spec.targetMode = a.activeReopenSpec.targetMode
+			spec.isYOLO = a.activeReopenSpec.isYOLO
+			spec.modelOptionID = a.activeReopenSpec.modelOptionID
+			spec.targetModel = a.activeReopenSpec.targetModel
+			if len(a.activeReopenSpec.prevConfigOptions) > 0 {
+				spec.prevConfigOptions = a.activeReopenSpec.prevConfigOptions
+				spec.prevModelProvider = a.activeReopenSpec.prevModelProvider
+				spec.prevModelID = a.activeReopenSpec.prevModelID
+			}
+			if a.activeReopenSpec.needsContinueTurn {
+				switch {
+				case spec.targetMode != "":
+					spec.kind = reopenKindModeCutover
+				case spec.targetModel != "":
+					spec.kind = reopenKindModelCutover
+				default:
+					spec.kind = reopenKindEffortCutover
+				}
+				spec.needsContinueTurn = true
+				spec.resumePrompt = a.activeReopenSpec.resumePrompt
+				spec.resumeClientID = a.activeReopenSpec.resumeClientID
+				spec.resumeCmdPrefix = a.activeReopenSpec.resumeCmdPrefix
+			} else if spec.targetMode != "" {
+				spec.kind = reopenKindModeIdle
+			} else if spec.targetModel != "" {
+				spec.kind = reopenKindModelIdle
+			}
+		}
+		a.startAsyncReopen(spec)
+		ackMsg := "effort switch scheduled"
+		a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: "", message: ackMsg})
+		return &corev1.SendSessionCommandResponse{
+			Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+			Seq:     seq,
+			TurnId:  "",
+			Message: ackMsg,
+		}, nil
+	}
+
+	// 场景 B：回合运行中热切失败/不支持，持久化目标思考深度并并入待切换状态机。
+	updatedOpts := contracts.EnsureEffortOption(a.session.ConfigOptions, optID, targetValue)
+	seq, _, err := a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, updatedOpts, "")
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	resumePrompt := contracts.DefaultModeSwitchResumePrompt
+	if loc := a.lastRecordedClientLocale(); loc != "" {
+		resumePrompt = contracts.ModeSwitchResumePrompt(loc)
+	}
+	pending := &pendingPermissionModeSwitch{
+		effortOptionID:    optID,
+		targetEffort:      targetValue,
+		prevConfigOptions: prevOpts,
+		prevModelProvider: prevProv,
+		prevModelID:       prevModel,
+		resumePrompt:      resumePrompt,
+		needsContinueTurn: true,
+	}
+	if existing := a.pendingModeSwitch; existing != nil {
+		pending.optionID = existing.optionID
+		pending.targetValue = existing.targetValue
+		pending.isYOLO = existing.isYOLO
+		pending.modelOptionID = existing.modelOptionID
+		pending.targetModel = existing.targetModel
+		if len(existing.prevConfigOptions) > 0 {
+			pending.prevConfigOptions = existing.prevConfigOptions
+			pending.prevModelProvider = existing.prevModelProvider
+			pending.prevModelID = existing.prevModelID
+		}
+		if existing.resumePrompt != "" {
+			pending.resumePrompt = existing.resumePrompt
+		}
+	}
+	a.pauseDeliveries()
+	a.pendingModeSwitch = pending
+	a.publishRuntimeStateChanged()
+
+	// 场景 C：存在在途工具调用，静默等待工具落盘完成后于安全边界切档续跑。
+	if len(a.activeToolCalls) > 0 {
+		ackMsg := "effort switch scheduled at tool boundary"
+		a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: a.session.ActiveTurnID, message: ackMsg})
+		return &corev1.SendSessionCommandResponse{
+			Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+			Seq:     seq,
+			TurnId:  a.session.ActiveTurnID,
+			Message: ackMsg,
+		}, nil
+	}
+
+	// 场景 D：无在途工具调用，立即在安全边界完成前半轮结算、同会话重启并自动续跑。
+	if err := a.executeMidTurnModeCutover(ctx); err != nil {
+		return nil, mapDomainError(err)
+	}
+	ackMsg := "effort switched and turn resumed"
+	a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: a.session.ActiveTurnID, message: ackMsg})
+	return &corev1.SendSessionCommandResponse{
+		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:     seq,
+		TurnId:  a.session.ActiveTurnID,
+		Message: ackMsg,
+	}, nil
+}
+
+// handleModelSwitch 复用统一安全边界切换状态机，承接底层 Harness 不支持或运行中拒绝热切模型时的静默降级：
+//   - 会话空闲：立即持久化新模型并在 Actor 主循环外异步重建同会话；
+//   - 轮次运行中且存在在途工具调用：静默挂起至工具落盘完成后的安全边界，再同会话重启并自动续跑；
+//   - 轮次运行中且无在途工具调用：立即结算前半轮、带新模型同会话重启并自动续跑。
+func (a *SessionActor) handleModelSwitch(
+	ctx context.Context,
+	cmdID string,
+	optionID string,
+	rawValue string,
+	matchedOpt *corev1.SessionConfigOption,
+) (*corev1.SendSessionCommandResponse, error) {
+	targetValue := strings.TrimSpace(rawValue)
+	if targetValue == "" {
+		return nil, status.Error(codes.InvalidArgument, "model value is required")
+	}
+	if matchedOpt != nil && len(matchedOpt.GetChoices()) > 0 {
+		canonical, ok := contracts.ModelChoiceMatches(matchedOpt.GetChoices(), targetValue)
+		if !ok {
+			return nil, status.Errorf(codes.InvalidArgument, "model value %q is not valid for option %q", targetValue, optionID)
+		}
+		targetValue = canonical
+	}
+	if a.delivery.hasActiveSteer() || len(a.delivery.steerDeferred) > 0 || a.delivery.boundary.stopping != "" {
+		return nil, status.Error(codes.FailedPrecondition, "delivery handoff in progress; retry the model change after release")
+	}
+	if a.onReopenHarness == nil {
+		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support runtime model restart", a.session.HarnessKind.String())
+	}
+
+	optID := strings.TrimSpace(optionID)
+	if optID == "" {
+		optID = contracts.DefaultModelOptionID
+	}
+	prevOpts, prevProv, prevModel := a.captureRollbackConfigSnapshot()
+
+	// 场景 A：会话当前空闲，立刻持久化目标模型并在循环外异步重启同会话。
+	if a.session.ActiveTurnID == "" {
+		updatedOpts := contracts.EnsureModelOption(a.session.ConfigOptions, optID, targetValue)
+		seq, _, err := a.persistConfigOptionsIfChanged(ctx, "", updatedOpts, "")
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		spec := reopenHarnessSpec{
+			kind:              reopenKindModelIdle,
+			modelOptionID:     optID,
+			targetModel:       targetValue,
+			prevConfigOptions: prevOpts,
+			prevModelProvider: prevProv,
+			prevModelID:       prevModel,
+		}
+		if a.reopeningHarness && a.activeReopenSpec != nil {
+			spec.targetMode = a.activeReopenSpec.targetMode
+			spec.isYOLO = a.activeReopenSpec.isYOLO
+			spec.effortOptionID = a.activeReopenSpec.effortOptionID
+			spec.targetEffort = a.activeReopenSpec.targetEffort
+			if len(a.activeReopenSpec.prevConfigOptions) > 0 {
+				spec.prevConfigOptions = a.activeReopenSpec.prevConfigOptions
+				spec.prevModelProvider = a.activeReopenSpec.prevModelProvider
+				spec.prevModelID = a.activeReopenSpec.prevModelID
+			}
+			if a.activeReopenSpec.needsContinueTurn {
+				if spec.targetMode != "" {
+					spec.kind = reopenKindModeCutover
+				} else {
+					spec.kind = reopenKindModelCutover
+				}
+				spec.needsContinueTurn = true
+				spec.resumePrompt = a.activeReopenSpec.resumePrompt
+				spec.resumeClientID = a.activeReopenSpec.resumeClientID
+				spec.resumeCmdPrefix = a.activeReopenSpec.resumeCmdPrefix
+			} else if spec.targetMode != "" {
+				spec.kind = reopenKindModeIdle
+			}
+		}
+		a.startAsyncReopen(spec)
+		ackMsg := "model switch scheduled"
+		a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: "", message: ackMsg})
+		return &corev1.SendSessionCommandResponse{
+			Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+			Seq:     seq,
+			TurnId:  "",
+			Message: ackMsg,
+		}, nil
+	}
+
+	// 场景 B：回合运行中热切失败/不支持，持久化目标模型并并入待切换状态机。
+	updatedOpts := contracts.EnsureModelOption(a.session.ConfigOptions, optID, targetValue)
+	seq, _, err := a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, updatedOpts, "")
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	resumePrompt := contracts.DefaultModeSwitchResumePrompt
+	if loc := a.lastRecordedClientLocale(); loc != "" {
+		resumePrompt = contracts.ModeSwitchResumePrompt(loc)
+	}
+	pending := &pendingPermissionModeSwitch{
+		modelOptionID:     optID,
+		targetModel:       targetValue,
+		prevConfigOptions: prevOpts,
+		prevModelProvider: prevProv,
+		prevModelID:       prevModel,
+		resumePrompt:      resumePrompt,
+		needsContinueTurn: true,
+	}
+	if existing := a.pendingModeSwitch; existing != nil {
+		pending.optionID = existing.optionID
+		pending.targetValue = existing.targetValue
+		pending.isYOLO = existing.isYOLO
+		pending.effortOptionID = existing.effortOptionID
+		pending.targetEffort = existing.targetEffort
+		if len(existing.prevConfigOptions) > 0 {
+			pending.prevConfigOptions = existing.prevConfigOptions
+			pending.prevModelProvider = existing.prevModelProvider
+			pending.prevModelID = existing.prevModelID
+		}
+		if existing.resumePrompt != "" {
+			pending.resumePrompt = existing.resumePrompt
+		}
+	}
+	a.pauseDeliveries()
+	a.pendingModeSwitch = pending
+	a.publishRuntimeStateChanged()
+
+	// 场景 C：存在在途工具调用，静默挂起等待工具完成安全边界。
+	if len(a.activeToolCalls) > 0 {
+		ackMsg := "model switch scheduled at tool boundary"
+		a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: a.session.ActiveTurnID, message: ackMsg})
+		return &corev1.SendSessionCommandResponse{
+			Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+			Seq:     seq,
+			TurnId:  a.session.ActiveTurnID,
+			Message: ackMsg,
+		}, nil
+	}
+
+	// 场景 D：无在途工具调用，立即在安全边界完成前半轮结算、同会话重启并自动续跑。
+	if err := a.executeMidTurnModeCutover(ctx); err != nil {
+		return nil, mapDomainError(err)
+	}
+	ackMsg := "model switched and turn resumed"
 	a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: a.session.ActiveTurnID, message: ackMsg})
 	return &corev1.SendSessionCommandResponse{
 		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
@@ -181,10 +545,32 @@ func (a *SessionActor) executeMidTurnModeCutover(ctx context.Context) error {
 	oldTurnID := a.session.ActiveTurnID
 	nowMs := time.Now().UnixMilli()
 
-	// 1. 屏蔽旧 Harness 后续异步事件，先以 COMPLETED 正常结算前半轮已落盘内容，避免向用户暴露伪失败或中止态。
+	cutoverKind := reopenKindModeCutover
+	interruptReason := "permission_mode_switch_cutover"
+	resumeClientID := "daemon-mode-switch"
+	resumeCmdPrefix := "mode_resume_"
+	if strings.TrimSpace(pending.targetValue) == "" {
+		if strings.TrimSpace(pending.targetModel) != "" {
+			cutoverKind = reopenKindModelCutover
+			interruptReason = "model_switch_cutover"
+			resumeClientID = "daemon-model-switch"
+			resumeCmdPrefix = "model_resume_"
+		} else if strings.TrimSpace(pending.targetEffort) != "" {
+			cutoverKind = reopenKindEffortCutover
+			interruptReason = "effort_switch_cutover"
+			resumeClientID = "daemon-effort-switch"
+			resumeCmdPrefix = "effort_resume_"
+		}
+	}
+
+	// 1. 屏蔽旧 Harness 后续异步事件，收敛在途 steer 与未决审批，并以 COMPLETED 正常结算前半轮已落盘内容，避免暴露伪失败或僵尸审批卡。
 	a.harnessGen++
 	a.activeToolCalls = make(map[string]struct{})
+	a.toolStartUnixMs = make(map[string]int64)
+	a.boundApprovalToolCallIDs = make(map[string]string)
 	a.harnessApprovalIDs = make(map[string]struct{})
+	a.turnUsageEmitted = false
+	a.convergePendingSteerOnInterrupt(ctx, interruptReason)
 
 	if oldTurnID != "" {
 		emptyTurn := ""
@@ -213,6 +599,7 @@ func (a *SessionActor) executeMidTurnModeCutover(ctx context.Context) error {
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		a.lastSettledTurnID = oldTurnID
 		a.session.ActiveTurnID = ""
 		a.setActiveTurnID("")
 		a.session.TurnStatus = completedStatus
@@ -220,19 +607,30 @@ func (a *SessionActor) executeMidTurnModeCutover(ctx context.Context) error {
 		a.endComputerTurn(ctx, oldTurnID, "turn_cutover")
 		a.standbyBrowserTurn(ctx, "turn_cutover")
 		a.releaseArtifactTurnLocks(oldTurnID, "turn_cutover")
+		a.cancelPendingApprovalsInLoop(ctx, interruptReason)
+		if a.onInterruptCleanupApprovals != nil {
+			a.onInterruptCleanupApprovals(a.sessionID, interruptReason)
+		}
 	}
 
 	// 2. BUG 0108: 将旧句柄中断、关闭与 onReopenHarness + 自动续跑迁出 Actor 主循环，杜绝冻结会话控制面。
 	a.startAsyncReopen(reopenHarnessSpec{
-		kind:              reopenKindModeCutover,
+		kind:              cutoverKind,
 		targetMode:        pending.targetValue,
 		isYOLO:            pending.isYOLO,
+		modelOptionID:     pending.modelOptionID,
+		targetModel:       pending.targetModel,
+		effortOptionID:    pending.effortOptionID,
+		targetEffort:      pending.targetEffort,
+		prevConfigOptions: pending.prevConfigOptions,
+		prevModelProvider: pending.prevModelProvider,
+		prevModelID:       pending.prevModelID,
 		oldTurnID:         a.driverTurnID(oldTurnID),
-		interruptReason:   "permission_mode_switch_cutover",
+		interruptReason:   interruptReason,
 		needsContinueTurn: pending.needsContinueTurn,
 		resumePrompt:      pending.resumePrompt,
-		resumeClientID:    "daemon-mode-switch",
-		resumeCmdPrefix:   "mode_resume_",
+		resumeClientID:    resumeClientID,
+		resumeCmdPrefix:   resumeCmdPrefix,
 	})
 	return nil
 }
@@ -268,9 +666,25 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 	if targetMode != "" {
 		recSnapshot.ConfigOptions = contracts.EnsureYOLOPermissionModeOption(a.session.ConfigOptions, targetMode)
 	}
+	savedEffort := contracts.ExtractEffortFromConfigOptions(recSnapshot.ConfigOptions)
+	savedModel := contracts.ExtractModelFromConfigOptions(recSnapshot.ConfigOptions)
 	var reopenOpts map[string]string
 	if targetMode != "" {
 		reopenOpts = contracts.HarnessOptionsForPermissionMode(targetMode)
+	}
+	if effortOpts := contracts.HarnessOptionsForEffort(savedEffort); len(effortOpts) > 0 {
+		if reopenOpts == nil {
+			reopenOpts = make(map[string]string, len(effortOpts))
+		}
+		for k, v := range effortOpts {
+			reopenOpts[k] = v
+		}
+	}
+	if savedModel != "" && recSnapshot.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+		if reopenOpts == nil {
+			reopenOpts = make(map[string]string, 1)
+		}
+		reopenOpts["model"] = savedModel
 	}
 	reopenCtx, reopenCancel := withBoundedTimeout(ctx, defaultReopenHarnessTimeout)
 	newHarness, newToken, err := a.onReopenHarness(reopenCtx, recSnapshot, reopenOpts)
@@ -317,11 +731,17 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 		a.session.ExternalSessionID = extID
 	}
 
-	// 合并新会话上报的 ConfigOptions，但保留本次目标权限模式当前值。
+	// 合并新会话上报的 ConfigOptions，同时保留本次目标权限模式、模型与已持久化的思考深度。
 	var mergedOpts []*corev1.SessionConfigOption
 	if cfgSess, ok := newHarness.(contracts.ConfigOptionsSession); ok {
 		if liveOpts := cfgSess.ConfigOptions(); len(liveOpts) > 0 {
 			mergedOpts = contracts.EnsureYOLOPermissionModeOption(liveOpts, targetMode)
+			if savedModel != "" {
+				mergedOpts = contracts.ApplySavedModelToLiveConfigOptions(mergedOpts, "", savedModel, true)
+			}
+			if savedEffort != "" {
+				mergedOpts = contracts.ApplySavedEffortToLiveConfigOptions(mergedOpts, "", savedEffort, true)
+			}
 		}
 	}
 	if len(mergedOpts) == 0 {

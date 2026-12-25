@@ -19,7 +19,9 @@ var (
 	ErrInstructionLoad           = errors.New("failed to load global instruction")                        // 加载全局指令文件失败（含符号链接失效或非 UTF-8 内容）。
 	ErrSocketPathTooLong         = errors.New("unix socket path exceeds platform byte limit")             // Unix 域套接字路径或其临时接管路径超出平台字节上限。
 	ErrDaemonLocked              = errors.New("another daemon instance holds the host lock")              // 另一个守护进程实例当前持有宿主机互斥锁。
-	ErrModeSwitchRequiresRestart = errors.New("permission mode switch requires harness restart")          // 底层执行引擎不支持对话途中热切该权限模式，需经安全边界重启同会话生效。
+	ErrModeSwitchRequiresRestart   = errors.New("permission mode switch requires harness restart")        // 底层执行引擎不支持对话途中热切该权限模式，需经安全边界重启同会话生效。
+	ErrModelSwitchRequiresRestart  = errors.New("model switch requires harness restart")                  // 底层执行引擎不支持对话途中热切该模型，需经安全边界重启同会话生效。
+	ErrEffortSwitchRequiresRestart = errors.New("effort switch requires harness restart")                 // 底层执行引擎不支持对话途中热切该思考深度，需经安全边界重启同会话生效。
 	ErrCapabilityDisabled        = errors.New("platform built-in AI capability is disabled")              // 平台内置高阶能力未开启、目标子能力关闭或尚无可用模型凭据。
 	ErrWorkspaceExternalDrift    = errors.New("workspace has uncommitted external edits after last turn") // 对话结束后存在外部手动修改的工作区文件，需显式 force 确认后再还原检查点。
 	ErrAuthRequired              = errors.New("authentication required by external harness")              // 外部执行引擎明确要求先完成账号认证（如 ACP -32000）。

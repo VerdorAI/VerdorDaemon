@@ -204,6 +204,7 @@ func prepareACPLaunchPlan(
 		hasProcessPerSessionFlag(args, cfg, opts.HarnessOptions) ||
 		hasCLIAddDirFlag(args)
 
+	explicitEffort, _ := contracts.ExtractEffortFromHarnessOptions(opts.HarnessOptions)
 	baseCfg := ACPLaunchConfig{
 		Kind:                   corev1.HarnessKind_HARNESS_KIND_ACP,
 		Command:                binPath,
@@ -218,7 +219,7 @@ func prepareACPLaunchPlan(
 		Protocol:               "acp",
 		Mode:                   rawMode,
 		Model:                  utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
-		Effort:                 utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")),
+		Effort:                 utility.FirstNonBlank(explicitEffort, configOption(cfg, "effort"), configOption(cfg, "thought_level")),
 		StaticAdditionalDirs:   explicitAddDirs,
 		AdditionalDirs:         addDirs,
 		SandboxAllowedPaths:    opts.SandboxAllowedPaths,

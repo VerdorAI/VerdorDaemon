@@ -96,6 +96,8 @@
     "SESSION_PENDING_QUESTION_TEXT_ONLY": "当前提问仅支持纯文本回复，请先回答后再发送图片或附件",
     "SESSION_NOT_FOUND": "未找到目标对话，可能已被删除",
     "SESSION_MODE_SWITCH_REQUIRES_RESTART": "当前执行引擎不支持在对话中途切换该权限模式，请按提示安全重启对话以生效",
+    "SESSION_MODEL_SWITCH_REQUIRES_RESTART": "当前执行引擎不支持在对话中途切换该模型，需要安全重启对话以生效",
+    "SESSION_EFFORT_SWITCH_REQUIRES_RESTART": "当前执行引擎不支持在对话中途切换该思考深度，需要安全重启对话以生效",
     "SESSION_AUTH_REQUIRED": "当前执行引擎需要先完成账号登录后才能继续对话",
     "PLUGIN_SECRET_REQUIRED": "执行此操作前，请先在「{plugin_name}」插件详情中配置访问令牌",
     "PLUGIN_PERMISSION_DENIED": "插件「{plugin_name}」缺少所需权限，请在插件详情中开启对应授权",

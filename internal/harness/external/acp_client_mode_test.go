@@ -178,3 +178,54 @@ func TestACPClientToolCallLocationsAndDeferredRawInput(t *testing.T) {
 		t.Fatalf("expected ToolCallCompleted, got %s", ev2Done.Kind)
 	}
 }
+
+func TestACPClientToolCallUpdateEnrichesGenericNameToAskQuestion(t *testing.T) {
+	sess := &acpSession{
+		events:    make(chan contracts.CanonicalEvent, 8),
+		toolCalls: make(map[string]*trackedToolCall),
+		closedCh:  make(chan struct{}),
+	}
+	handler := &acpClientHandler{sess: sess}
+
+	askInput := json.RawMessage(`{"questions":[{"question":"是否继续？","options":["继续","取消"]}]}`)
+	if err := handler.SessionUpdate(context.Background(), acp.SessionNotification{
+		Update: acp.SessionUpdate{
+			ToolCall: &acp.SessionUpdateToolCall{
+				ToolCallId: "tc-ask-generic-1",
+				Title:      "",
+				Kind:       acp.ToolKindOther,
+				RawInput:   askInput,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SessionUpdate(ToolCall generic) failed: %v", err)
+	}
+	evStart := <-sess.events
+	if evStart.Kind != contracts.CanonicalEventToolCallStarted || evStart.ToolName != string(acp.ToolKindOther) {
+		t.Fatalf("expected initial generic ToolCallStarted, got %+v", evStart)
+	}
+
+	if err := handler.SessionUpdate(context.Background(), acp.SessionNotification{
+		Update: acp.SessionUpdate{
+			ToolCallUpdate: &acp.SessionToolCallUpdate{
+				ToolCallId: "tc-ask-generic-1",
+				Title:      acp.PatchSet("ask_question"),
+				Status:     acp.PatchSet(acp.ToolCallStatusCompleted),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SessionUpdate(ToolCallUpdate ask_question) failed: %v", err)
+	}
+
+	evEnriched := <-sess.events
+	if evEnriched.Kind != contracts.CanonicalEventToolCallStarted || evEnriched.ToolName != "ask_question" {
+		t.Fatalf("expected enriched ToolCallStarted(ask_question) before completion, got %+v", evEnriched)
+	}
+	if !strings.Contains(evEnriched.InputJSON, "是否继续？") {
+		t.Fatalf("expected enriched ToolCallStarted to preserve ask_question input, got %q", evEnriched.InputJSON)
+	}
+	evDone := <-sess.events
+	if evDone.Kind != contracts.CanonicalEventToolCallCompleted || evDone.ToolName != "ask_question" {
+		t.Fatalf("expected ToolCallCompleted(ask_question), got %+v", evDone)
+	}
+}

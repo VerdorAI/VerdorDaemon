@@ -138,6 +138,10 @@ func mapDomainError(err error) error {
 		return errorWithReason(codes.FailedPrecondition, string(contracts.ReasonConfigCapabilityDisabled), err.Error())
 	case errors.Is(err, contracts.ErrModeSwitchRequiresRestart):
 		return errorWithReason(codes.FailedPrecondition, string(contracts.ReasonSessionModeSwitchRequiresRestart), err.Error())
+	case errors.Is(err, contracts.ErrModelSwitchRequiresRestart):
+		return errorWithReason(codes.FailedPrecondition, string(contracts.ReasonSessionModelSwitchRequiresRestart), err.Error())
+	case errors.Is(err, contracts.ErrEffortSwitchRequiresRestart):
+		return errorWithReason(codes.FailedPrecondition, string(contracts.ReasonSessionEffortSwitchRequiresRestart), err.Error())
 	case errors.Is(err, contracts.ErrAuthRequired):
 		return errorWithReason(codes.FailedPrecondition, string(contracts.ReasonSessionAuthRequired), err.Error())
 	case errors.Is(err, contracts.ErrPreconditionFailed):

@@ -166,6 +166,7 @@ type SessionActor struct {
 	approvalExecutions       map[string]*corev1.ApprovalExecution        // 审批副作用执行权威状态表（仅由 Actor 主循环独占读写，BUG 0107）
 	runtimeStateRev          uint64                                      // 权威 SessionRuntimeState 单调递增修订号（仅由 Actor 主循环独占读写，BUG 0112）
 	reopeningHarness         bool                                        // 标记是否正在后台异步重建 HarnessSession（仅由 Actor 主循环独占读写，BUG 0112）
+	activeReopenSpec         *reopenHarnessSpec                          // 当前在途后台异步重建任务规格，供并发追加权限/思考深度切换时保留续跑参数
 	pendingWakeTurn          *pendingWakeTurn                            // 休眠/延迟激活态下已乐观落库、等待后台 Harness 唤醒后自动派发的活跃回合（仅由 Actor 主循环独占读写）
 	waitingForDecision                  bool                                        // 权威任务决策等待态（如非阻塞 ask_question / AskUserQuestion，BUG 0097）
 	promptSuggestion                    string                                      // 引擎原生预测的下一轮建议输入（纯内存瞬时状态，不落盘 SQLite）
@@ -232,6 +233,7 @@ type SessionActor struct {
 	wakeMu             sync.Mutex       // 保护主循环外 EnsureHarness 单飞状态
 	wakeCall           *wakeHarnessCall // 当前正在进行中的单飞唤醒调用；空闲时为 nil
 	waking             atomic.Bool      // 标识当前是否正在进行主循环外懒唤醒（防止并发休眠误拦截）
+	reopeningFlag      atomic.Bool      // 跨协程可读的后台异步重建原子标记，供池层对并发 SetConfigOption 免阻塞放行至 Actor 合并重排
 	evictingFlag       atomic.Bool      // 跨协程可读的冷淘汰原子标记（配合 evictDone 消除淘汰退场窗口）
 	lastActivityUnixMs atomic.Int64     // 最近一次有效用户指令或引擎事件的 Unix 毫秒时间戳
 	subscriberCount    atomic.Int32     // 当前活跃 WatchSession 订阅者数量原子近似值
@@ -1146,6 +1148,11 @@ func (a *SessionActor) IsContinuationReadOnly() bool {
 	ro := a.continuationReadOnlyMirror
 	a.metaMu.RUnlock()
 	return ro
+}
+
+// IsReopening 线程安全地报告当前会话是否正在后台异步重建底层 HarnessSession。
+func (a *SessionActor) IsReopening() bool {
+	return a.reopeningFlag.Load()
 }
 
 func (a *SessionActor) setSegmentAndProviderMirrors(providerID, accountID string, kind corev1.HarnessKind, modelID string, activeSegID uint64, segCount uint32) {

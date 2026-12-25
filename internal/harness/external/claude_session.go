@@ -238,7 +238,16 @@ func (s *claudeSession) SetConfigOption(
 			"subtype": "set_model",
 			"model":   val,
 		}); err != nil {
-			return nil, fmt.Errorf("claude set_model: %w", err)
+			if s.isClosed() {
+				return nil, fmt.Errorf("%w: claude session is closed", contracts.ErrPreconditionFailed)
+			}
+			if ctx != nil && ctx.Err() != nil {
+				return nil, fmt.Errorf("claude set_model: %w", err)
+			}
+			if isInvalidConfigParamError(err) {
+				return nil, fmt.Errorf("%w: claude set_model: %v", contracts.ErrInvalidArgument, err)
+			}
+			return nil, fmt.Errorf("%w: claude set_model: %v", contracts.ErrModelSwitchRequiresRestart, err)
 		}
 		s.stateMu.Lock()
 		s.currentModel = val
@@ -271,12 +280,22 @@ func (s *claudeSession) SetConfigOption(
 		if !ok {
 			return nil, fmt.Errorf("%w: invalid thought_level %q", contracts.ErrInvalidArgument, value)
 		}
-		// 依据 research/0032 实测结果：Claude Code 控制信道支持 set_max_thinking_tokens（set_effort 不支持）。
+		// 依据 research/0032 实测结果：Claude Code 控制信道支持 set_max_thinking_tokens（set_effort 不支持）；
+		// 若运行期热切超时或被底层拒单，降级返回 ErrEffortSwitchRequiresRestart 交由 SessionActor 走工具安全边界重启续跑。
 		if _, err := s.sendControlRequest(ctx, map[string]any{
 			"subtype":             "set_max_thinking_tokens",
 			"max_thinking_tokens": tokens,
 		}); err != nil {
-			return nil, fmt.Errorf("claude set_max_thinking_tokens: %w", err)
+			if s.isClosed() {
+				return nil, fmt.Errorf("%w: claude session is closed", contracts.ErrPreconditionFailed)
+			}
+			if ctx != nil && ctx.Err() != nil {
+				return nil, fmt.Errorf("claude set_max_thinking_tokens: %w", err)
+			}
+			if isInvalidConfigParamError(err) {
+				return nil, fmt.Errorf("%w: claude set_max_thinking_tokens: %v", contracts.ErrInvalidArgument, err)
+			}
+			return nil, fmt.Errorf("%w: claude set_max_thinking_tokens: %v", contracts.ErrEffortSwitchRequiresRestart, err)
 		}
 		s.stateMu.Lock()
 		s.currentThought = level

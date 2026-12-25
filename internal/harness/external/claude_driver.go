@@ -254,8 +254,9 @@ func (d *ClaudeCodeDriver) WarmupAccount(
 	if defaultModel == "" {
 		defaultModel = configuredDefault
 	}
+	defaultEffort, _ := contracts.ExtractEffortFromHarnessOptions(opts)
 	defaultMode := utility.FirstNonBlank(optionValue(opts, "mode"), configPermissionMode(cfg), initRes.CurrentPermissionMode)
-	configOpts := buildClaudeConfigOptionsWithConfiguredLocalized(initRes, configuredModels, configuredDefault, defaultModel, optionValue(opts, "thought_level"), defaultMode, i18n.LocaleFromContext(ctx))
+	configOpts := buildClaudeConfigOptionsWithConfiguredLocalized(initRes, configuredModels, configuredDefault, defaultModel, utility.FirstNonBlank(defaultEffort, configOption(cfg, "thought_level"), configOption(cfg, "effort")), defaultMode, i18n.LocaleFromContext(ctx))
 	return &contracts.WarmupResult{
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
 		ProviderID:    "claude-code",
@@ -332,10 +333,11 @@ func (d *ClaudeCodeDriver) Open(
 	}
 
 	configuredDefault, configuredModels := extractClaudeConfiguredModelsForRun(isoProfile, opts.AccountRuntime, cfg, opts.HarnessOptions)
-	initialModel := utility.FirstNonBlank(opts.ModelID, optionValue(opts.HarnessOptions, "model"), configOption(cfg, "model"), configuredDefault)
+	initialModel := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"), configuredDefault)
 	explicitMode, _ := contracts.ExtractPermissionModeFromHarnessOptions(opts.HarnessOptions)
 	initialMode := utility.FirstNonBlank(explicitMode, configPermissionMode(cfg), "default")
-	initialThought := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "thought_level"), configOption(cfg, "thought_level"), "medium")
+	explicitThought, _ := contracts.ExtractEffortFromHarnessOptions(opts.HarnessOptions)
+	initialThought := utility.FirstNonBlank(explicitThought, configOption(cfg, "thought_level"), configOption(cfg, "effort"), "medium")
 
 	sup := deps.Supervisor
 	if sup == nil {
@@ -576,6 +578,9 @@ func buildClaudeStreamArgs(cfg claudeLaunchConfig) []string {
 		}
 		if cfg.IsoProbe.SupportsIncludePartialMessage || !cfg.IsoProbe.Probed {
 			args = append(args, "--include-partial-messages")
+		}
+		if cfg.IsoProbe.SupportsPromptSuggestions {
+			args = append(args, "--prompt-suggestions")
 		}
 		if cfg.IsoProbe.SupportsReplayUserMessages || !cfg.IsoProbe.Probed {
 			args = append(args, "--replay-user-messages")

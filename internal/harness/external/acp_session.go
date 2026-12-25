@@ -302,6 +302,8 @@ func (s *acpSession) SetConfigOption(ctx context.Context, optionID, value string
 	}
 
 	isModeOpt := contracts.IsPermissionModeOption(matched, trimmedID)
+	isModelOpt := !isBool && contracts.IsModelOption(matched, trimmedID)
+	isEffortOpt := !isBool && contracts.IsEffortOption(matched, trimmedID)
 	if isModeOpt && !isBool {
 		trimmedVal := strings.TrimSpace(value)
 		if trimmedVal == "" {
@@ -320,6 +322,12 @@ func (s *acpSession) SetConfigOption(ctx context.Context, optionID, value string
 
 	if len(s.configOptions) > 0 && matched == nil {
 		s.mu.Unlock()
+		if isModelOpt {
+			return nil, fmt.Errorf("%w: model option %q not exposed for live switch", contracts.ErrModelSwitchRequiresRestart, trimmedID)
+		}
+		if isEffortOpt {
+			return nil, fmt.Errorf("%w: effort option %q not exposed for live switch", contracts.ErrEffortSwitchRequiresRestart, trimmedID)
+		}
 		return nil, fmt.Errorf("%w: config option %q not found in session", contracts.ErrNotFound, trimmedID)
 	}
 
@@ -367,8 +375,20 @@ func (s *acpSession) SetConfigOption(ctx context.Context, optionID, value string
 
 	resp, err := s.conn.SetSessionConfigOption(ctx, req)
 	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, fmt.Errorf("acp session/set_config_option(%s): %w", trimmedID, err)
+		}
+		if isInvalidConfigParamError(err) {
+			return nil, fmt.Errorf("%w: acp session/set_config_option(%s): %v", contracts.ErrInvalidArgument, trimmedID, err)
+		}
 		if isModeOpt {
 			return nil, fmt.Errorf("%w: acp session/set_config_option(%s): %v", contracts.ErrModeSwitchRequiresRestart, trimmedID, err)
+		}
+		if isModelOpt {
+			return nil, fmt.Errorf("%w: acp session/set_config_option(%s): %v", contracts.ErrModelSwitchRequiresRestart, trimmedID, err)
+		}
+		if isEffortOpt {
+			return nil, fmt.Errorf("%w: acp session/set_config_option(%s): %v", contracts.ErrEffortSwitchRequiresRestart, trimmedID, err)
 		}
 		return nil, fmt.Errorf("acp session/set_config_option(%s): %w", trimmedID, err)
 	}
@@ -392,6 +412,41 @@ func (s *acpSession) SetConfigOption(ctx context.Context, optionID, value string
 	cloned := contracts.CloneSessionConfigOptions(s.configOptions)
 	s.mu.Unlock()
 	return cloned, nil
+}
+
+// isInvalidConfigParamError 识别外部驱动对非法模型/思考深度/配置值的明确参数拒单（如 JSON-RPC -32602 或 unknown/not found），
+// 防止将明确的参数错误误判为“需要重启会话才能切换”。
+func isInvalidConfigParamError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return isInvalidConfigParamMessage(err.Error())
+}
+
+func isInvalidConfigParamMessage(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"-32602",
+		"invalid params",
+		"invalid parameter",
+		"invalid argument",
+		"invalid value",
+		"invalid model",
+		"invalid effort",
+		"invalid thinking",
+		"unknown model",
+		"model not found",
+		"not found",
+		"unsupported value",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // PGID 返回隔离的操作系统进程组 ID，供测试验证与运行时诊断使用。

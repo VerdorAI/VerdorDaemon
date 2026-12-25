@@ -347,7 +347,8 @@ func (d *CodexDriver) WarmupAccount(
 	if defaultModel == "" && nativeCfg != nil {
 		defaultModel = strings.TrimSpace(nativeCfg.DefaultModel)
 	}
-	defaultEffort := utility.FirstNonBlank(optionValue(opts, "thought_level"), configOption(cfg, "thought_level"))
+	explicitWarmupEffort, _ := contracts.ExtractEffortFromHarnessOptions(opts)
+	defaultEffort := utility.FirstNonBlank(explicitWarmupEffort, configOption(cfg, "thought_level"), configOption(cfg, "effort"))
 	if defaultEffort == "" && nativeCfg != nil {
 		defaultEffort = strings.TrimSpace(nativeCfg.ModelReasoningEffort)
 	}
@@ -474,15 +475,21 @@ func (d *CodexDriver) Open(
 	if isoProfile != nil {
 		nativeCfg = isoProfile.NativeConfig
 	}
-	initialModel := utility.FirstNonBlank(opts.ModelID, optionValue(opts.HarnessOptions, "model"), configOption(cfg, "model"))
+	overrideModel := optionValue(opts.HarnessOptions, "model")
+	initialModel := utility.FirstNonBlank(overrideModel, opts.ModelID, configOption(cfg, "model"))
 	if initialModel == "" && nativeCfg != nil {
 		initialModel = strings.TrimSpace(nativeCfg.DefaultModel)
 	}
 	resolvedModelProvider := strings.TrimSpace(opts.ModelProvider)
+	if overrideModel != "" && opts.ModelID != "" && !strings.EqualFold(overrideModel, strings.TrimSpace(opts.ModelID)) {
+		// HarnessOptions 显式覆盖目标模型时丢弃旧模型的 ModelProvider，改按新模型重新解析。
+		resolvedModelProvider = ""
+	}
 	if resolvedModelProvider == "" && nativeCfg != nil {
 		resolvedModelProvider = nativeCfg.ResolveModelProvider(initialModel)
 	}
-	initialThought := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "thought_level"), configOption(cfg, "thought_level"))
+	explicitOpenEffort, _ := contracts.ExtractEffortFromHarnessOptions(opts.HarnessOptions)
+	initialThought := utility.FirstNonBlank(explicitOpenEffort, configOption(cfg, "thought_level"), configOption(cfg, "effort"))
 	if initialThought == "" && nativeCfg != nil {
 		initialThought = strings.TrimSpace(nativeCfg.ModelReasoningEffort)
 	}

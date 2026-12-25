@@ -1792,7 +1792,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 	}
 
 	// 先还原建会期保留的会话级隔离/启动选项（如 force_dedicated_process、sandbox、agent、env 覆盖），
-	// 再叠加最新 ConfigOptions 权限模式与本次重建显式覆盖参数，保证休眠后隔离边界不漂移。
+	// 再叠加最新 ConfigOptions 权限模式、思考深度与本次重建显式覆盖参数，保证休眠与原地重建后不漂移。
 	mergedOpts := p.loadSessionLaunchOpts(rec.SessionID)
 	modeOpts := contracts.HarnessOptionsForPermissionMode(
 		contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions),
@@ -1803,6 +1803,29 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		}
 		for k, v := range modeOpts {
 			mergedOpts[k] = v
+		}
+	}
+	effortOpts := contracts.HarnessOptionsForEffort(
+		contracts.ExtractEffortFromConfigOptions(rec.ConfigOptions),
+	)
+	if len(effortOpts) > 0 {
+		if mergedOpts == nil {
+			mergedOpts = make(map[string]string, len(effortOpts))
+		}
+		for k, v := range effortOpts {
+			mergedOpts[k] = v
+		}
+	}
+	if rec.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+		savedModel := contracts.ExtractModelFromConfigOptions(rec.ConfigOptions)
+		if savedModel == "" {
+			savedModel = strings.TrimSpace(rec.ModelID)
+		}
+		if savedModel != "" {
+			if mergedOpts == nil {
+				mergedOpts = make(map[string]string, 1)
+			}
+			mergedOpts["model"] = savedModel
 		}
 	}
 	if len(extraHarnessOpts) > 0 {

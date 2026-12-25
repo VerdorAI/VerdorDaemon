@@ -935,16 +935,28 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 		}
 
-		// 若原轮次在工具完成后直接自然结束，则在循环外异步完成目标权限重启或挂载目录重建，严禁阻塞 Actor 主循环（BUG 0108）。
+		// 若原轮次在工具完成后直接自然结束，则在循环外异步完成目标权限/模型/思考深度重启或挂载目录重建，严禁阻塞 Actor 主循环（BUG 0108）。
 		if a.pendingModeSwitch != nil {
 			pending := a.pendingModeSwitch
 			a.pendingModeSwitch = nil
 			a.pendingWorkspaceSync = nil
 			a.stopWorkspaceSyncTimer()
+			idleKind := reopenKindModeIdle
+			if strings.TrimSpace(pending.targetValue) == "" {
+				if strings.TrimSpace(pending.targetModel) != "" {
+					idleKind = reopenKindModelIdle
+				} else if strings.TrimSpace(pending.targetEffort) != "" {
+					idleKind = reopenKindEffortIdle
+				}
+			}
 			a.startAsyncReopen(reopenHarnessSpec{
-				kind:       reopenKindModeIdle,
-				targetMode: pending.targetValue,
-				isYOLO:     pending.isYOLO,
+				kind:           idleKind,
+				targetMode:     pending.targetValue,
+				isYOLO:         pending.isYOLO,
+				modelOptionID:  pending.modelOptionID,
+				targetModel:    pending.targetModel,
+				effortOptionID: pending.effortOptionID,
+				targetEffort:   pending.targetEffort,
 			})
 		} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
 			a.startAsyncReopen(reopenHarnessSpec{

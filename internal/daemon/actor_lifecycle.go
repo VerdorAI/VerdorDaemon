@@ -617,13 +617,20 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 	}
 
 	savedMode := contracts.ExtractPermissionModeFromConfigOptions(a.session.ConfigOptions)
+	savedModel := contracts.ExtractModelFromConfigOptions(a.session.ConfigOptions)
+	savedEffort := contracts.ExtractEffortFromConfigOptions(a.session.ConfigOptions)
 	var liveOpts []*corev1.SessionConfigOption
 	if cfgSess, ok := req.harness.(contracts.ConfigOptionsSession); ok {
 		if rawOpts := cfgSess.ConfigOptions(); len(rawOpts) > 0 {
+			liveOpts = rawOpts
 			if savedMode != "" {
-				liveOpts = contracts.EnsureYOLOPermissionModeOption(rawOpts, savedMode)
-			} else {
-				liveOpts = rawOpts
+				liveOpts = contracts.EnsureYOLOPermissionModeOption(liveOpts, savedMode)
+			}
+			if savedModel != "" {
+				liveOpts = contracts.ApplySavedModelToLiveConfigOptions(liveOpts, "", savedModel, true)
+			}
+			if savedEffort != "" {
+				liveOpts = contracts.ApplySavedEffortToLiveConfigOptions(liveOpts, "", savedEffort, true)
 			}
 		}
 	}
