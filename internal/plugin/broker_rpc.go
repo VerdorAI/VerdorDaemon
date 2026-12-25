@@ -12,6 +12,7 @@ import (
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -320,28 +321,66 @@ func (b *Broker) SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecr
 	}
 
 	b.secretsMu.Lock()
+	if b.callback != nil {
+		b.callback.authMu.Lock()
+	}
+	unlockSecrets := func() {
+		if b.callback != nil {
+			b.callback.authMu.Unlock()
+		}
+		b.secretsMu.Unlock()
+	}
+
 	current, err := LoadPluginSecrets(dp.dataDir)
 	if err != nil {
-		b.secretsMu.Unlock()
+		unlockSecrets()
 		return nil, status.Errorf(codes.Internal, "load plugin secrets: %v", err)
+	}
+	accounts, accErr := LoadPluginAuthAccounts(dp.dataDir)
+	if accErr != nil {
+		unlockSecrets()
+		return nil, status.Errorf(codes.Internal, "load plugin auth accounts: %v", accErr)
 	}
 	if current == nil {
 		current = make(map[string]string)
 	}
+	if accounts == nil {
+		accounts = make(map[string]*pluginv1.PluginAuthAccountMeta)
+	}
+	accountsMutated := false
+	nowMs := time.Now().UnixMilli()
 	for _, rawKey := range req.GetDeleteKeys() {
-		delete(current, strings.TrimSpace(rawKey))
+		k := strings.TrimSpace(rawKey)
+		delete(current, k)
+		if _, exists := accounts[k]; exists {
+			delete(accounts, k)
+			accountsMutated = true
+		}
 	}
 	for rawKey, val := range req.GetSetValues() {
 		k := strings.TrimSpace(rawKey)
 		if strings.TrimSpace(val) == "" {
 			delete(current, k)
+			if _, exists := accounts[k]; exists {
+				delete(accounts, k)
+				accountsMutated = true
+			}
 			continue
 		}
 		current[k] = val
+		// 用户在市场页手动覆盖 PAT 时，清除旧 OAuth 登录名并记为 auth_method="pat" 以免误导。
+		accounts[k] = &pluginv1.PluginAuthAccountMeta{
+			AuthMethod:    "pat",
+			UpdatedUnixMs: nowMs,
+		}
+		accountsMutated = true
 	}
 	saveErr := SavePluginSecrets(dp.dataDir, current)
-	statuses := b.buildPluginSecretKeyStatuses(dp)
-	b.secretsMu.Unlock()
+	if saveErr == nil && accountsMutated {
+		saveErr = SavePluginAuthAccounts(dp.dataDir, accounts)
+	}
+	statuses := b.buildPluginSecretKeyStatusesLocked(dp)
+	unlockSecrets()
 	if saveErr != nil {
 		return nil, status.Errorf(codes.Internal, "save plugin secrets: %v", saveErr)
 	}
@@ -362,23 +401,46 @@ func (b *Broker) SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecr
 }
 
 func (b *Broker) buildPluginSecretKeyStatuses(dp *discoveredPlugin) []*corev1.PluginSecretKeyStatus {
+	if b.callback != nil {
+		b.callback.authMu.Lock()
+		defer b.callback.authMu.Unlock()
+	}
+	return b.buildPluginSecretKeyStatusesLocked(dp)
+}
+
+func (b *Broker) buildPluginSecretKeyStatusesLocked(dp *discoveredPlugin) []*corev1.PluginSecretKeyStatus {
 	declared := dp.manifest.DeclaredSecretKeys()
 	if len(declared) == 0 {
 		return nil
 	}
 	vals, modMs, _ := LoadPluginSecretsWithMeta(dp.dataDir)
+	accounts, _ := LoadPluginAuthAccounts(dp.dataDir)
 	out := make([]*corev1.PluginSecretKeyStatus, 0, len(declared))
 	for _, key := range declared {
 		v, ok := vals[key]
 		configured := ok && strings.TrimSpace(v) != ""
 		updated := int64(0)
+		authMethod := ""
+		accountLogin := ""
+		accountHost := ""
 		if configured {
 			updated = modMs
+			if meta := accounts[key]; meta != nil {
+				authMethod = strings.TrimSpace(meta.GetAuthMethod())
+				accountLogin = strings.TrimSpace(meta.GetAccountLogin())
+				accountHost = strings.TrimSpace(meta.GetHost())
+				if meta.GetUpdatedUnixMs() > 0 {
+					updated = meta.GetUpdatedUnixMs()
+				}
+			}
 		}
 		out = append(out, &corev1.PluginSecretKeyStatus{
 			Key:           key,
 			Configured:    configured,
 			UpdatedUnixMs: updated,
+			AuthMethod:    authMethod,
+			AccountLogin:  accountLogin,
+			AccountHost:   accountHost,
 		})
 	}
 	return out
@@ -506,6 +568,16 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 		}
 	}
 
+	var navTarget *corev1.PluginUiNavigateTarget
+	if pResp.GetNavigateTarget() != nil {
+		auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+		validatedNav, navErr := validateAndConvertNavigateTarget(ctx, auth, pResp.GetNavigateTarget(), false)
+		if navErr != nil {
+			return nil, navErr
+		}
+		navTarget = validatedNav
+	}
+
 	resp := &corev1.InvokePluginActionResponse{
 		Ok:              pResp.GetOk(),
 		ResultJson:      pResp.GetResultJson(),
@@ -516,6 +588,7 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 		OpenSheet:       openSheet,
 		CloseSheet:      pResp.GetCloseSheet(),
 		FocusItemId:     pResp.GetFocusItemId(),
+		NavigateTarget:  navTarget,
 	}
 	if !resp.Ok {
 		if reason, meta := classifyPluginResponseFailure(dp, dp.manifest.ID, resp.ErrorMessage); reason != "" {
@@ -524,6 +597,71 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 		}
 	}
 	return resp, nil
+}
+
+// QueryPluginData 按 `data_key` 并发拉取插件切片数据（如 PR 文件清单、单文件按需 Diff 等），
+// 并支持 `known_etag` -> `NotModified`（304）协商以消除冗余序列化与网络开销（design/0078 v2）。
+func (b *Broker) QueryPluginData(ctx context.Context, req *corev1.QueryPluginDataRequest) (*corev1.QueryPluginDataResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" || strings.TrimSpace(req.GetDataKey()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "plugin_id and data_key are required")
+	}
+	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
+	if err != nil {
+		return nil, err
+	}
+	if err := b.requireExecutableCtx(ctx, dp); err != nil {
+		return nil, err
+	}
+	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityUISDUI) {
+		return nil, status.Errorf(codes.Unimplemented, "plugin %q does not provide ui.sdui@v1", dp.manifest.ID)
+	}
+	if err := b.precompileWasmPlugin(ctx, dp); err != nil {
+		return nil, status.Errorf(codes.Internal, "plugin %q QueryData failed: %v", dp.manifest.ID, err)
+	}
+
+	pReq := &pluginv1.QueryDataRequest{
+		WorkspaceRoot: req.GetWorkspaceRoot(),
+		SessionId:     req.GetSessionId(),
+		DataKey:       strings.TrimSpace(req.GetDataKey()),
+		ParamsJson:    req.GetParamsJson(),
+		KnownEtag:     strings.TrimSpace(req.GetKnownEtag()),
+		Locale:        resolvePluginLocale(ctx, req.GetLocale()),
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, dataQueryTimeout)
+	defer cancel()
+
+	pResp, err := b.dispatchQueryData(callCtx, dp, pReq)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented || errors.Is(err, ErrWasmExportNotFound) {
+			return nil, status.Errorf(codes.Unimplemented, "plugin %q does not implement QueryData", dp.manifest.ID)
+		}
+		return nil, status.Errorf(codes.Internal, "plugin %q QueryData failed: %v", dp.manifest.ID, err)
+	}
+
+	knownEtag := strings.TrimSpace(req.GetKnownEtag())
+	respEtag := strings.TrimSpace(pResp.GetEtag())
+	if pResp.GetNotModified() || (knownEtag != "" && respEtag != "" && knownEtag == respEtag) {
+		return &corev1.QueryPluginDataResponse{
+			NotModified:  true,
+			Etag:         utility.FirstNonBlank(respEtag, knownEtag),
+			StaleAfterMs: pResp.GetStaleAfterMs(),
+		}, nil
+	}
+
+	out := &corev1.QueryPluginDataResponse{
+		NotModified:  false,
+		Etag:         respEtag,
+		PayloadJson:  pResp.GetPayloadJson(),
+		StaleAfterMs: pResp.GetStaleAfterMs(),
+	}
+	if errMsg := strings.TrimSpace(pResp.GetErrorMessage()); errMsg != "" {
+		if reason, meta := classifyPluginResponseFailure(dp, dp.manifest.ID, errMsg); reason != "" {
+			out.ErrorReason = reason
+			out.ErrorMetadata = meta
+		}
+	}
+	return out, nil
 }
 
 // RenderPluginTui 调用提供 `ui.tui_canvas@v1` 的插件生成终端画布帧，通过 [SanitizeAnsiFrame]
@@ -585,11 +723,13 @@ func (b *Broker) RenderPluginTui(ctx context.Context, req *corev1.RenderPluginTu
 }
 
 // ListPluginBoardStatus 从全部可执行且声明 `board.status@v1` 的插件收集紧凑状态摘要行（单插件超时 5 秒）。
-// 单个插件拉取失败时静默跳过，以免影响其余健康插件展示。
+// 透传当前请求的 session_id，并自动填充本地化 PluginDisplayName；单个插件失败时静默跳过。
 func (b *Broker) ListPluginBoardStatus(ctx context.Context, req *corev1.ListPluginBoardStatusRequest) (*corev1.ListPluginBoardStatusResponse, error) {
 	wsRoot := ""
+	sessionID := ""
 	if req != nil {
 		wsRoot = req.GetWorkspaceRoot()
+		sessionID = strings.TrimSpace(req.GetSessionId())
 	}
 	pluginsEnabled, all := b.discover(ctx, wsRoot)
 	resp := &corev1.ListPluginBoardStatusResponse{}
@@ -597,6 +737,7 @@ func (b *Broker) ListPluginBoardStatus(ctx context.Context, req *corev1.ListPlug
 		return resp, nil
 	}
 
+	locale := resolvePluginLocale(ctx, "")
 	for _, dp := range all {
 		if b.requireExecutable(dp) != nil || !dp.manifest.HasProvidedAbility(pluginsdk.AbilityBoardStatus) {
 			continue
@@ -607,28 +748,142 @@ func (b *Broker) ListPluginBoardStatus(ctx context.Context, req *corev1.ListPlug
 		callCtx, cancel := context.WithTimeout(ctx, boardStatusTimeout)
 		bsResp, err := b.dispatchBoardStatus(callCtx, dp, &pluginv1.GetBoardStatusRequest{
 			WorkspaceRoot: wsRoot,
-			Locale:        resolvePluginLocale(ctx, ""),
+			Locale:        locale,
+			SessionId:     sessionID,
 		})
 		cancel()
 		if err != nil || bsResp == nil {
 			continue
 		}
+		displayName := dp.manifest.LocalizedDisplayName(locale)
+		sheetEnabled, _, _ := dp.manifest.EffectiveSheetConfig()
 		for _, item := range bsResp.GetItems() {
-			if item == nil {
-				continue
+			if converted := pluginBoardStatusItemToCore(dp.manifest.ID, displayName, item, sheetEnabled); converted != nil {
+				resp.Items = append(resp.Items, converted)
 			}
-			resp.Items = append(resp.Items, &corev1.PluginBoardStatusItem{
-				PluginId: dp.manifest.ID,
-				Id:       item.GetId(),
-				Label:    item.GetLabel(),
-				Value:    item.GetValue(),
-				Tone:     normalizeSemanticTone(item.GetTone()),
-				Detail:   item.GetDetail(),
-				ActionId: item.GetActionId(),
-			})
 		}
 	}
 	return resp, nil
+}
+
+// TrackPluginBoardStatus 向提供 `board.status@v1` 的指定插件登记当前会话的看板追踪状态项（如人工拖拽置顶或显式关联）。
+func (b *Broker) TrackPluginBoardStatus(ctx context.Context, req *corev1.TrackPluginBoardStatusRequest) (*corev1.TrackPluginBoardStatusResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "plugin_id is required")
+	}
+	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
+	if err != nil {
+		return nil, err
+	}
+	if err := b.requireExecutableCtx(ctx, dp); err != nil {
+		return nil, err
+	}
+	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityBoardStatus) {
+		return nil, status.Errorf(codes.Unimplemented, "plugin %q does not provide board.status@v1", dp.manifest.ID)
+	}
+	if err := b.precompileWasmPlugin(ctx, dp); err != nil {
+		return nil, status.Errorf(codes.Internal, "plugin %q TrackBoardStatus failed: %v", dp.manifest.ID, err)
+	}
+
+	locale := resolvePluginLocale(ctx, req.GetLocale())
+	pReq := &pluginv1.TrackBoardStatusRequest{
+		WorkspaceRoot: req.GetWorkspaceRoot(),
+		SessionId:     strings.TrimSpace(req.GetSessionId()),
+		TargetKey:     strings.TrimSpace(req.GetTargetKey()),
+		CanonicalUrl:  strings.TrimSpace(req.GetCanonicalUrl()),
+		RuleId:        strings.TrimSpace(req.GetRuleId()),
+		Params:        req.GetParams(),
+		DisplayHint:   req.GetDisplayHint(),
+		Source:        strings.TrimSpace(req.GetSource()),
+		Locale:        locale,
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, boardStatusTimeout)
+	defer cancel()
+
+	pResp, err := b.dispatchTrackBoardStatus(callCtx, dp, pReq)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented || errors.Is(err, ErrWasmExportNotFound) {
+			return nil, status.Errorf(codes.Unimplemented, "plugin %q does not support board status tracking", dp.manifest.ID)
+		}
+		return nil, status.Errorf(codes.Internal, "plugin %q TrackBoardStatus failed: %v", dp.manifest.ID, err)
+	}
+
+	displayName := dp.manifest.LocalizedDisplayName(locale)
+	sheetEnabled, _, _ := dp.manifest.EffectiveSheetConfig()
+	out := &corev1.TrackPluginBoardStatusResponse{
+		Ok:   pResp.GetOk(),
+		Item: pluginBoardStatusItemToCore(dp.manifest.ID, displayName, pResp.GetItem(), sheetEnabled),
+	}
+	for _, it := range pResp.GetItems() {
+		if converted := pluginBoardStatusItemToCore(dp.manifest.ID, displayName, it, sheetEnabled); converted != nil {
+			out.Items = append(out.Items, converted)
+		}
+	}
+	if !out.Ok && strings.TrimSpace(pResp.GetErrorMessage()) != "" {
+		if reason, meta := classifyPluginResponseFailure(dp, dp.manifest.ID, pResp.GetErrorMessage()); reason != "" {
+			out.ErrorReason = reason
+			out.ErrorMetadata = meta
+		}
+	}
+	return out, nil
+}
+
+// UntrackPluginBoardStatus 从提供 `board.status@v1` 的指定插件移除当前会话中已登记的看板追踪状态项。
+func (b *Broker) UntrackPluginBoardStatus(ctx context.Context, req *corev1.UntrackPluginBoardStatusRequest) (*corev1.UntrackPluginBoardStatusResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" || strings.TrimSpace(req.GetItemId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "plugin_id and item_id are required")
+	}
+	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
+	if err != nil {
+		return nil, err
+	}
+	if err := b.requireExecutableCtx(ctx, dp); err != nil {
+		return nil, err
+	}
+	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityBoardStatus) {
+		return nil, status.Errorf(codes.Unimplemented, "plugin %q does not provide board.status@v1", dp.manifest.ID)
+	}
+	if err := b.precompileWasmPlugin(ctx, dp); err != nil {
+		return nil, status.Errorf(codes.Internal, "plugin %q UntrackBoardStatus failed: %v", dp.manifest.ID, err)
+	}
+
+	locale := resolvePluginLocale(ctx, req.GetLocale())
+	pReq := &pluginv1.UntrackBoardStatusRequest{
+		WorkspaceRoot: req.GetWorkspaceRoot(),
+		SessionId:     strings.TrimSpace(req.GetSessionId()),
+		ItemId:        strings.TrimSpace(req.GetItemId()),
+		Locale:        locale,
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, boardStatusTimeout)
+	defer cancel()
+
+	pResp, err := b.dispatchUntrackBoardStatus(callCtx, dp, pReq)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented || errors.Is(err, ErrWasmExportNotFound) {
+			return nil, status.Errorf(codes.Unimplemented, "plugin %q does not support board status tracking", dp.manifest.ID)
+		}
+		return nil, status.Errorf(codes.Internal, "plugin %q UntrackBoardStatus failed: %v", dp.manifest.ID, err)
+	}
+
+	displayName := dp.manifest.LocalizedDisplayName(locale)
+	sheetEnabled, _, _ := dp.manifest.EffectiveSheetConfig()
+	out := &corev1.UntrackPluginBoardStatusResponse{
+		Ok: pResp.GetOk(),
+	}
+	for _, it := range pResp.GetItems() {
+		if converted := pluginBoardStatusItemToCore(dp.manifest.ID, displayName, it, sheetEnabled); converted != nil {
+			out.Items = append(out.Items, converted)
+		}
+	}
+	if !out.Ok && strings.TrimSpace(pResp.GetErrorMessage()) != "" {
+		if reason, meta := classifyPluginResponseFailure(dp, dp.manifest.ID, pResp.GetErrorMessage()); reason != "" {
+			out.ErrorReason = reason
+			out.ErrorMetadata = meta
+		}
+	}
+	return out, nil
 }
 
 // ResolveLinkCard 实现 [preview.PluginLinkCardResolver]，在 3 秒超时内查找首个命中 req.Url
@@ -710,9 +965,10 @@ func (b *Broker) ResolveLinkCard(ctx context.Context, req *corev1.PreviewLinkReq
 const (
 	actionInvokeTimeout = 30 * time.Second // UI 动作执行与分页调用超时上限
 	viewFetchTimeout    = 10 * time.Second // SDUI 视图拉取调用超时上限
+	dataQueryTimeout    = 15 * time.Second // 按需切片数据查询调用超时上限（design/0078 v2）
 	tuiRenderTimeout    = 5 * time.Second  // TUI 画布渲染调用超时上限
 	linkCardTimeout     = 3 * time.Second  // 链接卡片解析调用超时上限
-	boardStatusTimeout  = 5 * time.Second  // 状态面板摘要拉取调用超时上限
+	boardStatusTimeout  = 5 * time.Second  // 状态面板摘要与登记操作调用超时上限
 )
 
 func matchesAnyLinkRule(rules []LinkRuleConfig, rawURL string) bool {

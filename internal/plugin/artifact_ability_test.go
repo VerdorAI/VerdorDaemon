@@ -30,9 +30,9 @@ import (
 // ==============================
 
 func TestManifestArtifactAbilitiesAndValidation(t *testing.T) {
-	// 1. 核验开放 Ability 注册表与宿主握手能力列表已增补至 25 项。
-	if len(KnownOpenAbilities) != 25 {
-		t.Fatalf("expected 25 KnownOpenAbilities, got %d", len(KnownOpenAbilities))
+	// 1. 核验开放 Ability 注册表与宿主握手能力列表已增补至 26 项（含 host.auth@v1）。
+	if len(KnownOpenAbilities) != 26 {
+		t.Fatalf("expected 26 KnownOpenAbilities, got %d", len(KnownOpenAbilities))
 	}
 	if KnownOpenAbilities[pluginsdk.AbilityArtifactType] != "provides" {
 		t.Fatalf("expected %s direction=provides", pluginsdk.AbilityArtifactType)
@@ -40,8 +40,8 @@ func TestManifestArtifactAbilitiesAndValidation(t *testing.T) {
 	if KnownOpenAbilities[pluginsdk.AbilityHostArtifact] != "uses" {
 		t.Fatalf("expected %s direction=uses", pluginsdk.AbilityHostArtifact)
 	}
-	if len(HostSupportedAbilities) != 25 {
-		t.Fatalf("expected 25 HostSupportedAbilities, got %d", len(HostSupportedAbilities))
+	if len(HostSupportedAbilities) != 26 {
+		t.Fatalf("expected 26 HostSupportedAbilities, got %d", len(HostSupportedAbilities))
 	}
 
 	// 2. 核验 artifact:* 统一归口 Default-Deny 敏感权限，且纯 CAS artifact:write 不塞入 IsHighRiskPermission。

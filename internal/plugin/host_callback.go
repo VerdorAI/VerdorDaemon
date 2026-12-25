@@ -122,24 +122,25 @@ type HostCallbackHub struct {
 	httpClient   *http.Client      // 代理插件 HTTP 请求的安全客户端
 	allowPrivate bool              // 测试专用的私网访问豁免开关
 
-	approvals       *PluginActionApprovalBroker                  // 独立于 YOLO 模式的宿主动作审批管理器
-	domains         HostDomainProviders                          // 由 internal/app 注入的窄领域读写适配接口
-	events          *PluginEventRouter                           // host.events@v1 统一事件路由器
-	grantRevChecker func(workspaceRoot, pluginID string) uint64  // 可选：查询插件当前最新 grant_revision 的回调
-	storageMu       sync.Mutex                                   // 串行化插件私有 settings.json 读改写 CAS 操作
-	rateMu          sync.Mutex                                   // 保护配额刷新冷却时间表
-	quotaCooldowns  map[string]time.Time                         // 按 (pluginID, providerID) 记录最近一次配额刷新时间
-	deliveryMu      sync.Mutex                                   // 保护插件自有投递记录映射
-	ownDeliveries   map[string]*ownedPluginDelivery              // 按 (pluginID, sessionID, idempotencyKey) 记录本插件投递
-	proposalMu           sync.Mutex                            // 保护两阶段工作区写回建议表
-	editProposals        map[string]*workspaceEditProposal     // 按 proposal_id 索引的待审批/已审批写回建议
-	artifactUploadMu     sync.Mutex                            // 保护插件产物分片上传归属与已上传 Blob 凭据表
-	artifactUploadOwners map[string]artifactUploadOwnerRecord  // 按 upload_id 绑定发起插件 ID 与活跃时间，防止劫持与泄漏
-	pluginUploadedBlobs  map[string]map[string]time.Time       // 按 pluginID -> sha256 -> expireAt 登记该插件真实上传完成的 CAS Blob
-	nowFn                func() time.Time                      // 可选时间函数（默认 time.Now，供单测验证 TTL 清理）
-	logMu                sync.Mutex                            // 保护结构化插件诊断日志环缓存
-	logs            []PluginLogEntry                             // 最近插件日志条目缓存（供 L3 诊断视图读取）
-	logSink         func(PluginLogEntry)                         // 可选日志接收回调
+	approvals            *PluginActionApprovalBroker                 // 独立于 YOLO 模式的宿主动作审批管理器
+	domains              HostDomainProviders                         // 由 internal/app 注入的窄领域读写适配接口
+	events               *PluginEventRouter                          // host.events@v1 统一事件路由器
+	grantRevChecker      func(workspaceRoot, pluginID string) uint64 // 可选：查询插件当前最新 grant_revision 的回调
+	authMu               sync.Mutex                                  // 串行化 secrets.json 与 auth_accounts.json 原子读改写操作
+	storageMu            sync.Mutex                                  // 串行化插件私有 settings.json 读改写 CAS 操作
+	rateMu               sync.Mutex                                  // 保护配额刷新冷却时间表
+	quotaCooldowns       map[string]time.Time                        // 按 (pluginID, providerID) 记录最近一次配额刷新时间
+	deliveryMu           sync.Mutex                                  // 保护插件自有投递记录映射
+	ownDeliveries        map[string]*ownedPluginDelivery             // 按 (pluginID, sessionID, idempotencyKey) 记录本插件投递
+	proposalMu           sync.Mutex                                  // 保护两阶段工作区写回建议表
+	editProposals        map[string]*workspaceEditProposal           // 按 proposal_id 索引的待审批/已审批写回建议
+	artifactUploadMu     sync.Mutex                                  // 保护插件产物分片上传归属与已上传 Blob 凭据表
+	artifactUploadOwners map[string]artifactUploadOwnerRecord        // 按 upload_id 绑定发起插件 ID 与活跃时间，防止劫持与泄漏
+	pluginUploadedBlobs  map[string]map[string]time.Time             // 按 pluginID -> sha256 -> expireAt 登记该插件真实上传完成的 CAS Blob
+	nowFn                func() time.Time                            // 可选时间函数（默认 time.Now，供单测验证 TTL 清理）
+	logMu                sync.Mutex                                  // 保护结构化插件诊断日志环缓存
+	logs                 []PluginLogEntry                            // 最近插件日志条目缓存（供 L3 诊断视图读取）
+	logSink              func(PluginLogEntry)                        // 可选日志接收回调
 
 	mu         sync.RWMutex                  // 保护令牌表与 UDS 监听生命周期字段的互斥锁
 	tokens     map[string]*PluginSessionAuth // 活跃回调令牌到会话权限上下文的映射

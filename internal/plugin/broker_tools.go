@@ -16,7 +16,9 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 // ==============================
@@ -622,7 +624,7 @@ func (b *Broker) dispatchBoardStatus(ctx context.Context, dp *discoveredPlugin, 
 	loc := resolvePluginLocale(ctx, req.GetLocale())
 	req.Locale = loc
 	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
-	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), "")
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
 	if dp.builtinServer != nil {
 		return dp.builtinServer.GetBoardStatus(b.withBuiltinHost(ctx, auth), req)
 	}
@@ -641,5 +643,59 @@ func (b *Broker) dispatchBoardStatus(ctx context.Context, dp *discoveredPlugin, 
 		return &resp, nil
 	default:
 		return &pluginv1.GetBoardStatusResponse{}, nil
+	}
+}
+
+func (b *Broker) dispatchQueryData(ctx context.Context, dp *discoveredPlugin, req *pluginv1.QueryDataRequest) (*pluginv1.QueryDataResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	if dp.builtinServer != nil {
+		return dp.builtinServer.QueryData(b.withBuiltinHost(ctx, auth), req)
+	}
+	switch dp.manifest.Runtime.Kind {
+	case "grpc":
+		return b.grpcSup.QueryData(ctx, auth, dp.entrypoint, req)
+	case "wasm":
+		return b.wasmRT.QueryData(ctx, auth, dp.entrypoint, req)
+	default:
+		return nil, status.Errorf(codes.Unimplemented, "runtime %q does not support QueryData", dp.manifest.Runtime.Kind)
+	}
+}
+
+func (b *Broker) dispatchTrackBoardStatus(ctx context.Context, dp *discoveredPlugin, req *pluginv1.TrackBoardStatusRequest) (*pluginv1.TrackBoardStatusResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	if dp.builtinServer != nil {
+		return dp.builtinServer.TrackBoardStatus(b.withBuiltinHost(ctx, auth), req)
+	}
+	switch dp.manifest.Runtime.Kind {
+	case "grpc":
+		return b.grpcSup.TrackBoardStatus(ctx, auth, dp.entrypoint, req)
+	case "wasm":
+		return b.wasmRT.TrackBoardStatus(ctx, auth, dp.entrypoint, req)
+	default:
+		return nil, status.Errorf(codes.Unimplemented, "runtime %q does not support TrackBoardStatus", dp.manifest.Runtime.Kind)
+	}
+}
+
+func (b *Broker) dispatchUntrackBoardStatus(ctx context.Context, dp *discoveredPlugin, req *pluginv1.UntrackBoardStatusRequest) (*pluginv1.UntrackBoardStatusResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	if dp.builtinServer != nil {
+		return dp.builtinServer.UntrackBoardStatus(b.withBuiltinHost(ctx, auth), req)
+	}
+	switch dp.manifest.Runtime.Kind {
+	case "grpc":
+		return b.grpcSup.UntrackBoardStatus(ctx, auth, dp.entrypoint, req)
+	case "wasm":
+		return b.wasmRT.UntrackBoardStatus(ctx, auth, dp.entrypoint, req)
+	default:
+		return nil, status.Errorf(codes.Unimplemented, "runtime %q does not support UntrackBoardStatus", dp.manifest.Runtime.Kind)
 	}
 }

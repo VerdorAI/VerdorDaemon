@@ -228,6 +228,54 @@ func (s *GrpcSupervisor) ExportArtifact(
 	return client.ExportArtifact(callCtx, req)
 }
 
+// QueryData 以受控超时调用 gRPC 插件的 `QueryData` 切片数据回调（design/0078 v2）。
+func (s *GrpcSupervisor) QueryData(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	entrypoint string,
+	req *pluginv1.QueryDataRequest,
+) (*pluginv1.QueryDataResponse, error) {
+	callCtx, cancel := withBoundedTimeout(ctx, dataQueryTimeout)
+	defer cancel()
+	client, _, err := s.EnsureClient(callCtx, auth, entrypoint)
+	if err != nil {
+		return nil, err
+	}
+	return client.QueryData(callCtx, req)
+}
+
+// TrackBoardStatus 以受控超时调用 gRPC 插件的 `TrackBoardStatus` 会话级看板状态登记回调（design/0078 v2）。
+func (s *GrpcSupervisor) TrackBoardStatus(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	entrypoint string,
+	req *pluginv1.TrackBoardStatusRequest,
+) (*pluginv1.TrackBoardStatusResponse, error) {
+	callCtx, cancel := withBoundedTimeout(ctx, boardStatusTimeout)
+	defer cancel()
+	client, _, err := s.EnsureClient(callCtx, auth, entrypoint)
+	if err != nil {
+		return nil, err
+	}
+	return client.TrackBoardStatus(callCtx, req)
+}
+
+// UntrackBoardStatus 以受控超时调用 gRPC 插件的 `UntrackBoardStatus` 会话级看板状态移除回调（design/0078 v2）。
+func (s *GrpcSupervisor) UntrackBoardStatus(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	entrypoint string,
+	req *pluginv1.UntrackBoardStatusRequest,
+) (*pluginv1.UntrackBoardStatusResponse, error) {
+	callCtx, cancel := withBoundedTimeout(ctx, boardStatusTimeout)
+	defer cancel()
+	client, _, err := s.EnsureClient(callCtx, auth, entrypoint)
+	if err != nil {
+		return nil, err
+	}
+	return client.UntrackBoardStatus(callCtx, req)
+}
+
 // StopPlugin 优雅停止单个正在运行的插件子进程并吊销其回调令牌；未运行时静默返回。
 func (s *GrpcSupervisor) StopPlugin(workspaceRoot, pluginID string) {
 	s.mu.Lock()

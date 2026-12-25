@@ -2,7 +2,7 @@
 
 ## 职责与入口
 
-承担多运行时插件宿主与权限治理（`internal/plugin`：`Broker`、`GrantManager`、`HostCallbackHub`、`GrpcSupervisor`、`WasmRuntime`、`McpAdapter`）、外部 Go 插件开发工具包（`pkg/pluginsdk`：`Serve`、`Server`、`HostClient`）及安全链接卡片解析服务（`internal/preview`：`Service`、`BuiltinProvider`、`WebPreviewService`、`CardImageProxy`）。
+承担多运行时插件宿主与权限治理（`internal/plugin`：`Broker`、`GrantManager`、`HostCallbackHub`、`GrpcSupervisor`、`WasmRuntime`、`McpAdapter`、一等认证中心 `host.auth@v1` 与 `QueryPluginData` 切片通道）、外部 Go 插件开发工具包（`pkg/pluginsdk`：`Serve`、`Server`、`HostClient`、`DataQueryProvider`、`BoardStatusTracker`）、内置官方插件仓（`plugins/github` v0.2.0：基于 `go-gh/v2/pkg/api` + `hostHTTPTransport` 零特权直通）及安全链接卡片解析服务（`internal/preview`：`Service`、`BuiltinProvider`、`WebPreviewService`、`CardImageProxy`）。
 
 ## 依赖与数据流
 

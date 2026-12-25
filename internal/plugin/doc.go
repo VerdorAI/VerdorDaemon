@@ -62,7 +62,7 @@
 // 除非 allowReserved 为 true（仅限内置注册通道），否则禁止使用 `verdor-`、`core-`、
 // `builtin-` 与 `system-` 官方保留前缀（[IsReservedPluginID]）。
 //
-// [KnownOpenAbilities] 与 [HostSupportedAbilities] 定义冻结的 11 项开放能力及其
+// [KnownOpenAbilities] 与 [HostSupportedAbilities] 定义 spec/0005 与 design/0078 登记的 26 项开放能力及其
 // `provides`/`uses` 方向；[ClampSheetWidthRatio] 将右侧面板展开比例限制在
 // [[MinSheetWidthRatio], [MaxSheetWidthRatio]]（0.45–0.80，默认 [DefaultSheetWidthRatio] 0.75）。
 //

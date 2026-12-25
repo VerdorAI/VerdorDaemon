@@ -47,6 +47,15 @@ type PluginGitReader interface {
 	ListWorktreeTopology(ctx context.Context, projectID, mountID string) ([]*pluginv1.PluginWorktreeEntry, error)
 }
 
+// PluginGitHistoryReader 为 `host.git@v1` 扩展只读提交历史、单提交详情、单提交文件 Diff 与引用三点对比（design/0078 v2）。
+// 作为 [PluginGitReader] 的可选扩展接口，由宿主领域适配器实现并严格按 mount_id 脱敏投影。
+type PluginGitHistoryReader interface {
+	ListGitCommits(ctx context.Context, projectID, mountID, branchRef, query, cursor string, limit uint32) (*pluginv1.ListGitCommitsResponse, error)
+	GetGitCommitDetail(ctx context.Context, projectID, mountID, commitSHA string) (*pluginv1.GetGitCommitDetailResponse, error)
+	GetGitCommitFileDiff(ctx context.Context, projectID, mountID, commitSHA, relativePath string, contextLines, maxBytes uint32) (*pluginv1.GetGitCommitFileDiffResponse, error)
+	CompareGitRefs(ctx context.Context, projectID, mountID, baseRef, headRef string, maxCommits uint32) (*pluginv1.CompareGitRefsResponse, error)
+}
+
 // PluginUsageReader 为 `host.usage@v1` 提供按作用域聚合的用量汇总与已剥离账号/诊断码/top_sessions 的配额读取。
 type PluginUsageReader interface {
 	GetUsageSummary(ctx context.Context, scope pluginv1.PluginUsageScope, projectID string, windowDays int64) (*pluginv1.GetUsageSummaryResponse, error)

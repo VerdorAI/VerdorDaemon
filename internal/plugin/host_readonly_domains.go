@@ -2,13 +2,16 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
 	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
+	"google.golang.org/grpc/status"
 )
 
 // ==============================
@@ -988,6 +991,34 @@ func mapDomainErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	info := pluginsdk.ExtractPluginError(err)
-	return pluginsdk.StatusError(info)
+	if _, ok := status.FromError(err); ok {
+		return pluginsdk.StatusError(pluginsdk.ExtractPluginError(err))
+	}
+	var ce *contracts.CodedError
+	detailJSON := ""
+	if errors.As(err, &ce) && ce != nil && ce.Reason != "" {
+		detailJSON = fmt.Sprintf(`{"reason":%q}`, ce.Reason)
+	}
+	makeInfo := func(code pluginv1.PluginErrorCode) error {
+		return pluginsdk.StatusError(&pluginv1.PluginErrorInfo{
+			Code:       code,
+			Message:    err.Error(),
+			DetailJson: detailJSON,
+		})
+	}
+	switch {
+	case errors.Is(err, contracts.ErrPermissionDenied):
+		return makeInfo(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED)
+	case errors.Is(err, contracts.ErrNotFound):
+		return makeInfo(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_NOT_FOUND)
+	case errors.Is(err, contracts.ErrInvalidArgument):
+		return makeInfo(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT)
+	case errors.Is(err, contracts.ErrAlreadyExists), errors.Is(err, contracts.ErrDirtyWorktree):
+		return makeInfo(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_CONFLICT)
+	case errors.Is(err, contracts.ErrPreconditionFailed):
+		return makeInfo(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT)
+	default:
+		info := pluginsdk.ExtractPluginError(err)
+		return pluginsdk.StatusError(info)
+	}
 }

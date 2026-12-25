@@ -12,7 +12,7 @@ import (
 // 进程内零网络宿主回调直通适配器
 // ==============================
 
-// 编译期守卫：严禁匿名嵌入 HostCallbackServiceClient，强制确保 49 个开放 RPC 零漏接。
+// 编译期守卫：严禁匿名嵌入 HostCallbackServiceClient，强制确保 56 个开放 RPC 零漏接。
 var _ pluginv1.HostCallbackServiceClient = (*inProcessHostCallbackClient)(nil)
 
 // inProcessHostCallbackClient 将进程内官方内置插件的 HostCallbackService 请求
@@ -227,4 +227,32 @@ func (c *inProcessHostCallbackClient) ReplyScopedComment(ctx context.Context, in
 
 func (c *inProcessHostCallbackClient) ResolveScopedComment(ctx context.Context, in *pluginv1.ResolveScopedCommentRequest, _ ...grpc.CallOption) (*pluginv1.ResolveScopedCommentResponse, error) {
 	return c.hub.ResolveScopedCommentForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) GetAuthAccount(ctx context.Context, in *pluginv1.GetAuthAccountRequest, _ ...grpc.CallOption) (*pluginv1.GetAuthAccountResponse, error) {
+	return c.hub.GetAuthAccountForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) SaveAuthAccount(ctx context.Context, in *pluginv1.SaveAuthAccountRequest, _ ...grpc.CallOption) (*pluginv1.SaveAuthAccountResponse, error) {
+	return c.hub.SaveAuthAccountForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) ClearAuthAccount(ctx context.Context, in *pluginv1.ClearAuthAccountRequest, _ ...grpc.CallOption) (*pluginv1.ClearAuthAccountResponse, error) {
+	return c.hub.ClearAuthAccountForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) ListGitCommits(ctx context.Context, in *pluginv1.ListGitCommitsRequest, _ ...grpc.CallOption) (*pluginv1.ListGitCommitsResponse, error) {
+	return c.hub.ListGitCommitsForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) GetGitCommitDetail(ctx context.Context, in *pluginv1.GetGitCommitDetailRequest, _ ...grpc.CallOption) (*pluginv1.GetGitCommitDetailResponse, error) {
+	return c.hub.GetGitCommitDetailForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) GetGitCommitFileDiff(ctx context.Context, in *pluginv1.GetGitCommitFileDiffRequest, _ ...grpc.CallOption) (*pluginv1.GetGitCommitFileDiffResponse, error) {
+	return c.hub.GetGitCommitFileDiffForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) CompareGitRefs(ctx context.Context, in *pluginv1.CompareGitRefsRequest, _ ...grpc.CallOption) (*pluginv1.CompareGitRefsResponse, error) {
+	return c.hub.CompareGitRefsForAuth(ctx, c.auth, in)
 }

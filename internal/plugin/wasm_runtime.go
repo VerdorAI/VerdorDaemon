@@ -16,6 +16,8 @@ import (
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -36,11 +38,11 @@ type WasmRuntime struct {
 	closeCancel context.CancelFunc      // 取消 closeCtx 的关闭触发器
 	compileWG   sync.WaitGroup          // 追踪所有在途 AOT 编译与后台预热协程
 
-	mu             sync.Mutex                   // 保护 instances/compiledHashes/fileStamps/compiling/closed 并发访问
-	closed         bool                         // 运行时是否已关闭（关闭后拒绝登记新编译任务）
-	instances      map[string]*warmWasmInstance // 热实例表，键格式为 pluginID + "\x00" + wasmPath
-	compiledHashes map[string]bool              // 已完成宿主 AOT 预编译并写入 compCache 的字节码 SHA-256 集合
-	fileStamps     map[string]wasmFileStamp     // 磁盘 WASM 文件指纹缓存，避免热路径重复读盘与哈希计算
+	mu             sync.Mutex                    // 保护 instances/compiledHashes/fileStamps/compiling/closed 并发访问
+	closed         bool                          // 运行时是否已关闭（关闭后拒绝登记新编译任务）
+	instances      map[string]*warmWasmInstance  // 热实例表，键格式为 pluginID + "\x00" + wasmPath
+	compiledHashes map[string]bool               // 已完成宿主 AOT 预编译并写入 compCache 的字节码 SHA-256 集合
+	fileStamps     map[string]wasmFileStamp      // 磁盘 WASM 文件指纹缓存，避免热路径重复读盘与哈希计算
 	compiling      map[string]*wasmCompileFlight // 按字节码 SHA-256 去重的在途单飞编译表
 }
 
@@ -399,38 +401,106 @@ func (w *WasmRuntime) ExportArtifact(
 	return &resp, nil
 }
 
+// QueryData 调用 WASM 插件可选导出函数 `plugin_query_data`（同时兼容 `verdor_query_data`）；
+// 当模块未导出该函数时返回 gRPC [codes.Unimplemented]。
+func (w *WasmRuntime) QueryData(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	wasmPath string,
+	req *pluginv1.QueryDataRequest,
+) (*pluginv1.QueryDataResponse, error) {
+	var resp pluginv1.QueryDataResponse
+	if err := w.invokeOptionalWithFallback(ctx, auth, wasmPath, wasmFnPluginQueryData, wasmFnVerdorQueryData, req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// TrackBoardStatus 调用 WASM 插件可选导出函数 `plugin_track_board_status`（同时兼容 `verdor_track_board_status`）；
+// 当模块未导出该函数时返回 gRPC [codes.Unimplemented]。
+func (w *WasmRuntime) TrackBoardStatus(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	wasmPath string,
+	req *pluginv1.TrackBoardStatusRequest,
+) (*pluginv1.TrackBoardStatusResponse, error) {
+	var resp pluginv1.TrackBoardStatusResponse
+	if err := w.invokeOptionalWithFallback(ctx, auth, wasmPath, wasmFnPluginTrackBoardStatus, wasmFnVerdorTrackBoardStatus, req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// UntrackBoardStatus 调用 WASM 插件可选导出函数 `plugin_untrack_board_status`（同时兼容 `verdor_untrack_board_status`）；
+// 当模块未导出该函数时返回 gRPC [codes.Unimplemented]。
+func (w *WasmRuntime) UntrackBoardStatus(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	wasmPath string,
+	req *pluginv1.UntrackBoardStatusRequest,
+) (*pluginv1.UntrackBoardStatusResponse, error) {
+	var resp pluginv1.UntrackBoardStatusResponse
+	if err := w.invokeOptionalWithFallback(ctx, auth, wasmPath, wasmFnPluginUntrackBoardStatus, wasmFnVerdorUntrackBoardStatus, req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (w *WasmRuntime) invokeOptionalWithFallback(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	wasmPath string,
+	primaryFn, fallbackFn string,
+	req, resp proto.Message,
+) error {
+	err := w.Invoke(ctx, auth, wasmPath, primaryFn, req, resp)
+	if err != nil && errors.Is(err, ErrWasmExportNotFound) && fallbackFn != "" {
+		err = w.Invoke(ctx, auth, wasmPath, fallbackFn, req, resp)
+	}
+	if err != nil && errors.Is(err, ErrWasmExportNotFound) {
+		return status.Errorf(codes.Unimplemented, "wasm plugin does not export %q", primaryFn)
+	}
+	return err
+}
+
 // ==============================
 // 私有 ABI 常量、热实例与宿主桥接
 // ==============================
 
 // WASM 内存上限、生命周期预算与线性内存 ABI 导出函数名常量。
 const (
-	wasmInitTimeout             = 15 * time.Second             // Guest `_initialize` 实例化启动硬预算（BUG 0107，绝不包含宿主冷编译）
-	wasmCompileTimeout          = 45 * time.Second             // 宿主侧纯 AOT 字节码编译硬上限（零 Guest 执行）
-	wasmCloseTimeout            = 5 * time.Second              // 实例与编译缓存关闭预算
-	maxWasmModuleBytes          = 64 * 1024 * 1024             // 单 WASM 模块文件硬上限（64 MiB）
-	wasmMemoryLimitPages uint32 = 1024                         // 单个 WASM 实例最大线性内存页数（64 MiB）
-	wasmFnAlloc                  = "verdor_alloc"              // 宿主向 guest 申请线性内存块的导出函数名
-	wasmFnFree                   = "verdor_free"               // 宿主释放 guest 线性内存块的导出函数名
-	wasmFnHandshake              = "verdor_handshake"          // 握手探测导出函数名
-	wasmFnHealthCheck            = "verdor_health_check"       // 健康检查导出函数名
-	wasmFnCallTool               = "verdor_call_tool"          // AI 工具调用 ABI 导出函数名
-	wasmFnGetView                = "verdor_get_view"           // SDUI 视图查询 ABI 导出函数名
-	wasmFnInvokeAction           = "verdor_invoke_action"      // UI 动作执行 ABI 导出函数名
-	wasmFnRenderTui              = "verdor_render_tui"         // TUI 帧渲染 ABI 导出函数名
-	wasmFnResolveLinkCard        = "verdor_resolve_link_card"      // 链接卡片解析 ABI 导出函数名
-	wasmFnGetBoardStatus         = "verdor_get_board_status"       // 状态面板指标 ABI 导出函数名
-	wasmFnOnEvent                = "verdor_on_event"               // 异步事件批次派发 ABI 导出函数名
-	wasmFnListSlashCommands      = "verdor_list_slash_commands"    // 斜杠命令发现 ABI 导出函数名
-	wasmFnInvokeSlashCommand     = "verdor_invoke_slash_command"   // 斜杠命令执行 ABI 导出函数名
-	wasmFnCompleteMention         = "verdor_complete_mention"            // 外部资源 Mention 补全 ABI 导出函数名
-	wasmFnResolveMention          = "verdor_resolve_mention"             // 外部资源 Mention 展开 ABI 导出函数名
-	wasmFnSuggestCommitMessage    = "verdor_suggest_commit_message"      // 提交说明草稿生成 ABI 导出函数名
-	wasmFnGetArtifactTypeGuidance = "verdor_get_artifact_type_guidance"  // 产物类型写作规范渐进披露可选 ABI 导出函数名
-	wasmFnValidateArtifact        = "verdor_validate_artifact"           // 自定义产物内容校验可选 ABI 导出函数名
-	wasmFnDiffArtifact            = "verdor_diff_artifact"               // 自定义产物语义差异计算可选 ABI 导出函数名
-	wasmFnMigrateArtifact         = "verdor_migrate_artifact"            // 自定义产物逐级格式迁移可选 ABI 导出函数名
-	wasmFnExportArtifact          = "verdor_export_artifact"             // 自定义产物导出转换可选 ABI 导出函数名
+	wasmInitTimeout                       = 15 * time.Second                    // Guest `_initialize` 实例化启动硬预算（BUG 0107，绝不包含宿主冷编译）
+	wasmCompileTimeout                    = 45 * time.Second                    // 宿主侧纯 AOT 字节码编译硬上限（零 Guest 执行）
+	wasmCloseTimeout                      = 5 * time.Second                     // 实例与编译缓存关闭预算
+	maxWasmModuleBytes                    = 64 * 1024 * 1024                    // 单 WASM 模块文件硬上限（64 MiB）
+	wasmMemoryLimitPages           uint32 = 1024                                // 单个 WASM 实例最大线性内存页数（64 MiB）
+	wasmFnAlloc                           = "verdor_alloc"                      // 宿主向 guest 申请线性内存块的导出函数名
+	wasmFnFree                            = "verdor_free"                       // 宿主释放 guest 线性内存块的导出函数名
+	wasmFnHandshake                       = "verdor_handshake"                  // 握手探测导出函数名
+	wasmFnHealthCheck                     = "verdor_health_check"               // 健康检查导出函数名
+	wasmFnCallTool                        = "verdor_call_tool"                  // AI 工具调用 ABI 导出函数名
+	wasmFnGetView                         = "verdor_get_view"                   // SDUI 视图查询 ABI 导出函数名
+	wasmFnInvokeAction                    = "verdor_invoke_action"              // UI 动作执行 ABI 导出函数名
+	wasmFnRenderTui                       = "verdor_render_tui"                 // TUI 帧渲染 ABI 导出函数名
+	wasmFnResolveLinkCard                 = "verdor_resolve_link_card"          // 链接卡片解析 ABI 导出函数名
+	wasmFnGetBoardStatus                  = "verdor_get_board_status"           // 状态面板指标 ABI 导出函数名
+	wasmFnOnEvent                         = "verdor_on_event"                   // 异步事件批次派发 ABI 导出函数名
+	wasmFnListSlashCommands               = "verdor_list_slash_commands"        // 斜杠命令发现 ABI 导出函数名
+	wasmFnInvokeSlashCommand              = "verdor_invoke_slash_command"       // 斜杠命令执行 ABI 导出函数名
+	wasmFnCompleteMention                 = "verdor_complete_mention"           // 外部资源 Mention 补全 ABI 导出函数名
+	wasmFnResolveMention                  = "verdor_resolve_mention"            // 外部资源 Mention 展开 ABI 导出函数名
+	wasmFnSuggestCommitMessage            = "verdor_suggest_commit_message"     // 提交说明草稿生成 ABI 导出函数名
+	wasmFnGetArtifactTypeGuidance         = "verdor_get_artifact_type_guidance" // 产物类型写作规范渐进披露可选 ABI 导出函数名
+	wasmFnValidateArtifact                = "verdor_validate_artifact"          // 自定义产物内容校验可选 ABI 导出函数名
+	wasmFnDiffArtifact                    = "verdor_diff_artifact"              // 自定义产物语义差异计算可选 ABI 导出函数名
+	wasmFnMigrateArtifact                 = "verdor_migrate_artifact"           // 自定义产物逐级格式迁移可选 ABI 导出函数名
+	wasmFnExportArtifact                  = "verdor_export_artifact"            // 自定义产物导出转换可选 ABI 导出函数名
+	wasmFnPluginQueryData                 = "plugin_query_data"                 // 按需切片数据查询可选 ABI 导出函数名（design/0078 v2）
+	wasmFnVerdorQueryData                 = "verdor_query_data"                 // 按需切片数据查询兼容 ABI 导出函数名
+	wasmFnPluginTrackBoardStatus          = "plugin_track_board_status"         // 会话级看板状态登记可选 ABI 导出函数名（design/0078 v2）
+	wasmFnVerdorTrackBoardStatus          = "verdor_track_board_status"         // 会话级看板状态登记兼容 ABI 导出函数名
+	wasmFnPluginUntrackBoardStatus        = "plugin_untrack_board_status"       // 会话级看板状态移除可选 ABI 导出函数名（design/0078 v2）
+	wasmFnVerdorUntrackBoardStatus        = "verdor_untrack_board_status"       // 会话级看板状态移除兼容 ABI 导出函数名
 )
 
 type wasmFileStamp struct {
@@ -585,13 +655,13 @@ func wasmAuthFromContext(ctx context.Context) *PluginSessionAuth {
 }
 
 type warmWasmInstance struct {
-	sem         chan struct{}          // 支持 Context 取消的容量为 1 的互斥信号量（BUG 0107）
-	hash        string                 // 当前实例化模块对应的 WASM 字节码 SHA-256 摘要
-	fileSize    int64                  // 实例化时磁盘文件字节数
-	modTimeNano int64                  // 实例化时磁盘文件修改时间戳（纳秒）
-	rt          wazero.Runtime         // 承载模块生命周期的 wazero 运行时
-	compiled    wazero.CompiledModule  // 已编译模块句柄，关闭热实例时一并释放引用
-	mod         api.Module             // 已实例化并保留状态的 WASM 模块
+	sem         chan struct{}         // 支持 Context 取消的容量为 1 的互斥信号量（BUG 0107）
+	hash        string                // 当前实例化模块对应的 WASM 字节码 SHA-256 摘要
+	fileSize    int64                 // 实例化时磁盘文件字节数
+	modTimeNano int64                 // 实例化时磁盘文件修改时间戳（纳秒）
+	rt          wazero.Runtime        // 承载模块生命周期的 wazero 运行时
+	compiled    wazero.CompiledModule // 已编译模块句柄，关闭热实例时一并释放引用
+	mod         api.Module            // 已实例化并保留状态的 WASM 模块
 }
 
 func newWarmWasmInstance() *warmWasmInstance {
@@ -909,6 +979,9 @@ func (w *WasmRuntime) registerHostModule(ctx context.Context, rt wazero.Runtime)
 
 	// Artifact Subsystem: host.artifact@v1 全 Unary 作用域回调（10 项，禁硬抹除）。
 	w.registerArtifactWasmHostBridges(builder)
+
+	// Wave 5 (design/0078 v2): host.auth@v1（3 项）与 host.git@v1 提交历史/对比扩展（4 项）。
+	w.registerWave5WasmHostBridges(builder)
 
 	_, err := builder.Instantiate(ctx)
 	return err

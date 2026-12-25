@@ -1154,8 +1154,11 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		r.pluginBroker = broker
 		r.mu.Unlock()
 		if r.noticeBus != nil && broker.EventRouter() != nil {
+			gitDebouncer := newPluginGitEventDebouncer(broker.EventRouter(), projectMgr, r.deps.Workspace)
+			defer gitDebouncer.Close()
 			r.noticeBus.SetPublishHook(func(frame *corev1.NoticeFrame) {
 				bridgeNoticeFrameToPluginEvents(broker.EventRouter(), frame)
+				gitDebouncer.ObserveNoticeFrame(frame)
 			})
 		}
 		r.corePool.SetPluginRuntime(broker)

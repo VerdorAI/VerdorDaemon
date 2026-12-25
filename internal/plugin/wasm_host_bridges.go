@@ -285,7 +285,9 @@ func (w *WasmRuntime) registerWave4WasmHostBridges(builder wazero.HostModuleBuil
 		},
 	)
 	registerWasmHostBridge(w, builder, "host_apply_approved_workspace_edit",
-		func() *pluginv1.ApplyApprovedWorkspaceEditRequest { return &pluginv1.ApplyApprovedWorkspaceEditRequest{} },
+		func() *pluginv1.ApplyApprovedWorkspaceEditRequest {
+			return &pluginv1.ApplyApprovedWorkspaceEditRequest{}
+		},
 		func(e *pluginv1.PluginErrorInfo) *pluginv1.ApplyApprovedWorkspaceEditResponse {
 			return &pluginv1.ApplyApprovedWorkspaceEditResponse{Applied: false, Error: e}
 		},
@@ -396,6 +398,75 @@ func (w *WasmRuntime) registerArtifactWasmHostBridges(builder wazero.HostModuleB
 		},
 		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ResolveScopedCommentRequest) (*pluginv1.ResolveScopedCommentResponse, error) {
 			return w.callback.ResolveScopedCommentForAuth(ctx, auth, req)
+		},
+	)
+}
+
+func (w *WasmRuntime) registerWave5WasmHostBridges(builder wazero.HostModuleBuilder) {
+	// 1. host.auth@v1（脱敏账号元信息与 0600 隔离凭据原子写盘）
+	registerWasmHostBridge(w, builder, "host_get_auth_account",
+		func() *pluginv1.GetAuthAccountRequest { return &pluginv1.GetAuthAccountRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.GetAuthAccountResponse {
+			return &pluginv1.GetAuthAccountResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.GetAuthAccountRequest) (*pluginv1.GetAuthAccountResponse, error) {
+			return w.callback.GetAuthAccountForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_save_auth_account",
+		func() *pluginv1.SaveAuthAccountRequest { return &pluginv1.SaveAuthAccountRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.SaveAuthAccountResponse {
+			return &pluginv1.SaveAuthAccountResponse{Ok: false, Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.SaveAuthAccountRequest) (*pluginv1.SaveAuthAccountResponse, error) {
+			return w.callback.SaveAuthAccountForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_clear_auth_account",
+		func() *pluginv1.ClearAuthAccountRequest { return &pluginv1.ClearAuthAccountRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.ClearAuthAccountResponse {
+			return &pluginv1.ClearAuthAccountResponse{Ok: false, Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ClearAuthAccountRequest) (*pluginv1.ClearAuthAccountResponse, error) {
+			return w.callback.ClearAuthAccountForAuth(ctx, auth, req)
+		},
+	)
+
+	// 2. host.git@v1 只读提交历史、单提交详情/Diff 与引用三点对比扩展（design/0078 v2）
+	registerWasmHostBridge(w, builder, "host_list_git_commits",
+		func() *pluginv1.ListGitCommitsRequest { return &pluginv1.ListGitCommitsRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.ListGitCommitsResponse {
+			return &pluginv1.ListGitCommitsResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ListGitCommitsRequest) (*pluginv1.ListGitCommitsResponse, error) {
+			return w.callback.ListGitCommitsForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_get_git_commit_detail",
+		func() *pluginv1.GetGitCommitDetailRequest { return &pluginv1.GetGitCommitDetailRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.GetGitCommitDetailResponse {
+			return &pluginv1.GetGitCommitDetailResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.GetGitCommitDetailRequest) (*pluginv1.GetGitCommitDetailResponse, error) {
+			return w.callback.GetGitCommitDetailForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_get_git_commit_file_diff",
+		func() *pluginv1.GetGitCommitFileDiffRequest { return &pluginv1.GetGitCommitFileDiffRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.GetGitCommitFileDiffResponse {
+			return &pluginv1.GetGitCommitFileDiffResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.GetGitCommitFileDiffRequest) (*pluginv1.GetGitCommitFileDiffResponse, error) {
+			return w.callback.GetGitCommitFileDiffForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_compare_git_refs",
+		func() *pluginv1.CompareGitRefsRequest { return &pluginv1.CompareGitRefsRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.CompareGitRefsResponse {
+			return &pluginv1.CompareGitRefsResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.CompareGitRefsRequest) (*pluginv1.CompareGitRefsResponse, error) {
+			return w.callback.CompareGitRefsForAuth(ctx, auth, req)
 		},
 	)
 }

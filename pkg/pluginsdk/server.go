@@ -311,6 +311,49 @@ func (s *Server) ExportArtifact(ctx context.Context, req *pluginv1.ExportArtifac
 	return s.cfg.ArtifactTypes.ExportArtifact(ctx, s.hostForContext(ctx), req)
 }
 
+// QueryData 将按 data_key 的切片查询委派给已注册的 [DataQueryProvider]（或实现了该接口的 [ViewProvider]）。
+// 未实现时返回 gRPC codes.Unimplemented，保障既有参考插件零破坏向后兼容。
+func (s *Server) QueryData(ctx context.Context, req *pluginv1.QueryDataRequest) (*pluginv1.QueryDataResponse, error) {
+	provider := s.cfg.DataQueries
+	if provider == nil && s.cfg.Views != nil {
+		if qp, ok := s.cfg.Views.(DataQueryProvider); ok {
+			provider = qp
+		}
+	}
+	if provider == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not implement QueryData")
+	}
+	return provider.QueryData(ctx, s.hostForContext(ctx), req)
+}
+
+// TrackBoardStatus 将会话级看板状态登记委派给 [BoardStatusTracker]（或实现了该接口的 [BoardStatusProvider]）。
+func (s *Server) TrackBoardStatus(ctx context.Context, req *pluginv1.TrackBoardStatusRequest) (*pluginv1.TrackBoardStatusResponse, error) {
+	tracker := s.cfg.BoardTracker
+	if tracker == nil && s.cfg.BoardStatus != nil {
+		if bt, ok := s.cfg.BoardStatus.(BoardStatusTracker); ok {
+			tracker = bt
+		}
+	}
+	if tracker == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not support board status tracking")
+	}
+	return tracker.TrackBoardStatus(ctx, s.hostForContext(ctx), req)
+}
+
+// UntrackBoardStatus 将会话级看板状态移除委派给 [BoardStatusTracker]（或实现了该接口的 [BoardStatusProvider]）。
+func (s *Server) UntrackBoardStatus(ctx context.Context, req *pluginv1.UntrackBoardStatusRequest) (*pluginv1.UntrackBoardStatusResponse, error) {
+	tracker := s.cfg.BoardTracker
+	if tracker == nil && s.cfg.BoardStatus != nil {
+		if bt, ok := s.cfg.BoardStatus.(BoardStatusTracker); ok {
+			tracker = bt
+		}
+	}
+	if tracker == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not support board status tracking")
+	}
+	return tracker.UntrackBoardStatus(ctx, s.hostForContext(ctx), req)
+}
+
 // ==============================
 // 私有能力推导辅助函数
 // ==============================

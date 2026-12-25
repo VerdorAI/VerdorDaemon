@@ -17,7 +17,7 @@ VerdorDaemon/
 ├── proto/                         # Protobuf 唯一契约源（buf.yaml + buf.gen.yaml + core/v1 + plugin/v1）
 ├── gen/                           # buf generate 自动生成产物（.pb.go 与 _grpc.pb.go，勿手改）
 ├── pkg/pluginsdk/                 # 外部 go-grpc-plugins 自包含 SDK 与黄金测试夹具（fixtures/）
-├── plugins/                       # 随单二进制内置的官方插件仓（零 internal/* 公开边界，首置 verdor-github 与 23 项开放 Ability 合规测试）
+├── plugins/                       # 随单二进制内置的官方插件仓（零 internal/* 公开边界，首置 verdor-github v0.2.0 与 26 项开放 Ability / 56 RPC 合规测试）
 ├── examples/plugins/              # 参考插件示例（demo-grpc-plugin / demo-wasm-plugin）
 └── internal/
     ├── contracts/                 # 纯领域模型、哨兵错误、Origin/权限/标签契约与跨模块接口
@@ -58,7 +58,7 @@ VerdorDaemon/
 | 调整模型元数据目录或平台 AI 轻调用 | `internal/modelcatalog/` + `internal/platformai/` | `models.dev` ETag 缓存与 `ToolChoice="none"` 无污染轻调用 |
 | 调整内嵌 MCP 网关、打标工具或 Skill | `internal/mcpbridge/` + `internal/skills/` | 32 字节会话 Bearer Token、`verdor_manage_session_tags`、13 项 `verdor_artifact_*`/`verdor_comment_*` 工具、`os.OpenRoot` |
 | 修改产物 CAS 存储、版本 Diff 或统一评论重锚 | `internal/artifact/` | `<DaemonDir>/artifacts/blobs/`（`0700`/`0600` 拒符号链接）、乐观锁 + Turn 占用锁 TTL、`comment_threads` 跨版本重锚 |
-| 修改插件宿主、外部导入或隔离凭据 | [`internal/plugin/INITDEEP.md`](./internal/plugin/INITDEEP.md) | `Broker`、`GrantManager`、`HostCallbackHub`、`importer/`、`secrets.json` |
+| 修改插件宿主、认证中心、外部导入或隔离凭据 | [`internal/plugin/INITDEEP.md`](./internal/plugin/INITDEEP.md) | `Broker`、`GrantManager`、`HostCallbackHub`、`host.auth@v1`、`QueryPluginData`、`importer/`、`secrets.json` |
 | 调整链接卡片与 SSRF 防护 | `internal/preview/` | 插件优先 → 内置实体 → 网页四重 SSRF 抓取（支持 opt-in 同域 Cookie 复用与 `anon:`/`auth:` 缓存隔离） |
 | 调整受控共享 Cookie 存储 | `internal/browser/` | 仅在 `allow_internal_cookies` 开启时持久化同步桌面浏览器 Cookie 并执行精确域名/路径/`Secure` 过滤 |
 | 修改虚拟项目空间与挂载安全 | [`internal/project/INITDEEP.md`](./internal/project/INITDEEP.md) | 软链 / NTFS Junction 热切与 `ScopeArbiter` |

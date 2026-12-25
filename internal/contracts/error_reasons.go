@@ -106,6 +106,9 @@ const (
 	ReasonPluginDisabled             ErrorReason = "PLUGIN_DISABLED"
 	ReasonPluginUntrusted            ErrorReason = "PLUGIN_UNTRUSTED"
 	ReasonPluginManifestHashMismatch ErrorReason = "PLUGIN_MANIFEST_HASH_MISMATCH"
+	ReasonPluginAuthDeviceExpired    ErrorReason = "PLUGIN_AUTH_DEVICE_EXPIRED"
+	ReasonPluginAuthDeviceDenied     ErrorReason = "PLUGIN_AUTH_DEVICE_DENIED"
+	ReasonPluginGitRefForbidden      ErrorReason = "PLUGIN_GIT_REF_FORBIDDEN"
 
 	// Config 域新增。
 	ReasonConfigSocketPathTooLong           ErrorReason = "CONFIG_SOCKET_PATH_TOO_LONG"
@@ -236,6 +239,9 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonPluginDisabled,
 	ReasonPluginUntrusted,
 	ReasonPluginManifestHashMismatch,
+	ReasonPluginAuthDeviceExpired,
+	ReasonPluginAuthDeviceDenied,
+	ReasonPluginGitRefForbidden,
 	ReasonConfigSocketPathTooLong,
 	ReasonConfigRemoteUpdateForbidden,
 	ReasonConfigDefaultModelMissingProvider,

@@ -24,14 +24,16 @@ import (
 
 // 插件界面面板比例限制与静态资源、TUI 帧尺寸上限常量。
 const (
-	MinSheetWidthRatio     = 0.45            // 插件右侧 Sheet 面板允许的最小宽度占比下限
-	MaxSheetWidthRatio     = 0.80            // 插件右侧 Sheet 面板允许的最大宽度占比上限
-	DefaultSheetWidthRatio = 0.75            // 未指定或非法比例时使用的默认右侧 Sheet 宽度占比（3/4 视口）
-	MaxPluginAssetBytes    = 5 * 1024 * 1024 // 通过 verdor-plugin:// 提供静态资源读取的单文件上限（5 MiB）
-	MaxTuiFrameBytes       = 256 * 1024      // 单次 RenderTui 帧允许的最大 ANSI/UTF-8 字节长度（256 KiB）
+	MinSheetWidthRatio         = 0.45            // 插件右侧 Sheet 面板允许的最小宽度占比下限
+	MaxSheetWidthRatio         = 0.80            // 插件右侧 Sheet 面板允许的最大宽度占比上限
+	DefaultSheetWidthRatio     = 0.75            // 未指定或非法比例时使用的默认右侧 Sheet 宽度占比（3/4 视口）
+	MaxPluginAssetBytes        = 5 * 1024 * 1024 // 通过 verdor-plugin:// 提供静态资源读取的单文件上限（5 MiB）
+	MaxTuiFrameBytes           = 256 * 1024      // 单次 RenderTui 帧允许的最大 ANSI/UTF-8 字节长度（256 KiB）
+	MaxRegisteredViews         = 16              // 单个插件 rightSide.views 允许静态声明的最大视图蓝图数量（design/0078 v2）
+	MaxOptimisticTemplateBytes = 256             // 乐观展开标题/副标题及链接视图模板允许的最大 UTF-8 字节数（design/0078 v2）
 )
 
-// KnownOpenAbilities 枚举 spec/0005 登记的全部 25 项开放能力标识符（首批 11 项 + 第二批域级聚合 12 项 + 产物子系统 2 项）及其合法声明方向（provides 或 uses）。
+// KnownOpenAbilities 枚举 spec/0005 登记的全部 26 项开放能力标识符（首批 11 项 + 第二批域级聚合 12 项 + 产物子系统 2 项 + 插件认证中心 1 项）及其合法声明方向（provides 或 uses）。
 var KnownOpenAbilities = map[string]string{
 	// 首批 11 项基础 Ability。
 	pluginsdk.AbilityAITools:      "provides",
@@ -63,6 +65,9 @@ var KnownOpenAbilities = map[string]string{
 	// 产物子系统 2 项开放 Ability（spec/0005 §4.3 · design/0071）。
 	pluginsdk.AbilityArtifactType: "provides",
 	pluginsdk.AbilityHostArtifact: "uses",
+
+	// 一等通用插件账号与认证中心开放 Ability（spec/0005 §4.4 · design/0078 v2）。
+	pluginsdk.AbilityHostAuth: "uses",
 }
 
 // HostSupportedAbilities 列出当前 VerdorDaemon 版本支持并向插件握手返回的全部宿主能力清单。
@@ -93,6 +98,7 @@ var HostSupportedAbilities = []string{
 	pluginsdk.AbilityGitCommitMessage,
 	pluginsdk.AbilityArtifactType,
 	pluginsdk.AbilityHostArtifact,
+	pluginsdk.AbilityHostAuth,
 }
 
 // AllowedArtifactPermissions 枚举 host.artifact@v1 允许声明的细粒度产物权限白名单（spec/0005 §4.3 · design/0071）。
@@ -119,8 +125,8 @@ var AllowedEventDomains = map[string]struct{}{
 	"events:approval":   {},
 }
 
-// IsSensitivePermission 报告 perm 是否属于 spec/0005 §6.1 与 design/0014 §7.1 规定的敏感业务权限。
-// 所有敏感权限（含 artifact:*）对全局插件与工作区插件统一实行 Default-Deny，必须由用户显式授权。
+// IsSensitivePermission 报告 perm 是否属于 spec/0005 §6.1、design/0014 §7.1 与 design/0078 v2 规定的敏感业务权限。
+// 所有敏感权限（含 artifact:*、auth:account、git:history、ui:navigate）对全局插件与工作区插件统一实行 Default-Deny，必须由用户显式授权。
 func IsSensitivePermission(perm string) bool {
 	p := strings.ToLower(strings.TrimSpace(perm))
 	switch {
@@ -135,7 +141,9 @@ func IsSensitivePermission(perm string) bool {
 		strings.HasPrefix(p, "mcp:"),
 		strings.HasPrefix(p, "background:"),
 		strings.HasPrefix(p, "events:"),
-		strings.HasPrefix(p, "artifact:"):
+		strings.HasPrefix(p, "artifact:"),
+		strings.HasPrefix(p, "auth:"),
+		p == "ui:navigate":
 		return true
 	default:
 		return false
@@ -199,19 +207,19 @@ func FilterSensitivePermissions(perms []string) []string {
 
 // Manifest 描述插件根目录 manifest.json 的静态声明结构（对应 design/0014 与 design/0028）。
 type Manifest struct {
-	SchemaVersion int                     `json:"schemaVersion"`         // 清单格式版本号（当前仅支持 1）
-	ID            string                  `json:"id"`                    // 全局唯一插件标识符（需匹配 ^[a-z][a-z0-9-]{1,47}$）
-	DisplayName   string                  `json:"displayName"`           // 展示给用户的插件名称（空时自动回退为 ID）
-	Version       string                  `json:"version"`               // 插件语义化版本号（空时默认 "0.1.0"）
-	Description   string                  `json:"description,omitempty"` // 插件功能简介
-	I18n          map[string]ManifestI18n `json:"i18n,omitempty"`        // 可选：按 BCP-47 locale 覆盖插件简介、标题与工具描述
-	Icon          string                  `json:"icon,omitempty"`        // 可选：相对插件根目录的图标资源路径（如 assets/logo.png）
-	Runtime       RuntimeConfig           `json:"runtime"`               // 运行时启动与通信模式配置
-	SkillDirs     []string                `json:"skillDirs,omitempty"`   // 可选：相对插件根目录的只读 Skill 扫描路径列表（空时默认 ["skills"]）
-	McpServers    []PluginMcpServerConfig `json:"mcpServers,omitempty"`  // 可选：随本插件启停的受管 MCP 服务器列表
-	Abilities     AbilitiesConfig         `json:"abilities"`             // 声明提供与使用的开放能力列表
-	Permissions   []string                `json:"permissions,omitempty"` // 申请的细粒度宿主权限列表（如 network:host、secret:key）
-	Links         []LinkRuleConfig        `json:"links,omitempty"`       // 声明用于 link.card@v1 匹配的 URL 规则列表
+	SchemaVersion int                     `json:"schemaVersion"`           // 清单格式版本号（当前仅支持 1）
+	ID            string                  `json:"id"`                      // 全局唯一插件标识符（需匹配 ^[a-z][a-z0-9-]{1,47}$）
+	DisplayName   string                  `json:"displayName"`             // 展示给用户的插件名称（空时自动回退为 ID）
+	Version       string                  `json:"version"`                 // 插件语义化版本号（空时默认 "0.1.0"）
+	Description   string                  `json:"description,omitempty"`   // 插件功能简介
+	I18n          map[string]ManifestI18n `json:"i18n,omitempty"`          // 可选：按 BCP-47 locale 覆盖插件简介、标题与工具描述
+	Icon          string                  `json:"icon,omitempty"`          // 可选：相对插件根目录的图标资源路径（如 assets/logo.png）
+	Runtime       RuntimeConfig           `json:"runtime"`                 // 运行时启动与通信模式配置
+	SkillDirs     []string                `json:"skillDirs,omitempty"`     // 可选：相对插件根目录的只读 Skill 扫描路径列表（空时默认 ["skills"]）
+	McpServers    []PluginMcpServerConfig `json:"mcpServers,omitempty"`    // 可选：随本插件启停的受管 MCP 服务器列表
+	Abilities     AbilitiesConfig         `json:"abilities"`               // 声明提供与使用的开放能力列表
+	Permissions   []string                `json:"permissions,omitempty"`   // 申请的细粒度宿主权限列表（如 network:host、secret:key）
+	Links         []LinkRuleConfig        `json:"links,omitempty"`         // 声明用于 link.card@v1 匹配的 URL 规则列表
 	RightSide     *RightSideConfig        `json:"rightSide,omitempty"`     // 可选的右侧栏页签与视图宿主配置
 	Tools         []ToolConfig            `json:"tools,omitempty"`         // 声明暴露给模型调用的静态 AI 工具描述列表
 	ArtifactTypes []ArtifactTypeManifest  `json:"artifactTypes,omitempty"` // 声明由 artifact.type@v1 注册的自定义产物类型包列表（统一 camelCase）
@@ -347,11 +355,13 @@ type AbilitiesConfig struct {
 	Uses     []string `json:"uses,omitempty"`     // 插件向宿主回调代理申请使用的能力列表
 }
 
-// LinkRuleConfig 声明参与 link.card@v1 链接卡片解析的 URL 匹配规则。
+// LinkRuleConfig 声明参与 link.card@v1 链接卡片解析与直开插件视图的 URL 匹配规则。
 type LinkRuleConfig struct {
-	ID       string   `json:"id"`             // 链接规则标识符
-	Patterns []string `json:"patterns"`       // 支持 {var} 占位符与末尾通配符 * 的 URL 模式列表
-	Icon     string   `json:"icon,omitempty"` // 可选的规则展示图标名称
+	ID                 string   `json:"id"`                           // 链接规则标识符
+	Patterns           []string `json:"patterns"`                     // 支持 {var} 占位符与末尾通配符 * 的 URL 模式列表
+	Icon               string   `json:"icon,omitempty"`               // 可选的规则展示图标名称
+	OpenViewIDTemplate string   `json:"openViewIdTemplate,omitempty"` // 可选：点击链接直开插件内部目标视图的 ID 插值模板（design/0078 v2）
+	OpenSheet          bool     `json:"openSheet,omitempty"`          // 为 true 时点击链接直接展开右侧 Sheet 而不打开浏览器
 }
 
 // RightSideSheetConfig 配置右侧栏可扩展 Sheet 面板的行为策略与默认宽度。
@@ -361,16 +371,30 @@ type RightSideSheetConfig struct {
 	DefaultWidthRatio float64 `json:"defaultWidthRatio,omitempty"` // 默认视口宽度占比，将被裁剪至 [0.45, 0.80]
 }
 
-// RightSideConfig 声明右侧栏页签注册属性、UI 渲染模式与降级文案。
+// ManifestRegisteredView 声明插件在右侧栏静态注册的单个视图蓝图与乐观展开模板（design/0078 v2）。
+type ManifestRegisteredView struct {
+	ViewID                     string `json:"viewId"`                               // 视图唯一标识或通配模式（如 "main"、"pr-*"）
+	Slot                       string `json:"slot,omitempty"`                       // 承载槽位："compact" 或 "sheet"（空时默认 "compact"）
+	Title                      string `json:"title,omitempty"`                      // 可选静态视图标题
+	SkeletonKind               string `json:"skeletonKind,omitempty"`               // 骨架屏形态（如 "compact_list"、"code_review"、"document"、"auth"）
+	StaleAfterMs               uint32 `json:"staleAfterMs,omitempty"`               // 客户端 SWR 建议缓存复用窗口（毫秒）
+	OptimisticTitleTemplate    string `json:"optimisticTitleTemplate,omitempty"`    // 0ms 乐观展开标题插值模板（<= 256 字节）
+	OptimisticSubtitleTemplate string `json:"optimisticSubtitleTemplate,omitempty"` // 0ms 乐观展开副标题插值模板（<= 256 字节）
+}
+
+// RightSideConfig 声明右侧栏页签注册属性、UI 渲染模式、视图蓝图与降级文案。
 type RightSideConfig struct {
-	Register       bool                  `json:"register"`                 // 是否向客户端注册右侧栏入口
-	Title          string                `json:"title,omitempty"`          // 右侧栏页签显示标题
-	Icon           string                `json:"icon,omitempty"`           // 页签图标标识
-	UIMode         string                `json:"uiMode,omitempty"`         // UI 渲染模式："declarative" 或 "html"
-	Entry          string                `json:"entry,omitempty"`          // html 模式下的入口页面相对路径
-	Sheet          *RightSideSheetConfig `json:"sheet,omitempty"`          // 可选的右侧 Sheet 展开配置
-	MobileFallback string                `json:"mobileFallback,omitempty"` // 移动端不可渲染时的回退提示
-	TuiFallback    string                `json:"tuiFallback,omitempty"`    // TUI 环境不可渲染时的回退提示
+	Register       bool                     `json:"register"`                 // 是否向客户端注册右侧栏入口
+	Title          string                   `json:"title,omitempty"`          // 右侧栏页签显示标题
+	Icon           string                   `json:"icon,omitempty"`           // 页签图标标识
+	UIMode         string                   `json:"uiMode,omitempty"`         // UI 渲染模式："declarative" 或 "html"
+	Entry          string                   `json:"entry,omitempty"`          // html 模式下的入口页面相对路径
+	ChromeMode     string                   `json:"chromeMode,omitempty"`     // 壳体工艺模式："default" 或 "edge"（空串默认 "default"，design/0078 v2）
+	KeepAlive      bool                     `json:"keepAlive,omitempty"`      // 为 true 时切离标签纳入客户端轻量保活池（design/0078 v2）
+	Sheet          *RightSideSheetConfig    `json:"sheet,omitempty"`          // 可选的右侧 Sheet 展开配置
+	Views          []ManifestRegisteredView `json:"views,omitempty"`          // 握手期下发的静态视图蓝图列表（上限 16 项，design/0078 v2）
+	MobileFallback string                   `json:"mobileFallback,omitempty"` // 移动端不可渲染时的回退提示
+	TuiFallback    string                   `json:"tuiFallback,omitempty"`    // TUI 环境不可渲染时的回退提示
 }
 
 // ToolConfig 声明由插件暴露给 AI 模型调用的单个静态工具契约。
@@ -738,9 +762,53 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 		}
 	}
 
+	for i := range m.Links {
+		lr := &m.Links[i]
+		lr.OpenViewIDTemplate = strings.TrimSpace(lr.OpenViewIDTemplate)
+		if len(lr.OpenViewIDTemplate) > MaxOptimisticTemplateBytes {
+			return fmt.Errorf("links[%d].openViewIdTemplate exceeds %d bytes", i, MaxOptimisticTemplateBytes)
+		}
+	}
+
 	if m.RightSide != nil {
 		if m.RightSide.UIMode != "" && m.RightSide.UIMode != "declarative" && m.RightSide.UIMode != "html" {
 			return fmt.Errorf("invalid rightSide.uiMode %q", m.RightSide.UIMode)
+		}
+		chromeMode := strings.ToLower(strings.TrimSpace(m.RightSide.ChromeMode))
+		switch chromeMode {
+		case "", "default":
+			m.RightSide.ChromeMode = "default"
+		case "edge":
+			m.RightSide.ChromeMode = "edge"
+		default:
+			return fmt.Errorf("invalid rightSide.chromeMode %q (expected default or edge)", m.RightSide.ChromeMode)
+		}
+		if len(m.RightSide.Views) > MaxRegisteredViews {
+			return fmt.Errorf("rightSide.views has %d entries (max %d)", len(m.RightSide.Views), MaxRegisteredViews)
+		}
+		for i := range m.RightSide.Views {
+			v := &m.RightSide.Views[i]
+			v.ViewID = strings.TrimSpace(v.ViewID)
+			if v.ViewID == "" {
+				return fmt.Errorf("rightSide.views[%d].viewId is required", i)
+			}
+			slot := strings.ToLower(strings.TrimSpace(v.Slot))
+			switch slot {
+			case "", "compact":
+				v.Slot = "compact"
+			case "sheet":
+				v.Slot = "sheet"
+			default:
+				return fmt.Errorf("invalid rightSide.views[%d].slot %q (expected compact or sheet)", i, v.Slot)
+			}
+			v.Title = strings.TrimSpace(v.Title)
+			v.SkeletonKind = strings.ToLower(strings.TrimSpace(v.SkeletonKind))
+			if len(v.OptimisticTitleTemplate) > MaxOptimisticTemplateBytes {
+				return fmt.Errorf("rightSide.views[%d].optimisticTitleTemplate exceeds %d bytes", i, MaxOptimisticTemplateBytes)
+			}
+			if len(v.OptimisticSubtitleTemplate) > MaxOptimisticTemplateBytes {
+				return fmt.Errorf("rightSide.views[%d].optimisticSubtitleTemplate exceeds %d bytes", i, MaxOptimisticTemplateBytes)
+			}
 		}
 		if m.RightSide.Sheet != nil {
 			if p := strings.TrimSpace(m.RightSide.Sheet.Policy); p != "" && p != "locked-compact" && p != "sheet-on-select" && p != "sheet-on-open" {

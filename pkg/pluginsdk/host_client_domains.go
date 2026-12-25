@@ -41,6 +41,9 @@ func (c *HostClient) Events() *EventsClient { return &EventsClient{host: c} }
 // Artifact 返回 `host.artifact@v1` 作用域产物与评论读写领域客户端（全 Unary）。
 func (c *HostClient) Artifact() *ArtifactClient { return &ArtifactClient{host: c} }
 
+// Auth 返回 `host.auth@v1` 脱敏账号元信息与 0600 隔离凭据原子落盘领域客户端。
+func (c *HostClient) Auth() *AuthClient { return &AuthClient{host: c} }
+
 // ==============================
 // StorageClient（host.storage@v1）
 // ==============================
@@ -259,6 +262,38 @@ func (g *GitClient) RequestOperation(ctx context.Context, req *pluginv1.RequestG
 	return g.host.client.RequestGitOperation(g.host.withToken(ctx), req)
 }
 
+// ListCommits 分页查询授权 Mount 的只读提交历史（自动过滤 refs/verdor/* 内部快照引用）。
+func (g *GitClient) ListCommits(ctx context.Context, req *pluginv1.ListGitCommitsRequest) (*pluginv1.ListGitCommitsResponse, error) {
+	if err := g.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return g.host.client.ListGitCommits(g.host.withToken(ctx), req)
+}
+
+// GetCommitDetail 查询授权 Mount 内单次提交的元数据、提交说明与变更文件清单。
+func (g *GitClient) GetCommitDetail(ctx context.Context, req *pluginv1.GetGitCommitDetailRequest) (*pluginv1.GetGitCommitDetailResponse, error) {
+	if err := g.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return g.host.client.GetGitCommitDetail(g.host.withToken(ctx), req)
+}
+
+// GetCommitFileDiff 查询授权 Mount 内单次提交中指定相对路径文件的限长 Unified Diff。
+func (g *GitClient) GetCommitFileDiff(ctx context.Context, req *pluginv1.GetGitCommitFileDiffRequest) (*pluginv1.GetGitCommitFileDiffResponse, error) {
+	if err := g.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return g.host.client.GetGitCommitFileDiff(g.host.withToken(ctx), req)
+}
+
+// CompareRefs 执行授权 Mount 内 baseRef...headRef 本地三点对比，返回领先/落后统计、提交序列与变更文件清单。
+func (g *GitClient) CompareRefs(ctx context.Context, req *pluginv1.CompareGitRefsRequest) (*pluginv1.CompareGitRefsResponse, error) {
+	if err := g.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return g.host.client.CompareGitRefs(g.host.withToken(ctx), req)
+}
+
 // ProjectClient 封装 `host.project@v1` 虚拟项目拓扑只读回调。
 type ProjectClient struct {
 	host *HostClient
@@ -456,6 +491,43 @@ func (a *ArtifactClient) ResolveScopedComment(ctx context.Context, req *pluginv1
 		return nil, err
 	}
 	return a.host.client.ResolveScopedComment(a.host.withToken(ctx), req)
+}
+
+// ==============================
+// AuthClient（host.auth@v1）
+// ==============================
+
+// AuthClient 封装 `host.auth@v1` 脱敏账号元信息与 0600 隔离令牌原子落盘回调。
+type AuthClient struct {
+	host *HostClient
+}
+
+// GetAccount 查询指定 secret_key 关联的脱敏账号状态与元信息（绝不返回明文令牌）。
+func (a *AuthClient) GetAccount(ctx context.Context, secretKey string) (*pluginv1.GetAuthAccountResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.GetAuthAccount(a.host.withToken(ctx), &pluginv1.GetAuthAccountRequest{SecretKey: secretKey})
+}
+
+// SaveAccount 原子保存指定 secret_key 的访问令牌（0600 secrets.json）及脱敏账号元信息（0600 auth_accounts.json）。
+func (a *AuthClient) SaveAccount(ctx context.Context, secretKey, secretValue string, meta *pluginv1.PluginAuthAccountMeta) (*pluginv1.SaveAuthAccountResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.SaveAuthAccount(a.host.withToken(ctx), &pluginv1.SaveAuthAccountRequest{
+		SecretKey:   secretKey,
+		SecretValue: secretValue,
+		Account:     meta,
+	})
+}
+
+// ClearAccount 清除指定 secret_key 的已存令牌与对应脱敏账号元信息。
+func (a *AuthClient) ClearAccount(ctx context.Context, secretKey string) (*pluginv1.ClearAuthAccountResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.ClearAuthAccount(a.host.withToken(ctx), &pluginv1.ClearAuthAccountRequest{SecretKey: secretKey})
 }
 
 // ==============================

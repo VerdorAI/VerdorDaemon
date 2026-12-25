@@ -11,6 +11,8 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -192,7 +194,7 @@ func (h *HostCallbackHub) GetSettingForAuth(_ context.Context, auth *PluginSessi
 	return &pluginv1.GetSettingResponse{Found: true, ValueJson: ent.ValueJSON}, nil
 }
 
-// EmitUiEffectForAuth 校验 `host.ui_effect@v1`、`ui:open_tab` 与 `rightSide.sheet.enabled` 约束后，
+// EmitUiEffectForAuth 校验 `host.ui_effect@v1`、`ui:open_tab`、`ui:navigate` 与 `rightSide.sheet.enabled` 约束后，
 // 向通知总线广播 [corev1.PluginUiEffectNotice] 及可选的 [corev1.PluginViewPatchedNotice]。
 func (h *HostCallbackHub) EmitUiEffectForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.EmitUiEffectRequest) (*pluginv1.EmitUiEffectResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
@@ -214,18 +216,35 @@ func (h *HostCallbackHub) EmitUiEffectForAuth(ctx context.Context, auth *PluginS
 		}
 	}
 
+	navTarget, err := validateAndConvertNavigateTarget(ctx, auth, req.GetNavigateTarget(), true)
+	if err != nil {
+		return nil, err
+	}
+
+	effectSessionID := strings.TrimSpace(req.GetSessionId())
+	if bound := strings.TrimSpace(auth.Scope.BoundSessionID); bound != "" {
+		if effectSessionID != "" && effectSessionID != bound {
+			return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH,
+				fmt.Sprintf("ui effect session %q does not match bound invocation scope session", effectSessionID))
+		}
+		effectSessionID = bound
+	}
+
 	if h.notices != nil {
 		h.notices.PublishPluginUiEffect(&corev1.PluginUiEffectNotice{
-			PluginId:      auth.PluginID,
-			WorkspaceRoot: auth.WorkspaceRoot,
-			ViewId:        req.GetViewId(),
-			OpenTab:       req.GetOpenTab(),
-			OpenSheet:     req.GetOpenSheet(),
-			CloseSheet:    req.GetCloseSheet(),
-			RefreshView:   req.GetRefreshView(),
-			FocusItemId:   req.GetFocusItemId(),
-			ToastMessage:  req.GetToastMessage(),
-			ToastLevel:    req.GetToastLevel(),
+			PluginId:           auth.PluginID,
+			WorkspaceRoot:      auth.WorkspaceRoot,
+			ViewId:             req.GetViewId(),
+			OpenTab:            req.GetOpenTab(),
+			OpenSheet:          req.GetOpenSheet(),
+			CloseSheet:         req.GetCloseSheet(),
+			RefreshView:        req.GetRefreshView(),
+			FocusItemId:        req.GetFocusItemId(),
+			ToastMessage:       req.GetToastMessage(),
+			ToastLevel:         req.GetToastLevel(),
+			NavigateTarget:     navTarget,
+			RefreshBoardStatus: req.GetRefreshBoardStatus(),
+			SessionId:          effectSessionID,
 		})
 		if len(req.GetPatches()) > 0 {
 			h.notices.PublishPluginViewPatched(&corev1.PluginViewPatchedNotice{
@@ -361,6 +380,69 @@ func buildSafeCallbackHTTPClient(allowPrivate bool) *http.Client {
 			return nil
 		},
 	}
+}
+
+func validateAndConvertNavigateTarget(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	raw *pluginv1.PluginUiNavigateTarget,
+	requireHostUiEffect bool,
+) (*corev1.PluginUiNavigateTarget, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if auth == nil || auth.Manifest == nil {
+		return nil, pluginPermissionDeniedError(ctx, auth, "ui:navigate", "plugin session auth is missing")
+	}
+	if requireHostUiEffect {
+		if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostUiEffect, "ui:navigate") {
+			return nil, pluginPermissionDeniedError(ctx, auth, "ui:navigate", fmt.Sprintf("plugin %q lacks ui:navigate permission", auth.PluginID))
+		}
+	} else if !auth.Manifest.HasPermission("ui:navigate") || !slices.Contains(auth.GrantedPermissions, "ui:navigate") {
+		return nil, pluginPermissionDeniedError(ctx, auth, "ui:navigate", fmt.Sprintf("plugin %q lacks ui:navigate permission", auth.PluginID))
+	}
+
+	mod := strings.ToLower(strings.TrimSpace(raw.GetModule()))
+	if mod != "files" && mod != "git" {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid navigate_target.module %q (expected files or git)", raw.GetModule())
+	}
+
+	mountID := strings.TrimSpace(raw.GetMountId())
+	if mountID != "" {
+		if len(auth.Scope.AllowedMountIDs) == 0 || !slices.Contains(auth.Scope.AllowedMountIDs, mountID) {
+			return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH,
+				fmt.Sprintf("navigate_target mount %q is outside plugin invocation scope", mountID))
+		}
+	}
+
+	rawRel := strings.TrimSpace(raw.GetRelativePath())
+	cleanRel := ""
+	if rawRel != "" {
+		if strings.ContainsRune(rawRel, '\x00') || strings.Contains(rawRel, `\`) || strings.HasPrefix(rawRel, "/") {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid navigate_target.relative_path %q", raw.GetRelativePath())
+		}
+		segs := strings.Split(rawRel, "/")
+		for i, seg := range segs {
+			if seg == ".." || (i == 0 && strings.Contains(seg, ":")) {
+				return nil, status.Errorf(codes.InvalidArgument, "invalid navigate_target.relative_path %q", raw.GetRelativePath())
+			}
+		}
+		cleaned := path.Clean(rawRel)
+		if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid navigate_target.relative_path %q", raw.GetRelativePath())
+		}
+		if cleaned != "." {
+			cleanRel = cleaned
+		}
+	}
+
+	return &corev1.PluginUiNavigateTarget{
+		Module:       mod,
+		MountId:      mountID,
+		RelativePath: cleanRel,
+		Line:         raw.GetLine(),
+		Staged:       raw.GetStaged(),
+	}, nil
 }
 
 func pluginPermissionDeniedError(ctx context.Context, auth *PluginSessionAuth, permission, fallback string) error {

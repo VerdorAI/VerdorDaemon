@@ -50,6 +50,21 @@ type BoardStatusProvider interface {
 	GetBoardStatus(ctx context.Context, host *HostClient, req *pluginv1.GetBoardStatusRequest) (*pluginv1.GetBoardStatusResponse, error)
 }
 
+// BoardStatusTracker 由支持会话级双向看板状态登记（人工拖拽登记与移除）的插件可选实现。
+type BoardStatusTracker interface {
+	// TrackBoardStatus 将指定插件实体登记至当前会话看板「状态」分组（如人工拖拽 Label 登记）。
+	TrackBoardStatus(ctx context.Context, host *HostClient, req *pluginv1.TrackBoardStatusRequest) (*pluginv1.TrackBoardStatusResponse, error)
+
+	// UntrackBoardStatus 从当前会话看板「状态」分组移除已登记条目。
+	UntrackBoardStatus(ctx context.Context, host *HostClient, req *pluginv1.UntrackBoardStatusRequest) (*pluginv1.UntrackBoardStatusResponse, error)
+}
+
+// DataQueryProvider 由支持按 data_key 切片并发水合与 ETag 304 协商（design/0078 v2）的插件可选实现。
+type DataQueryProvider interface {
+	// QueryData 按独立 data_key 返回结构化 JSON 切片或 NotModified=true。
+	QueryData(ctx context.Context, host *HostClient, req *pluginv1.QueryDataRequest) (*pluginv1.QueryDataResponse, error)
+}
+
 // EventProvider 由订阅 [AbilityHostEvents] 异步事件推送的插件实现。
 type EventProvider interface {
 	// OnEvent 接收宿主事件路由器分发的脱敏事件批次，并返回已消费确认游标。
@@ -116,6 +131,8 @@ type ServeConfig struct {
 	Mentions      MentionProvider       // [AbilityContextMention] 能力实现；为 nil 时 CompletePluginMention 返回空列表
 	CommitMessage CommitMessageProvider // [AbilityGitCommitMessage] 能力实现；为 nil 时 SuggestCommitMessage 返回 Unimplemented
 	ArtifactTypes ArtifactTypeProvider  // [AbilityArtifactType] 能力实现；为 nil 时对应回调返回 Unimplemented
+	DataQueries   DataQueryProvider     // 可选切片数据查询实现；为 nil 时回退检测 Views 是否实现 DataQueryProvider，否则返回 Unimplemented
+	BoardTracker  BoardStatusTracker    // 可选会话级看板状态双向登记实现；为 nil 时回退检测 BoardStatus 是否实现 BoardStatusTracker，否则返回 Unimplemented
 
 	OnHandshake func(ctx context.Context, host *HostClient, req *pluginv1.HandshakeRequest) error // 握手建连完成后的可选钩子，返回错误将导致 Handshake 失败
 	Stdout      io.Writer                                                                         // 输出首行握手串的目标写入器，为 nil 时默认使用 os.Stdout

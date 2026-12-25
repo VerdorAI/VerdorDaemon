@@ -45,6 +45,13 @@ type PluginSecretsServer interface {
 	SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecretsRequest) (*corev1.SetPluginSecretsResponse, error)
 }
 
+// PluginDataAndBoardServer 抽象按需切片数据查询与会话级看板状态双向登记向 [PluginServer] 暴露的可选 RPC（design/0078 v2）。
+type PluginDataAndBoardServer interface {
+	QueryPluginData(ctx context.Context, req *corev1.QueryPluginDataRequest) (*corev1.QueryPluginDataResponse, error)
+	TrackPluginBoardStatus(ctx context.Context, req *corev1.TrackPluginBoardStatusRequest) (*corev1.TrackPluginBoardStatusResponse, error)
+	UntrackPluginBoardStatus(ctx context.Context, req *corev1.UntrackPluginBoardStatusRequest) (*corev1.UntrackPluginBoardStatusResponse, error)
+}
+
 // PluginMarketServer 抽象插件多源市场引擎向 [PluginServer] 暴露的 8 个市场 RPC（design/0037）。
 type PluginMarketServer interface {
 	// ListMarketSources 返回已配置的市场源列表及运行态同步摘要。
@@ -428,6 +435,45 @@ func (s *PluginServer) SetPluginSecrets(ctx context.Context, req *corev1.SetPlug
 		return ss.SetPluginSecrets(ctx, req)
 	}
 	return nil, status.Error(codes.Unimplemented, "plugin secrets service unavailable")
+}
+
+// QueryPluginData 按 data_key 查询插件切片数据并协商 ETag 304；当运行时未配置该能力时返回 [codes.Unimplemented]。
+func (s *PluginServer) QueryPluginData(ctx context.Context, req *corev1.QueryPluginDataRequest) (*corev1.QueryPluginDataResponse, error) {
+	if ds, ok := s.runtime.(PluginDataAndBoardServer); ok && ds != nil {
+		if req != nil && strings.TrimSpace(req.GetLocale()) == "" {
+			cloned := proto.Clone(req).(*corev1.QueryPluginDataRequest)
+			cloned.Locale = i18n.LocaleFromContext(ctx)
+			req = cloned
+		}
+		return ds.QueryPluginData(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin data query service unavailable")
+}
+
+// TrackPluginBoardStatus 向指定插件登记当前会话的实况看板状态项；当运行时未配置该能力时返回 [codes.Unimplemented]。
+func (s *PluginServer) TrackPluginBoardStatus(ctx context.Context, req *corev1.TrackPluginBoardStatusRequest) (*corev1.TrackPluginBoardStatusResponse, error) {
+	if ds, ok := s.runtime.(PluginDataAndBoardServer); ok && ds != nil {
+		if req != nil && strings.TrimSpace(req.GetLocale()) == "" {
+			cloned := proto.Clone(req).(*corev1.TrackPluginBoardStatusRequest)
+			cloned.Locale = i18n.LocaleFromContext(ctx)
+			req = cloned
+		}
+		return ds.TrackPluginBoardStatus(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin board tracking service unavailable")
+}
+
+// UntrackPluginBoardStatus 从指定插件移除当前会话中已登记的实况看板状态项；当运行时未配置该能力时返回 [codes.Unimplemented]。
+func (s *PluginServer) UntrackPluginBoardStatus(ctx context.Context, req *corev1.UntrackPluginBoardStatusRequest) (*corev1.UntrackPluginBoardStatusResponse, error) {
+	if ds, ok := s.runtime.(PluginDataAndBoardServer); ok && ds != nil {
+		if req != nil && strings.TrimSpace(req.GetLocale()) == "" {
+			cloned := proto.Clone(req).(*corev1.UntrackPluginBoardStatusRequest)
+			cloned.Locale = i18n.LocaleFromContext(ctx)
+			req = cloned
+		}
+		return ds.UntrackPluginBoardStatus(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin board tracking service unavailable")
 }
 
 func classifyPluginFailureFallback(pluginID, errMsg string) (string, map[string]string) {

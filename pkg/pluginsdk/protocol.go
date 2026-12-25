@@ -62,6 +62,9 @@ const (
 	// 产物子系统开放 Ability（spec/0005 §4.3 · design/0071）。
 	AbilityArtifactType = "artifact.type@v1" // 插件注册自定义产物类型校验/Diff/迁移/导出扩展能力（provides）
 	AbilityHostArtifact = "host.artifact@v1" // 插件在授权作用域内全 Unary 分页读写产物与评论的能力（uses）
+
+	// 一等通用插件账号与认证中心开放 Ability（spec/0005 §4.4 · design/0078 v2）。
+	AbilityHostAuth = "host.auth@v1" // 插件管理脱敏账号元信息并原子写入 0600 隔离凭据库的能力（uses）
 )
 
 // ==============================

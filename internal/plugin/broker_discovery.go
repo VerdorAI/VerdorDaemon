@@ -440,6 +440,7 @@ func (b *Broker) toPluginInfo(ctx context.Context, dp *discoveredPlugin, plugins
 		RequiresPermissionReview:    dp.trust.RequiresPermissionReview,
 		SupportsMention:             m.HasProvidedAbility(pluginsdk.AbilityContextMention),
 		SupportsCommitMessage:       m.HasProvidedAbility(pluginsdk.AbilityGitCommitMessage),
+		SupportsBoardTracking:       m.HasProvidedAbility(pluginsdk.AbilityBoardStatus),
 	}
 	if dp.source == "builtin" && dp.assetsFS != nil {
 		info.ReadmeRelPath = findEmbeddedReadmeRelPath(dp.assetsFS)
@@ -467,28 +468,8 @@ func (b *Broker) toPluginInfo(ctx context.Context, dp *discoveredPlugin, plugins
 		}
 	}
 
-	if m.RightSide != nil && m.HasProvidedAbility(pluginsdk.AbilityUIRightSide) {
-		sheetEnabled, sheetPolicy, ratio := m.EffectiveSheetConfig()
-		title := m.LocalizedRightSideTitle(locale)
-		if title == "" {
-			title = m.LocalizedDisplayName(locale)
-		}
-		uiMode := m.RightSide.UIMode
-		if uiMode == "" {
-			uiMode = "declarative"
-		}
-		info.RightSide = &corev1.PluginRightSideInfo{
-			Register:          m.RightSide.Register,
-			Title:             title,
-			Icon:              m.RightSide.Icon,
-			UiMode:            uiMode,
-			Entry:             m.RightSide.Entry,
-			SheetEnabled:      sheetEnabled,
-			SheetPolicy:       sheetPolicy,
-			DefaultWidthRatio: ratio,
-			MobileFallback:    m.RightSide.MobileFallback,
-			TuiFallback:       m.RightSide.TuiFallback,
-		}
+	if rs := pluginRightSideToCore(m, locale); rs != nil {
+		info.RightSide = rs
 	}
 
 	for _, t := range m.Tools {
@@ -500,12 +481,6 @@ func (b *Broker) toPluginInfo(ctx context.Context, dp *discoveredPlugin, plugins
 			InputSchemaJson:  string(t.InputSchema),
 		})
 	}
-	for _, lr := range m.Links {
-		info.Links = append(info.Links, &corev1.PluginLinkRuleInfo{
-			Id:       lr.ID,
-			Patterns: append([]string(nil), lr.Patterns...),
-			Icon:     lr.Icon,
-		})
-	}
+	info.Links = pluginLinkRulesToCore(m.Links)
 	return info
 }
