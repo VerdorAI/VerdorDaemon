@@ -619,11 +619,15 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 	a.pendingModeSwitch = nil
 	a.pendingWorkspaceSync = nil
 	a.stopWorkspaceSyncTimer()
+	a.promptSuggestion = ""
+	a.promptSuggestionTurnID = ""
+	a.lastSettledTurnID = ""
 	a.continuationOp = nil
 	if oldOp.done != nil {
 		close(oldOp.done)
 	}
 	a.touchActivity()
+	a.publishRuntimeStateChanged()
 
 	// 5. 严格按序广播：ContinuationCommittedEvent -> UserTurnCommittedEvent -> 候选段首轮缓冲事件。
 	if req.committedFrame != nil {

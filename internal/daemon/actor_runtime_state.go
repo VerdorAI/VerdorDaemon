@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"strings"
 	"time"
+	"unicode"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -46,8 +49,10 @@ func (a *SessionActor) buildRuntimeStateLocked() *corev1.SessionRuntimeState {
 		InterruptPending:      a.drainingTurnID != "",
 		Queue:                 a.delivery.snapshot(),
 		ApprovalExecutions:    a.SnapshotApprovalExecutions(),
-		TurnEndArchivePending: turnEndArchivePending,
-		TurnEndArchiveAction:  turnEndArchiveAction,
+		TurnEndArchivePending:  turnEndArchivePending,
+		TurnEndArchiveAction:   turnEndArchiveAction,
+		PromptSuggestion:       a.promptSuggestion,
+		PromptSuggestionTurnId: a.promptSuggestionTurnID,
 	}
 	a.metaMu.Lock()
 	a.runtimeStateMirror = proto.Clone(state).(*corev1.SessionRuntimeState)
@@ -99,4 +104,70 @@ func (a *SessionActor) SnapshotRuntimeState() *corev1.SessionRuntimeState {
 		HarnessState:       harnessState,
 		ApprovalExecutions: a.SnapshotApprovalExecutions(),
 	}
+}
+
+const maxPromptSuggestionRunes = 400
+
+// normalizePromptSuggestion 清洗引擎原生预测文本：规整换行与控制字符、去除首尾空白并按上限截断。
+func normalizePromptSuggestion(raw string) string {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"))
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	runeCount := 0
+	for _, r := range trimmed {
+		if r == '\t' {
+			r = ' '
+		} else if unicode.IsControl(r) && r != '\n' {
+			continue
+		}
+		if runeCount >= maxPromptSuggestionRunes {
+			break
+		}
+		b.WriteRune(r)
+		runeCount++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// handlePromptSuggestionUpdatedEvent 更新会话内存态的引擎原生输入预测并广播 RuntimeStateChangedEvent。
+//
+// 严格遵循纯内存瞬时不落盘原则，并防迟到预测污染新一轮活跃回合：
+// - 忽略外部子代理产生的预测；
+// - 若当前已有活跃运行回合且事件未显式绑定该活跃回合，则视作上一轮迟到通知直接丢弃；
+// - 清洗后为空串表示引擎撤回或清空旧预测。
+func (a *SessionActor) handlePromptSuggestionUpdatedEvent(ev contracts.CanonicalEvent) {
+	if strings.TrimSpace(ev.SubagentID) != "" {
+		return
+	}
+	evTurnID := strings.TrimSpace(ev.TurnID)
+	if a.session.ActiveTurnID != "" &&
+		a.session.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING &&
+		(evTurnID == "" || evTurnID != a.session.ActiveTurnID) {
+		return
+	}
+	nextText := normalizePromptSuggestion(ev.PromptSuggestion)
+	if nextText != "" {
+		if a.waitingForDecision {
+			return
+		}
+		if a.session.ActiveTurnID == "" && a.session.TurnStatus != corev1.TurnStatus_TURN_STATUS_COMPLETED {
+			return
+		}
+	}
+	nextTurnID := ""
+	if nextText != "" {
+		nextTurnID = evTurnID
+		if nextTurnID == "" {
+			nextTurnID = a.lastSettledTurnID
+		}
+	}
+	if a.promptSuggestion == nextText && a.promptSuggestionTurnID == nextTurnID {
+		return
+	}
+	a.promptSuggestion = nextText
+	a.promptSuggestionTurnID = nextTurnID
+	a.publishRuntimeStateChanged()
 }

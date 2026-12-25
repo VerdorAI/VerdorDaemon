@@ -404,8 +404,9 @@ func initACPConnection(ctx context.Context, conn *acp.ClientSideConnection, cfg 
 				ConfigOptions: &acp.SessionConfigOptionsCapabilities{
 					Boolean: &acp.BooleanConfigOptionCapabilities{},
 				},
-				Notices:    &acp.NoticeCapabilities{},
-				Compaction: &acp.CompactionCapabilities{},
+				Notices:           &acp.NoticeCapabilities{},
+				Compaction:        &acp.CompactionCapabilities{},
+				PromptSuggestions: &acp.PromptSuggestionsCapabilities{},
 			},
 			Terminal: cfg.EnableTerminalHost,
 		},

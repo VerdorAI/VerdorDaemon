@@ -770,6 +770,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	// 若上游因未决提问拒单结算失败，将在 TurnSettled 自动恢复并广播（BUG 0159）。
 	a.waitingForDecision = false
 	a.waitingDecisionTurnID = ""
+	clearedPromptSuggestion := a.promptSuggestion != "" || a.promptSuggestionTurnID != ""
+	a.promptSuggestion = ""
+	a.promptSuggestionTurnID = ""
 	clearedStalePendingArchive := false
 	if a.pendingArchive != nil && a.pendingArchive.turnID != turnID {
 		a.setPendingArchiveLocked(nil)
@@ -778,7 +781,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.consumeTopologyUpdates(len(topoUpdates))
 
 	a.recordAndFanout(frame)
-	if prevWaitingForDecision || clearedStalePendingArchive {
+	if prevWaitingForDecision || clearedStalePendingArchive || clearedPromptSuggestion {
 		a.publishRuntimeStateChanged()
 	} else {
 		a.buildRuntimeStateLocked()
@@ -1002,6 +1005,8 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 	a.delivery.boundary.stopping = ""
 	a.waitingForDecision = false
 	a.waitingDecisionTurnID = ""
+	a.promptSuggestion = ""
+	a.promptSuggestionTurnID = ""
 	a.session.ActiveTurnID = ""
 	a.setActiveTurnID("")
 	a.session.TurnStatus = abortedStatus

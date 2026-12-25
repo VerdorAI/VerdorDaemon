@@ -43,6 +43,7 @@ type ClaudeIsolationProbe struct {
 	SupportsAppendSystemPromptFil bool  // 支持 `--append-system-prompt-file`
 	SupportsAddDir                bool  // 支持 `--add-dir`
 	SupportsPluginDir             bool  // 支持 `--plugin-dir`（挂载 Verdor 受管完整插件包目录）
+	SupportsPromptSuggestions     bool  // 支持 `--prompt-suggestions`（每轮结束后输出预测下一轮输入的 `prompt_suggestion` 帧）
 	Probed                        bool  // 标识本次探测是否成功完成帮助输出解析
 	Err                           error // 探测执行失败时的诊断错误
 }
@@ -137,6 +138,7 @@ func ProbeClaudeIsolation(ctx context.Context, binPath string) ClaudeIsolationPr
 	res.SupportsAppendSystemPromptFil = hasCLIFlag(out, "--append-system-prompt-file")
 	res.SupportsAddDir = hasCLIFlag(out, "--add-dir")
 	res.SupportsPluginDir = hasCLIFlag(out, "--plugin-dir")
+	res.SupportsPromptSuggestions = hasCLIFlag(out, "--prompt-suggestions")
 
 	claudeProbeCacheMu.Lock()
 	claudeProbeCache[cacheKey] = res

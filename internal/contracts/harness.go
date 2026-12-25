@@ -41,6 +41,7 @@ const (
 	CanonicalEventBackgroundTaskUpdated    CanonicalEventKind = "background_task_updated"    // 外部引擎观测到的异步后台任务或定时调度摘要更新事件（design/0081）。
 	CanonicalEventBackgroundTaskLogChunk   CanonicalEventKind = "background_task_log_chunk"  // 外部引擎观测到的后台任务只读日志增量字节分片事件（design/0081）。
 	CanonicalEventBackgroundTaskEvent      CanonicalEventKind = "background_task_event"      // 外部引擎观测到的后台或定时任务结构化时间线事件（design/0081）。
+	CanonicalEventPromptSuggestionUpdated  CanonicalEventKind = "prompt_suggestion_updated"  // 执行引擎原生预测的下一轮建议用户输入更新事件（纯内存瞬时状态，不落盘 SQLite；空串表示清空）。
 )
 
 // ToolEditProgressSnapshot 描述长耗时文件写入/编辑类工具在参数流式生成期间的节流进度快照。
@@ -215,6 +216,7 @@ type CanonicalEvent struct {
 	BackgroundTaskID           string                        // 用于 background_task_log_chunk / background_task_event：关联的后台任务 ID（design/0081）
 	BackgroundTaskLogChunk     []byte                        // 用于 background_task_log_chunk：外部后台任务只读日志增量字节分片（design/0081）
 	BackgroundTaskEvent        *corev1.TaskTimelineEvent     // 用于 background_task_event：外部后台或定时任务结构化时间线事件（design/0081）
+	PromptSuggestion           string                        // 用于 prompt_suggestion_updated：引擎原生预测的下一轮建议输入（空字符串表示清空或撤回）
 	TimestampUnixMs            int64                         // 事件产生时的 Unix 毫秒时间戳
 }
 

@@ -256,6 +256,19 @@ type codexDeltaNotification struct {
 	Delta     string `json:"delta"`
 }
 
+// codexThreadPredictionResult 对应 Codex `thread/prediction/updated` 通知中的预测结果负载。
+type codexThreadPredictionResult struct {
+	Type string  `json:"type"`
+	Text *string `json:"text,omitempty"`
+}
+
+// codexThreadPredictionNotification 对应 Codex `thread/prediction/updated` 实验性预测下一句输入通知。
+type codexThreadPredictionNotification struct {
+	ThreadID     string                      `json:"threadId"`
+	SourceTurnID string                      `json:"sourceTurnId"`
+	Result       codexThreadPredictionResult `json:"result"`
+}
+
 // codexTerminalInteractionParams 对应 Codex `item/commandExecution/terminalInteraction` 通知载荷（design/0081）。
 type codexTerminalInteractionParams struct {
 	ThreadID  string `json:"threadId"`

@@ -168,6 +168,9 @@ type SessionActor struct {
 	reopeningHarness         bool                                        // 标记是否正在后台异步重建 HarnessSession（仅由 Actor 主循环独占读写，BUG 0112）
 	pendingWakeTurn          *pendingWakeTurn                            // 休眠/延迟激活态下已乐观落库、等待后台 Harness 唤醒后自动派发的活跃回合（仅由 Actor 主循环独占读写）
 	waitingForDecision                  bool                                        // 权威任务决策等待态（如非阻塞 ask_question / AskUserQuestion，BUG 0097）
+	promptSuggestion                    string                                      // 引擎原生预测的下一轮建议输入（纯内存瞬时状态，不落盘 SQLite）
+	promptSuggestionTurnID              string                                      // 与 promptSuggestion 关联的来源回合 ID
+	lastSettledTurnID                   string                                      // 最近一次已结算的回合 ID（用于为异步迟到预测补全来源回合标识）
 	waitingDecisionTurnID               string                                      // 触发决策等待的原始回合 ID
 	activeTurnPrevWaitingForDecision    bool                                        // 当前活跃回合启动前是否处于非阻塞决策等待态，供上游未决提问拒单时恢复（BUG 0159）
 	activeTurnPrevWaitingDecisionTurnID string                                      // 当前活跃回合启动前的决策等待回合 ID（BUG 0159）

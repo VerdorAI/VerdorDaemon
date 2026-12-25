@@ -636,7 +636,11 @@ func (s *claudeSession) startAndInitialize(ctx context.Context, skipInitialThoug
 		return err
 	}
 
-	initRespRaw, err := s.sendControlRequest(ctx, map[string]any{"subtype": "initialize"})
+	initReq := map[string]any{"subtype": "initialize"}
+	if !s.launchCfg.WarmupNoPersist && s.launchCfg.IsoProbe.SupportsPromptSuggestions {
+		initReq["promptSuggestions"] = true
+	}
+	initRespRaw, err := s.sendControlRequest(ctx, initReq)
 	if err != nil {
 		return fmt.Errorf("claude open initialize: %w", err)
 	}
@@ -1059,7 +1063,31 @@ func (s *claudeSession) handleInboundLine(line []byte) {
 
 	case "rate_limit_event":
 		s.handleRateLimitEventFrame(line)
+
+	case "prompt_suggestion":
+		s.handlePromptSuggestionFrame(frame)
 	}
+}
+
+func (s *claudeSession) handlePromptSuggestionFrame(frame claudeInboundFrame) {
+	// 仅接收顶层主会话的输入预测，忽略子任务或跨会话串扰帧。
+	if strings.TrimSpace(frame.ParentToolUseID) != "" {
+		return
+	}
+	if sid := strings.TrimSpace(frame.SessionID); sid != "" {
+		if current := s.ExternalSessionID(); current != "" && sid != current {
+			return
+		}
+	}
+	suggestion := strings.TrimSpace(frame.Suggestion)
+	if suggestion == "" {
+		suggestion = strings.TrimSpace(frame.Result)
+	}
+	s.emitter.Emit(contracts.CanonicalEvent{
+		Kind:             contracts.CanonicalEventPromptSuggestionUpdated,
+		PromptSuggestion: suggestion,
+		TimestampUnixMs:  time.Now().UnixMilli(),
+	})
 }
 
 func (s *claudeSession) handleRateLimitEventFrame(line []byte) {

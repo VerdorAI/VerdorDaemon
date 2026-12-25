@@ -397,7 +397,8 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 	)
 	mode := mapAgyMode(rawMode)
 	model := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
-	effort := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
+	explicitEffort, _ := contracts.ExtractEffortFromHarnessOptions(opts.HarnessOptions)
+	effort := utility.FirstNonBlank(explicitEffort, configOption(cfg, "effort"), configOption(cfg, "thought_level"))
 	explicitAddDirs := parseListOption(utility.FirstNonBlank(
 		optionValue(opts.HarnessOptions, "add_dir"),
 		optionValue(opts.HarnessOptions, "add_dirs"),
@@ -564,7 +565,8 @@ func prepareAntigravityACPLaunchPlan(
 	)
 	mode := mapAgyMode(rawMode)
 	model := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
-	effort := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
+	explicitEffort, _ := contracts.ExtractEffortFromHarnessOptions(opts.HarnessOptions)
+	effort := utility.FirstNonBlank(explicitEffort, configOption(cfg, "effort"), configOption(cfg, "thought_level"))
 	baseEnv := enrichedProcessEnv(buildProcessEnv(cfg, opts.HarnessOptions), filepath.Dir(binPath))
 	env := buildAntigravityAccountRuntimeEnv(baseEnv, opts.AccountRuntime)
 	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)

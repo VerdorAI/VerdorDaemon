@@ -71,7 +71,8 @@ func buildAgyStreamJSONArgs(opts contracts.OpenSessionOptions, cfg *contracts.Ha
 	if model := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model")); model != "" {
 		args = append(args, "--model", model)
 	}
-	if effort := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")); effort != "" {
+	explicitEffort, _ := contracts.ExtractEffortFromHarnessOptions(opts.HarnessOptions)
+	if effort := utility.FirstNonBlank(explicitEffort, configOption(cfg, "effort"), configOption(cfg, "thought_level")); effort != "" {
 		args = append(args, "--effort", effort)
 	}
 	if isTruthyOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox"))) {

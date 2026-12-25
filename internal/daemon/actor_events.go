@@ -766,6 +766,17 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 		}
 		a.finalizeRollbackAfterTurn(ctx, turnID)
+		if finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && turnID != "" {
+			a.lastSettledTurnID = turnID
+		} else {
+			a.lastSettledTurnID = ""
+		}
+		clearedPromptSuggestionOnAbnormalSettle := false
+		if finalStatus != corev1.TurnStatus_TURN_STATUS_COMPLETED && (a.promptSuggestion != "" || a.promptSuggestionTurnID != "") {
+			a.promptSuggestion = ""
+			a.promptSuggestionTurnID = ""
+			clearedPromptSuggestionOnAbnormalSettle = true
+		}
 		a.session.ActiveTurnID = ""
 		a.setActiveTurnID("")
 		a.session.TurnStatus = finalStatus
@@ -789,7 +800,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.activeTurnAskQuestionToolIDs = nil
 		a.activeTurnPrevWaitingForDecision = false
 		a.activeTurnPrevWaitingDecisionTurnID = ""
-		if restoredDecisionWait || clearedDecisionWaitOnAbnormalSettle || pendingArchiveCleared {
+		if restoredDecisionWait || clearedDecisionWaitOnAbnormalSettle || pendingArchiveCleared || clearedPromptSuggestionOnAbnormalSettle {
 			a.publishRuntimeStateChanged()
 		} else {
 			a.buildRuntimeStateLocked()
@@ -1040,6 +1051,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "available_commands_updated", frame, nil, nil)
+
+	case contracts.CanonicalEventPromptSuggestionUpdated:
+		a.handlePromptSuggestionUpdatedEvent(ev)
 
 	case contracts.CanonicalEventSessionInfoUpdated:
 		newTitle := strings.TrimSpace(ev.SessionTitle)

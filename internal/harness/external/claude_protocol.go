@@ -98,6 +98,7 @@ type claudeInboundFrame struct {
 	ModelUsage      map[string]claudeModelUse  `json:"modelUsage,omitempty"`
 	IsError         bool                       `json:"is_error,omitempty"`
 	Result          string                     `json:"result,omitempty"`
+	Suggestion      string                     `json:"suggestion,omitempty"` // prompt_suggestion 原生预测下一句输入
 	Errors          []string                   `json:"errors,omitempty"`
 	RequestID       string                     `json:"request_id,omitempty"`
 	Request         *claudeControlReqPayload   `json:"request,omitempty"`

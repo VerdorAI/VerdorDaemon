@@ -95,6 +95,9 @@ type codexSession struct {
 	configOptions       []*corev1.SessionConfigOption
 	activeTurnID        string
 	serverTurnID        string
+	lastServerTurnID    string
+	lastHostTurnID      string
+	serverTurnToHost    map[string]string
 	interruptedTurn     bool
 	pendingSteers       []codexPendingSteer
 	lastCompletedTurnID string
@@ -131,6 +134,7 @@ func newCodexSession(cfg codexSessionConfig) *codexSession {
 		toolNames:        make(map[string]string),
 		toolStartTimes:   make(map[string]time.Time),
 		pendingApprovals: make(map[string]codexPendingServerReq),
+		serverTurnToHost: make(map[string]string),
 	}
 	s.configOptions = buildCodexConfigOptionsWithNative(s.models, s.nativeConfig, s.currentModel, s.currentEffort, s.currentMode)
 	s.emitter.SetExternalSessionID(s.threadID)
@@ -430,6 +434,12 @@ func (s *codexSession) StartTurn(ctx context.Context, input contracts.TurnInput)
 			s.stateMu.Lock()
 			if s.activeTurnID == turnID {
 				s.serverTurnID = srvTurn
+				s.lastServerTurnID = srvTurn
+				s.lastHostTurnID = turnID
+				if s.serverTurnToHost == nil {
+					s.serverTurnToHost = make(map[string]string)
+				}
+				s.serverTurnToHost[srvTurn] = turnID
 			}
 			s.stateMu.Unlock()
 		}
@@ -792,12 +802,67 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 			s.emitter.Emit(contracts.CanonicalEvent{Kind: contracts.CanonicalEventSessionInfoUpdated, SessionTitle: title})
 		}
 
+	case "thread/prediction/updated":
+		var p codexThreadPredictionNotification
+		if json.Unmarshal(rawParams, &p) != nil {
+			return
+		}
+		if tid := strings.TrimSpace(p.ThreadID); tid != "" {
+			if current := s.ExternalSessionID(); current != "" && tid != current {
+				return
+			}
+		}
+		sourceTurnID := strings.TrimSpace(p.SourceTurnID)
+		s.stateMu.Lock()
+		currentSrvTurn := s.serverTurnID
+		activeHostTurn := s.activeTurnID
+		lastSrvTurn := s.lastServerTurnID
+		lastHostTurn := s.lastHostTurnID
+		mappedHostTurn := ""
+		if sourceTurnID != "" {
+			mappedHostTurn = s.serverTurnToHost[sourceTurnID]
+		}
+		s.stateMu.Unlock()
+		if sourceTurnID != "" {
+			if currentSrvTurn != "" && sourceTurnID != currentSrvTurn {
+				return
+			}
+			if currentSrvTurn == "" && lastSrvTurn != "" && sourceTurnID != lastSrvTurn {
+				return
+			}
+		}
+		evTurnID := mappedHostTurn
+		if evTurnID == "" {
+			if activeHostTurn != "" {
+				evTurnID = activeHostTurn
+			} else {
+				evTurnID = lastHostTurn
+			}
+		}
+		suggestion := ""
+		if strings.EqualFold(strings.TrimSpace(p.Result.Type), "completed") && p.Result.Text != nil {
+			suggestion = strings.TrimSpace(*p.Result.Text)
+		}
+		s.emitter.Emit(contracts.CanonicalEvent{
+			Kind:             contracts.CanonicalEventPromptSuggestionUpdated,
+			TurnID:           evTurnID,
+			PromptSuggestion: suggestion,
+			TimestampUnixMs:  time.Now().UnixMilli(),
+		})
+
 	case "turn/started":
 		var p codexTurnNotification
 		if json.Unmarshal(rawParams, &p) == nil && strings.TrimSpace(p.Turn.ID) != "" {
+			srvTurn := strings.TrimSpace(p.Turn.ID)
 			s.stateMu.Lock()
 			if s.activeTurnID != "" && s.serverTurnID == "" && (p.ThreadID == "" || p.ThreadID == s.threadID) {
-				s.serverTurnID = strings.TrimSpace(p.Turn.ID)
+				s.serverTurnID = srvTurn
+				s.lastServerTurnID = srvTurn
+				s.lastHostTurnID = s.activeTurnID
+				if s.serverTurnToHost == nil {
+					s.serverTurnToHost = make(map[string]string)
+				}
+				s.serverTurnToHost[srvTurn] = s.activeTurnID
 			}
 			s.stateMu.Unlock()
 		}
@@ -1122,12 +1187,21 @@ func (s *codexSession) handleTurnCompleted(p codexTurnNotification) {
 		s.stateMu.Unlock()
 		return
 	}
+	prevHostTurn := s.activeTurnID
 	s.activeTurnID = ""
 	s.serverTurnID = ""
 	s.interruptedTurn = false
 	s.pendingSteers = nil
-	if turnID != "" && p.Turn.Status != "failed" {
-		s.lastCompletedTurnID = turnID
+	if turnID != "" {
+		s.lastServerTurnID = turnID
+		s.lastHostTurnID = prevHostTurn
+		if s.serverTurnToHost == nil {
+			s.serverTurnToHost = make(map[string]string)
+		}
+		s.serverTurnToHost[turnID] = prevHostTurn
+		if p.Turn.Status != "failed" {
+			s.lastCompletedTurnID = turnID
+		}
 	}
 	s.stateMu.Unlock()
 

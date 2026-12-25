@@ -821,6 +821,18 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			})
 		}
 
+	case u.PromptSuggestionsUpdate != nil:
+		if routedSubID != "" {
+			return nil
+		}
+		// ACP `prompt_suggestions_update` 为全量覆盖语义：取首条有效文本建议；空列表表示撤回/清空。
+		suggestion := extractFirstACPPromptSuggestion(u.PromptSuggestionsUpdate.Suggestions)
+		sess.emit(contracts.CanonicalEvent{
+			Kind:             contracts.CanonicalEventPromptSuggestionUpdated,
+			PromptSuggestion: suggestion,
+			TimestampUnixMs:  nowMs,
+		})
+
 	case u.Plan != nil:
 		var lines []string
 		for _, entry := range u.Plan.Entries {
@@ -1012,6 +1024,23 @@ func extractACPContentText(block acp.ContentBlock) string {
 	default:
 		return ""
 	}
+}
+
+// extractFirstACPPromptSuggestion 从 ACP `prompt_suggestions_update` 有序候选列表中提取首条有效预测文本。
+// 遵循 ACP 协议语义：列表为空或均不含有效文本时返回空字符串，表示撤回/清空旧建议。
+func extractFirstACPPromptSuggestion(suggestions []acp.PromptSuggestion) string {
+	for _, entry := range suggestions {
+		var parts []string
+		for _, block := range entry.Prompt {
+			if txt := strings.TrimSpace(extractACPContentText(block)); txt != "" {
+				parts = append(parts, txt)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " ")
+		}
+	}
+	return ""
 }
 
 func extractToolCallOutput(content []acp.ToolCallContent, rawOutput json.RawMessage) string {

@@ -139,6 +139,12 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 			u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CostUSD,
 		)
 	case "/clear":
+		if a.promptSuggestion != "" || a.promptSuggestionTurnID != "" || a.lastSettledTurnID != "" {
+			a.promptSuggestion = ""
+			a.promptSuggestionTurnID = ""
+			a.lastSettledTurnID = ""
+			a.publishRuntimeStateChanged()
+		}
 		output = i18n.T(loc, "slash.clear_output", nil)
 	case "/compact":
 		instructions := strings.TrimSpace(strings.Join(cmd.GetArgs(), " "))
@@ -350,6 +356,11 @@ func (a *SessionActor) commitStartedSlashTurn(
 	a.turnUsageEmitted = false
 	a.activeToolCalls = make(map[string]struct{})
 	a.harnessApprovalIDs = make(map[string]struct{})
+	if a.promptSuggestion != "" || a.promptSuggestionTurnID != "" {
+		a.promptSuggestion = ""
+		a.promptSuggestionTurnID = ""
+		a.publishRuntimeStateChanged()
+	}
 
 	a.recordAndFanout(frame)
 	a.idemp.Put(cmdID, cmdAckRecord{
