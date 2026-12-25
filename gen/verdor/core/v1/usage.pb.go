@@ -504,8 +504,10 @@ type ProviderQuotaSnapshot struct {
 	AccountId        string `protobuf:"bytes,21,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	AccountLabel     string `protobuf:"bytes,22,opt,name=account_label,json=accountLabel,proto3" json:"account_label,omitempty"`
 	IsDefaultAccount bool   `protobuf:"varint,23,opt,name=is_default_account,json=isDefaultAccount,proto3" json:"is_default_account,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Pre-redaction anonymous subject hash: SHA256("verdor-quota-subject-v1:" + provider_id + ":" + normalized_raw_identity)[:16] hex.
+	AccountIdentityHash string `protobuf:"bytes,24,opt,name=account_identity_hash,json=accountIdentityHash,proto3" json:"account_identity_hash,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *ProviderQuotaSnapshot) Reset() {
@@ -697,6 +699,13 @@ func (x *ProviderQuotaSnapshot) GetIsDefaultAccount() bool {
 		return x.IsDefaultAccount
 	}
 	return false
+}
+
+func (x *ProviderQuotaSnapshot) GetAccountIdentityHash() string {
+	if x != nil {
+		return x.AccountIdentityHash
+	}
+	return ""
 }
 
 // UsageDailyBucket aggregates local token and estimated cost totals for one calendar day.
@@ -1563,7 +1572,7 @@ const file_verdor_core_v1_usage_proto_rawDesc = "" +
 	"usedAmount\x12!\n" +
 	"\flimit_amount\x18\x03 \x01(\x01R\vlimitAmount\x12\x1a\n" +
 	"\bcurrency\x18\x04 \x01(\tR\bcurrency\x12+\n" +
-	"\x11remaining_credits\x18\x05 \x01(\x01R\x10remainingCredits\"\xed\b\n" +
+	"\x11remaining_credits\x18\x05 \x01(\x01R\x10remainingCredits\"\xa1\t\n" +
 	"\x15ProviderQuotaSnapshot\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12>\n" +
@@ -1594,7 +1603,8 @@ const file_verdor_core_v1_usage_proto_rawDesc = "" +
 	"\n" +
 	"account_id\x18\x15 \x01(\tR\taccountId\x12#\n" +
 	"\raccount_label\x18\x16 \x01(\tR\faccountLabel\x12,\n" +
-	"\x12is_default_account\x18\x17 \x01(\bR\x10isDefaultAccountB\x13\n" +
+	"\x12is_default_account\x18\x17 \x01(\bR\x10isDefaultAccount\x122\n" +
+	"\x15account_identity_hash\x18\x18 \x01(\tR\x13accountIdentityHashB\x13\n" +
 	"\x11_windows_complete\"\xae\x02\n" +
 	"\x10UsageDailyBucket\x12\x17\n" +
 	"\aday_key\x18\x01 \x01(\tR\x06dayKey\x122\n" +

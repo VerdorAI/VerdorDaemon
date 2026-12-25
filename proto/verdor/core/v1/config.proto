@@ -166,6 +166,11 @@ message ComputerAllowedApps {
   repeated string app_ids = 1;
 }
 
+// DirectAdvertiseAddrs wraps repeated custom advertise addresses for explicit clear semantics.
+message DirectAdvertiseAddrs {
+  repeated string addrs = 1;
+}
+
 message GetConfigSummaryRequest {}
 
 // GetConfigSummaryResponse strictly redacts all credentials and secrets.
@@ -212,6 +217,12 @@ message GetConfigSummaryResponse {
   string locale = 38;
   uint32 archive_snapshot_retention_days = 39;
   bool archive_preview_supported = 40;
+  bool direct_auto_enabled = 41;
+  bool direct_allow_public_wan = 42;
+  bool direct_advertise_endpoints_to_hub = 43;
+  bool direct_lan_beacon_enabled = 44;
+  repeated string direct_advertise_addrs = 45;
+  string direct_effective_listen_addr = 46;
 }
 
 message UpdateSettingsRequest {
@@ -243,6 +254,11 @@ message UpdateSettingsRequest {
   optional uint32 automation_max_concurrent_runs = 26;
   optional string locale = 27;
   optional uint32 archive_snapshot_retention_days = 28;
+  optional bool direct_auto_enabled = 29;
+  optional bool direct_allow_public_wan = 30;
+  optional bool direct_advertise_endpoints_to_hub = 31;
+  optional bool direct_lan_beacon_enabled = 32;
+  DirectAdvertiseAddrs direct_advertise_addrs = 33;
 }
 
 message UpdateSettingsResponse {

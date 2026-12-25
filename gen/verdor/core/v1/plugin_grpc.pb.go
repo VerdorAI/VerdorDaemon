@@ -51,6 +51,9 @@ const (
 	PluginService_SuggestPluginCommitMessage_FullMethodName = "/verdor.core.v1.PluginService/SuggestPluginCommitMessage"
 	PluginService_GetPluginSecretStatus_FullMethodName      = "/verdor.core.v1.PluginService/GetPluginSecretStatus"
 	PluginService_SetPluginSecrets_FullMethodName           = "/verdor.core.v1.PluginService/SetPluginSecrets"
+	PluginService_QueryPluginData_FullMethodName            = "/verdor.core.v1.PluginService/QueryPluginData"
+	PluginService_TrackPluginBoardStatus_FullMethodName     = "/verdor.core.v1.PluginService/TrackPluginBoardStatus"
+	PluginService_UntrackPluginBoardStatus_FullMethodName   = "/verdor.core.v1.PluginService/UntrackPluginBoardStatus"
 )
 
 // PluginServiceClient is the client API for PluginService service.
@@ -138,6 +141,15 @@ type PluginServiceClient interface {
 	// SetPluginSecrets atomically updates or deletes declared secret:<key> entries
 	// in ~/.verdor/daemon/plugin-data/<plugin-id>/secrets.json (0600, no symlinks).
 	SetPluginSecrets(ctx context.Context, in *SetPluginSecretsRequest, opts ...grpc.CallOption) (*SetPluginSecretsResponse, error)
+	// QueryPluginData fetches sliced plugin data by data_key (e.g. "pr:251:files",
+	// "pr:251:diff:plugins/github/client.go") with ETag 304 negotiation.
+	QueryPluginData(ctx context.Context, in *QueryPluginDataRequest, opts ...grpc.CallOption) (*QueryPluginDataResponse, error)
+	// TrackPluginBoardStatus tracks a plugin entity in the current session's LiveBoard
+	// Status section (manual drag-to-track or explicit pin).
+	TrackPluginBoardStatus(ctx context.Context, in *TrackPluginBoardStatusRequest, opts ...grpc.CallOption) (*TrackPluginBoardStatusResponse, error)
+	// UntrackPluginBoardStatus removes a tracked item from the current session's LiveBoard
+	// Status section (row action or drag-to-trash discard).
+	UntrackPluginBoardStatus(ctx context.Context, in *UntrackPluginBoardStatusRequest, opts ...grpc.CallOption) (*UntrackPluginBoardStatusResponse, error)
 }
 
 type pluginServiceClient struct {
@@ -468,6 +480,36 @@ func (c *pluginServiceClient) SetPluginSecrets(ctx context.Context, in *SetPlugi
 	return out, nil
 }
 
+func (c *pluginServiceClient) QueryPluginData(ctx context.Context, in *QueryPluginDataRequest, opts ...grpc.CallOption) (*QueryPluginDataResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(QueryPluginDataResponse)
+	err := c.cc.Invoke(ctx, PluginService_QueryPluginData_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) TrackPluginBoardStatus(ctx context.Context, in *TrackPluginBoardStatusRequest, opts ...grpc.CallOption) (*TrackPluginBoardStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TrackPluginBoardStatusResponse)
+	err := c.cc.Invoke(ctx, PluginService_TrackPluginBoardStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) UntrackPluginBoardStatus(ctx context.Context, in *UntrackPluginBoardStatusRequest, opts ...grpc.CallOption) (*UntrackPluginBoardStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UntrackPluginBoardStatusResponse)
+	err := c.cc.Invoke(ctx, PluginService_UntrackPluginBoardStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PluginServiceServer is the server API for PluginService service.
 // All implementations must embed UnimplementedPluginServiceServer
 // for forward compatibility.
@@ -553,6 +595,15 @@ type PluginServiceServer interface {
 	// SetPluginSecrets atomically updates or deletes declared secret:<key> entries
 	// in ~/.verdor/daemon/plugin-data/<plugin-id>/secrets.json (0600, no symlinks).
 	SetPluginSecrets(context.Context, *SetPluginSecretsRequest) (*SetPluginSecretsResponse, error)
+	// QueryPluginData fetches sliced plugin data by data_key (e.g. "pr:251:files",
+	// "pr:251:diff:plugins/github/client.go") with ETag 304 negotiation.
+	QueryPluginData(context.Context, *QueryPluginDataRequest) (*QueryPluginDataResponse, error)
+	// TrackPluginBoardStatus tracks a plugin entity in the current session's LiveBoard
+	// Status section (manual drag-to-track or explicit pin).
+	TrackPluginBoardStatus(context.Context, *TrackPluginBoardStatusRequest) (*TrackPluginBoardStatusResponse, error)
+	// UntrackPluginBoardStatus removes a tracked item from the current session's LiveBoard
+	// Status section (row action or drag-to-trash discard).
+	UntrackPluginBoardStatus(context.Context, *UntrackPluginBoardStatusRequest) (*UntrackPluginBoardStatusResponse, error)
 	mustEmbedUnimplementedPluginServiceServer()
 }
 
@@ -658,6 +709,15 @@ func (UnimplementedPluginServiceServer) GetPluginSecretStatus(context.Context, *
 }
 func (UnimplementedPluginServiceServer) SetPluginSecrets(context.Context, *SetPluginSecretsRequest) (*SetPluginSecretsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetPluginSecrets not implemented")
+}
+func (UnimplementedPluginServiceServer) QueryPluginData(context.Context, *QueryPluginDataRequest) (*QueryPluginDataResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method QueryPluginData not implemented")
+}
+func (UnimplementedPluginServiceServer) TrackPluginBoardStatus(context.Context, *TrackPluginBoardStatusRequest) (*TrackPluginBoardStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TrackPluginBoardStatus not implemented")
+}
+func (UnimplementedPluginServiceServer) UntrackPluginBoardStatus(context.Context, *UntrackPluginBoardStatusRequest) (*UntrackPluginBoardStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UntrackPluginBoardStatus not implemented")
 }
 func (UnimplementedPluginServiceServer) mustEmbedUnimplementedPluginServiceServer() {}
 func (UnimplementedPluginServiceServer) testEmbeddedByValue()                       {}
@@ -1256,6 +1316,60 @@ func _PluginService_SetPluginSecrets_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PluginService_QueryPluginData_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(QueryPluginDataRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).QueryPluginData(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_QueryPluginData_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).QueryPluginData(ctx, req.(*QueryPluginDataRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_TrackPluginBoardStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TrackPluginBoardStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).TrackPluginBoardStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_TrackPluginBoardStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).TrackPluginBoardStatus(ctx, req.(*TrackPluginBoardStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_UntrackPluginBoardStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UntrackPluginBoardStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).UntrackPluginBoardStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_UntrackPluginBoardStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).UntrackPluginBoardStatus(ctx, req.(*UntrackPluginBoardStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PluginService_ServiceDesc is the grpc.ServiceDesc for PluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1390,6 +1504,18 @@ var PluginService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetPluginSecrets",
 			Handler:    _PluginService_SetPluginSecrets_Handler,
+		},
+		{
+			MethodName: "QueryPluginData",
+			Handler:    _PluginService_QueryPluginData_Handler,
+		},
+		{
+			MethodName: "TrackPluginBoardStatus",
+			Handler:    _PluginService_TrackPluginBoardStatus_Handler,
+		},
+		{
+			MethodName: "UntrackPluginBoardStatus",
+			Handler:    _PluginService_UntrackPluginBoardStatus_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

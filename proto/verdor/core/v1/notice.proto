@@ -51,6 +51,7 @@ message NoticeFrame {
     SessionRightSideChangedNotice session_right_side_changed = 33;
     AutomationChangedNotice automation_changed = 34;
     ArtifactChangedNotice artifact_changed = 35;
+    DirectEndpointsChangedNotice direct_endpoints_changed = 36;
   }
 }
 
@@ -187,6 +188,9 @@ message PluginUiEffectNotice {
   string focus_item_id = 8;
   string toast_message = 9;
   string toast_level = 10;
+  PluginUiNavigateTarget navigate_target = 11;
+  bool refresh_board_status = 12;
+  string session_id = 13;
 }
 
 message PluginViewPatchedNotice {
@@ -288,4 +292,11 @@ message ArtifactChangedNotice {
   string title = 6;
   uint64 head_version = 7;
   uint64 seen_version = 8;
+}
+
+// DirectEndpointsChangedNotice broadcasts updated candidate direct endpoints and leaf cert fingerprint over E2EE.
+message DirectEndpointsChangedNotice {
+  repeated DirectEndpointInfo direct_endpoints = 1;
+  string cert_sha256 = 2;
+  int64 updated_unix_ms = 3;
 }

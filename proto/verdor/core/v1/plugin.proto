@@ -116,6 +116,18 @@ service PluginService {
   // SetPluginSecrets atomically updates or deletes declared secret:<key> entries
   // in ~/.verdor/daemon/plugin-data/<plugin-id>/secrets.json (0600, no symlinks).
   rpc SetPluginSecrets(SetPluginSecretsRequest) returns (SetPluginSecretsResponse);
+
+  // QueryPluginData fetches sliced plugin data by data_key (e.g. "pr:251:files",
+  // "pr:251:diff:plugins/github/client.go") with ETag 304 negotiation.
+  rpc QueryPluginData(QueryPluginDataRequest) returns (QueryPluginDataResponse);
+
+  // TrackPluginBoardStatus tracks a plugin entity in the current session's LiveBoard
+  // Status section (manual drag-to-track or explicit pin).
+  rpc TrackPluginBoardStatus(TrackPluginBoardStatusRequest) returns (TrackPluginBoardStatusResponse);
+
+  // UntrackPluginBoardStatus removes a tracked item from the current session's LiveBoard
+  // Status section (row action or drag-to-trash discard).
+  rpc UntrackPluginBoardStatus(UntrackPluginBoardStatusRequest) returns (UntrackPluginBoardStatusResponse);
 }
 
 message PreviewLinkRequest {
@@ -198,6 +210,8 @@ message LinkCard {
   LinkCardAuthor author = 15;
   LinkCardDiffStats diff_stats = 16;
   LinkCardCanvasSlot canvas_slot = 17;
+  string open_view_id = 18;
+  bool open_sheet = 19;
 }
 
 message PreviewLinkResponse {
@@ -239,6 +253,16 @@ enum PluginLifecycleState {
   PLUGIN_LIFECYCLE_STATE_ERROR = 5;
 }
 
+message PluginRegisteredView {
+  string view_id = 1;
+  string slot = 2; // "compact" | "sheet"
+  string title = 3;
+  string skeleton_kind = 4; // "compact_list" | "code_review" | "document" | "auth"
+  uint32 stale_after_ms = 5;
+  string optimistic_title_template = 6;
+  string optimistic_subtitle_template = 7;
+}
+
 message PluginRightSideInfo {
   bool register = 1;
   string title = 2;
@@ -250,6 +274,9 @@ message PluginRightSideInfo {
   double default_width_ratio = 8;
   string mobile_fallback = 9;
   string tui_fallback = 10;
+  string chrome_mode = 11; // "default" | "edge"
+  bool keep_alive = 12;
+  repeated PluginRegisteredView registered_views = 13;
 }
 
 message PluginToolInfo {
@@ -264,6 +291,8 @@ message PluginLinkRuleInfo {
   string id = 1;
   repeated string patterns = 2;
   string icon = 3;
+  string open_view_id_template = 4;
+  bool open_sheet = 5;
 }
 
 message PluginBundleComponent {
@@ -305,6 +334,7 @@ message PluginInfo {
   bool supports_commit_message = 28;
   repeated PluginBundleComponent bundle_components = 29;
   string readme_rel_path = 30;
+  bool supports_board_tracking = 31;
 }
 
 message ListPluginsRequest {
@@ -379,6 +409,10 @@ message PluginViewNode {
   string action_payload_json = 12;
   string props_json = 13;
   repeated PluginViewNode children = 14;
+  bool client_only = 15;
+  string link_target_id = 16;
+  string optimistic_sheet_json = 17;
+  string data_key = 18;
 }
 
 message PluginViewDocument {
@@ -390,6 +424,9 @@ message PluginViewDocument {
   string state_json = 6;
   PluginViewNode root = 7;
   repeated PluginViewNode footer_actions = 8;
+  string chrome_mode = 9; // "default" | "edge"
+  uint32 stale_after_ms = 10;
+  bool revalidating_hint = 11;
 }
 
 message PluginViewPatch {
@@ -433,6 +470,14 @@ message InvokePluginActionRequest {
   uint32 page_size = 9;
 }
 
+message PluginUiNavigateTarget {
+  string module = 1; // "files" | "git"
+  string mount_id = 2;
+  string relative_path = 3;
+  uint32 line = 4;
+  bool staged = 5;
+}
+
 message InvokePluginActionResponse {
   bool ok = 1;
   string result_json = 2;
@@ -445,6 +490,26 @@ message InvokePluginActionResponse {
   string focus_item_id = 9;
   string error_reason = 10;
   map<string, string> error_metadata = 11;
+  PluginUiNavigateTarget navigate_target = 12;
+}
+
+message QueryPluginDataRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string session_id = 3;
+  string data_key = 4;
+  string params_json = 5;
+  string known_etag = 6;
+  string locale = 7;
+}
+
+message QueryPluginDataResponse {
+  bool not_modified = 1;
+  string etag = 2;
+  string payload_json = 3;
+  uint32 stale_after_ms = 4;
+  string error_reason = 5;
+  map<string, string> error_metadata = 6;
 }
 
 // -----------------------------------------------------------------------------
@@ -487,14 +552,60 @@ message PluginBoardStatusItem {
   string tone = 5;
   string detail = 6;
   string action_id = 7;
+  string plugin_display_name = 8;
+  string lifecycle = 9; // "active" | "completed"
+  string track_source = 10; // "manual" | "mcp" | "ambient"
+  string canonical_url = 11;
+  string open_view_id = 12;
+  bool open_sheet = 13;
+  bool removable = 14;
+  string icon = 15;
+  int64 updated_unix_ms = 16;
 }
 
 message ListPluginBoardStatusRequest {
   string workspace_root = 1;
+  string session_id = 2;
 }
 
 message ListPluginBoardStatusResponse {
   repeated PluginBoardStatusItem items = 1;
+}
+
+message TrackPluginBoardStatusRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string session_id = 3;
+  string target_key = 4;
+  string canonical_url = 5;
+  string rule_id = 6;
+  map<string, string> params = 7;
+  string display_hint = 8;
+  string source = 9; // "manual" | "mcp"
+  string locale = 10;
+}
+
+message TrackPluginBoardStatusResponse {
+  bool ok = 1;
+  PluginBoardStatusItem item = 2;
+  repeated PluginBoardStatusItem items = 3;
+  string error_reason = 4;
+  map<string, string> error_metadata = 5;
+}
+
+message UntrackPluginBoardStatusRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string session_id = 3;
+  string item_id = 4;
+  string locale = 5;
+}
+
+message UntrackPluginBoardStatusResponse {
+  bool ok = 1;
+  repeated PluginBoardStatusItem items = 2;
+  string error_reason = 3;
+  map<string, string> error_metadata = 4;
 }
 
 // -----------------------------------------------------------------------------
@@ -1066,6 +1177,9 @@ message PluginSecretKeyStatus {
   string key = 1;
   bool configured = 2;
   int64 updated_unix_ms = 3;
+  string auth_method = 4;
+  string account_login = 5;
+  string account_host = 6;
 }
 
 message GetPluginSecretStatusResponse {

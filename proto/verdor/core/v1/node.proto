@@ -18,6 +18,10 @@ service NodeService {
   rpc InstallHarness(InstallHarnessRequest) returns (stream InstallHarnessResponse);
   rpc UninstallHarness(UninstallHarnessRequest) returns (UninstallHarnessResponse);
   rpc CheckHarnessCatalogUpdates(CheckHarnessCatalogUpdatesRequest) returns (CheckHarnessCatalogUpdatesResponse);
+  rpc IssueDirectCredential(IssueDirectCredentialRequest) returns (IssueDirectCredentialResponse);
+  rpc ListDirectCredentials(ListDirectCredentialsRequest) returns (ListDirectCredentialsResponse);
+  rpc RevokeDirectCredential(RevokeDirectCredentialRequest) returns (RevokeDirectCredentialResponse);
+  rpc CreateDirectPairLink(CreateDirectPairLinkRequest) returns (CreateDirectPairLinkResponse);
 }
 
 enum DaemonInstallKind {
@@ -220,4 +224,62 @@ message UpdateDaemonResponse {
   uint32 running_task_count = 7;
   bool restart_scheduled = 8;
   string error_code = 9;
+}
+
+message DirectEndpointInfo {
+  string kind = 1; // "lan" | "tailscale" | "custom"
+  string addr = 2;
+}
+
+message IssueDirectCredentialRequest {
+  string client_id = 1;
+  string device_name = 2;
+  string client_kind = 3;         // "desktop" | "mobile" | "cli"
+  string renew_credential_id = 4; // OriginDirectTLS 续期自身时必填；携带 Bearer vpair_ 离线核销时留空
+}
+
+message IssueDirectCredentialResponse {
+  string credential_id = 1;
+  string bearer_token = 2;      // 明文 "vdir_<32B base64url>"，仅此次返回一次
+  string token_prefix = 3;      // 脱敏前缀（如 "vdir_Ab12Cd34"）
+  string cert_sha256 = 4;       // 权威直连叶证书 SHA-256（小写 64 hex）
+  bytes cert_spki_der = 5;      // 权威直连证书 P-256 SubjectPublicKeyInfo DER，用于后续验签 direct_meta_sig
+  repeated DirectEndpointInfo direct_endpoints = 6;
+  int64 expires_unix_ms = 7;
+}
+
+message DirectCredentialSummary {
+  string credential_id = 1;
+  string client_id = 2;
+  string device_name = 3;
+  string client_kind = 4;
+  string token_prefix = 5;
+  int64 created_unix_ms = 6;
+  int64 last_used_unix_ms = 7;
+  int64 expires_unix_ms = 8;
+}
+
+message ListDirectCredentialsRequest {}
+
+message ListDirectCredentialsResponse {
+  repeated DirectCredentialSummary credentials = 1;
+}
+
+message RevokeDirectCredentialRequest {
+  string credential_id = 1;
+}
+
+message RevokeDirectCredentialResponse {
+  bool revoked = 1;
+}
+
+message CreateDirectPairLinkRequest {
+  uint32 ttl_sec = 1; // 可选有效期（秒），默认 600，上限 1800
+}
+
+message CreateDirectPairLinkResponse {
+  string pair_uri = 1;       // verdor://direct/pair?id=...&fp=...&addr=...&addr=...#vpair_...
+  int64 expires_unix_ms = 2;
+  string cert_sha256 = 3;
+  repeated DirectEndpointInfo direct_endpoints = 4;
 }

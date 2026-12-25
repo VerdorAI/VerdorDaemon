@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package verdor.plugin.v1;
 
+import "verdor/plugin/v1/errors.proto";
 import "verdor/plugin/v1/events.proto";
 import "verdor/plugin/v1/host_artifact.proto";
 import "verdor/plugin/v1/host_catalog.proto";
@@ -40,6 +41,11 @@ service VerdorPluginService {
   rpc DiffArtifact(DiffArtifactRequest) returns (DiffArtifactResponse);
   rpc MigrateArtifact(MigrateArtifactRequest) returns (MigrateArtifactResponse);
   rpc ExportArtifact(ExportArtifactRequest) returns (ExportArtifactResponse);
+
+  // Wave 5 (design/0078 v2): sliced data queries and session-scoped board status tracking.
+  rpc QueryData(QueryDataRequest) returns (QueryDataResponse);
+  rpc TrackBoardStatus(TrackBoardStatusRequest) returns (TrackBoardStatusResponse);
+  rpc UntrackBoardStatus(UntrackBoardStatusRequest) returns (UntrackBoardStatusResponse);
 }
 
 // HostCallbackService is exposed by VerdorDaemon to plugins over an authenticated
@@ -114,6 +120,17 @@ service HostCallbackService {
   rpc ListScopedComments(ListScopedCommentsRequest) returns (ListScopedCommentsResponse);
   rpc ReplyScopedComment(ReplyScopedCommentRequest) returns (ReplyScopedCommentResponse);
   rpc ResolveScopedComment(ResolveScopedCommentRequest) returns (ResolveScopedCommentResponse);
+
+  // Wave 5 (design/0078 v2): host.auth@v1 account metadata & atomic 0600 secret persistence.
+  rpc GetAuthAccount(GetAuthAccountRequest) returns (GetAuthAccountResponse);
+  rpc SaveAuthAccount(SaveAuthAccountRequest) returns (SaveAuthAccountResponse);
+  rpc ClearAuthAccount(ClearAuthAccountRequest) returns (ClearAuthAccountResponse);
+
+  // Wave 5 (design/0078 v2): host.git@v1 read-only commit history, commit diff & ref comparison.
+  rpc ListGitCommits(ListGitCommitsRequest) returns (ListGitCommitsResponse);
+  rpc GetGitCommitDetail(GetGitCommitDetailRequest) returns (GetGitCommitDetailResponse);
+  rpc GetGitCommitFileDiff(GetGitCommitFileDiffRequest) returns (GetGitCommitFileDiffResponse);
+  rpc CompareGitRefs(CompareGitRefsRequest) returns (CompareGitRefsResponse);
 }
 
 message HandshakeRequest {
@@ -183,6 +200,10 @@ message ViewNode {
   string action_payload_json = 12;
   string props_json = 13;
   repeated ViewNode children = 14;
+  bool client_only = 15;
+  string link_target_id = 16;
+  string optimistic_sheet_json = 17;
+  string data_key = 18;
 }
 
 message ViewDocument {
@@ -194,6 +215,9 @@ message ViewDocument {
   string state_json = 6;
   ViewNode root = 7;
   repeated ViewNode footer_actions = 8;
+  string chrome_mode = 9;
+  uint32 stale_after_ms = 10;
+  bool revalidating_hint = 11;
 }
 
 message ViewPatch {
@@ -237,6 +261,14 @@ message InvokeActionRequest {
   string locale = 9;
 }
 
+message PluginUiNavigateTarget {
+  string module = 1; // "files" | "git"
+  string mount_id = 2;
+  string relative_path = 3;
+  uint32 line = 4;
+  bool staged = 5;
+}
+
 message InvokeActionResponse {
   bool ok = 1;
   string result_json = 2;
@@ -247,6 +279,24 @@ message InvokeActionResponse {
   bool open_sheet = 7;
   bool close_sheet = 8;
   string focus_item_id = 9;
+  PluginUiNavigateTarget navigate_target = 10;
+}
+
+message QueryDataRequest {
+  string workspace_root = 1;
+  string session_id = 2;
+  string data_key = 3;
+  string params_json = 4;
+  string known_etag = 5;
+  string locale = 6;
+}
+
+message QueryDataResponse {
+  bool not_modified = 1;
+  string etag = 2;
+  string payload_json = 3;
+  uint32 stale_after_ms = 4;
+  string error_message = 5;
 }
 
 message RenderTuiRequest {
@@ -300,6 +350,8 @@ message LinkCard {
   string footer_text = 12;
   string footer_icon_data_url = 13;
   string canonical_url = 14;
+  string open_view_id = 15;
+  bool open_sheet = 16;
 }
 
 message ResolveLinkCardRequest {
@@ -322,15 +374,56 @@ message BoardStatusItem {
   string tone = 4;
   string detail = 5;
   string action_id = 6;
+  string lifecycle = 7; // "active" | "completed"
+  string track_source = 8; // "manual" | "mcp" | "ambient"
+  string canonical_url = 9;
+  string open_view_id = 10;
+  bool open_sheet = 11;
+  bool removable = 12;
+  string icon = 13;
+  int64 updated_unix_ms = 14;
 }
 
 message GetBoardStatusRequest {
   string workspace_root = 1;
   string locale = 2;
+  string session_id = 3;
 }
 
 message GetBoardStatusResponse {
   repeated BoardStatusItem items = 1;
+}
+
+message TrackBoardStatusRequest {
+  string workspace_root = 1;
+  string session_id = 2;
+  string target_key = 3;
+  string canonical_url = 4;
+  string rule_id = 5;
+  map<string, string> params = 6;
+  string display_hint = 7;
+  string source = 8; // "manual" | "mcp"
+  string locale = 9;
+}
+
+message TrackBoardStatusResponse {
+  bool ok = 1;
+  BoardStatusItem item = 2;
+  repeated BoardStatusItem items = 3;
+  string error_message = 4;
+}
+
+message UntrackBoardStatusRequest {
+  string workspace_root = 1;
+  string session_id = 2;
+  string item_id = 3;
+  string locale = 4;
+}
+
+message UntrackBoardStatusResponse {
+  bool ok = 1;
+  repeated BoardStatusItem items = 2;
+  string error_message = 3;
 }
 
 message HttpFetchRequest {
@@ -376,10 +469,59 @@ message EmitUiEffectRequest {
   repeated ViewPatch patches = 7;
   string toast_message = 8;
   string toast_level = 9;
+  PluginUiNavigateTarget navigate_target = 10;
+  bool refresh_board_status = 11;
+  string session_id = 12;
 }
 
 message EmitUiEffectResponse {
   bool ok = 1;
+}
+
+// -----------------------------------------------------------------------------
+// host.auth@v1 (redacted account metadata + atomic 0600 secret persistence)
+// -----------------------------------------------------------------------------
+
+message PluginAuthAccountMeta {
+  string provider = 1;
+  string host = 2;
+  string account_login = 3;
+  string display_name = 4;
+  string auth_method = 5; // "oauth_device" | "pat" | "oauth_pkce"
+  repeated string scopes = 6;
+  int64 updated_unix_ms = 7;
+  int64 expires_unix_ms = 8;
+}
+
+message GetAuthAccountRequest {
+  string secret_key = 1;
+}
+
+message GetAuthAccountResponse {
+  bool configured = 1;
+  PluginAuthAccountMeta account = 2;
+  PluginErrorInfo error = 3;
+}
+
+message SaveAuthAccountRequest {
+  string secret_key = 1;
+  string secret_value = 2;
+  PluginAuthAccountMeta account = 3;
+}
+
+message SaveAuthAccountResponse {
+  bool ok = 1;
+  PluginAuthAccountMeta account = 2;
+  PluginErrorInfo error = 3;
+}
+
+message ClearAuthAccountRequest {
+  string secret_key = 1;
+}
+
+message ClearAuthAccountResponse {
+  bool ok = 1;
+  PluginErrorInfo error = 2;
 }
 
 message SendSessionPromptRequest {

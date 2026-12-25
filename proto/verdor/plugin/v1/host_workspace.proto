@@ -254,3 +254,100 @@ message RequestGitOperationResponse {
   string summary = 5;
   PluginErrorInfo error = 6;
 }
+
+// -----------------------------------------------------------------------------
+// host.git@v1 read-only commit history, commit diff & ref comparison (design/0078 v2)
+// -----------------------------------------------------------------------------
+
+message PluginGitCommitSummary {
+  string hash = 1;
+  string short_hash = 2;
+  repeated string parent_hashes = 3;
+  string subject = 4;
+  string author_name = 5;
+  int64 author_time_unix = 6;
+  repeated string refs = 7;
+  bool is_head = 8;
+  bool unpushed = 9;
+  uint32 changed_files_count = 10;
+  uint32 additions = 11;
+  uint32 deletions = 12;
+}
+
+message ListGitCommitsRequest {
+  string mount_id = 1;
+  string branch_ref = 2;
+  string query = 3;
+  string cursor = 4;
+  uint32 limit = 5;
+}
+
+message ListGitCommitsResponse {
+  string mount_id = 1;
+  repeated PluginGitCommitSummary commits = 2;
+  string next_cursor = 3;
+  bool has_more = 4;
+  PluginErrorInfo error = 5;
+}
+
+message PluginGitCommitFileChange {
+  string relative_path = 1;
+  string previous_path = 2;
+  string status = 3; // "A" | "M" | "D" | "R" | "C"
+  uint32 additions = 4;
+  uint32 deletions = 5;
+  bool is_binary = 6;
+}
+
+message GetGitCommitDetailRequest {
+  string mount_id = 1;
+  string commit_sha = 2;
+}
+
+message GetGitCommitDetailResponse {
+  string mount_id = 1;
+  PluginGitCommitSummary commit = 2;
+  string body = 3;
+  repeated PluginGitCommitFileChange files = 4;
+  bool files_truncated = 5;
+  PluginErrorInfo error = 6;
+}
+
+message GetGitCommitFileDiffRequest {
+  string mount_id = 1;
+  string commit_sha = 2;
+  string relative_path = 3;
+  uint32 context_lines = 4;
+  uint32 max_bytes = 5;
+}
+
+message GetGitCommitFileDiffResponse {
+  string mount_id = 1;
+  string commit_sha = 2;
+  string relative_path = 3;
+  string unified_diff = 4;
+  uint32 additions = 5;
+  uint32 deletions = 6;
+  bool truncated = 7;
+  bool is_binary = 8;
+  PluginErrorInfo error = 9;
+}
+
+message CompareGitRefsRequest {
+  string mount_id = 1;
+  string base_ref = 2;
+  string head_ref = 3;
+  uint32 max_commits = 4;
+}
+
+message CompareGitRefsResponse {
+  string mount_id = 1;
+  string base_ref = 2;
+  string head_ref = 3;
+  uint32 ahead_count = 4;
+  uint32 behind_count = 5;
+  repeated PluginGitCommitSummary commits = 6;
+  repeated PluginGitCommitFileChange files = 7;
+  bool files_truncated = 8;
+  PluginErrorInfo error = 9;
+}

@@ -38,6 +38,9 @@ const (
 	VerdorPluginService_DiffArtifact_FullMethodName            = "/verdor.plugin.v1.VerdorPluginService/DiffArtifact"
 	VerdorPluginService_MigrateArtifact_FullMethodName         = "/verdor.plugin.v1.VerdorPluginService/MigrateArtifact"
 	VerdorPluginService_ExportArtifact_FullMethodName          = "/verdor.plugin.v1.VerdorPluginService/ExportArtifact"
+	VerdorPluginService_QueryData_FullMethodName               = "/verdor.plugin.v1.VerdorPluginService/QueryData"
+	VerdorPluginService_TrackBoardStatus_FullMethodName        = "/verdor.plugin.v1.VerdorPluginService/TrackBoardStatus"
+	VerdorPluginService_UntrackBoardStatus_FullMethodName      = "/verdor.plugin.v1.VerdorPluginService/UntrackBoardStatus"
 )
 
 // VerdorPluginServiceClient is the client API for VerdorPluginService service.
@@ -69,6 +72,10 @@ type VerdorPluginServiceClient interface {
 	DiffArtifact(ctx context.Context, in *DiffArtifactRequest, opts ...grpc.CallOption) (*DiffArtifactResponse, error)
 	MigrateArtifact(ctx context.Context, in *MigrateArtifactRequest, opts ...grpc.CallOption) (*MigrateArtifactResponse, error)
 	ExportArtifact(ctx context.Context, in *ExportArtifactRequest, opts ...grpc.CallOption) (*ExportArtifactResponse, error)
+	// Wave 5 (design/0078 v2): sliced data queries and session-scoped board status tracking.
+	QueryData(ctx context.Context, in *QueryDataRequest, opts ...grpc.CallOption) (*QueryDataResponse, error)
+	TrackBoardStatus(ctx context.Context, in *TrackBoardStatusRequest, opts ...grpc.CallOption) (*TrackBoardStatusResponse, error)
+	UntrackBoardStatus(ctx context.Context, in *UntrackBoardStatusRequest, opts ...grpc.CallOption) (*UntrackBoardStatusResponse, error)
 }
 
 type verdorPluginServiceClient struct {
@@ -269,6 +276,36 @@ func (c *verdorPluginServiceClient) ExportArtifact(ctx context.Context, in *Expo
 	return out, nil
 }
 
+func (c *verdorPluginServiceClient) QueryData(ctx context.Context, in *QueryDataRequest, opts ...grpc.CallOption) (*QueryDataResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(QueryDataResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_QueryData_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *verdorPluginServiceClient) TrackBoardStatus(ctx context.Context, in *TrackBoardStatusRequest, opts ...grpc.CallOption) (*TrackBoardStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TrackBoardStatusResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_TrackBoardStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *verdorPluginServiceClient) UntrackBoardStatus(ctx context.Context, in *UntrackBoardStatusRequest, opts ...grpc.CallOption) (*UntrackBoardStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UntrackBoardStatusResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_UntrackBoardStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // VerdorPluginServiceServer is the server API for VerdorPluginService service.
 // All implementations must embed UnimplementedVerdorPluginServiceServer
 // for forward compatibility.
@@ -298,6 +335,10 @@ type VerdorPluginServiceServer interface {
 	DiffArtifact(context.Context, *DiffArtifactRequest) (*DiffArtifactResponse, error)
 	MigrateArtifact(context.Context, *MigrateArtifactRequest) (*MigrateArtifactResponse, error)
 	ExportArtifact(context.Context, *ExportArtifactRequest) (*ExportArtifactResponse, error)
+	// Wave 5 (design/0078 v2): sliced data queries and session-scoped board status tracking.
+	QueryData(context.Context, *QueryDataRequest) (*QueryDataResponse, error)
+	TrackBoardStatus(context.Context, *TrackBoardStatusRequest) (*TrackBoardStatusResponse, error)
+	UntrackBoardStatus(context.Context, *UntrackBoardStatusRequest) (*UntrackBoardStatusResponse, error)
 	mustEmbedUnimplementedVerdorPluginServiceServer()
 }
 
@@ -364,6 +405,15 @@ func (UnimplementedVerdorPluginServiceServer) MigrateArtifact(context.Context, *
 }
 func (UnimplementedVerdorPluginServiceServer) ExportArtifact(context.Context, *ExportArtifactRequest) (*ExportArtifactResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ExportArtifact not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) QueryData(context.Context, *QueryDataRequest) (*QueryDataResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method QueryData not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) TrackBoardStatus(context.Context, *TrackBoardStatusRequest) (*TrackBoardStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TrackBoardStatus not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) UntrackBoardStatus(context.Context, *UntrackBoardStatusRequest) (*UntrackBoardStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UntrackBoardStatus not implemented")
 }
 func (UnimplementedVerdorPluginServiceServer) mustEmbedUnimplementedVerdorPluginServiceServer() {}
 func (UnimplementedVerdorPluginServiceServer) testEmbeddedByValue()                             {}
@@ -728,6 +778,60 @@ func _VerdorPluginService_ExportArtifact_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _VerdorPluginService_QueryData_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(QueryDataRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).QueryData(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_QueryData_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).QueryData(ctx, req.(*QueryDataRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VerdorPluginService_TrackBoardStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TrackBoardStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).TrackBoardStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_TrackBoardStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).TrackBoardStatus(ctx, req.(*TrackBoardStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VerdorPluginService_UntrackBoardStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UntrackBoardStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).UntrackBoardStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_UntrackBoardStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).UntrackBoardStatus(ctx, req.(*UntrackBoardStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // VerdorPluginService_ServiceDesc is the grpc.ServiceDesc for VerdorPluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -811,6 +915,18 @@ var VerdorPluginService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "ExportArtifact",
 			Handler:    _VerdorPluginService_ExportArtifact_Handler,
 		},
+		{
+			MethodName: "QueryData",
+			Handler:    _VerdorPluginService_QueryData_Handler,
+		},
+		{
+			MethodName: "TrackBoardStatus",
+			Handler:    _VerdorPluginService_TrackBoardStatus_Handler,
+		},
+		{
+			MethodName: "UntrackBoardStatus",
+			Handler:    _VerdorPluginService_UntrackBoardStatus_Handler,
+		},
 	},
 	Streams:  []grpc.StreamDesc{},
 	Metadata: "verdor/plugin/v1/plugin.proto",
@@ -866,6 +982,13 @@ const (
 	HostCallbackService_ListScopedComments_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/ListScopedComments"
 	HostCallbackService_ReplyScopedComment_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/ReplyScopedComment"
 	HostCallbackService_ResolveScopedComment_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/ResolveScopedComment"
+	HostCallbackService_GetAuthAccount_FullMethodName                = "/verdor.plugin.v1.HostCallbackService/GetAuthAccount"
+	HostCallbackService_SaveAuthAccount_FullMethodName               = "/verdor.plugin.v1.HostCallbackService/SaveAuthAccount"
+	HostCallbackService_ClearAuthAccount_FullMethodName              = "/verdor.plugin.v1.HostCallbackService/ClearAuthAccount"
+	HostCallbackService_ListGitCommits_FullMethodName                = "/verdor.plugin.v1.HostCallbackService/ListGitCommits"
+	HostCallbackService_GetGitCommitDetail_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/GetGitCommitDetail"
+	HostCallbackService_GetGitCommitFileDiff_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/GetGitCommitFileDiff"
+	HostCallbackService_CompareGitRefs_FullMethodName                = "/verdor.plugin.v1.HostCallbackService/CompareGitRefs"
 )
 
 // HostCallbackServiceClient is the client API for HostCallbackService service.
@@ -935,6 +1058,15 @@ type HostCallbackServiceClient interface {
 	ListScopedComments(ctx context.Context, in *ListScopedCommentsRequest, opts ...grpc.CallOption) (*ListScopedCommentsResponse, error)
 	ReplyScopedComment(ctx context.Context, in *ReplyScopedCommentRequest, opts ...grpc.CallOption) (*ReplyScopedCommentResponse, error)
 	ResolveScopedComment(ctx context.Context, in *ResolveScopedCommentRequest, opts ...grpc.CallOption) (*ResolveScopedCommentResponse, error)
+	// Wave 5 (design/0078 v2): host.auth@v1 account metadata & atomic 0600 secret persistence.
+	GetAuthAccount(ctx context.Context, in *GetAuthAccountRequest, opts ...grpc.CallOption) (*GetAuthAccountResponse, error)
+	SaveAuthAccount(ctx context.Context, in *SaveAuthAccountRequest, opts ...grpc.CallOption) (*SaveAuthAccountResponse, error)
+	ClearAuthAccount(ctx context.Context, in *ClearAuthAccountRequest, opts ...grpc.CallOption) (*ClearAuthAccountResponse, error)
+	// Wave 5 (design/0078 v2): host.git@v1 read-only commit history, commit diff & ref comparison.
+	ListGitCommits(ctx context.Context, in *ListGitCommitsRequest, opts ...grpc.CallOption) (*ListGitCommitsResponse, error)
+	GetGitCommitDetail(ctx context.Context, in *GetGitCommitDetailRequest, opts ...grpc.CallOption) (*GetGitCommitDetailResponse, error)
+	GetGitCommitFileDiff(ctx context.Context, in *GetGitCommitFileDiffRequest, opts ...grpc.CallOption) (*GetGitCommitFileDiffResponse, error)
+	CompareGitRefs(ctx context.Context, in *CompareGitRefsRequest, opts ...grpc.CallOption) (*CompareGitRefsResponse, error)
 }
 
 type hostCallbackServiceClient struct {
@@ -1435,6 +1567,76 @@ func (c *hostCallbackServiceClient) ResolveScopedComment(ctx context.Context, in
 	return out, nil
 }
 
+func (c *hostCallbackServiceClient) GetAuthAccount(ctx context.Context, in *GetAuthAccountRequest, opts ...grpc.CallOption) (*GetAuthAccountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAuthAccountResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetAuthAccount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) SaveAuthAccount(ctx context.Context, in *SaveAuthAccountRequest, opts ...grpc.CallOption) (*SaveAuthAccountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SaveAuthAccountResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_SaveAuthAccount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ClearAuthAccount(ctx context.Context, in *ClearAuthAccountRequest, opts ...grpc.CallOption) (*ClearAuthAccountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ClearAuthAccountResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ClearAuthAccount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListGitCommits(ctx context.Context, in *ListGitCommitsRequest, opts ...grpc.CallOption) (*ListGitCommitsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListGitCommitsResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListGitCommits_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetGitCommitDetail(ctx context.Context, in *GetGitCommitDetailRequest, opts ...grpc.CallOption) (*GetGitCommitDetailResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetGitCommitDetailResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetGitCommitDetail_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetGitCommitFileDiff(ctx context.Context, in *GetGitCommitFileDiffRequest, opts ...grpc.CallOption) (*GetGitCommitFileDiffResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetGitCommitFileDiffResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetGitCommitFileDiff_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) CompareGitRefs(ctx context.Context, in *CompareGitRefsRequest, opts ...grpc.CallOption) (*CompareGitRefsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompareGitRefsResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_CompareGitRefs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // HostCallbackServiceServer is the server API for HostCallbackService service.
 // All implementations must embed UnimplementedHostCallbackServiceServer
 // for forward compatibility.
@@ -1502,6 +1704,15 @@ type HostCallbackServiceServer interface {
 	ListScopedComments(context.Context, *ListScopedCommentsRequest) (*ListScopedCommentsResponse, error)
 	ReplyScopedComment(context.Context, *ReplyScopedCommentRequest) (*ReplyScopedCommentResponse, error)
 	ResolveScopedComment(context.Context, *ResolveScopedCommentRequest) (*ResolveScopedCommentResponse, error)
+	// Wave 5 (design/0078 v2): host.auth@v1 account metadata & atomic 0600 secret persistence.
+	GetAuthAccount(context.Context, *GetAuthAccountRequest) (*GetAuthAccountResponse, error)
+	SaveAuthAccount(context.Context, *SaveAuthAccountRequest) (*SaveAuthAccountResponse, error)
+	ClearAuthAccount(context.Context, *ClearAuthAccountRequest) (*ClearAuthAccountResponse, error)
+	// Wave 5 (design/0078 v2): host.git@v1 read-only commit history, commit diff & ref comparison.
+	ListGitCommits(context.Context, *ListGitCommitsRequest) (*ListGitCommitsResponse, error)
+	GetGitCommitDetail(context.Context, *GetGitCommitDetailRequest) (*GetGitCommitDetailResponse, error)
+	GetGitCommitFileDiff(context.Context, *GetGitCommitFileDiffRequest) (*GetGitCommitFileDiffResponse, error)
+	CompareGitRefs(context.Context, *CompareGitRefsRequest) (*CompareGitRefsResponse, error)
 	mustEmbedUnimplementedHostCallbackServiceServer()
 }
 
@@ -1658,6 +1869,27 @@ func (UnimplementedHostCallbackServiceServer) ReplyScopedComment(context.Context
 }
 func (UnimplementedHostCallbackServiceServer) ResolveScopedComment(context.Context, *ResolveScopedCommentRequest) (*ResolveScopedCommentResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveScopedComment not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetAuthAccount(context.Context, *GetAuthAccountRequest) (*GetAuthAccountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAuthAccount not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) SaveAuthAccount(context.Context, *SaveAuthAccountRequest) (*SaveAuthAccountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SaveAuthAccount not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ClearAuthAccount(context.Context, *ClearAuthAccountRequest) (*ClearAuthAccountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ClearAuthAccount not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListGitCommits(context.Context, *ListGitCommitsRequest) (*ListGitCommitsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListGitCommits not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetGitCommitDetail(context.Context, *GetGitCommitDetailRequest) (*GetGitCommitDetailResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetGitCommitDetail not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetGitCommitFileDiff(context.Context, *GetGitCommitFileDiffRequest) (*GetGitCommitFileDiffResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetGitCommitFileDiff not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) CompareGitRefs(context.Context, *CompareGitRefsRequest) (*CompareGitRefsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompareGitRefs not implemented")
 }
 func (UnimplementedHostCallbackServiceServer) mustEmbedUnimplementedHostCallbackServiceServer() {}
 func (UnimplementedHostCallbackServiceServer) testEmbeddedByValue()                             {}
@@ -2562,6 +2794,132 @@ func _HostCallbackService_ResolveScopedComment_Handler(srv interface{}, ctx cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _HostCallbackService_GetAuthAccount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAuthAccountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetAuthAccount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetAuthAccount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetAuthAccount(ctx, req.(*GetAuthAccountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_SaveAuthAccount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveAuthAccountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).SaveAuthAccount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_SaveAuthAccount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).SaveAuthAccount(ctx, req.(*SaveAuthAccountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ClearAuthAccount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ClearAuthAccountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ClearAuthAccount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ClearAuthAccount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ClearAuthAccount(ctx, req.(*ClearAuthAccountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListGitCommits_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListGitCommitsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListGitCommits(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListGitCommits_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListGitCommits(ctx, req.(*ListGitCommitsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetGitCommitDetail_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetGitCommitDetailRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetGitCommitDetail(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetGitCommitDetail_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetGitCommitDetail(ctx, req.(*GetGitCommitDetailRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetGitCommitFileDiff_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetGitCommitFileDiffRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetGitCommitFileDiff(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetGitCommitFileDiff_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetGitCommitFileDiff(ctx, req.(*GetGitCommitFileDiffRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_CompareGitRefs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompareGitRefsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).CompareGitRefs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_CompareGitRefs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).CompareGitRefs(ctx, req.(*CompareGitRefsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // HostCallbackService_ServiceDesc is the grpc.ServiceDesc for HostCallbackService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -2764,6 +3122,34 @@ var HostCallbackService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResolveScopedComment",
 			Handler:    _HostCallbackService_ResolveScopedComment_Handler,
+		},
+		{
+			MethodName: "GetAuthAccount",
+			Handler:    _HostCallbackService_GetAuthAccount_Handler,
+		},
+		{
+			MethodName: "SaveAuthAccount",
+			Handler:    _HostCallbackService_SaveAuthAccount_Handler,
+		},
+		{
+			MethodName: "ClearAuthAccount",
+			Handler:    _HostCallbackService_ClearAuthAccount_Handler,
+		},
+		{
+			MethodName: "ListGitCommits",
+			Handler:    _HostCallbackService_ListGitCommits_Handler,
+		},
+		{
+			MethodName: "GetGitCommitDetail",
+			Handler:    _HostCallbackService_GetGitCommitDetail_Handler,
+		},
+		{
+			MethodName: "GetGitCommitFileDiff",
+			Handler:    _HostCallbackService_GetGitCommitFileDiff_Handler,
+		},
+		{
+			MethodName: "CompareGitRefs",
+			Handler:    _HostCallbackService_CompareGitRefs_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

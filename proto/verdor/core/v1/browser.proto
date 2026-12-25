@@ -34,6 +34,8 @@ message BrowserClientHello {
   repeated string capabilities = 4;
   uint32 max_surfaces = 5;
   uint64 connection_generation = 6;
+  // Snapshot of active tabs belonging to this daemon carried on hot channel cutover for lossless handoff.
+  repeated BrowserTabBinding initial_tabs = 7;
 }
 
 message BrowserClientHeartbeat {

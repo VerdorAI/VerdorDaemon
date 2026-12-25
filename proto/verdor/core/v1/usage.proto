@@ -111,6 +111,8 @@ message ProviderQuotaSnapshot {
   string account_id = 21;
   string account_label = 22;
   bool is_default_account = 23;
+  // Pre-redaction anonymous subject hash: SHA256("verdor-quota-subject-v1:" + provider_id + ":" + normalized_raw_identity)[:16] hex.
+  string account_identity_hash = 24;
 }
 
 // UsageDailyBucket aggregates local token and estimated cost totals for one calendar day.

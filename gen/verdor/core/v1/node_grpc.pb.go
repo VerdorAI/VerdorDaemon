@@ -29,6 +29,10 @@ const (
 	NodeService_InstallHarness_FullMethodName             = "/verdor.core.v1.NodeService/InstallHarness"
 	NodeService_UninstallHarness_FullMethodName           = "/verdor.core.v1.NodeService/UninstallHarness"
 	NodeService_CheckHarnessCatalogUpdates_FullMethodName = "/verdor.core.v1.NodeService/CheckHarnessCatalogUpdates"
+	NodeService_IssueDirectCredential_FullMethodName      = "/verdor.core.v1.NodeService/IssueDirectCredential"
+	NodeService_ListDirectCredentials_FullMethodName      = "/verdor.core.v1.NodeService/ListDirectCredentials"
+	NodeService_RevokeDirectCredential_FullMethodName     = "/verdor.core.v1.NodeService/RevokeDirectCredential"
+	NodeService_CreateDirectPairLink_FullMethodName       = "/verdor.core.v1.NodeService/CreateDirectPairLink"
 )
 
 // NodeServiceClient is the client API for NodeService service.
@@ -47,6 +51,10 @@ type NodeServiceClient interface {
 	InstallHarness(ctx context.Context, in *InstallHarnessRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[InstallHarnessResponse], error)
 	UninstallHarness(ctx context.Context, in *UninstallHarnessRequest, opts ...grpc.CallOption) (*UninstallHarnessResponse, error)
 	CheckHarnessCatalogUpdates(ctx context.Context, in *CheckHarnessCatalogUpdatesRequest, opts ...grpc.CallOption) (*CheckHarnessCatalogUpdatesResponse, error)
+	IssueDirectCredential(ctx context.Context, in *IssueDirectCredentialRequest, opts ...grpc.CallOption) (*IssueDirectCredentialResponse, error)
+	ListDirectCredentials(ctx context.Context, in *ListDirectCredentialsRequest, opts ...grpc.CallOption) (*ListDirectCredentialsResponse, error)
+	RevokeDirectCredential(ctx context.Context, in *RevokeDirectCredentialRequest, opts ...grpc.CallOption) (*RevokeDirectCredentialResponse, error)
+	CreateDirectPairLink(ctx context.Context, in *CreateDirectPairLinkRequest, opts ...grpc.CallOption) (*CreateDirectPairLinkResponse, error)
 }
 
 type nodeServiceClient struct {
@@ -184,6 +192,46 @@ func (c *nodeServiceClient) CheckHarnessCatalogUpdates(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *nodeServiceClient) IssueDirectCredential(ctx context.Context, in *IssueDirectCredentialRequest, opts ...grpc.CallOption) (*IssueDirectCredentialResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(IssueDirectCredentialResponse)
+	err := c.cc.Invoke(ctx, NodeService_IssueDirectCredential_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *nodeServiceClient) ListDirectCredentials(ctx context.Context, in *ListDirectCredentialsRequest, opts ...grpc.CallOption) (*ListDirectCredentialsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListDirectCredentialsResponse)
+	err := c.cc.Invoke(ctx, NodeService_ListDirectCredentials_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *nodeServiceClient) RevokeDirectCredential(ctx context.Context, in *RevokeDirectCredentialRequest, opts ...grpc.CallOption) (*RevokeDirectCredentialResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeDirectCredentialResponse)
+	err := c.cc.Invoke(ctx, NodeService_RevokeDirectCredential_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *nodeServiceClient) CreateDirectPairLink(ctx context.Context, in *CreateDirectPairLinkRequest, opts ...grpc.CallOption) (*CreateDirectPairLinkResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CreateDirectPairLinkResponse)
+	err := c.cc.Invoke(ctx, NodeService_CreateDirectPairLink_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NodeServiceServer is the server API for NodeService service.
 // All implementations must embed UnimplementedNodeServiceServer
 // for forward compatibility.
@@ -200,6 +248,10 @@ type NodeServiceServer interface {
 	InstallHarness(*InstallHarnessRequest, grpc.ServerStreamingServer[InstallHarnessResponse]) error
 	UninstallHarness(context.Context, *UninstallHarnessRequest) (*UninstallHarnessResponse, error)
 	CheckHarnessCatalogUpdates(context.Context, *CheckHarnessCatalogUpdatesRequest) (*CheckHarnessCatalogUpdatesResponse, error)
+	IssueDirectCredential(context.Context, *IssueDirectCredentialRequest) (*IssueDirectCredentialResponse, error)
+	ListDirectCredentials(context.Context, *ListDirectCredentialsRequest) (*ListDirectCredentialsResponse, error)
+	RevokeDirectCredential(context.Context, *RevokeDirectCredentialRequest) (*RevokeDirectCredentialResponse, error)
+	CreateDirectPairLink(context.Context, *CreateDirectPairLinkRequest) (*CreateDirectPairLinkResponse, error)
 	mustEmbedUnimplementedNodeServiceServer()
 }
 
@@ -239,6 +291,18 @@ func (UnimplementedNodeServiceServer) UninstallHarness(context.Context, *Uninsta
 }
 func (UnimplementedNodeServiceServer) CheckHarnessCatalogUpdates(context.Context, *CheckHarnessCatalogUpdatesRequest) (*CheckHarnessCatalogUpdatesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CheckHarnessCatalogUpdates not implemented")
+}
+func (UnimplementedNodeServiceServer) IssueDirectCredential(context.Context, *IssueDirectCredentialRequest) (*IssueDirectCredentialResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method IssueDirectCredential not implemented")
+}
+func (UnimplementedNodeServiceServer) ListDirectCredentials(context.Context, *ListDirectCredentialsRequest) (*ListDirectCredentialsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListDirectCredentials not implemented")
+}
+func (UnimplementedNodeServiceServer) RevokeDirectCredential(context.Context, *RevokeDirectCredentialRequest) (*RevokeDirectCredentialResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeDirectCredential not implemented")
+}
+func (UnimplementedNodeServiceServer) CreateDirectPairLink(context.Context, *CreateDirectPairLinkRequest) (*CreateDirectPairLinkResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateDirectPairLink not implemented")
 }
 func (UnimplementedNodeServiceServer) mustEmbedUnimplementedNodeServiceServer() {}
 func (UnimplementedNodeServiceServer) testEmbeddedByValue()                     {}
@@ -420,6 +484,78 @@ func _NodeService_CheckHarnessCatalogUpdates_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NodeService_IssueDirectCredential_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(IssueDirectCredentialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).IssueDirectCredential(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_IssueDirectCredential_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).IssueDirectCredential(ctx, req.(*IssueDirectCredentialRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _NodeService_ListDirectCredentials_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListDirectCredentialsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).ListDirectCredentials(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_ListDirectCredentials_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).ListDirectCredentials(ctx, req.(*ListDirectCredentialsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _NodeService_RevokeDirectCredential_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeDirectCredentialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).RevokeDirectCredential(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_RevokeDirectCredential_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).RevokeDirectCredential(ctx, req.(*RevokeDirectCredentialRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _NodeService_CreateDirectPairLink_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateDirectPairLinkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).CreateDirectPairLink(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_CreateDirectPairLink_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).CreateDirectPairLink(ctx, req.(*CreateDirectPairLinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // NodeService_ServiceDesc is the grpc.ServiceDesc for NodeService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -454,6 +590,22 @@ var NodeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CheckHarnessCatalogUpdates",
 			Handler:    _NodeService_CheckHarnessCatalogUpdates_Handler,
+		},
+		{
+			MethodName: "IssueDirectCredential",
+			Handler:    _NodeService_IssueDirectCredential_Handler,
+		},
+		{
+			MethodName: "ListDirectCredentials",
+			Handler:    _NodeService_ListDirectCredentials_Handler,
+		},
+		{
+			MethodName: "RevokeDirectCredential",
+			Handler:    _NodeService_RevokeDirectCredential_Handler,
+		},
+		{
+			MethodName: "CreateDirectPairLink",
+			Handler:    _NodeService_CreateDirectPairLink_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
