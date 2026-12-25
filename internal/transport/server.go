@@ -62,14 +62,16 @@ type UDSPluginConfig struct {
 
 // DirectTLSPluginConfig 描述绑定到强制 TLS 1.3 TCP 监听器的 bamboo-base xGrpc Worker 插件配置。
 type DirectTLSPluginConfig struct {
-	Key           ctxkey.Key                                                    // 可选自定义插件键；无效时默认使用 [PluginKeyDirectTLS]
-	ListenAddr    string                                                        // TCP 监听地址（host:port）
-	TLSBundle     func(ctx context.Context) (*contracts.DirectTLSBundle, error) // 动态加载或生成 TLS 1.3 证书包的回调
-	TokenProvider TokenProvider                                                 // 常量时间 Bearer 鉴权令牌提供函数
-	Services               Services                      // 待注册的 gRPC 服务实现集合
-	SettingsLocaleProvider rpcerr.SettingsLocaleProvider // 可选节点持久化默认语言提供器（design/0080）
-	Requires               []ctxkey.Key                  // 前置依赖插件键列表
-	OnListen      func(addr net.Addr)                                           // 监听器绑定成功后的可选回调，接收实际 TCP 地址
+	Key                    ctxkey.Key                                                    // 可选自定义插件键；无效时默认使用 [PluginKeyDirectTLS]
+	ListenAddr             string                                                        // TCP 监听地址（host:port）
+	TLSBundle              func(ctx context.Context) (*contracts.DirectTLSBundle, error) // 动态加载或生成 TLS 1.3 证书包的回调
+	TokenProvider          TokenProvider                                                 // 存量静态 Bearer 鉴权令牌提供函数（当 AuthValidator 为 nil 时作为回退）
+	AuthValidator          DirectAuthValidator                                           // 可选结构化直连 Bearer 鉴权校验器（优先于 TokenProvider）
+	AllowPublicWAN         func() bool                                                   // 可选握手前公网源 IP 放行策略回调（默认 false，仅放行私网/Tailscale/回环）
+	Services               Services                                                      // 待注册的 gRPC 服务实现集合
+	SettingsLocaleProvider rpcerr.SettingsLocaleProvider                                 // 可选节点持久化默认语言提供器（design/0080）
+	Requires               []ctxkey.Key                                                  // 前置依赖插件键列表
+	OnListen               func(addr net.Addr)                                           // 监听器绑定成功后的可选回调，接收实际 TCP 地址
 }
 
 // RegisterAllServices 将 svcs 中所有非 nil 的 verdor.core.v1 服务实现绑定到 s。
@@ -211,6 +213,10 @@ func NewDirectTLSPlugin(cfg DirectTLSPluginConfig) (application.PluginInfo, func
 	if !key.IsValid() {
 		key = PluginKeyDirectTLS
 	}
+	validator := cfg.AuthValidator
+	if validator == nil && cfg.TokenProvider != nil {
+		validator = TokenProviderToDirectAuthValidator(cfg.TokenProvider)
+	}
 	opts := []xGrpc.Option{
 		xGrpc.WithKey(key),
 		xGrpc.WithName("VerdorGRPC_DirectTLS"),
@@ -219,13 +225,13 @@ func NewDirectTLSPlugin(cfg DirectTLSPluginConfig) (application.PluginInfo, func
 		xGrpc.WithUnaryInterceptors(
 			RecoveryUnaryInterceptor(),
 			OriginUnaryInterceptor(OriginDirectTLS),
-			BearerUnaryInterceptor(cfg.TokenProvider),
+			DirectAuthUnaryInterceptor(validator),
 			rpcerr.UnaryServerInterceptor(cfg.SettingsLocaleProvider),
 		),
 		xGrpc.WithStreamInterceptors(
 			RecoveryStreamInterceptor(),
 			OriginStreamInterceptor(OriginDirectTLS),
-			BearerStreamInterceptor(cfg.TokenProvider),
+			DirectAuthStreamInterceptor(validator),
 			rpcerr.StreamServerInterceptor(cfg.SettingsLocaleProvider),
 		),
 		xGrpc.WithListenerFactory(func(ctx context.Context) (net.Listener, error) {
@@ -237,7 +243,7 @@ func NewDirectTLSPlugin(cfg DirectTLSPluginConfig) (application.PluginInfo, func
 					return nil, err
 				}
 			}
-			ln, err := ListenDirectTLS(ctx, cfg.ListenAddr, bundle)
+			ln, err := ListenDirectTLSWithFilter(ctx, cfg.ListenAddr, bundle, cfg.AllowPublicWAN)
 			if err != nil {
 				return nil, err
 			}

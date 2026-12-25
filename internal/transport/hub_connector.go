@@ -41,12 +41,13 @@ const (
 	// HubDaemonDataWSPath 锁定 Daemon 反向拨入数据盲转发通道的默认路径。
 	HubDaemonDataWSPath = "/bridge/v1/relay/daemon/data"
 
-	hubFrameRegisterControl = "register_control"
-	hubFrameRegisterAck     = "register_ack"
-	hubFrameConnectRequest  = "connect_request"
-	hubFramePing            = "ping"
-	hubFramePong            = "pong"
-	hubFrameRevokeNotice    = "revoke_notice"
+	hubFrameRegisterControl  = "register_control"
+	hubFrameRegisterAck      = "register_ack"
+	hubFrameConnectRequest   = "connect_request"
+	hubFrameEndpointsUpdated = "endpoints_updated"
+	hubFramePing             = "ping"
+	hubFramePong             = "pong"
+	hubFrameRevokeNotice     = "revoke_notice"
 
 	hubRevokeReasonTokenRevoked           = "token_revoked"
 	hubRevokeReasonNodeRemoved            = "node_removed"
@@ -69,37 +70,47 @@ const (
 // IdentityProvider 动态提供宿主机持久化静态身份与 X25519 密钥对。
 type IdentityProvider func(ctx context.Context) (*contracts.HostIdentity, error)
 
+// DirectMetaProvider 动态返回已签名的直连候选端点与叶证书指纹快照（未开启直连或禁止向 Hub 上报时返回 nil）。
+type DirectMetaProvider func(ctx context.Context) *contracts.SignedDirectMetadata
+
+// HubEndpointsPusher 是支持向在线 VerdorHub 控制通道非阻塞推送 endpoints_updated 帧的可选扩展接口。
+type HubEndpointsPusher interface {
+	PushEndpointsUpdated(meta *contracts.SignedDirectMetadata)
+}
+
 // HubConnectorConfig 描述构造 [HubConnector] 所需的端点、身份、凭据、虚拟监听器与超时参数。
 type HubConnectorConfig struct {
-	Endpoint         string                                          // VerdorHub 服务基础地址（http(s):// 或 ws(s)://）
-	IdentityProvider IdentityProvider                                // 必填，读取宿主机 daemon_id、hostname 与 X25519 密钥对
-	TokenProvider    TokenProvider                                   // 必填，读取 auth.Relay.NodeCredential（支持原样、env:VAR 与 ${VAR}）
-	Listener         *HubVirtualListener                             // 必填，接收解密后 yamux 逻辑流的虚拟监听器
-	HTTPClient       *http.Client                                    // 可选自定义 HTTP 客户端
-	Logger           *slog.Logger                                    // 可选结构化日志器；为空时回落至 slog.Default()
-	DialTimeout      time.Duration                                   // 可选控制/数据 WS 拨号超时（默认 10s）
-	HandshakeTimeout time.Duration                                   // 可选 Noise NK 握手超时（默认 15s）
-	InitialBackoff   time.Duration                                   // 可选初始指数退避时长（默认 1s）
-	MaxBackoff       time.Duration                                   // 可选最大指数退避时长（默认 30s）
-	OnStateChange    func(state HubConnectorState, reason string)    // 可选状态变更观测回调
+	Endpoint           string                                       // VerdorHub 服务基础地址（http(s):// 或 ws(s)://）
+	IdentityProvider   IdentityProvider                             // 必填，读取宿主机 daemon_id、hostname 与 X25519 密钥对
+	TokenProvider      TokenProvider                                // 必填，读取 auth.Relay.NodeCredential（支持原样、env:VAR 与 ${VAR}）
+	Listener           *HubVirtualListener                          // 必填，接收解密后 yamux 逻辑流的虚拟监听器
+	HTTPClient         *http.Client                                 // 可选自定义 HTTP 客户端
+	Logger             *slog.Logger                                 // 可选结构化日志器；为空时回落至 slog.Default()
+	DialTimeout        time.Duration                                // 可选控制/数据 WS 拨号超时（默认 10s）
+	HandshakeTimeout   time.Duration                                // 可选 Noise NK 握手超时（默认 15s）
+	InitialBackoff     time.Duration                                // 可选初始指数退避时长（默认 1s）
+	MaxBackoff         time.Duration                                // 可选最大指数退避时长（默认 30s）
+	DirectMetaProvider DirectMetaProvider                           // 可选：在 register_control 握手时附带已签名的候选直连元数据
+	OnStateChange      func(state HubConnectorState, reason string) // 可选状态变更观测回调
 }
 
 // HubRelayPluginConfig 描述将 VerdorHub 零知识中继接入装配为 bamboo-base xGrpc Worker 插件的配置。
 type HubRelayPluginConfig struct {
-	Key              ctxkey.Key                                   // 可选自定义插件键；无效时默认使用 [PluginKeyHubRelay]
-	Endpoint         string                                       // VerdorHub 服务基础地址
-	IdentityProvider IdentityProvider                             // 读取宿主机静态身份回调
-	TokenProvider    TokenProvider                                // 读取 Relay 节点凭据回调
-	Services         Services                                     // 暴露给中继客户端的全套 verdor.core.v1 服务实现
-	Requires         []ctxkey.Key                                 // 前置依赖插件键列表
-	HTTPClient       *http.Client                                 // 可选自定义 HTTP 客户端
-	Logger           *slog.Logger                                 // 可选结构化日志器
-	DialTimeout      time.Duration                                // 可选拨号超时
-	HandshakeTimeout time.Duration                                // 可选 Noise 握手超时
-	InitialBackoff      time.Duration                                // 可选初始重连退避时长
-	MaxBackoff          time.Duration                                // 可选最大重连退避时长
+	Key                    ctxkey.Key                                   // 可选自定义插件键；无效时默认使用 [PluginKeyHubRelay]
+	Endpoint               string                                       // VerdorHub 服务基础地址
+	IdentityProvider       IdentityProvider                             // 读取宿主机静态身份回调
+	TokenProvider          TokenProvider                                // 读取 Relay 节点凭据回调
+	Services               Services                                     // 暴露给中继客户端的全套 verdor.core.v1 服务实现
+	Requires               []ctxkey.Key                                 // 前置依赖插件键列表
+	HTTPClient             *http.Client                                 // 可选自定义 HTTP 客户端
+	Logger                 *slog.Logger                                 // 可选结构化日志器
+	DialTimeout            time.Duration                                // 可选拨号超时
+	HandshakeTimeout       time.Duration                                // 可选 Noise 握手超时
+	InitialBackoff         time.Duration                                // 可选初始重连退避时长
+	MaxBackoff             time.Duration                                // 可选最大重连退避时长
 	DisableHTTP1Connect    bool                                         // 可选回滚开关：为 true 时禁用 HTTP/1.1 Connect JSON Bridge，仅保留 HTTP/2 gRPC 分流
 	SettingsLocaleProvider rpcerr.SettingsLocaleProvider                // 可选节点持久化默认语言提供器（design/0080）
+	DirectMetaProvider     DirectMetaProvider                           // 可选：在 register_control 握手时附带已签名的候选直连元数据
 	OnStateChange          func(state HubConnectorState, reason string) // 可选状态变更观测回调
 }
 
@@ -200,18 +211,21 @@ func ResolveRelayCredential(raw string) (string, error) {
 // 遇到 HTTP 401/403 或 `revoke_notice(token_revoked|node_removed)` 时永久止连并切断既有隧道，
 // 遇到 `replaced_by_new_connection` 或网络中断时按 `1s → 2s → 4s → ... → 30s` 指数退避重试。
 type HubConnector struct {
-	wsBaseURL        string
-	controlURL       string
-	identityProvider IdentityProvider
-	tokenProvider    TokenProvider
-	listener         *HubVirtualListener
-	httpClient       *http.Client
-	logger           *slog.Logger
-	dialTimeout      time.Duration
-	handshakeTimeout time.Duration
-	initialBackoff   time.Duration
-	maxBackoff       time.Duration
-	onStateChange    func(state HubConnectorState, reason string)
+	wsBaseURL          string
+	controlURL         string
+	identityProvider   IdentityProvider
+	tokenProvider      TokenProvider
+	listener           *HubVirtualListener
+	httpClient         *http.Client
+	logger             *slog.Logger
+	dialTimeout        time.Duration
+	handshakeTimeout   time.Duration
+	initialBackoff     time.Duration
+	maxBackoff         time.Duration
+	directMetaProvider DirectMetaProvider
+	onStateChange      func(state HubConnectorState, reason string)
+
+	endpointsUpdateCh chan *contracts.SignedDirectMetadata
 
 	stateMu sync.RWMutex
 	state   HubConnectorState
@@ -270,19 +284,21 @@ func NewHubConnector(cfg HubConnectorConfig) (*HubConnector, error) {
 	}
 
 	return &HubConnector{
-		wsBaseURL:        wsBase,
-		controlURL:       wsBase + HubDaemonControlWSPath,
-		identityProvider: cfg.IdentityProvider,
-		tokenProvider:    cfg.TokenProvider,
-		listener:         cfg.Listener,
-		httpClient:       cfg.HTTPClient,
-		logger:           logger,
-		dialTimeout:      dialTimeout,
-		handshakeTimeout: handshakeTimeout,
-		initialBackoff:   initialBackoff,
-		maxBackoff:       maxBackoff,
-		onStateChange:    cfg.OnStateChange,
-		state:            HubStateDisconnected,
+		wsBaseURL:          wsBase,
+		controlURL:         wsBase + HubDaemonControlWSPath,
+		identityProvider:   cfg.IdentityProvider,
+		tokenProvider:      cfg.TokenProvider,
+		listener:           cfg.Listener,
+		httpClient:         cfg.HTTPClient,
+		logger:             logger,
+		dialTimeout:        dialTimeout,
+		handshakeTimeout:   handshakeTimeout,
+		initialBackoff:     initialBackoff,
+		maxBackoff:         maxBackoff,
+		directMetaProvider: cfg.DirectMetaProvider,
+		onStateChange:      cfg.OnStateChange,
+		endpointsUpdateCh:  make(chan *contracts.SignedDirectMetadata, 1),
+		state:              HubStateDisconnected,
 	}, nil
 }
 
@@ -320,6 +336,24 @@ func (c *HubConnector) State() HubConnectorState {
 	c.stateMu.RLock()
 	defer c.stateMu.RUnlock()
 	return c.state
+}
+
+// PushEndpointsUpdated 以非阻塞方式向当前活跃的 VerdorHub 控制通道推送 endpoints_updated 帧（最新值覆盖合并）。
+// 当控制通道尚未上线时安全静默跳过，待重连后由 register_control 携带最新签名元数据。
+func (c *HubConnector) PushEndpointsUpdated(meta *contracts.SignedDirectMetadata) {
+	if c == nil || c.endpointsUpdateCh == nil {
+		return
+	}
+	cloned := cloneSignedDirectMetadata(meta)
+	// 仅保留最新一份待推送快照，绝不阻塞调用方。
+	select {
+	case <-c.endpointsUpdateCh:
+	default:
+	}
+	select {
+	case c.endpointsUpdateCh <- cloned:
+	default:
+	}
 }
 
 // StopControl 停止控制通道连接与后台退避重连循环，使节点不再接纳新的 `connect_request`，
@@ -427,12 +461,29 @@ type hubControlEnvelope struct {
 	Type string `json:"type"`
 }
 
+type hubDirectEndpointHint struct {
+	Kind string `json:"kind"`
+	Addr string `json:"addr"`
+}
+
 type hubRegisterControlFrame struct {
-	Type               string `json:"type"`
-	DaemonID           string `json:"daemon_id"`
-	Hostname           string `json:"hostname"`
-	OSArch             string `json:"os_arch"`
-	DaemonStaticPubKey string `json:"daemon_static_pubkey"`
+	Type               string                  `json:"type"`
+	DaemonID           string                  `json:"daemon_id"`
+	Hostname           string                  `json:"hostname"`
+	OSArch             string                  `json:"os_arch"`
+	DaemonStaticPubKey string                  `json:"daemon_static_pubkey"`
+	DirectEndpoints    []hubDirectEndpointHint `json:"direct_endpoints,omitempty"`
+	DirectCertSHA256   string                  `json:"direct_cert_sha256,omitempty"`
+	DirectMetaTsMs     int64                   `json:"direct_meta_ts_ms,omitempty"`
+	DirectMetaSig      string                  `json:"direct_meta_sig,omitempty"`
+}
+
+type hubEndpointsUpdatedFrame struct {
+	Type             string                  `json:"type"`
+	DirectEndpoints  []hubDirectEndpointHint `json:"direct_endpoints,omitempty"`
+	DirectCertSHA256 string                  `json:"direct_cert_sha256,omitempty"`
+	DirectMetaTsMs   int64                   `json:"direct_meta_ts_ms,omitempty"`
+	DirectMetaSig    string                  `json:"direct_meta_sig,omitempty"`
 }
 
 type hubRegisterAckFrame struct {
@@ -606,6 +657,16 @@ func (c *HubConnector) runSingleControlSession() controlRunOutcome {
 		OSArch:             runtime.GOOS + "/" + runtime.GOARCH,
 		DaemonStaticPubKey: base64.StdEncoding.EncodeToString(pubKey),
 	}
+	if c.directMetaProvider != nil {
+		if meta := c.directMetaProvider(c.ctrlCtx); meta != nil {
+			regFrame.DirectEndpoints = toHubDirectEndpointHints(meta.Endpoints)
+			regFrame.DirectCertSHA256 = strings.ToLower(strings.TrimSpace(meta.CertSHA256))
+			regFrame.DirectMetaTsMs = meta.TsMs
+			if len(meta.Sig) > 0 {
+				regFrame.DirectMetaSig = base64.StdEncoding.EncodeToString(meta.Sig)
+			}
+		}
+	}
 	if err := writeJSON(regFrame); err != nil {
 		return controlRunOutcome{reason: fmt.Sprintf("write register_control failed: %v", err)}
 	}
@@ -622,10 +683,43 @@ func (c *HubConnector) runSingleControlSession() controlRunOutcome {
 	ctrlSessionCtx, ctrlSessionCancel := context.WithCancel(c.ctrlCtx)
 	var probeWG sync.WaitGroup
 	var probeStarted bool
+	var endpointsPumpStarted bool
 	defer func() {
 		ctrlSessionCancel()
 		probeWG.Wait()
 	}()
+
+	startEndpointsUpdatePump := func() {
+		if endpointsPumpStarted || c.endpointsUpdateCh == nil {
+			return
+		}
+		endpointsPumpStarted = true
+		probeWG.Add(1)
+		go func() {
+			defer probeWG.Done()
+			for {
+				select {
+				case <-ctrlSessionCtx.Done():
+					return
+				case meta := <-c.endpointsUpdateCh:
+					frame := hubEndpointsUpdatedFrame{
+						Type: hubFrameEndpointsUpdated,
+					}
+					if meta != nil {
+						frame.DirectEndpoints = toHubDirectEndpointHints(meta.Endpoints)
+						frame.DirectCertSHA256 = strings.ToLower(strings.TrimSpace(meta.CertSHA256))
+						frame.DirectMetaTsMs = meta.TsMs
+						if len(meta.Sig) > 0 {
+							frame.DirectMetaSig = base64.StdEncoding.EncodeToString(meta.Sig)
+						}
+					}
+					if wErr := writeJSON(frame); wErr != nil && ctrlSessionCtx.Err() == nil {
+						c.logger.Debug("hub relay write endpoints_updated failed", "error", wErr)
+					}
+				}
+			}
+		}()
+	}
 
 	startIdlePingProbe := func(hbInterval time.Duration) {
 		if probeStarted || hbInterval <= 0 {
@@ -709,6 +803,7 @@ func (c *HubConnector) runSingleControlSession() controlRunOutcome {
 				}
 				readTimeout = rt
 				startIdlePingProbe(hbInterval)
+				startEndpointsUpdatePump()
 				c.setState(HubStateConnected, fmt.Sprintf("conn_gen=%d", ack.ConnGen))
 			}
 
@@ -883,7 +978,52 @@ type hubRelayPlugin struct {
 var (
 	_ application.RunnablePlugin = (*hubRelayPlugin)(nil)
 	_ application.Quiescer       = (*hubRelayPlugin)(nil)
+	_ HubEndpointsPusher         = (*hubRelayPlugin)(nil)
 )
+
+func (p *hubRelayPlugin) PushEndpointsUpdated(meta *contracts.SignedDirectMetadata) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	conn := p.connector
+	p.mu.Unlock()
+	if conn != nil {
+		conn.PushEndpointsUpdated(meta)
+	}
+}
+
+func cloneSignedDirectMetadata(meta *contracts.SignedDirectMetadata) *contracts.SignedDirectMetadata {
+	if meta == nil {
+		return nil
+	}
+	out := &contracts.SignedDirectMetadata{
+		CertSHA256: strings.ToLower(strings.TrimSpace(meta.CertSHA256)),
+		TsMs:       meta.TsMs,
+	}
+	if len(meta.Endpoints) > 0 {
+		out.Endpoints = append([]contracts.DirectEndpoint(nil), meta.Endpoints...)
+	}
+	if len(meta.Sig) > 0 {
+		out.Sig = append([]byte(nil), meta.Sig...)
+	}
+	return out
+}
+
+func toHubDirectEndpointHints(endpoints []contracts.DirectEndpoint) []hubDirectEndpointHint {
+	if len(endpoints) == 0 {
+		return nil
+	}
+	limit := min(len(endpoints), MaxDirectEndpoints)
+	out := make([]hubDirectEndpointHint, 0, limit)
+	for i := 0; i < limit; i++ {
+		out = append(out, hubDirectEndpointHint{
+			Kind: strings.TrimSpace(endpoints[i].Kind),
+			Addr: strings.TrimSpace(endpoints[i].Addr),
+		})
+	}
+	return out
+}
 
 func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 	logger := p.cfg.Logger
@@ -964,17 +1104,18 @@ func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 	// 严守本地自治红线：即便 Hub 端点配置有误或远端不可达，也绝不阻断 Start 或影响本机 UDS 启动。
 	var conn *HubConnector
 	if c, cErr := NewHubConnector(HubConnectorConfig{
-		Endpoint:         p.cfg.Endpoint,
-		IdentityProvider: p.cfg.IdentityProvider,
-		TokenProvider:    p.cfg.TokenProvider,
-		Listener:         ln,
-		HTTPClient:       p.cfg.HTTPClient,
-		Logger:           logger,
-		DialTimeout:      p.cfg.DialTimeout,
-		HandshakeTimeout: p.cfg.HandshakeTimeout,
-		InitialBackoff:   p.cfg.InitialBackoff,
-		MaxBackoff:       p.cfg.MaxBackoff,
-		OnStateChange:    p.cfg.OnStateChange,
+		Endpoint:           p.cfg.Endpoint,
+		IdentityProvider:   p.cfg.IdentityProvider,
+		TokenProvider:      p.cfg.TokenProvider,
+		Listener:           ln,
+		HTTPClient:         p.cfg.HTTPClient,
+		Logger:             logger,
+		DialTimeout:        p.cfg.DialTimeout,
+		HandshakeTimeout:   p.cfg.HandshakeTimeout,
+		InitialBackoff:     p.cfg.InitialBackoff,
+		MaxBackoff:         p.cfg.MaxBackoff,
+		DirectMetaProvider: p.cfg.DirectMetaProvider,
+		OnStateChange:      p.cfg.OnStateChange,
 	}); cErr != nil {
 		logger.Warn("hub relay connector disabled due to invalid configuration", "error", cErr)
 	} else {

@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -13,6 +14,8 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -89,9 +92,79 @@ func ReadDirectCertSHA256(paths contracts.Paths) (string, error) {
 	return utility.SHA256Hex(cert.Raw), nil
 }
 
+// SignDirectMetadata 使用直连自签名证书对应的 ECDSA P-256 私钥，对规范化直连元数据原文签署 ASN.1 签名（design/0082）。
+//
+// 规范原文格式：
+//
+//	"verdor-direct-meta-v1\n" + daemonID + "\n" + tsMs + "\n" + strings.ToLower(certSHA256) + "\n" + canonicalEndpoints
+//
+// 其中 canonicalEndpoints 为按字典序排列并以 "\n" 拼接的 "kind|addr" 列表。
+func SignDirectMetadata(key *ecdsa.PrivateKey, daemonID string, tsMs int64, certSHA256 string, endpoints []contracts.DirectEndpoint) ([]byte, error) {
+	if key == nil {
+		return nil, fmt.Errorf("%w: direct metadata signing key is nil", contracts.ErrInvalidArgument)
+	}
+	if key.Curve != elliptic.P256() {
+		return nil, fmt.Errorf("%w: direct metadata signing key must use P-256", contracts.ErrConfigInvalid)
+	}
+	if strings.TrimSpace(daemonID) == "" {
+		return nil, fmt.Errorf("%w: daemon_id is required for direct metadata signing", contracts.ErrInvalidArgument)
+	}
+	if strings.TrimSpace(certSHA256) == "" {
+		return nil, fmt.Errorf("%w: cert_sha256 is required for direct metadata signing", contracts.ErrInvalidArgument)
+	}
+	payload := buildDirectMetadataSignPayload(daemonID, tsMs, certSHA256, endpoints)
+	digest := sha256.Sum256(payload)
+	sig, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	if err != nil {
+		return nil, fmt.Errorf("sign direct metadata: %w", err)
+	}
+	return sig, nil
+}
+
+// VerifyDirectMetadataSignature 使用已钉扎的 ECDSA P-256 SubjectPublicKeyInfo DER 公钥验签直连元数据。
+func VerifyDirectMetadataSignature(spkiDER []byte, daemonID string, tsMs int64, certSHA256 string, endpoints []contracts.DirectEndpoint, sig []byte) error {
+	if len(spkiDER) == 0 {
+		return fmt.Errorf("%w: spki DER is empty", contracts.ErrInvalidArgument)
+	}
+	if len(sig) == 0 {
+		return fmt.Errorf("%w: direct metadata signature is empty", contracts.ErrInvalidArgument)
+	}
+	pubAny, err := x509.ParsePKIXPublicKey(spkiDER)
+	if err != nil {
+		return fmt.Errorf("%w: parse direct SPKI public key: %v", contracts.ErrInvalidArgument, err)
+	}
+	pub, ok := pubAny.(*ecdsa.PublicKey)
+	if !ok || pub == nil || pub.Curve != elliptic.P256() {
+		return fmt.Errorf("%w: direct SPKI public key must be ECDSA P-256", contracts.ErrInvalidArgument)
+	}
+	payload := buildDirectMetadataSignPayload(daemonID, tsMs, certSHA256, endpoints)
+	digest := sha256.Sum256(payload)
+	if !ecdsa.VerifyASN1(pub, digest[:], sig) {
+		return fmt.Errorf("%w: direct metadata signature verification failed", contracts.ErrPermissionDenied)
+	}
+	return nil
+}
+
 // ==============================
 // 私有直连证书加载与签发助手
 // ==============================
+
+const directMetadataSignDomain = "verdor-direct-meta-v1"
+
+func buildDirectMetadataSignPayload(daemonID string, tsMs int64, certSHA256 string, endpoints []contracts.DirectEndpoint) []byte {
+	lines := make([]string, 0, len(endpoints))
+	for _, ep := range endpoints {
+		lines = append(lines, strings.TrimSpace(ep.Kind)+"|"+strings.TrimSpace(ep.Addr))
+	}
+	sort.Strings(lines)
+	canonicalEndpoints := strings.Join(lines, "\n")
+	payload := directMetadataSignDomain + "\n" +
+		strings.TrimSpace(daemonID) + "\n" +
+		strconv.FormatInt(tsMs, 10) + "\n" +
+		strings.ToLower(strings.TrimSpace(certSHA256)) + "\n" +
+		canonicalEndpoints
+	return []byte(payload)
+}
 
 // directCertValidity 定义自动签发的直连自签名证书有效时长（10 年）。
 const directCertValidity = 10 * 365 * 24 * time.Hour
@@ -120,15 +193,21 @@ func loadDirectTLSBundle(certPath, keyPath string, now time.Time) (*contracts.Di
 		return nil, false, nil
 	}
 
+	spkiDER, err := x509.MarshalPKIXPublicKey(leaf.PublicKey)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: marshal direct TLS SPKI public key: %v", contracts.ErrConfigInvalid, err)
+	}
+
 	fingerprint := utility.SHA256Hex(leaf.Raw)
 	return &contracts.DirectTLSBundle{
 		TLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{pair},
 		},
-		CertSHA256: fingerprint,
-		CertPath:   certPath,
-		KeyPath:    keyPath,
+		CertSHA256:  fingerprint,
+		CertSPKIDER: spkiDER,
+		CertPath:    certPath,
+		KeyPath:     keyPath,
 	}, true, nil
 }
 
@@ -223,13 +302,19 @@ func generateDirectTLSBundle(paths contracts.Paths, hostname string, extraSANs [
 	}
 	fingerprint := utility.SHA256Hex(derBytes)
 
+	spkiDER, err := x509.MarshalPKIXPublicKey(&privKey.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("marshal direct TLS SPKI public key: %w", err)
+	}
+
 	return &contracts.DirectTLSBundle{
 		TLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{pair},
 		},
-		CertSHA256: fingerprint,
-		CertPath:   paths.DirectCertFile,
-		KeyPath:    paths.DirectKeyFile,
+		CertSHA256:  fingerprint,
+		CertSPKIDER: spkiDER,
+		CertPath:    paths.DirectCertFile,
+		KeyPath:     paths.DirectKeyFile,
 	}, nil
 }

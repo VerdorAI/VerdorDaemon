@@ -133,6 +133,12 @@ const (
 	ReasonArtifactTypeUnavailable      ErrorReason = "ARTIFACT_TYPE_UNAVAILABLE"
 	ReasonCommentThreadNotFound        ErrorReason = "COMMENT_THREAD_NOT_FOUND"
 	ReasonCommentLimitExceeded         ErrorReason = "COMMENT_LIMIT_EXCEEDED"
+
+	// Direct 直连与离线配对域（design/0082 多设备智能选路与零配置直连）。
+	ReasonDirectCredentialOriginForbidden ErrorReason = "DIRECT_CREDENTIAL_ORIGIN_FORBIDDEN"
+	ReasonDirectCredentialExpired         ErrorReason = "DIRECT_CREDENTIAL_EXPIRED"
+	ReasonDirectPairCodeInvalid           ErrorReason = "DIRECT_PAIR_CODE_INVALID"
+	ReasonDirectTLSUnavailable            ErrorReason = "DIRECT_TLS_UNAVAILABLE"
 )
 
 // AllErrorReasons 返回本仓统一登记的全部结构化错误原因码副本，供 CI 与 i18n 词典对称性测试对账。
@@ -251,4 +257,8 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonArtifactTypeUnavailable,
 	ReasonCommentThreadNotFound,
 	ReasonCommentLimitExceeded,
+	ReasonDirectCredentialOriginForbidden,
+	ReasonDirectCredentialExpired,
+	ReasonDirectPairCodeInvalid,
+	ReasonDirectTLSUnavailable,
 }

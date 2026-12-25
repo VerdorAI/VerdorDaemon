@@ -161,7 +161,13 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		}
 		cfg.SocketPath = sp
 	}
-	if patch.DirectListenAddr != nil || patch.DirectEnabled != nil {
+	if patch.DirectListenAddr != nil ||
+		patch.DirectEnabled != nil ||
+		patch.DirectAutoEnabled != nil ||
+		patch.DirectAllowPublicWAN != nil ||
+		patch.DirectAdvertiseEndpointsToHub != nil ||
+		patch.DirectLANBeaconEnabled != nil ||
+		patch.DirectAdvertiseAddrs != nil {
 		if cfg.Direct == nil {
 			cfg.Direct = &contracts.DirectConfig{}
 		}
@@ -170,6 +176,29 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		}
 		if patch.DirectEnabled != nil {
 			cfg.Direct.Enabled = *patch.DirectEnabled
+		}
+		if patch.DirectAutoEnabled != nil {
+			v := *patch.DirectAutoEnabled
+			cfg.Direct.AutoEnabled = &v
+		}
+		if patch.DirectAllowPublicWAN != nil {
+			v := *patch.DirectAllowPublicWAN
+			cfg.Direct.AllowPublicWAN = &v
+		}
+		if patch.DirectAdvertiseEndpointsToHub != nil {
+			v := *patch.DirectAdvertiseEndpointsToHub
+			cfg.Direct.AdvertiseEndpointsToHub = &v
+		}
+		if patch.DirectLANBeaconEnabled != nil {
+			v := *patch.DirectLANBeaconEnabled
+			cfg.Direct.LANBeaconEnabled = &v
+		}
+		if patch.DirectAdvertiseAddrs != nil {
+			cleaned, vErr := ValidateDirectAdvertiseAddrs(*patch.DirectAdvertiseAddrs)
+			if vErr != nil {
+				return nil, vErr
+			}
+			cfg.Direct.AdvertiseAddrs = cleaned
 		}
 	}
 	if patch.HubEndpoint != nil {
@@ -1109,6 +1138,13 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 		if err := ValidateSocketPath(cfg.SocketPath); err != nil {
 			return err
 		}
+	}
+	if cfg.Direct != nil && len(cfg.Direct.AdvertiseAddrs) > 0 {
+		cleaned, err := ValidateDirectAdvertiseAddrs(cfg.Direct.AdvertiseAddrs)
+		if err != nil {
+			return err
+		}
+		cfg.Direct.AdvertiseAddrs = cleaned
 	}
 	if err := contracts.ValidateHarnessPoolConfig(cfg.HarnessPool); err != nil {
 		return err

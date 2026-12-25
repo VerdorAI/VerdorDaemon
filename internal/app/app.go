@@ -155,7 +155,8 @@ type Runtime struct {
 	artifactTools   *mcpbridge.ArtifactToolProvider // 产物与统一评论 13 工具提供者（MCP 网关与内生 Bamboo 共用）
 	gitTrigger      *automation.GitTriggerWatcher // 常驻本地 Git 分支推进监听器（零 .git/hooks，仅非 --ephemeral 启用）
 	webhookCtrl     *transport.WebhookServerController // 可选独立通用 Webhook HTTP 监听控制器（默认关闭，仅非 --ephemeral 启用）
-	hubCtrl         *hubRelayController           // 可热重载的 VerdorHub 中继插件生命周期控制器
+	hubCtrl         *hubRelayController                // 可热重载的 VerdorHub 中继插件生命周期控制器
+	directCtrl      *DirectTLSController               // 按需热启停 Direct TLS 监听器与 15s 网卡巡检控制器（design/0082）
 
 	mu         sync.RWMutex  // 保护运行时可变状态（directAddr、socketPath、app、hostLock）
 	directAddr string        // Direct TLS TCP 成功监听后的实际地址
@@ -690,6 +691,22 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if r.hubCtrl == nil {
 		r.hubCtrl = newHubRelayController(r.deps.Config, r.deps.Ephemeral)
 	}
+	if r.directCtrl == nil {
+		r.directCtrl = newDirectTLSController(directTLSControllerConfig{
+			Config:    r.deps.Config,
+			DaemonID:  r.daemonID,
+			Ephemeral: r.deps.Ephemeral,
+			NoticeBus: r.noticeBus,
+			HubCtrl:   r.hubCtrl,
+			OnListen: func(addr string) {
+				r.mu.Lock()
+				r.directAddr = addr
+				r.mu.Unlock()
+			},
+		})
+	}
+	r.hubCtrl.SetDirectMetaProvider(r.directCtrl.SignedMetadata)
+	r.hubCtrl.SetOnHubStateChanged(r.directCtrl.NotifyHubStateChanged)
 	browserMgr := browser.NewManager(browser.ManagerOptions{
 		ConfigManager: r.deps.Config,
 	})
@@ -1065,6 +1082,19 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			setter.SetAutomationSettingsHook(&appAutomationSettingsListener{rt: r})
 		}
 	}
+	if r.directCtrl != nil {
+		if setter, ok := cfgServer.(interface {
+			SetDirectSettingsHook(func(context.Context))
+			SetDirectEffectiveListenAddrProvider(func() string)
+		}); ok {
+			setter.SetDirectSettingsHook(func(c context.Context) {
+				if err := r.directCtrl.Reload(c); err != nil {
+					slog.Warn("app: hot reload direct TLS controller failed", "error", err)
+				}
+			})
+			setter.SetDirectEffectiveListenAddrProvider(r.directCtrl.EffectiveListenAddr)
+		}
+	}
 	projServer := r.deps.ProjectServer
 	if projServer == nil {
 		projServer = daemon.NewProjectServer(projectMgr, r.noticeBus, r.corePool)
@@ -1246,6 +1276,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			RunningTaskCounter: r.background.RunningTaskCount,
 			RestartFunc:        r.restartSelf,
 			UpdateOps:          r.deps.UpdateOps,
+			DirectController:   r.directCtrl,
 		}),
 		Notice:     daemon.NewNoticeServer(r.noticeBus),
 		Callback:   daemon.NewCallbackServer(r.callbackBus),
@@ -1261,6 +1292,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		Artifact:   daemon.NewArtifactServer(artifactFacade),
 	}
 	r.hubCtrl.SetServices(svcs)
+	if r.directCtrl != nil {
+		r.directCtrl.SetServices(svcs)
+	}
 
 	// 3. 装配 bamboo-base/application/v2 生命周期插件图。
 	baseApp, err := r.assembleBaseApp(svcs, sockPath, settings, authCfg, paths.EndpointFile)

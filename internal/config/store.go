@@ -341,15 +341,32 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		AutomationMaxConcurrentRuns: &automationMaxConcurrentU32,
 	}
 
+	resp.DirectAutoEnabled = settingsCfg.Direct.DirectAutoEnabled()
+	resp.DirectAllowPublicWan = settingsCfg.Direct.DirectAllowPublicWAN()
+	resp.DirectAdvertiseEndpointsToHub = settingsCfg.Direct.DirectAdvertiseEndpointsToHub()
+	resp.DirectLanBeaconEnabled = settingsCfg.Direct.DirectLANBeaconEnabled()
 	if settingsCfg.Direct != nil {
 		resp.DirectEnabled = settingsCfg.Direct.Enabled
 		resp.DirectListenAddr = settingsCfg.Direct.ListenAddr
+		if len(settingsCfg.Direct.AdvertiseAddrs) > 0 {
+			resp.DirectAdvertiseAddrs = append([]string(nil), settingsCfg.Direct.AdvertiseAddrs...)
+		}
 	}
 	if certFP, fpErr := ReadDirectCertSHA256(m.paths); fpErr == nil {
 		resp.DirectCertSha256 = certFP
 	}
-	if authCfg.Direct != nil && strings.TrimSpace(authCfg.Direct.BearerToken) != "" {
-		resp.DirectAuthConfigured = true
+	if authCfg.Direct != nil {
+		if strings.TrimSpace(authCfg.Direct.BearerToken) != "" {
+			resp.DirectAuthConfigured = true
+		} else {
+			nowMs := m.now().UnixMilli()
+			for _, rec := range authCfg.Direct.ClientTokens {
+				if rec.ExpiresUnixMs == 0 || nowMs < rec.ExpiresUnixMs {
+					resp.DirectAuthConfigured = true
+					break
+				}
+			}
+		}
 	}
 
 	relays := ResolveConfiguredHubRelays(settingsCfg, authCfg)

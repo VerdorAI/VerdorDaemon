@@ -539,12 +539,75 @@ type DeleteModelProviderResult struct {
 	ClearedCapabilityModel  bool // 是否自动清空了命中该提供商的 bamboo_capabilities 模型指针
 }
 
-// DirectConfig 配置可选的直连 TLS TCP 监听参数（用于 Tailscale 或 frp 等直连访问）。
+// 直连凭据前缀、来源标识、默认滑动 TTL 与自定义地址边界常量（design/0082）。
+const (
+	DirectClientTokenPrefix     = "vdir_"
+	DirectPairCodePrefix        = "vpair_"
+	DirectTokenOriginHubRelay   = "hub_relay"
+	DirectTokenOriginLocalUDS   = "local_uds"
+	DirectTokenOriginDirectPair = "direct_pair"
+	DirectClientTokenSlidingTTL = 30 * 24 * time.Hour
+	MaxDirectAdvertiseAddrs     = 8
+	MaxDirectAdvertiseAddrBytes = 128
+)
+
+// DirectConfig 配置可选的直连 TLS TCP 监听与零配置自动选路参数（design/0082）。
 type DirectConfig struct {
-	Enabled       bool   `json:"enabled"`                  // 是否启用直连 TLS TCP 监听
-	ListenAddr    string `json:"listen_addr,omitempty"`    // 直连监听器绑定的 host:port 地址
-	CredentialRef string `json:"credential_ref,omitempty"` // 可选凭据引用标识（非明文令牌）
+	Enabled                 bool     `json:"enabled"`                              // 是否显式启用直连 TLS TCP 监听
+	ListenAddr              string   `json:"listen_addr,omitempty"`                // 直连监听器绑定的 host:port 地址（为空时自动分配并持久化高位端口）
+	CredentialRef           string   `json:"credential_ref,omitempty"`             // 可选凭据引用标识（非明文令牌）
+	AutoEnabled             *bool    `json:"auto_enabled,omitempty"`               // 是否允许按需自动拉起直连监听（有效默认 true）
+	AllowPublicWAN          *bool    `json:"allow_public_wan,omitempty"`           // 是否允许非私网/非 Tailscale 公网源 IP 入站直连（有效默认 false）
+	AdvertiseEndpointsToHub *bool    `json:"advertise_endpoints_to_hub,omitempty"` // 是否允许经 Hub 零知识通道上报候选直连端点（有效默认 true）
+	LANBeaconEnabled        *bool    `json:"lan_beacon_enabled,omitempty"`         // 是否启用可选局域网盲化发现信标（有效默认 false）
+	AdvertiseAddrs          []string `json:"advertise_addrs,omitempty"`            // 用户显式声明的额外直连地址列表（最多 8 条）
 }
+
+// DirectAutoEnabled 返回按需自动拉起直连监听的生效开关值（未配置时默认 true）。
+func (d *DirectConfig) DirectAutoEnabled() bool {
+	if d == nil || d.AutoEnabled == nil {
+		return true
+	}
+	return *d.AutoEnabled
+}
+
+// DirectAllowPublicWAN 返回是否放行公网源 IP 直连入站的生效开关值（未配置时默认 false）。
+func (d *DirectConfig) DirectAllowPublicWAN() bool {
+	if d == nil || d.AllowPublicWAN == nil {
+		return false
+	}
+	return *d.AllowPublicWAN
+}
+
+// DirectAdvertiseEndpointsToHub 返回是否允许向 VerdorHub 上报直连候选端点的生效开关值（未配置时默认 true）。
+func (d *DirectConfig) DirectAdvertiseEndpointsToHub() bool {
+	if d == nil || d.AdvertiseEndpointsToHub == nil {
+		return true
+	}
+	return *d.AdvertiseEndpointsToHub
+}
+
+// DirectLANBeaconEnabled 返回局域网发现信标的生效开关值（未配置时默认 false）。
+func (d *DirectConfig) DirectLANBeaconEnabled() bool {
+	if d == nil || d.LANBeaconEnabled == nil {
+		return false
+	}
+	return *d.LANBeaconEnabled
+}
+
+// ResolveDirectAutoEnabled 归一化可选 [DirectConfig] 的自动直连开关（默认 true）。
+func ResolveDirectAutoEnabled(cfg *DirectConfig) bool { return cfg.DirectAutoEnabled() }
+
+// ResolveDirectAllowPublicWAN 归一化可选 [DirectConfig] 的公网直连放行开关（默认 false）。
+func ResolveDirectAllowPublicWAN(cfg *DirectConfig) bool { return cfg.DirectAllowPublicWAN() }
+
+// ResolveDirectAdvertiseEndpointsToHub 归一化可选 [DirectConfig] 的 Hub 端点上报开关（默认 true）。
+func ResolveDirectAdvertiseEndpointsToHub(cfg *DirectConfig) bool {
+	return cfg.DirectAdvertiseEndpointsToHub()
+}
+
+// ResolveDirectLANBeaconEnabled 归一化可选 [DirectConfig] 的局域网发现信标开关（默认 false）。
+func ResolveDirectLANBeaconEnabled(cfg *DirectConfig) bool { return cfg.DirectLANBeaconEnabled() }
 
 // HubConfig 配置可选的零知识 VerdorHub 中继服务端接入参数。
 type HubConfig struct {
@@ -780,9 +843,40 @@ type RelayAuthConfig struct {
 	Nodes          map[string]string `json:"nodes,omitempty"`           // 按规范化 hub_endpoint 索引的长期 vhub_ 节点凭据映射
 }
 
-// DirectAuthConfig 存储直连 TLS TCP 监听器校验客户端使用的 Bearer 令牌。
+// DirectClientTokenRecord 描述持久化在 auth.json direct.client_tokens 中的单客户端专属直连凭据哈希记录。
+// 严禁存储任何明文 vdir_ 令牌。
+type DirectClientTokenRecord struct {
+	CredentialID    string `json:"credential_id"`         // 凭据唯一槽位 ID
+	ClientID        string `json:"client_id"`             // 绑定的客户端实例 ID（按此键单槽覆盖轮换）
+	DeviceName      string `json:"device_name,omitempty"` // 客户端设备可读名称
+	ClientKind      string `json:"client_kind,omitempty"` // 客户端类型（desktop | mobile | cli）
+	TokenPrefix     string `json:"token_prefix"`          // 脱敏前缀（如 vdir_Ab12Cd34）
+	TokenHashSHA256 string `json:"token_hash_sha256"`     // 明文 vdir_ 令牌的 64 位小写十六进制 SHA-256 哈希
+	OriginKind      string `json:"origin_kind"`           // 签发来源："hub_relay" | "local_uds" | "direct_pair"
+	CreatedUnixMs   int64  `json:"created_unix_ms"`       // 首次签发时间（Unix 毫秒）
+	LastUsedUnixMs  int64  `json:"last_used_unix_ms"`     // 最近一次鉴权命中时间（Unix 毫秒）
+	ExpiresUnixMs   int64  `json:"expires_unix_ms"`       // 滑动过期时间（Unix 毫秒，30 天）
+}
+
+// DirectAuthConfig 存储直连 TLS TCP 监听器校验客户端使用的静态 Bearer 令牌及每端独立哈希凭据表。
 type DirectAuthConfig struct {
-	BearerToken string `json:"bearer_token,omitempty"` // 客户端接入直连端点的 Bearer 访问令牌
+	BearerToken  string                    `json:"bearer_token,omitempty"`  // 存量手工静态 Bearer 访问令牌
+	ClientTokens []DirectClientTokenRecord `json:"client_tokens,omitempty"` // 按 client_id 单槽维护的客户端直连凭据哈希表
+}
+
+// DirectClientTokenStore 是可选扩展接口，供支持管理 auth.json direct.client_tokens 的 ConfigManager 实现（design/0082）。
+type DirectClientTokenStore interface {
+	// UpsertDirectClientToken 按 client_id 单槽覆盖写入或续期一条直连凭据哈希记录并原子落盘（0600）。
+	UpsertDirectClientToken(ctx context.Context, rec DirectClientTokenRecord) (DirectClientTokenRecord, error)
+	// ListDirectClientTokens 返回 auth.json 中全部已登记的客户端直连凭据记录副本。
+	ListDirectClientTokens(ctx context.Context) ([]DirectClientTokenRecord, error)
+	// RevokeDirectClientToken 按 credential_id 吊销单条客户端直连凭据；返回是否实际存在并被移除。
+	RevokeDirectClientToken(ctx context.Context, credentialID string) (bool, error)
+	// RevokeDirectClientTokensByOrigin 批量吊销指定签发来源（如 "hub_relay"）的全部直连凭据并返回移除条数。
+	RevokeDirectClientTokensByOrigin(ctx context.Context, originKind string) (int, error)
+	// MatchDirectClientToken 以常量时间比对明文 vdir_ 令牌的 SHA-256 哈希、核验 30 天滑动 TTL 并节流刷新最近使用时间。
+	// 若令牌不存在返回 (nil, nil)；若命中但已过期返回带 [ReasonDirectCredentialExpired] 的错误。
+	MatchDirectClientToken(ctx context.Context, rawToken string) (*DirectClientTokenRecord, error)
 }
 
 // ModelProviderAuthConfig 存储单个模型提供商的 Pi 风格 API Key 或 OAuth 认证记录。
@@ -807,9 +901,14 @@ type SettingsPatch struct {
 	DefaultProvider             *string                   // 非 nil 时更新默认模型提供商 ID
 	DefaultModel                *string                   // 非 nil 时更新默认模型 ID
 	DefaultThinkingLevel        *string                   // 非 nil 时更新默认思考级别
-	DirectListenAddr            *string                   // 非 nil 时更新直连监听地址
-	DirectEnabled               *bool                     // 非 nil 时更新直连开关状态
-	HubEndpoint                 *string                   // 非 nil 时更新 VerdorHub 中继端点
+	DirectListenAddr              *string                   // 非 nil 时更新直连监听地址
+	DirectEnabled                 *bool                     // 非 nil 时更新直连开关状态
+	DirectAutoEnabled             *bool                     // 非 nil 时更新直连按需自动拉起开关
+	DirectAllowPublicWAN          *bool                     // 非 nil 时更新直连是否放行公网源 IP 开关
+	DirectAdvertiseEndpointsToHub *bool                     // 非 nil 时更新直连是否向 Hub 上报候选端点开关
+	DirectLANBeaconEnabled        *bool                     // 非 nil 时更新直连局域网盲化发现信标开关
+	DirectAdvertiseAddrs          *[]string                 // 非 nil 时整体替换自定义直连宣告地址列表（空切片表示显式清空）
+	HubEndpoint                   *string                   // 非 nil 时更新 VerdorHub 中继端点
 	SocketPath                  *string                   // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
 	BambooCapabilities          *BambooCapabilitiesConfig // 非 nil 时整体更新平台内置高阶能力配置块
 	UpdateChannel               *string                   // 非 nil 时更新更新追踪频道（stable|beta|nightly，兼容 preview/rc 归一为 beta）；不提供 AllowRemoteUpdate 字段以杜绝远程修改

@@ -1,7 +1,9 @@
 package contracts
 
 import (
+	"crypto/ecdsa"
 	"crypto/tls"
+	"fmt"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
@@ -25,6 +27,7 @@ type Paths struct {
 	EndpointFile      string // 守护进程活跃端点发布文件路径，通常为 ~/.verdor/daemon/hosts/<hosthash>/endpoint.json
 	DirectCertFile    string // 直连 TLS 自签名公钥证书路径，通常为 ~/.verdor/daemon/hosts/<hosthash>/direct-cert.pem
 	DirectKeyFile     string // 直连 TLS 自签名私钥文件路径，通常为 ~/.verdor/daemon/hosts/<hosthash>/direct-key.pem
+	DirectStateFile   string // 直连持久化自动分配高位端口状态文件路径，通常为 ~/.verdor/daemon/hosts/<hosthash>/direct_state.json
 	PluginsDir        string // Verdor 用户级插件发现目录，通常为 ~/.verdor/daemon/plugins
 	PluginDataDir     string // Verdor 插件隔离数据目录，通常为 ~/.verdor/daemon/plugin-data
 	ProjectsDir       string // 虚拟项目软链投影根目录，通常为 ~/.verdor/daemon/p
@@ -75,10 +78,42 @@ func (s InstructionSnapshot) Meta() *corev1.InstructionSnapshotMeta {
 	}
 }
 
-// DirectTLSBundle 封装已加载或自动生成的直连 TLS 1.3 服务端配置及证书 SHA-256 指纹。
+// DirectTLSBundle 封装已加载或自动生成的直连 TLS 1.3 服务端配置、证书 SHA-256 指纹与 P-256 公钥 SPKI DER。
 type DirectTLSBundle struct {
-	TLSConfig  *tls.Config // 强制最低版本为 TLS 1.3 的标准库 TLS 服务端配置
-	CertSHA256 string      // 叶子证书原始 DER 字节的 64 位小写十六进制 SHA-256 指纹
-	CertPath   string      // 磁盘证书文件路径
-	KeyPath    string      // 磁盘私钥文件路径
+	TLSConfig   *tls.Config // 强制最低版本为 TLS 1.3 的标准库 TLS 服务端配置
+	CertSHA256  string      // 叶子证书原始 DER 字节的 64 位小写十六进制 SHA-256 指纹
+	CertSPKIDER []byte      // 叶子证书公钥的标准 X.509 SubjectPublicKeyInfo DER 字节（用于直连元数据验签）
+	CertPath    string      // 磁盘证书文件路径
+	KeyPath     string      // 磁盘私钥文件路径
+}
+
+// ECDSAPrivateKey 从当前直连证书配置束中提取用于签署直连元数据的 ECDSA P-256 私钥。
+func (b *DirectTLSBundle) ECDSAPrivateKey() (*ecdsa.PrivateKey, error) {
+	if b == nil || b.TLSConfig == nil || len(b.TLSConfig.Certificates) == 0 {
+		return nil, fmt.Errorf("%w: direct TLS bundle missing certificate", ErrConfigInvalid)
+	}
+	key, ok := b.TLSConfig.Certificates[0].PrivateKey.(*ecdsa.PrivateKey)
+	if !ok || key == nil {
+		return nil, fmt.Errorf("%w: direct TLS private key is not ECDSA", ErrConfigInvalid)
+	}
+	return key, nil
+}
+
+// DirectEndpoint 描述宿主机网卡发现或用户配置的单个候选直连地址（design/0082）。
+type DirectEndpoint struct {
+	Kind string `json:"kind"` // "lan" | "tailscale" | "custom"
+	Addr string `json:"addr"` // "ip:port" 或 "[ipv6]:port"
+}
+
+// SignedDirectMetadata 封装带 ECDSA P-256 签名的直连候选端点与叶证书指纹快照，供 HubConnector 上报。
+type SignedDirectMetadata struct {
+	Endpoints  []DirectEndpoint // 候选直连端点列表（最多 8 条）
+	CertSHA256 string           // 叶证书 SHA-256（小写 64 hex）
+	TsMs       int64            // 签名时间戳（Unix 毫秒）
+	Sig        []byte           // ECDSA P-256 ASN.1 签名原始字节
+}
+
+// DirectStateRecord 描述 daemon/hosts/<hosthash>/direct_state.json 持久化的自动分配高位端口状态。
+type DirectStateRecord struct {
+	AutoListenPort int `json:"auto_listen_port"`
 }

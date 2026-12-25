@@ -158,7 +158,7 @@ func (h *ClientBridgeHub) AttachStream(stream corev1.BrowserService_AttachBrowse
 		doneCh:               make(chan struct{}),
 	}
 
-	h.registerClient(client)
+	h.registerClient(client, hello.GetInitialTabs())
 	defer h.unregisterClient(client)
 
 	// 单写协程：唯一允许调用 stream.Send 的执行单元。
@@ -753,14 +753,85 @@ func (h *ClientBridgeHub) VerifyBindingForSession(sessionID, tabID string, expec
 // 私有连接注册、消息处理与客户端仲裁
 // ==============================
 
-func (h *ClientBridgeHub) registerClient(client *attachedBrowserClient) {
+func (h *ClientBridgeHub) registerClient(client *attachedBrowserClient, initialTabs []*corev1.BrowserTabBinding) {
 	h.mu.Lock()
-	if prev := h.clients[client.clientID]; prev != nil {
+	prev := h.clients[client.clientID]
+	if prev != nil && client.connectionGeneration > prev.connectionGeneration && len(initialTabs) > 0 {
+		// 热切流无损交接（design/0082）：先在新代次下原子迁移/刷新 tabs 与 openTabs 并替换客户端句柄，
+		// 再清理旧代次残留并关闭旧流，杜绝切链瞬间产生 TAB_NOT_FOUND 或 CLIENT_DISCONNECTED。
+		h.clients[client.clientID] = client
+		h.applyTabSnapshotLocked(client, initialTabs)
+		h.cleanupClientStateLocked(prev)
+		prev.close()
+		h.mu.Unlock()
+		return
+	}
+	if prev != nil {
 		prev.close()
 		h.cleanupClientStateLocked(prev)
 	}
 	h.clients[client.clientID] = client
+	if len(initialTabs) > 0 {
+		h.applyTabSnapshotLocked(client, initialTabs)
+	}
 	h.mu.Unlock()
+}
+
+func (h *ClientBridgeHub) applyTabSnapshotLocked(client *attachedBrowserClient, tabs []*corev1.BrowserTabBinding) {
+	reportedControlled := make(map[string]struct{}, len(tabs))
+	reportedOpen := make(map[string]struct{}, len(tabs))
+	for _, tb := range tabs {
+		if tb == nil || strings.TrimSpace(tb.GetTabId()) == "" {
+			continue
+		}
+		binding := protoToBinding(tb)
+		if binding.OwnerSessionID == "" {
+			continue
+		}
+		tabKey := sessionTabMapKey(binding.OwnerSessionID, binding.TabID)
+		if binding.ControlState == contracts.BrowserControlStateIdle {
+			if existing, ok := h.openTabs[tabKey]; ok && existing.clientID != client.clientID {
+				continue
+			}
+			reportedOpen[tabKey] = struct{}{}
+			h.openTabs[tabKey] = &boundTabRecord{
+				clientID:             client.clientID,
+				connectionGeneration: client.connectionGeneration,
+				binding:              binding,
+			}
+			continue
+		}
+		if existing, ok := h.tabs[tabKey]; ok && existing.clientID != client.clientID {
+			continue
+		} else if ok && binding.ControlEpoch < existing.binding.ControlEpoch {
+			// 保留更高控制代次，同时将归属代次平滑升迁至当前新连接，防止旧连接退场清理误删。
+			existing.connectionGeneration = client.connectionGeneration
+			reportedControlled[tabKey] = struct{}{}
+			delete(h.openTabs, tabKey)
+			continue
+		}
+		reportedControlled[tabKey] = struct{}{}
+		delete(h.openTabs, tabKey)
+		h.tabs[tabKey] = &boundTabRecord{
+			clientID:             client.clientID,
+			connectionGeneration: client.connectionGeneration,
+			binding:              binding,
+		}
+	}
+	for tabKey, rec := range h.tabs {
+		if rec.clientID == client.clientID && rec.connectionGeneration == client.connectionGeneration {
+			if _, stillAlive := reportedControlled[tabKey]; !stillAlive {
+				delete(h.tabs, tabKey)
+			}
+		}
+	}
+	for tabKey, rec := range h.openTabs {
+		if rec.clientID == client.clientID && rec.connectionGeneration == client.connectionGeneration {
+			if _, stillAlive := reportedOpen[tabKey]; !stillAlive {
+				delete(h.openTabs, tabKey)
+			}
+		}
+	}
 }
 
 func (h *ClientBridgeHub) unregisterClient(client *attachedBrowserClient) {
@@ -827,57 +898,7 @@ func (h *ClientBridgeHub) handleClientFrame(client *attachedBrowserClient, frame
 		}
 		client.activeSessionID = strings.TrimSpace(hb.GetActiveSessionId())
 		// 按心跳快照对账本客户端名下的受控标签与已打开空闲标签，支持重连后恢复且绝不越权修改其他客户端标签。
-		reportedControlled := make(map[string]struct{}, len(hb.GetTabs()))
-		reportedOpen := make(map[string]struct{}, len(hb.GetTabs()))
-		for _, tb := range hb.GetTabs() {
-			if tb == nil || strings.TrimSpace(tb.GetTabId()) == "" {
-				continue
-			}
-			binding := protoToBinding(tb)
-			if binding.OwnerSessionID == "" {
-				continue
-			}
-			tabKey := sessionTabMapKey(binding.OwnerSessionID, binding.TabID)
-			if binding.ControlState == contracts.BrowserControlStateIdle {
-				if existing, ok := h.openTabs[tabKey]; ok && existing.clientID != client.clientID {
-					continue
-				}
-				reportedOpen[tabKey] = struct{}{}
-				h.openTabs[tabKey] = &boundTabRecord{
-					clientID:             client.clientID,
-					connectionGeneration: client.connectionGeneration,
-					binding:              binding,
-				}
-				continue
-			}
-			if existing, ok := h.tabs[tabKey]; ok && existing.clientID != client.clientID {
-				continue
-			} else if ok && existing.connectionGeneration == client.connectionGeneration && binding.ControlEpoch < existing.binding.ControlEpoch {
-				reportedControlled[tabKey] = struct{}{}
-				continue
-			}
-			reportedControlled[tabKey] = struct{}{}
-			delete(h.openTabs, tabKey)
-			h.tabs[tabKey] = &boundTabRecord{
-				clientID:             client.clientID,
-				connectionGeneration: client.connectionGeneration,
-				binding:              binding,
-			}
-		}
-		for tabKey, rec := range h.tabs {
-			if rec.clientID == client.clientID && rec.connectionGeneration == client.connectionGeneration {
-				if _, stillAlive := reportedControlled[tabKey]; !stillAlive {
-					delete(h.tabs, tabKey)
-				}
-			}
-		}
-		for tabKey, rec := range h.openTabs {
-			if rec.clientID == client.clientID && rec.connectionGeneration == client.connectionGeneration {
-				if _, stillAlive := reportedOpen[tabKey]; !stillAlive {
-					delete(h.openTabs, tabKey)
-				}
-			}
-		}
+		h.applyTabSnapshotLocked(client, hb.GetTabs())
 		h.mu.Unlock()
 	case *corev1.BrowserClientFrame_TabStateChanged:
 		tb := p.TabStateChanged

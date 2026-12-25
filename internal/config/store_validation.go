@@ -2,9 +2,92 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
+
+// ValidateDirectAdvertiseAddrs 校验并规范化 settings.json direct.advertise_addrs 列表：
+// 最多 8 条，单条不超过 128 字节，且必须为合法的 host:port（端口 1..65535，无控制或空白字符）。
+func ValidateDirectAdvertiseAddrs(addrs []string) ([]string, error) {
+	if len(addrs) > contracts.MaxDirectAdvertiseAddrs {
+		meta := map[string]string{
+			"limit":  strconv.Itoa(contracts.MaxDirectAdvertiseAddrs),
+			"actual": strconv.Itoa(len(addrs)),
+		}
+		return nil, contracts.NewCodedError(
+			contracts.ErrConfigInvalid,
+			contracts.ReasonConfigInvalid,
+			fmt.Sprintf("direct.advertise_addrs exceeds maximum %d entries (got %d)", contracts.MaxDirectAdvertiseAddrs, len(addrs)),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("direct_advertise_addrs", contracts.ReasonConfigInvalid, meta))
+	}
+	if len(addrs) == 0 {
+		return nil, nil
+	}
+	cleaned := make([]string, 0, len(addrs))
+	seen := make(map[string]struct{}, len(addrs))
+	for _, raw := range addrs {
+		addr := strings.TrimSpace(raw)
+		if addr == "" {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonConfigInvalid,
+				"direct.advertise_addrs entry cannot be empty",
+				nil,
+			).WithViolations(contracts.NewFieldViolation("direct_advertise_addrs", contracts.ReasonConfigInvalid, nil))
+		}
+		if len(addr) > contracts.MaxDirectAdvertiseAddrBytes {
+			meta := map[string]string{
+				"limit":  strconv.Itoa(contracts.MaxDirectAdvertiseAddrBytes),
+				"actual": strconv.Itoa(len(addr)),
+			}
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonConfigInvalid,
+				fmt.Sprintf("direct.advertise_addrs entry %q exceeds %d bytes", addr, contracts.MaxDirectAdvertiseAddrBytes),
+				meta,
+			).WithViolations(contracts.NewFieldViolation("direct_advertise_addrs", contracts.ReasonConfigInvalid, meta))
+		}
+		for _, r := range addr {
+			if unicode.IsSpace(r) || unicode.IsControl(r) {
+				return nil, contracts.NewCodedError(
+					contracts.ErrConfigInvalid,
+					contracts.ReasonConfigInvalid,
+					fmt.Sprintf("direct.advertise_addrs entry %q contains illegal whitespace or control character", addr),
+					nil,
+				).WithViolations(contracts.NewFieldViolation("direct_advertise_addrs", contracts.ReasonConfigInvalid, nil))
+			}
+		}
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil || strings.TrimSpace(host) == "" {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonConfigInvalid,
+				fmt.Sprintf("direct.advertise_addrs entry %q must be a valid host:port", addr),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("direct_advertise_addrs", contracts.ReasonConfigInvalid, nil))
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonConfigInvalid,
+				fmt.Sprintf("direct.advertise_addrs entry %q has invalid port %q", addr, portStr),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("direct_advertise_addrs", contracts.ReasonConfigInvalid, nil))
+		}
+		if _, dup := seen[addr]; dup {
+			continue
+		}
+		seen[addr] = struct{}{}
+		cleaned = append(cleaned, addr)
+	}
+	return cleaned, nil
+}
 
 // ==============================
 // 私有严格 snake_case 与模型引用校验器
@@ -102,6 +185,25 @@ var forbiddenCamelCaseKeys = map[string]struct{}{
 	"cachedMaxTokens":               {},
 	"cachedDisplayName":             {},
 	"updatedUnixMs":                 {},
+	"autoEnabled":                   {},
+	"allowPublicWan":                {},
+	"allowPublicWAN":                {},
+	"advertiseEndpointsToHub":       {},
+	"lanBeaconEnabled":              {},
+	"advertiseAddrs":                {},
+	"clientTokens":                  {},
+	"credentialId":                  {},
+	"credentialID":                  {},
+	"clientId":                      {},
+	"clientID":                      {},
+	"deviceName":                    {},
+	"clientKind":                    {},
+	"tokenPrefix":                   {},
+	"tokenHashSha256":               {},
+	"tokenHashSHA256":               {},
+	"originKind":                    {},
+	"expiresUnixMs":                 {},
+	"autoListenPort":                {},
 }
 
 func isForbiddenCamelKey(key string) bool {

@@ -91,3 +91,64 @@ func LocalPeerInfoFromContext(ctx context.Context) (LocalPeerInfo, bool) {
 	}
 	return v, true
 }
+
+// ==============================
+// Direct TLS 客户端凭据与一次性配对槽上下文（design/0082）
+// ==============================
+
+// AuthenticatedDirectCredential 记录经 Direct TLS 拦截器核验通过的客户端 `vdir_` 凭据槽位身份。
+// 必须严格由传输层鉴权拦截器注入，供 NodeService 校验自续期与列表作用域隔离。
+type AuthenticatedDirectCredential struct {
+	CredentialID string // 已核验凭据的唯一槽位 ID
+	ClientID     string // 已核验凭据绑定的客户端实例 ID
+}
+
+type authenticatedDirectCredContextKey struct{}
+
+// WithAuthenticatedDirectCredential 向 ctx 注入经 Direct TLS 鉴权核验通过的客户端凭据身份。
+func WithAuthenticatedDirectCredential(ctx context.Context, cred AuthenticatedDirectCredential) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, authenticatedDirectCredContextKey{}, cred)
+}
+
+// AuthenticatedDirectCredentialFromContext 从 ctx 提取经 Direct TLS 鉴权核验的客户端凭据身份。
+func AuthenticatedDirectCredentialFromContext(ctx context.Context) (AuthenticatedDirectCredential, bool) {
+	if ctx == nil {
+		return AuthenticatedDirectCredential{}, false
+	}
+	v, ok := ctx.Value(authenticatedDirectCredContextKey{}).(AuthenticatedDirectCredential)
+	if !ok || v.CredentialID == "" {
+		return AuthenticatedDirectCredential{}, false
+	}
+	return v, true
+}
+
+// DirectPairSlotHandle 记录经 Direct TLS 拦截器校验通过的一次性 `vpair_` 离线配对槽位句柄，
+// 供 NodeService.IssueDirectCredential 执行原子 CAS 核销。
+type DirectPairSlotHandle struct {
+	SlotID string // 内存配对槽位唯一标识
+}
+
+type directPairSlotContextKey struct{}
+
+// WithDirectPairSlot 向 ctx 注入待 CAS 核销的一次性离线配对槽句柄。
+func WithDirectPairSlot(ctx context.Context, slot DirectPairSlotHandle) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, directPairSlotContextKey{}, slot)
+}
+
+// DirectPairSlotFromContext 从 ctx 提取待 CAS 核销的一次性离线配对槽句柄。
+func DirectPairSlotFromContext(ctx context.Context) (DirectPairSlotHandle, bool) {
+	if ctx == nil {
+		return DirectPairSlotHandle{}, false
+	}
+	v, ok := ctx.Value(directPairSlotContextKey{}).(DirectPairSlotHandle)
+	if !ok || v.SlotID == "" {
+		return DirectPairSlotHandle{}, false
+	}
+	return v, true
+}

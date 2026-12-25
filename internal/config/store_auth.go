@@ -2,15 +2,23 @@ package config
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
+	"github.com/google/uuid"
 )
+
+var _ contracts.DirectClientTokenStore = (*Manager)(nil)
+
+const directClientTokenTouchThrottle = time.Hour
 
 // ==============================
 // 导出凭据读写与运行时解析方法
@@ -136,6 +144,246 @@ func (m *Manager) DeleteProviderAuth(_ context.Context, providerID string) (bool
 		return false, err
 	}
 	return true, nil
+}
+
+// UpsertDirectClientToken 按 client_id 单槽覆盖写入或续期一条直连客户端令牌哈希记录并原子落盘至 auth.json（0600）。
+// 严格拒绝明文 vdir_ 令牌入盘，要求 TokenHashSHA256 为标准 64 位小写十六进制 SHA-256 摘要。
+func (m *Manager) UpsertDirectClientToken(_ context.Context, rec contracts.DirectClientTokenRecord) (contracts.DirectClientTokenRecord, error) {
+	rec.ClientID = strings.TrimSpace(rec.ClientID)
+	if rec.ClientID == "" {
+		return contracts.DirectClientTokenRecord{}, fmt.Errorf("%w: client_id is required", contracts.ErrInvalidArgument)
+	}
+	rec.TokenHashSHA256 = strings.ToLower(strings.TrimSpace(rec.TokenHashSHA256))
+	if !isLowerHex64(rec.TokenHashSHA256) || strings.HasPrefix(rec.TokenHashSHA256, contracts.DirectClientTokenPrefix) {
+		return contracts.DirectClientTokenRecord{}, fmt.Errorf("%w: token_hash_sha256 must be a 64-char lowercase hex SHA-256 digest", contracts.ErrInvalidArgument)
+	}
+	rec.CredentialID = strings.TrimSpace(rec.CredentialID)
+	if rec.CredentialID == "" {
+		rec.CredentialID = "dcred_" + uuid.NewString()
+	}
+	rec.DeviceName = strings.TrimSpace(rec.DeviceName)
+	rec.ClientKind = strings.TrimSpace(rec.ClientKind)
+	rec.TokenPrefix = strings.TrimSpace(rec.TokenPrefix)
+	rec.OriginKind = strings.TrimSpace(rec.OriginKind)
+	if rec.OriginKind == "" {
+		rec.OriginKind = contracts.DirectTokenOriginLocalUDS
+	}
+	nowMs := m.now().UnixMilli()
+	if rec.CreatedUnixMs <= 0 {
+		rec.CreatedUnixMs = nowMs
+	}
+	if rec.ExpiresUnixMs <= 0 {
+		rec.ExpiresUnixMs = nowMs + int64(contracts.DirectClientTokenSlidingTTL/time.Millisecond)
+	}
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return contracts.DirectClientTokenRecord{}, err
+	}
+	defer unlock()
+
+	authCfg, rawTop, err := m.readAuthUnlocked()
+	if err != nil {
+		return contracts.DirectClientTokenRecord{}, err
+	}
+	if authCfg.Direct == nil {
+		authCfg.Direct = &contracts.DirectAuthConfig{}
+	}
+
+	replaced := false
+	for i := range authCfg.Direct.ClientTokens {
+		existing := authCfg.Direct.ClientTokens[i]
+		if existing.ClientID == rec.ClientID {
+			if existing.CredentialID == rec.CredentialID && existing.CreatedUnixMs > 0 {
+				rec.CreatedUnixMs = existing.CreatedUnixMs
+			}
+			authCfg.Direct.ClientTokens[i] = rec
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		authCfg.Direct.ClientTokens = append(authCfg.Direct.ClientTokens, rec)
+	}
+
+	if err := m.writeAuthUnlocked(authCfg, rawTop); err != nil {
+		return contracts.DirectClientTokenRecord{}, err
+	}
+	return rec, nil
+}
+
+// ListDirectClientTokens 返回 auth.json 中全部已登记的客户端直连凭据哈希记录副本。
+func (m *Manager) ListDirectClientTokens(_ context.Context) ([]contracts.DirectClientTokenRecord, error) {
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	authCfg, _, err := m.readAuthUnlocked()
+	if err != nil {
+		return nil, err
+	}
+	if authCfg.Direct == nil || len(authCfg.Direct.ClientTokens) == 0 {
+		return nil, nil
+	}
+	out := make([]contracts.DirectClientTokenRecord, len(authCfg.Direct.ClientTokens))
+	copy(out, authCfg.Direct.ClientTokens)
+	return out, nil
+}
+
+// RevokeDirectClientToken 按 credential_id 从 auth.json 中原子移除对应客户端直连凭据。
+func (m *Manager) RevokeDirectClientToken(_ context.Context, credentialID string) (bool, error) {
+	credentialID = strings.TrimSpace(credentialID)
+	if credentialID == "" {
+		return false, fmt.Errorf("%w: credential_id is required", contracts.ErrInvalidArgument)
+	}
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	authCfg, rawTop, err := m.readAuthUnlocked()
+	if err != nil {
+		return false, err
+	}
+	if authCfg.Direct == nil || len(authCfg.Direct.ClientTokens) == 0 {
+		return false, nil
+	}
+	next := make([]contracts.DirectClientTokenRecord, 0, len(authCfg.Direct.ClientTokens))
+	removed := false
+	for _, rec := range authCfg.Direct.ClientTokens {
+		if rec.CredentialID == credentialID {
+			removed = true
+			continue
+		}
+		next = append(next, rec)
+	}
+	if !removed {
+		return false, nil
+	}
+	authCfg.Direct.ClientTokens = next
+	if len(authCfg.Direct.ClientTokens) == 0 && strings.TrimSpace(authCfg.Direct.BearerToken) == "" {
+		authCfg.Direct = nil
+	}
+	if err := m.writeAuthUnlocked(authCfg, rawTop); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// RevokeDirectClientTokensByOrigin 批量移除指定签发来源（如 "hub_relay"）的全部直连客户端凭据并原子落盘。
+func (m *Manager) RevokeDirectClientTokensByOrigin(_ context.Context, originKind string) (int, error) {
+	originKind = strings.TrimSpace(originKind)
+	if originKind == "" {
+		return 0, fmt.Errorf("%w: origin_kind is required", contracts.ErrInvalidArgument)
+	}
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+
+	authCfg, rawTop, err := m.readAuthUnlocked()
+	if err != nil {
+		return 0, err
+	}
+	if authCfg.Direct == nil || len(authCfg.Direct.ClientTokens) == 0 {
+		return 0, nil
+	}
+	next := make([]contracts.DirectClientTokenRecord, 0, len(authCfg.Direct.ClientTokens))
+	removedCount := 0
+	for _, rec := range authCfg.Direct.ClientTokens {
+		if strings.EqualFold(strings.TrimSpace(rec.OriginKind), originKind) {
+			removedCount++
+			continue
+		}
+		next = append(next, rec)
+	}
+	if removedCount == 0 {
+		return 0, nil
+	}
+	authCfg.Direct.ClientTokens = next
+	if len(authCfg.Direct.ClientTokens) == 0 && strings.TrimSpace(authCfg.Direct.BearerToken) == "" {
+		authCfg.Direct = nil
+	}
+	if err := m.writeAuthUnlocked(authCfg, rawTop); err != nil {
+		return 0, err
+	}
+	return removedCount, nil
+}
+
+// MatchDirectClientToken 以常量时间比对明文 vdir_ 令牌的 SHA-256 哈希，校检 30 天滑动 TTL，
+// 并按 1 小时节流窗口刷新 last_used_unix_ms 与 expires_unix_ms。
+func (m *Manager) MatchDirectClientToken(_ context.Context, rawToken string) (*contracts.DirectClientTokenRecord, error) {
+	token := strings.TrimSpace(rawToken)
+	if token == "" || !strings.HasPrefix(token, contracts.DirectClientTokenPrefix) {
+		return nil, nil
+	}
+	gotHash := utility.SHA256Hex([]byte(token))
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	authCfg, rawTop, err := m.readAuthUnlocked()
+	if err != nil {
+		return nil, err
+	}
+	if authCfg.Direct == nil || len(authCfg.Direct.ClientTokens) == 0 {
+		return nil, nil
+	}
+
+	matchedIdx := -1
+	for i := range authCfg.Direct.ClientTokens {
+		stored := strings.ToLower(strings.TrimSpace(authCfg.Direct.ClientTokens[i].TokenHashSHA256))
+		if len(stored) == len(gotHash) && subtle.ConstantTimeCompare([]byte(gotHash), []byte(stored)) == 1 {
+			matchedIdx = i
+		}
+	}
+	if matchedIdx < 0 {
+		return nil, nil
+	}
+
+	rec := authCfg.Direct.ClientTokens[matchedIdx]
+	nowMs := m.now().UnixMilli()
+	if rec.ExpiresUnixMs > 0 && nowMs >= rec.ExpiresUnixMs {
+		return nil, contracts.NewCodedError(
+			contracts.ErrPermissionDenied,
+			contracts.ReasonDirectCredentialExpired,
+			"direct client credential has expired",
+			nil,
+		)
+	}
+
+	throttleMs := int64(directClientTokenTouchThrottle / time.Millisecond)
+	if rec.LastUsedUnixMs == 0 || nowMs-rec.LastUsedUnixMs >= throttleMs {
+		rec.LastUsedUnixMs = nowMs
+		rec.ExpiresUnixMs = nowMs + int64(contracts.DirectClientTokenSlidingTTL/time.Millisecond)
+		authCfg.Direct.ClientTokens[matchedIdx] = rec
+		_ = m.writeAuthUnlocked(authCfg, rawTop)
+	}
+
+	out := rec
+	return &out, nil
+}
+
+func isLowerHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 // FormatAuthHint 为给定凭据记录生成严格脱敏的界面识别提示位（绝不泄露完整明文）。

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
 	"os"
 	"time"
 
@@ -66,37 +65,18 @@ func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, sett
 
 	publisherRequires := []ctxkey.Key{transport.PluginKeyUDS}
 
-	// Direct TLS TCP 监听器在 --ephemeral 模式下严格保持关闭。
-	if !r.deps.Ephemeral && settings != nil && settings.Direct != nil && settings.Direct.Enabled && settings.Direct.ListenAddr != "" {
-		tlsInfo, tlsFactory := transport.NewDirectTLSPlugin(transport.DirectTLSPluginConfig{
-			Key:        transport.PluginKeyDirectTLS,
-			ListenAddr: settings.Direct.ListenAddr,
-			TLSBundle: func(c context.Context) (*contracts.DirectTLSBundle, error) {
-				return r.deps.Config.DirectTLSConfig(c)
-			},
-			TokenProvider: func(c context.Context) (string, error) {
-				authCfg, authErr := r.deps.Config.Auth(c)
-				if authErr != nil {
-					return "", authErr
-				}
-				if authCfg == nil || authCfg.Direct == nil {
-					return "", nil
-				}
-				return authCfg.Direct.BearerToken, nil
-			},
-			Services:               svcs,
-			SettingsLocaleProvider: settingsLocaleProvider,
-			Requires:               []ctxkey.Key{pluginKeyRuntimeCore},
-			OnListen: func(addr net.Addr) {
-				r.mu.Lock()
-				r.directAddr = addr.String()
-				r.mu.Unlock()
-			},
-		})
-		if err := baseApp.RegisterWorker(tlsInfo, tlsFactory); err != nil {
+	// Direct TLS TCP 热启停控制器（design/0082）：
+	// 仅在非 --ephemeral 模式下挂接，彻底移出 publisherRequires；监听失败仅告警降级 Relay-only，绝不阻塞本机 UDS 与 endpoint.json 发布。
+	if !r.deps.Ephemeral && r.directCtrl != nil {
+		if err := baseApp.RegisterTool(application.PluginInfo{
+			Key:      pluginKeyDirectTLSCtrl,
+			Name:     "VerdorDirectTLSController",
+			Requires: []ctxkey.Key{pluginKeyRuntimeCore},
+		}, func() application.Plugin {
+			return &directTLSLifecycleTool{ctrl: r.directCtrl}
+		}); err != nil {
 			return nil, err
 		}
-		publisherRequires = append(publisherRequires, transport.PluginKeyDirectTLS)
 	}
 
 	// VerdorHub 零知识中继接入：仅在非 --ephemeral 模式下挂接可热重载控制器；

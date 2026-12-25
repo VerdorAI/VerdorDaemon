@@ -125,7 +125,11 @@
     "ARTIFACT_BLOB_CHECKSUM_MISMATCH": "Artifact content verification failed and corrupted data was discarded. Please retry the transfer.",
     "ARTIFACT_TYPE_UNAVAILABLE": "The plugin required for this artifact type is not installed or enabled. You can still inspect the raw files.",
     "COMMENT_THREAD_NOT_FOUND": "The requested comment thread could not be found.",
-    "COMMENT_LIMIT_EXCEEDED": "The comment count or message length limit has been reached."
+    "COMMENT_LIMIT_EXCEEDED": "The comment count or message length limit has been reached.",
+    "DIRECT_CREDENTIAL_ORIGIN_FORBIDDEN": "This connection origin is not permitted to issue, renew another device's credential, or revoke direct access.",
+    "DIRECT_CREDENTIAL_EXPIRED": "The direct connection credential has expired or was revoked. Reconnect to refresh authorization.",
+    "DIRECT_PAIR_CODE_INVALID": "This direct pairing link is invalid, expired, or already used. Generate a new link and try again.",
+    "DIRECT_TLS_UNAVAILABLE": "Direct local network access is currently unavailable on this device. Check device connection settings."
   },
   "session": {
     "new_chat": "New Chat",

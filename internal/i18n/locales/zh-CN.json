@@ -125,7 +125,11 @@
     "ARTIFACT_BLOB_CHECKSUM_MISMATCH": "产物文件内容校验未通过，已放弃损坏数据，请重新同步或上传",
     "ARTIFACT_TYPE_UNAVAILABLE": "未安装或未启用对应查看插件，当前仅可查看原始文件列表",
     "COMMENT_THREAD_NOT_FOUND": "找不到指定的评论线程，可能已被删除",
-    "COMMENT_LIMIT_EXCEEDED": "评论数量或单条字数已达上限，请精简后再试"
+    "COMMENT_LIMIT_EXCEEDED": "评论数量或单条字数已达上限，请精简后再试",
+    "DIRECT_CREDENTIAL_ORIGIN_FORBIDDEN": "当前连接来源不允许签发、跨设备续期或吊销直连凭据",
+    "DIRECT_CREDENTIAL_EXPIRED": "直连访问凭据已过期或被吊销，请重新连接以刷新授权",
+    "DIRECT_PAIR_CODE_INVALID": "离线配对链接无效、已过期或已被使用，请重新生成后再试",
+    "DIRECT_TLS_UNAVAILABLE": "宿主机局域网直连监听当前不可用，请检查设备连接设置"
   },
   "session": {
     "new_chat": "新对话",

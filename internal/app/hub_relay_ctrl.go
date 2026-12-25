@@ -46,12 +46,14 @@ type hubRelayController struct {
 	cfgMgr    contracts.ConfigManager
 	ephemeral bool
 
-	reloadMu  sync.Mutex
-	mu        sync.Mutex
-	svcsReady bool
-	svcs      transport.Services
-	instances map[string]*managedHubRelay
-	nextGen   uint64
+	reloadMu           sync.Mutex
+	mu                 sync.Mutex
+	svcsReady          bool
+	svcs               transport.Services
+	directMetaProvider transport.DirectMetaProvider
+	onStateChanged     func()
+	instances          map[string]*managedHubRelay
+	nextGen            uint64
 }
 
 func newHubRelayController(cfgMgr contracts.ConfigManager, ephemeral bool) *hubRelayController {
@@ -67,6 +69,47 @@ func (c *hubRelayController) SetServices(svcs transport.Services) {
 	c.svcs = svcs
 	c.svcsReady = true
 	c.mu.Unlock()
+}
+
+// SetDirectMetaProvider 注册供各 HubConnector 在 register_control 握手时附带的签名直连元数据提供器。
+func (c *hubRelayController) SetDirectMetaProvider(fn transport.DirectMetaProvider) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.directMetaProvider = fn
+	c.mu.Unlock()
+}
+
+// SetOnHubStateChanged 注册连接器状态切换（如进入 HubStateRevoked）时的无锁异步通知回调。
+func (c *hubRelayController) SetOnHubStateChanged(fn func()) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.onStateChanged = fn
+	c.mu.Unlock()
+}
+
+// PushEndpointsUpdated 向当前所有活跃的 VerdorHub 控制通道非阻塞扇出 endpoints_updated 帧。
+func (c *hubRelayController) PushEndpointsUpdated(meta *contracts.SignedDirectMetadata) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	pushers := make([]transport.HubEndpointsPusher, 0, len(c.instances))
+	for _, m := range c.instances {
+		if m == nil || m.instance == nil || m.instance.plugin == nil {
+			continue
+		}
+		if p, ok := m.instance.plugin.(transport.HubEndpointsPusher); ok {
+			pushers = append(pushers, p)
+		}
+	}
+	c.mu.Unlock()
+	for _, p := range pushers {
+		p.PushEndpointsUpdated(meta)
+	}
 }
 
 // ReloadHubRelay 按最新磁盘配置执行无抖动增量 Diff：保留凭据未变且活跃的既有连接，停掉已移除或被吊销连接并拉起新增/更新的 Hub。
@@ -111,6 +154,7 @@ func (c *hubRelayController) ReloadHubRelay(ctx context.Context) error {
 	c.mu.Lock()
 	ready := c.svcsReady
 	svcs := c.svcs
+	directMetaProvider := c.directMetaProvider
 	if !ready {
 		desiredList = nil
 		desiredMap = nil
@@ -192,15 +236,22 @@ func (c *hubRelayController) ReloadHubRelay(ctx context.Context) error {
 			SettingsLocaleProvider: func(cctx context.Context) string {
 				return readSettingsLocaleFromConfig(cctx, c.cfgMgr)
 			},
+			DirectMetaProvider: directMetaProvider,
 			OnStateChange: func(st transport.HubConnectorState, reason string) {
 				c.mu.Lock()
-				defer c.mu.Unlock()
 				cur := c.instances[targetEndpoint]
-				if cur == nil || cur.gen != myGen {
-					return
+				var cb func()
+				if cur != nil && cur.gen == myGen {
+					cur.state = string(st)
+					cur.lastReason = reason
+					if st == transport.HubStateRevoked {
+						cb = c.onStateChanged
+					}
 				}
-				cur.state = string(st)
-				cur.lastReason = reason
+				c.mu.Unlock()
+				if cb != nil {
+					cb()
+				}
 			},
 		})
 

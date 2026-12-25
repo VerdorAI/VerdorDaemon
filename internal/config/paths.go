@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -507,6 +508,48 @@ func WriteFileAtomically(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// ReadDirectState 读取并校验 daemon/hosts/<hosthash>/direct_state.json 中的持久化自动端口状态。
+// 文件不存在时返回零值记录与 nil；若文件为符号链接、权限过宽或内容非法则返回包装了 [contracts.ErrConfigInvalid] 的错误。
+func ReadDirectState(path string) (contracts.DirectStateRecord, error) {
+	if strings.TrimSpace(path) == "" {
+		return contracts.DirectStateRecord{}, fmt.Errorf("%w: direct state file path is empty", contracts.ErrConfigInvalid)
+	}
+	if err := ValidateSensitiveFile(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return contracts.DirectStateRecord{}, nil
+		}
+		return contracts.DirectStateRecord{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return contracts.DirectStateRecord{}, fmt.Errorf("read direct_state.json: %w", err)
+	}
+	var rec contracts.DirectStateRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return contracts.DirectStateRecord{}, fmt.Errorf("%w: parse direct_state.json: %v", contracts.ErrConfigInvalid, err)
+	}
+	if rec.AutoListenPort < 0 || rec.AutoListenPort > 65535 {
+		return contracts.DirectStateRecord{}, fmt.Errorf("%w: invalid auto_listen_port %d", contracts.ErrConfigInvalid, rec.AutoListenPort)
+	}
+	return rec, nil
+}
+
+// WriteDirectState 以 0600 权限原子写入 daemon/hosts/<hosthash>/direct_state.json，严格拒绝父目录与目标文件符号链接。
+func WriteDirectState(path string, state contracts.DirectStateRecord) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("%w: direct state file path is empty", contracts.ErrConfigInvalid)
+	}
+	if state.AutoListenPort < 0 || state.AutoListenPort > 65535 {
+		return fmt.Errorf("%w: invalid auto_listen_port %d", contracts.ErrConfigInvalid, state.AutoListenPort)
+	}
+	raw, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal direct_state.json: %w", err)
+	}
+	raw = append(raw, '\n')
+	return WriteFileAtomically(path, raw, sensitiveFilePerm)
+}
+
 // ==============================
 // 私有目录权限常量、配置选项与安全检查助手
 // ==============================
@@ -663,6 +706,7 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 		EndpointFile:      joinPathForOS(hostDir, "endpoint.json", targetOS),
 		DirectCertFile:    joinPathForOS(hostDir, "direct-cert.pem", targetOS),
 		DirectKeyFile:     joinPathForOS(hostDir, "direct-key.pem", targetOS),
+		DirectStateFile:   joinPathForOS(hostDir, "direct_state.json", targetOS),
 		PluginsDir:        joinPathForOS(daemonDir, "plugins", targetOS),
 		PluginDataDir:     joinPathForOS(daemonDir, "plugin-data", targetOS),
 		ProjectsDir:       joinPathForOS(daemonDir, "p", targetOS),

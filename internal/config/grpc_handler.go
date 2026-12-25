@@ -92,6 +92,8 @@ type ConfigServiceHandler struct {
 	browserHooks            []BrowserSettingsHook                                          // 可选浏览器设置变更广播回调列表（支持 Cookie Store 与 Browser Bridge 共同订阅）
 	computerHooks           []ComputerSettingsHook                                         // 可选 Computer Use 设置变更广播回调列表
 	automationHooks         []AutomationSettingsHook                                       // 可选自动化调度与 Webhook 设置变更广播回调列表
+	directSettingsHook      func(ctx context.Context)                                      // 可选直连配置变更后热重载回调（触发 DirectTLSController.Reload）
+	directEffectiveAddrFn   func() string                                                  // 可选直连监听器当前实际绑定地址只读查询回调（零反向依赖 internal/app）
 	platformAIHook          PlatformAIHook                                                 // 可选平台高阶能力试测与脱敏调用诊断钩子（design/0067）
 	pluginLogsFn            PluginLogsProvider                                             // 可选插件近期结构化日志只读提供者（design/0077）
 	runtimeMeta             RuntimeLogMetadata                                             // 当前守护进程版本与启动代际元数据（design/0077）
@@ -205,6 +207,62 @@ func (h *ConfigServiceHandler) AddAutomationSettingsHook(hook AutomationSettings
 	h.mcpHooksMu.Unlock()
 }
 
+// WithDirectSettingsHook 注册在直连相关设置（或 Hub 绑定态）变更后零重启热重载直连控制器的回调并返回自身。
+func (h *ConfigServiceHandler) WithDirectSettingsHook(fn func(ctx context.Context)) *ConfigServiceHandler {
+	h.SetDirectSettingsHook(fn)
+	return h
+}
+
+// SetDirectSettingsHook 设置在直连相关设置（或 Hub 绑定态）变更后触发的热重载回调。
+func (h *ConfigServiceHandler) SetDirectSettingsHook(fn func(ctx context.Context)) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.directSettingsHook = fn
+	h.mcpHooksMu.Unlock()
+}
+
+// WithDirectEffectiveListenAddrProvider 注册查询当前直连监听实际绑定地址的只读回调并返回自身。
+func (h *ConfigServiceHandler) WithDirectEffectiveListenAddrProvider(fn func() string) *ConfigServiceHandler {
+	h.SetDirectEffectiveListenAddrProvider(fn)
+	return h
+}
+
+// SetDirectEffectiveListenAddrProvider 设置查询当前直连监听实际绑定地址的只读回调。
+func (h *ConfigServiceHandler) SetDirectEffectiveListenAddrProvider(fn func() string) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.directEffectiveAddrFn = fn
+	h.mcpHooksMu.Unlock()
+}
+
+func (h *ConfigServiceHandler) invokeDirectSettingsHook(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.RLock()
+	fn := h.directSettingsHook
+	h.mcpHooksMu.RUnlock()
+	if fn != nil {
+		fn(ctx)
+	}
+}
+
+func (h *ConfigServiceHandler) enrichDirectRuntimeSummary(summary *corev1.GetConfigSummaryResponse) {
+	if h == nil || summary == nil {
+		return
+	}
+	h.mcpHooksMu.RLock()
+	fn := h.directEffectiveAddrFn
+	h.mcpHooksMu.RUnlock()
+	if fn != nil {
+		summary.DirectEffectiveListenAddr = strings.TrimSpace(fn())
+	}
+}
+
 // SetMCPRuntimeProvider 挂载外部 MCP 实时运行态快照查询钩子（通常桥接 ExternalMCPPool.RuntimeSnapshots）。
 func (h *ConfigServiceHandler) SetMCPRuntimeProvider(fn func(context.Context) []contracts.McpServerRuntimeSnapshot) {
 	if h == nil {
@@ -316,6 +374,7 @@ func (h *ConfigServiceHandler) GetConfigSummary(ctx context.Context, _ *corev1.G
 	}
 	modelsCfg, _ := h.manager.Models(ctx)
 	h.modelCatalog.EnrichConfigSummaryWithModels(summary, modelsCfg)
+	h.enrichDirectRuntimeSummary(summary)
 	return summary, nil
 }
 
@@ -329,16 +388,32 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	}
 
 	patch := contracts.SettingsPatch{
-		Locale:               req.Locale,
-		MergeSteering:        req.MergeSteering,
-		MergeFollowUp:        req.MergeFollowUp,
-		DefaultProvider:      req.DefaultProvider,
-		DefaultModel:         req.DefaultModel,
-		DefaultThinkingLevel: req.DefaultThinkingLevel,
-		DirectListenAddr:     req.DirectListenAddr,
-		DirectEnabled:        req.DirectEnabled,
-		HubEndpoint:          req.HubEndpoint,
-		SocketPath:           req.SocketPath,
+		Locale:                        req.Locale,
+		MergeSteering:                 req.MergeSteering,
+		MergeFollowUp:                 req.MergeFollowUp,
+		DefaultProvider:               req.DefaultProvider,
+		DefaultModel:                  req.DefaultModel,
+		DefaultThinkingLevel:          req.DefaultThinkingLevel,
+		DirectListenAddr:              req.DirectListenAddr,
+		DirectEnabled:                 req.DirectEnabled,
+		DirectAutoEnabled:             req.DirectAutoEnabled,
+		DirectAllowPublicWAN:          req.DirectAllowPublicWan,
+		DirectAdvertiseEndpointsToHub: req.DirectAdvertiseEndpointsToHub,
+		DirectLANBeaconEnabled:        req.DirectLanBeaconEnabled,
+		HubEndpoint:                   req.HubEndpoint,
+		SocketPath:                    req.SocketPath,
+	}
+	directMutated := req.DirectListenAddr != nil ||
+		req.DirectEnabled != nil ||
+		req.DirectAutoEnabled != nil ||
+		req.DirectAllowPublicWan != nil ||
+		req.DirectAdvertiseEndpointsToHub != nil ||
+		req.DirectLanBeaconEnabled != nil
+	if req.DirectAdvertiseAddrs != nil {
+		addrs := make([]string, len(req.DirectAdvertiseAddrs.GetAddrs()))
+		copy(addrs, req.DirectAdvertiseAddrs.GetAddrs())
+		patch.DirectAdvertiseAddrs = &addrs
+		directMutated = true
 	}
 	if req.GetBambooCapabilities() != nil {
 		bcReq := req.GetBambooCapabilities()
@@ -498,6 +573,9 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 			}
 		}
 	}
+	if directMutated {
+		h.invokeDirectSettingsHook(ctx)
+	}
 
 	// BUG 0112：解耦写 ACK 与读模型刷新——写盘成功即权威生效，后续 ConfigSummary 构造失败绝不反转写入结果。
 	summary, err := h.manager.ConfigSummary(ctx)
@@ -513,6 +591,7 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	}
 	modelsCfg, _ := h.manager.Models(ctx)
 	h.modelCatalog.EnrichConfigSummaryWithModels(summary, modelsCfg)
+	h.enrichDirectRuntimeSummary(summary)
 	return &corev1.UpdateSettingsResponse{
 		Summary:  summary,
 		Applied:  true,
@@ -1690,6 +1769,7 @@ func (h *ConfigServiceHandler) SetHubRelayConfig(ctx context.Context, req *corev
 			return nil, status.Errorf(codes.Internal, "reload hub relay: %v", err)
 		}
 	}
+	h.invokeDirectSettingsHook(ctx)
 
 	st, err := h.GetHubRelayStatus(ctx, &corev1.GetHubRelayStatusRequest{})
 	if err != nil {
