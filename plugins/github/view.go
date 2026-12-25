@@ -25,7 +25,7 @@ const (
 	defaultViewStaleMs = 30000
 	commitViewStaleMs  = 60000
 
-	changesTabVisibleExpr = "state.detail_tab != 'commits' && state.detail_tab != 'comments' && state.detail_tab != 'checks'"
+	overviewTabVisibleExpr = "state.detail_tab != 'changes' && state.detail_tab != 'commits' && state.detail_tab != 'checks'"
 )
 
 // GetView 构建幽篁无框 `chromeMode: "edge"` 声明式视图：
@@ -66,14 +66,10 @@ func (p *Plugin) GetView(ctx context.Context, host *pluginsdk.HostClient, req *p
 	}
 
 	filterState := p.readFilterState(ctx, host, target.ProjectID)
-	prs, prErr := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, "all", pageSize)
-	issues, issueErr := p.fetchIssues(ctx, host, target.Owner, target.Repo, "all", pageSize)
-	commits, commitErr := p.listUnifiedCommits(ctx, host, target, target.Branch, 20)
-
+	// 蓝图零阻塞直出：不在此同步串行拉取 PR/Issue/Commit，改由前端激活分段按需触发 QueryData("repo:prs|issues|commits") 异步水合。
 	return &pluginv1.GetViewResponse{
 		Document: p.buildMainEdgeDocument(
 			loc, rawViewID, target, filterState, configured, accountMeta, authSnap,
-			prs, prErr, issues, issueErr, commits, commitErr,
 		),
 	}, nil
 }
@@ -122,7 +118,6 @@ func (p *Plugin) InvokeAction(ctx context.Context, host *pluginsdk.HostClient, r
 		p.invalidateHTTPCache()
 		p.bumpDataRev()
 		viewID := firstNonEmpty(strings.TrimSpace(req.GetViewId()), "main")
-		p.emitRefreshViewEffect(ctx, host, viewID)
 		slot := "compact"
 		if route, ok := parseDetailViewRoute(viewID); ok && !route.IsRail {
 			slot = "sheet"
@@ -151,7 +146,6 @@ func (p *Plugin) InvokeAction(ctx context.Context, host *pluginsdk.HostClient, r
 		}
 		p.invalidateHTTPCache()
 		p.bumpDataRev()
-		p.emitRefreshViewEffect(ctx, host, "")
 		viewResp, _ := p.GetView(ctx, host, &pluginv1.GetViewRequest{ViewId: "main", Slot: "compact", PageSize: req.GetPageSize(), Locale: loc})
 		return &pluginv1.InvokeActionResponse{
 			Ok:              true,
@@ -164,7 +158,6 @@ func (p *Plugin) InvokeAction(ctx context.Context, host *pluginsdk.HostClient, r
 		}
 		p.invalidateHTTPCache()
 		p.bumpDataRev()
-		p.emitRefreshViewEffect(ctx, host, "")
 		viewResp, _ := p.GetView(ctx, host, &pluginv1.GetViewRequest{ViewId: "main", Slot: "compact", Locale: loc})
 		return &pluginv1.InvokeActionResponse{
 			Ok:              true,
@@ -181,7 +174,6 @@ func (p *Plugin) InvokeAction(ctx context.Context, host *pluginsdk.HostClient, r
 		}
 		p.invalidateHTTPCache()
 		p.bumpDataRev()
-		p.emitRefreshViewEffect(ctx, host, "")
 		viewResp, _ := p.GetView(ctx, host, &pluginv1.GetViewRequest{ViewId: "main", Slot: "compact", PageSize: req.GetPageSize(), Locale: loc})
 		return &pluginv1.InvokeActionResponse{
 			Ok:              true,
@@ -276,18 +268,8 @@ func (p *Plugin) buildMainEdgeDocument(
 	configured bool,
 	accountMeta *pluginv1.PluginAuthAccountMeta,
 	authSnap deviceAuthSnapshot,
-	prs []ghPullRequest,
-	prErr error,
-	issues []ghIssue,
-	issueErr error,
-	commits []unifiedCommitItem,
-	commitErr error,
 ) *pluginv1.ViewDocument {
-	orderedPRs := prioritizeCurrentBranchPRs(prs, target.Branch, target.HeadSHA)
 	defaultTab := "prs"
-	if len(orderedPRs) == 0 && len(issues) > 0 {
-		defaultTab = "issues"
-	}
 
 	var accountLogin string
 	if accountMeta != nil {
@@ -356,9 +338,9 @@ func (p *Plugin) buildMainEdgeDocument(
 		ClientOnly: true,
 		PropsJson: mustJSON(map[string]any{
 			"options": []map[string]any{
-				{"value": "prs", "label": t(loc, "view.tab_prs", nil), "count": countItemsMatchingFilter(orderedPRs, filterState, func(it ghPullRequest) string { return it.State })},
-				{"value": "issues", "label": t(loc, "view.tab_issues", nil), "count": countItemsMatchingFilter(issues, filterState, func(it ghIssue) string { return it.State })},
-				{"value": "commits", "label": t(loc, "view.tab_commits", nil), "count": len(commits)},
+				{"value": "prs", "label": t(loc, "view.tab_prs", nil)},
+				{"value": "issues", "label": t(loc, "view.tab_issues", nil)},
+				{"value": "commits", "label": t(loc, "view.tab_commits", nil)},
 			},
 		}),
 	}
@@ -404,9 +386,9 @@ func (p *Plugin) buildMainEdgeDocument(
 		authCard,
 		rootSegmented,
 		filterBar,
-		buildPRCompactListNode(loc, target, orderedPRs, prErr),
-		buildIssueCompactListNode(loc, target, issues, issueErr),
-		buildCommitCompactListNode(loc, target, commits, commitErr),
+		buildPRCompactListNode(loc, target),
+		buildIssueCompactListNode(loc, target),
+		buildCommitCompactListNode(loc, target),
 	}
 
 	doc := &pluginv1.ViewDocument{
@@ -415,7 +397,6 @@ func (p *Plugin) buildMainEdgeDocument(
 		StaleAfterMs: defaultViewStaleMs,
 		DataRev: p.computeMainDataRev(
 			loc, viewID, target, filterState, configured, accountLogin, authSnap,
-			orderedPRs, prErr, issues, issueErr, commits, commitErr,
 		),
 		StateJson: mustJSON(state),
 		Root: &pluginv1.ViewNode{
@@ -526,17 +507,7 @@ func buildToolbarAccountButton(loc string, configured bool, accountLogin string)
 	}
 }
 
-func buildPRCompactListNode(loc string, target resolvedRepo, prs []ghPullRequest, prErr error) *pluginv1.ViewNode {
-	const visibleExpr = "state.root_tab != 'issues' && state.root_tab != 'commits'"
-	if prErr != nil {
-		return &pluginv1.ViewNode{
-			Id:          "gh-pr-error",
-			Kind:        "text",
-			Text:        prErr.Error(),
-			Tone:        "destructive",
-			VisibleWhen: visibleExpr,
-		}
-	}
+func buildPRCompactItems(loc string, target resolvedRepo, prs []ghPullRequest) []map[string]any {
 	slug := target.Slug()
 	items := make([]map[string]any, 0, len(prs))
 	for _, pr := range prs {
@@ -599,34 +570,33 @@ func buildPRCompactListNode(loc string, target resolvedRepo, prs []ghPullRequest
 			},
 		})
 	}
+	return items
+}
+
+func buildPRCompactListNode(loc string, target resolvedRepo) *pluginv1.ViewNode {
+	const visibleExpr = "state.root_tab != 'issues' && state.root_tab != 'commits'"
+	props := map[string]any{
+		"row_key":            "id",
+		"filterStateKey":     "search_query",
+		"secondaryFilterKey": "state_filter",
+		"localFilterFields":  []string{"title", "subtitle", "number", "author", "branch"},
+		"emptyText":          t(loc, "view.pr_empty_compact", nil),
+	}
+	if slug := target.Slug(); slug != "" {
+		props["dataParams"] = map[string]string{"repo": slug}
+	}
 	return &pluginv1.ViewNode{
 		Id:                  "gh-pr-list",
 		Kind:                "compact_list",
-		ActionId:            "open_item",
+		DataKey:             "repo:prs",
+		ClientOnly:          true,
 		VisibleWhen:         visibleExpr,
 		OptimisticSheetJson: `{"viewIdTemplate":"pr-{{repo}}#{{number}}","titleTemplate":"#{{number}} {{title}}","subtitleTemplate":"{{head}} → {{base}}","skeletonKind":"code_review"}`,
-		PropsJson: mustJSON(map[string]any{
-			"row_key":            "id",
-			"filterStateKey":     "search_query",
-			"secondaryFilterKey": "state_filter",
-			"localFilterFields":  []string{"title", "subtitle", "number", "author", "branch"},
-			"emptyText":          t(loc, "view.pr_empty_compact", nil),
-			"items":              items,
-		}),
+		PropsJson:           mustJSON(props),
 	}
 }
 
-func buildIssueCompactListNode(loc string, target resolvedRepo, issues []ghIssue, issueErr error) *pluginv1.ViewNode {
-	const visibleExpr = "state.root_tab == 'issues'"
-	if issueErr != nil {
-		return &pluginv1.ViewNode{
-			Id:          "gh-issue-error",
-			Kind:        "text",
-			Text:        issueErr.Error(),
-			Tone:        "destructive",
-			VisibleWhen: visibleExpr,
-		}
-	}
+func buildIssueCompactItems(loc string, target resolvedRepo, issues []ghIssue) []map[string]any {
 	slug := target.Slug()
 	items := make([]map[string]any, 0, len(issues))
 	for _, it := range issues {
@@ -685,34 +655,33 @@ func buildIssueCompactListNode(loc string, target resolvedRepo, issues []ghIssue
 			},
 		})
 	}
+	return items
+}
+
+func buildIssueCompactListNode(loc string, target resolvedRepo) *pluginv1.ViewNode {
+	const visibleExpr = "state.root_tab == 'issues'"
+	props := map[string]any{
+		"row_key":            "id",
+		"filterStateKey":     "search_query",
+		"secondaryFilterKey": "state_filter",
+		"localFilterFields":  []string{"title", "subtitle", "number", "author", "branch"},
+		"emptyText":          t(loc, "view.issue_empty_compact", nil),
+	}
+	if slug := target.Slug(); slug != "" {
+		props["dataParams"] = map[string]string{"repo": slug}
+	}
 	return &pluginv1.ViewNode{
 		Id:                  "gh-issue-list",
 		Kind:                "compact_list",
-		ActionId:            "open_item",
+		DataKey:             "repo:issues",
+		ClientOnly:          true,
 		VisibleWhen:         visibleExpr,
 		OptimisticSheetJson: `{"viewIdTemplate":"issue-{{repo}}#{{number}}","titleTemplate":"#{{number}} {{title}}","subtitleTemplate":"{{repo}} · Issue","skeletonKind":"document"}`,
-		PropsJson: mustJSON(map[string]any{
-			"row_key":            "id",
-			"filterStateKey":     "search_query",
-			"secondaryFilterKey": "state_filter",
-			"localFilterFields":  []string{"title", "subtitle", "number", "author", "branch"},
-			"emptyText":          t(loc, "view.issue_empty_compact", nil),
-			"items":              items,
-		}),
+		PropsJson:           mustJSON(props),
 	}
 }
 
-func buildCommitCompactListNode(loc string, target resolvedRepo, commits []unifiedCommitItem, commitErr error) *pluginv1.ViewNode {
-	const visibleExpr = "state.root_tab == 'commits'"
-	if commitErr != nil && len(commits) == 0 {
-		return &pluginv1.ViewNode{
-			Id:          "gh-commit-error",
-			Kind:        "text",
-			Text:        commitErr.Error(),
-			Tone:        "destructive",
-			VisibleWhen: visibleExpr,
-		}
-	}
+func buildCommitCompactItems(loc string, target resolvedRepo, commits []unifiedCommitItem) []map[string]any {
 	slug := target.Slug()
 	items := make([]map[string]any, 0, len(commits))
 	for _, c := range commits {
@@ -774,19 +743,28 @@ func buildCommitCompactListNode(loc string, target resolvedRepo, commits []unifi
 			},
 		})
 	}
+	return items
+}
+
+func buildCommitCompactListNode(loc string, target resolvedRepo) *pluginv1.ViewNode {
+	const visibleExpr = "state.root_tab == 'commits'"
+	props := map[string]any{
+		"row_key":           "id",
+		"filterStateKey":    "search_query",
+		"localFilterFields": []string{"title", "subtitle", "number", "author", "branch"},
+		"emptyText":         t(loc, "view.commit_empty_compact", nil),
+	}
+	if slug := target.Slug(); slug != "" {
+		props["dataParams"] = map[string]string{"repo": slug}
+	}
 	return &pluginv1.ViewNode{
 		Id:                  "gh-commit-list",
 		Kind:                "compact_list",
-		ActionId:            "open_item",
+		DataKey:             "repo:commits",
+		ClientOnly:          true,
 		VisibleWhen:         visibleExpr,
 		OptimisticSheetJson: `{"viewIdTemplate":"commit-{{repo}}@{{sha}}","titleTemplate":"@{{shortSha}} {{title}}","subtitleTemplate":"{{repo}} · {{author}}","skeletonKind":"code_review"}`,
-		PropsJson: mustJSON(map[string]any{
-			"row_key":           "id",
-			"filterStateKey":    "search_query",
-			"localFilterFields": []string{"title", "subtitle", "number", "author", "branch"},
-			"emptyText":         t(loc, "view.commit_empty_compact", nil),
-			"items":             items,
-		}),
+		PropsJson:           mustJSON(props),
 	}
 }
 
@@ -860,65 +838,54 @@ func (p *Plugin) buildDetailRouteDocument(ctx context.Context, host *pluginsdk.H
 		if err != nil {
 			return nil, err
 		}
-		isCrossRepo := defaultTarget.Slug() != "" && !strings.EqualFold(defaultTarget.Slug(), target.Slug())
-		bundle, err := p.fetchPullRequestBundle(ctx, host, target.Owner, target.Repo, route.Number)
-		if err != nil {
-			return nil, err
-		}
+		isCrossRepo := target.Slug() != "" && !strings.EqualFold(defaultTarget.Slug(), target.Slug())
+		// 详情两栏骨架零网络阻塞秒出：PR 文件/提交/评论/检查均由可见原语按需触发独立 QueryData 切片水合。
 		if route.IsRail {
-			return p.buildPRRailDocument(loc, requestedViewID, target, bundle, isCrossRepo), nil
+			return p.buildPRRailDocument(loc, requestedViewID, target, route.Number, isCrossRepo), nil
 		}
-		return p.buildPRSheetDocument(loc, requestedViewID, target, bundle, isCrossRepo), nil
+		return p.buildPRSheetDocument(loc, requestedViewID, target, route.Number, isCrossRepo), nil
 
 	case "issue":
 		target, err := p.resolveTargetRepo(ctx, host, route.Owner, route.Repo, "")
 		if err != nil {
 			return nil, err
 		}
-		issue, err := p.fetchIssue(ctx, host, target.Owner, target.Repo, route.Number)
-		if err != nil {
-			return nil, err
-		}
+		isCrossRepo := target.Slug() != "" && !strings.EqualFold(defaultTarget.Slug(), target.Slug())
 		if route.IsRail {
-			return p.buildIssueRailDocument(loc, requestedViewID, target, issue), nil
+			return p.buildIssueRailDocument(loc, requestedViewID, target, route.Number, isCrossRepo), nil
 		}
-		comments, _ := p.fetchIssueComments(ctx, host, target.Owner, target.Repo, route.Number, 30)
-		return p.buildIssueSheetDocument(loc, requestedViewID, target, issue, comments), nil
+		return p.buildIssueSheetDocument(loc, requestedViewID, target, route.Number, isCrossRepo), nil
 
 	case "commit":
 		target, err := p.resolveTargetRepoOrLocalMount(ctx, host, route.Owner, route.Repo, "")
 		if err != nil {
 			return nil, err
 		}
-		isCrossRepo := defaultTarget.Slug() != "" && target.Slug() != "" && !strings.EqualFold(defaultTarget.Slug(), target.Slug())
-		meta, files, _, err := p.resolveCommitChanges(ctx, host, target, route.SHA)
-		if err != nil {
-			return nil, err
-		}
+		isCrossRepo := target.Slug() != "" && !strings.EqualFold(defaultTarget.Slug(), target.Slug())
+		// Commit 两栏骨架零 git 子进程阻塞秒出：左侧 diff_viewer 与右侧 file_tree 共享同一 commit:<sha>:files 切片。
 		if route.IsRail {
-			return p.buildCommitRailDocument(loc, requestedViewID, target, route.SHA, meta, files, isCrossRepo), nil
+			return p.buildCommitRailDocument(loc, requestedViewID, target, route.SHA, isCrossRepo), nil
 		}
-		return p.buildCommitSheetDocument(loc, requestedViewID, target, route.SHA, meta, files, isCrossRepo), nil
+		return p.buildCommitSheetDocument(loc, requestedViewID, target, route.SHA, isCrossRepo), nil
 
 	default:
 		return nil, errors.New(t(loc, "view.err_unknown_item", nil))
 	}
 }
 
-func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, bundle *ghPullRequestBundle, isCrossRepo bool) *pluginv1.ViewDocument {
-	pr := bundle.PR
+func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, number int, isCrossRepo bool) *pluginv1.ViewDocument {
 	slug := target.Slug()
-	filesDataKey := fmt.Sprintf("pr:%d:files", pr.Number)
-	checksDataKey := fmt.Sprintf("pr:%d:checks", pr.Number)
+	filesDataKey := formatPRSliceDataKey(slug, number, "files")
+	checksDataKey := formatPRSliceDataKey(slug, number, "checks")
+	discussionDataKey := formatPRSliceDataKey(slug, number, "discussion")
 
 	fileTreeProps := map[string]any{
 		"repo":   slug,
-		"number": pr.Number,
+		"number": number,
 	}
 	checkListProps := map[string]any{
 		"repo":   slug,
-		"number": pr.Number,
-		"checks": bundle.Checks,
+		"number": number,
 	}
 	if isCrossRepo {
 		dataParams := map[string]string{"repo": slug}
@@ -926,51 +893,32 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, bu
 		checkListProps["dataParams"] = dataParams
 	}
 
-	kvItems := []map[string]string{
-		{"key": t(loc, "view.meta_state", nil), "value": prLocalizedStateLabel(loc, pr)},
-		{"key": t(loc, "view.meta_branch", nil), "value": fmt.Sprintf("%s → %s", pr.Head.Ref, pr.Base.Ref)},
-		{"key": t(loc, "view.meta_author", nil), "value": "@" + pr.User.Login},
-		{"key": t(loc, "view.meta_review", nil), "value": formatReviewDecision(loc, pr.ReviewDecision)},
-		{"key": t(loc, "view.meta_changes", nil), "value": fmt.Sprintf("+%d / -%d", pr.Additions, pr.Deletions)},
-	}
-	if lbs := extractLabelNames(pr.Labels, 5); len(lbs) > 0 {
-		kvItems = append(kvItems, map[string]string{
-			"key":   t(loc, "view.meta_labels", nil),
-			"value": strings.Join(lbs, ", "),
-		})
-	}
+	prWebURL := fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), slug, number)
 
-	metaActions := []*pluginv1.ViewNode{
-		{
-			Id:       "gh-pr-rail-quote",
-			Kind:     "button",
-			Label:    t(loc, "view.quote_to_chat_btn", nil),
-			ActionId: fmt.Sprintf("quote_pr:%d", pr.Number),
-			Tone:     "primary",
-		},
+	sidebarProps := map[string]any{
+		"entityKind":           "pr",
+		"repo":                 slug,
+		"number":               number,
+		"url":                  prWebURL,
+		"quoteActionId":        fmt.Sprintf("quote_pr:%d", number),
+		"quoteLabel":           t(loc, "view.quote_to_chat_btn", nil),
+		"openWebLabel":         t(loc, "view.open_in_github_btn", nil),
+		"reviewSubmitActionId": "submit_pr_review_comments",
+		"reviewSubmitLabel":    t(loc, "view.submit_review_btn", nil),
 	}
-	prWebURL := firstNonEmpty(pr.HTMLURL, fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), slug, pr.Number))
-	if strings.HasPrefix(prWebURL, "https://") || strings.HasPrefix(prWebURL, "http://") {
-		metaActions = append(metaActions, &pluginv1.ViewNode{
-			Id:                "gh-pr-rail-open-web",
-			Kind:              "button",
-			Label:             t(loc, "view.open_in_github_btn", nil),
-			ActionId:          "open_pr_web",
-			ActionKind:        "open_link",
-			ActionPayloadJson: mustJSON(map[string]string{"url": prWebURL}),
-			Tone:              "default",
-		})
+	if isCrossRepo {
+		sidebarProps["dataParams"] = map[string]string{"repo": slug}
 	}
 
 	doc := &pluginv1.ViewDocument{
 		ViewId:       viewID,
 		ChromeMode:   edgeChromeMode,
 		StaleAfterMs: defaultViewStaleMs,
-		DataRev:      p.bumpDataRev(),
+		DataRev:      p.computeDetailDataRev(loc, viewID, slug, strconv.Itoa(number)),
 		StateJson: mustJSON(map[string]any{
 			"repo":       slug,
-			"number":     pr.Number,
-			"detail_tab": "changes",
+			"number":     number,
+			"detail_tab": "overview",
 		}),
 		Root: &pluginv1.ViewNode{
 			Id:      "gh-pr-rail-root",
@@ -992,8 +940,8 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, bu
 						{
 							Id:   "gh-pr-rail-badge",
 							Kind: "badge",
-							Text: fmt.Sprintf("#%d · %s", pr.Number, prLocalizedStateLabel(loc, pr)),
-							Tone: prStateTone(pr),
+							Text: fmt.Sprintf("#%d", number),
+							Tone: "primary",
 						},
 					},
 				},
@@ -1004,12 +952,20 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, bu
 					ClientOnly: true,
 					PropsJson: mustJSON(map[string]any{
 						"options": []map[string]string{
+							{"value": "overview", "label": t(loc, "view.detail_tab_overview", nil)},
 							{"value": "changes", "label": t(loc, "view.detail_tab_changes", nil)},
 							{"value": "commits", "label": t(loc, "view.detail_tab_commits", nil)},
-							{"value": "comments", "label": t(loc, "view.detail_tab_comments", nil)},
 							{"value": "checks", "label": t(loc, "view.detail_tab_checks", nil)},
 						},
 					}),
+				},
+				{
+					Id:          "gh-pr-comments-rail-meta",
+					Kind:        "entity_sidebar",
+					DataKey:     discussionDataKey,
+					ClientOnly:  true,
+					VisibleWhen: overviewTabVisibleExpr,
+					PropsJson:   mustJSON(sidebarProps),
 				},
 				{
 					Id:           "gh-pr-file-tree",
@@ -1018,7 +974,7 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, bu
 					StateKey:     "active_file",
 					ClientOnly:   true,
 					LinkTargetId: "pr-diff-viewer",
-					VisibleWhen:  changesTabVisibleExpr,
+					VisibleWhen:  "state.detail_tab == 'changes'",
 					PropsJson:    mustJSON(fileTreeProps),
 				},
 				{
@@ -1030,39 +986,8 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, bu
 							Id:    "gh-pr-commits-rail-title",
 							Kind:  "text",
 							Label: t(loc, "view.commits_rail_title", nil),
-							Text: t(loc, "view.commits_rail_hint", map[string]string{
-								"head": pr.Head.Ref,
-								"base": pr.Base.Ref,
-							}),
-							Tone: "muted",
-						},
-						{
-							Id:   "gh-pr-commits-rail-stats",
-							Kind: "kv",
-							PropsJson: mustJSON(map[string]any{
-								"items": []map[string]string{
-									{"key": t(loc, "view.meta_branch", nil), "value": fmt.Sprintf("%s → %s", pr.Head.Ref, pr.Base.Ref)},
-									{"key": t(loc, "view.meta_changes", nil), "value": fmt.Sprintf("+%d / -%d", pr.Additions, pr.Deletions)},
-								},
-							}),
-						},
-					},
-				},
-				{
-					Id:          "gh-pr-comments-rail-meta",
-					Kind:        "stack",
-					VisibleWhen: "state.detail_tab == 'comments'",
-					Children: []*pluginv1.ViewNode{
-						{
-							Id:        "gh-pr-meta-kv",
-							Kind:      "kv",
-							PropsJson: mustJSON(map[string]any{"items": kvItems}),
-						},
-						{
-							Id:        "gh-pr-meta-actions",
-							Kind:      "stack",
-							PropsJson: `{"direction":"row"}`,
-							Children:  metaActions,
+							Text:  fmt.Sprintf("%s#%d", slug, number),
+							Tone:  "muted",
 						},
 					},
 				},
@@ -1082,12 +1007,12 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, bu
 	return doc
 }
 
-func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, bundle *ghPullRequestBundle, isCrossRepo bool) *pluginv1.ViewDocument {
-	pr := bundle.PR
+func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, number int, isCrossRepo bool) *pluginv1.ViewDocument {
 	slug := target.Slug()
-	filesDataKey := fmt.Sprintf("pr:%d:files", pr.Number)
-	commitsDataKey := fmt.Sprintf("pr:%d:commits", pr.Number)
-	checksDataKey := fmt.Sprintf("pr:%d:checks", pr.Number)
+	filesDataKey := formatPRSliceDataKey(slug, number, "files")
+	commitsDataKey := formatPRSliceDataKey(slug, number, "commits")
+	discussionDataKey := formatPRSliceDataKey(slug, number, "discussion")
+	checksDataKey := formatPRSliceDataKey(slug, number, "checks")
 
 	diffProps := map[string]any{
 		"mountId":              target.MountID,
@@ -1095,7 +1020,7 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, b
 		"allowInlineComment":   true,
 		"reviewActionId":       "submit_pr_review_comments",
 		"reviewSubmitActionId": "submit_pr_review_comments",
-		"targetNumber":         pr.Number,
+		"targetNumber":         number,
 		"repo":                 slug,
 	}
 	gitGraphProps := map[string]any{
@@ -1103,76 +1028,58 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, b
 		"drillActionId":    "drill_commit",
 		"openViewIdPrefix": fmt.Sprintf("commit-%s@", slug),
 	}
+	discussionProps := map[string]any{
+		"entityKind":       "pr",
+		"repo":             slug,
+		"number":           number,
+		"bodyTitle":        "",
+		"replyPlaceholder": t(loc, "view.reply_placeholder", nil),
+		"replySubmitLabel": t(loc, "view.reply_submit_btn", nil),
+		"replyActionId":    "reply_issue_or_pr",
+		"replyPayload": map[string]any{
+			"repo":   slug,
+			"kind":   "pr",
+			"number": number,
+		},
+	}
 	checksDetailProps := map[string]any{
 		"repo":   slug,
-		"number": pr.Number,
-		"checks": bundle.Checks,
+		"number": number,
 	}
 	if isCrossRepo {
 		dataParams := map[string]string{"repo": slug}
 		diffProps["dataParams"] = dataParams
 		gitGraphProps["dataParams"] = dataParams
+		discussionProps["dataParams"] = dataParams
 		checksDetailProps["dataParams"] = dataParams
 	}
 
-	threadComments := make([]map[string]any, 0, len(bundle.IssueComments))
-	for _, c := range bundle.IssueComments {
-		threadComments = append(threadComments, map[string]any{
-			"id":        strconv.FormatInt(c.ID, 10),
-			"author":    c.User.Login,
-			"createdAt": shortISODate(c.CreatedAt),
-			"body":      c.Body,
-			"url":       c.HTMLURL,
-		})
-	}
-	bodyMD := strings.TrimSpace(pr.Body)
-	if bodyMD == "" {
-		bodyMD = t(loc, "view.pr_body_empty", nil)
-	}
-
-	cs := summarizeCheckRuns(bundle.Checks, loc)
+	prWebURL := fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), slug, number)
 	checkActions := []*pluginv1.ViewNode{
 		{
-			Id:         "gh-pr-quote-checks",
-			Kind:       "button",
-			Label:      t(loc, "view.copy_checks_btn", nil),
-			ActionId:   "quote_checks",
-			ActionKind: "compose_quote",
-			ActionPayloadJson: mustJSON(map[string]string{
-				"text": t(loc, "view.quote_checks", map[string]string{
-					"repo":    slug,
-					"number":  strconv.Itoa(pr.Number),
-					"summary": cs.Text,
-				}),
-			}),
-			Tone: "default",
-		},
-	}
-	if pr.HTMLURL != "" {
-		checkActions = append(checkActions, &pluginv1.ViewNode{
 			Id:                "gh-pr-checks-open-web",
 			Kind:              "button",
 			Label:             t(loc, "view.open_in_github_btn", nil),
 			ActionId:          "open_pr_checks_web",
 			ActionKind:        "open_link",
-			ActionPayloadJson: mustJSON(map[string]string{"url": pr.HTMLURL + "/checks"}),
+			ActionPayloadJson: mustJSON(map[string]string{"url": prWebURL + "/checks"}),
 			Tone:              "default",
-		})
+		},
 	}
 
-	canonicalViewID := firstNonEmpty(viewID, formatPRViewID(slug, pr.Number))
+	canonicalViewID := firstNonEmpty(viewID, formatPRViewID(slug, number))
 	doc := &pluginv1.ViewDocument{
 		ViewId:       canonicalViewID,
 		ChromeMode:   edgeChromeMode,
 		StaleAfterMs: defaultViewStaleMs,
-		DataRev:      p.bumpDataRev(),
-		Title:        fmt.Sprintf("#%d %s", pr.Number, pr.Title),
-		Subtitle:     fmt.Sprintf("%s → %s", pr.Head.Ref, pr.Base.Ref),
+		DataRev:      p.computeDetailDataRev(loc, canonicalViewID, slug, strconv.Itoa(number)),
+		Title:        fmt.Sprintf("#%d", number),
+		Subtitle:     slug,
 		StateJson: mustJSON(map[string]any{
 			"repo":           slug,
-			"number":         pr.Number,
+			"number":         number,
 			"selectedItemId": canonicalViewID,
-			"detail_tab":     "changes",
+			"detail_tab":     "overview",
 		}),
 		Root: &pluginv1.ViewNode{
 			Id:      "gh-pr-sheet-root",
@@ -1180,11 +1087,18 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, b
 			Surface: "base",
 			Children: []*pluginv1.ViewNode{
 				{
+					Id:          "pr-comment-thread",
+					Kind:        "comment_thread",
+					DataKey:     discussionDataKey,
+					VisibleWhen: overviewTabVisibleExpr,
+					PropsJson:   mustJSON(discussionProps),
+				},
+				{
 					Id:          "pr-diff-viewer",
 					Kind:        "diff_viewer",
 					DataKey:     filesDataKey,
 					StateKey:    "active_file",
-					VisibleWhen: changesTabVisibleExpr,
+					VisibleWhen: "state.detail_tab == 'changes'",
 					PropsJson:   mustJSON(diffProps),
 				},
 				{
@@ -1196,26 +1110,6 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, b
 					PropsJson:   mustJSON(gitGraphProps),
 				},
 				{
-					Id:          "pr-comment-thread",
-					Kind:        "comment_thread",
-					VisibleWhen: "state.detail_tab == 'comments'",
-					PropsJson: mustJSON(map[string]any{
-						"bodyTitle":        fmt.Sprintf("#%d %s", pr.Number, pr.Title),
-						"bodyAuthor":       pr.User.Login,
-						"bodyCreatedAt":    shortISODate(pr.UpdatedAt),
-						"bodyMarkdown":     bodyMD,
-						"comments":         threadComments,
-						"replyPlaceholder": t(loc, "view.reply_placeholder", nil),
-						"replySubmitLabel": t(loc, "view.reply_submit_btn", nil),
-						"replyActionId":    "reply_issue_or_pr",
-						"replyPayload": map[string]any{
-							"repo":   slug,
-							"kind":   "pr",
-							"number": pr.Number,
-						},
-					}),
-				},
-				{
 					Id:          "pr-checks-canvas",
 					Kind:        "stack",
 					VisibleWhen: "state.detail_tab == 'checks'",
@@ -1223,7 +1117,7 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, b
 						{
 							Id:       "gh-pr-checks-toolbar",
 							Kind:     "toolbar",
-							Label:    t(loc, "view.ci_prefix", map[string]string{"summary": cs.Text}),
+							Label:    t(loc, "view.detail_tab_checks", nil),
 							Children: checkActions,
 						},
 						{
@@ -1246,18 +1140,18 @@ func (p *Plugin) buildCommitRailDocument(
 	loc, viewID string,
 	target resolvedRepo,
 	requestedSHA string,
-	meta unifiedCommitItem,
-	files []sliceFileChangeItem,
 	isCrossRepo bool,
 ) *pluginv1.ViewDocument {
-	shaKey := firstNonEmpty(strings.TrimSpace(requestedSHA), meta.Hash)
-	dataKey := fmt.Sprintf("commit:%s:files", shaKey)
-	treeProps := map[string]any{
-		"repo":  target.Slug(),
-		"sha":   meta.Hash,
-		"files": files,
+	shaKey := strings.TrimSpace(requestedSHA)
+	if shaKey == "" {
+		shaKey = "HEAD"
 	}
-	if isCrossRepo {
+	dataKey := formatCommitSliceDataKey(target.Slug(), shaKey, "files")
+	treeProps := map[string]any{
+		"repo": target.Slug(),
+		"sha":  shaKey,
+	}
+	if isCrossRepo && target.Slug() != "" {
 		treeProps["dataParams"] = map[string]string{"repo": target.Slug()}
 	}
 
@@ -1265,10 +1159,10 @@ func (p *Plugin) buildCommitRailDocument(
 		ViewId:       viewID,
 		ChromeMode:   edgeChromeMode,
 		StaleAfterMs: commitViewStaleMs,
-		DataRev:      p.bumpDataRev(),
+		DataRev:      p.computeDetailDataRev(loc, viewID, target.Slug(), shaKey),
 		StateJson: mustJSON(map[string]any{
 			"repo": target.Slug(),
-			"sha":  meta.Hash,
+			"sha":  shaKey,
 		}),
 		Root: &pluginv1.ViewNode{
 			Id:      "gh-commit-rail-root",
@@ -1290,7 +1184,7 @@ func (p *Plugin) buildCommitRailDocument(
 						{
 							Id:   "gh-commit-sha-badge",
 							Kind: "badge",
-							Text: "@" + meta.ShortHash,
+							Text: "@" + shortCommitSHA(shaKey),
 							Tone: "default",
 						},
 					},
@@ -1315,34 +1209,34 @@ func (p *Plugin) buildCommitSheetDocument(
 	loc, viewID string,
 	target resolvedRepo,
 	requestedSHA string,
-	meta unifiedCommitItem,
-	files []sliceFileChangeItem,
 	isCrossRepo bool,
 ) *pluginv1.ViewDocument {
-	shaKey := firstNonEmpty(strings.TrimSpace(requestedSHA), meta.Hash)
-	dataKey := fmt.Sprintf("commit:%s:files", shaKey)
+	shaKey := strings.TrimSpace(requestedSHA)
+	if shaKey == "" {
+		shaKey = "HEAD"
+	}
+	dataKey := formatCommitSliceDataKey(target.Slug(), shaKey, "files")
 	diffProps := map[string]any{
 		"mountId":            target.MountID,
 		"allowReview":        false,
 		"allowInlineComment": false,
 		"repo":               target.Slug(),
-		"files":              files,
 	}
-	if isCrossRepo {
+	if isCrossRepo && target.Slug() != "" {
 		diffProps["dataParams"] = map[string]string{"repo": target.Slug()}
 	}
 
-	canonicalViewID := firstNonEmpty(viewID, formatCommitViewID(target.Slug(), meta.Hash))
+	canonicalViewID := firstNonEmpty(viewID, formatCommitViewID(target.Slug(), shaKey))
 	doc := &pluginv1.ViewDocument{
 		ViewId:       canonicalViewID,
 		ChromeMode:   edgeChromeMode,
 		StaleAfterMs: commitViewStaleMs,
-		DataRev:      p.bumpDataRev(),
-		Title:        fmt.Sprintf("@%s %s", meta.ShortHash, meta.Subject),
-		Subtitle:     fmt.Sprintf("%s · %s", firstNonEmpty(target.Slug(), target.MountAlias), meta.AuthorName),
+		DataRev:      p.computeDetailDataRev(loc, canonicalViewID, target.Slug(), shaKey),
+		Title:        "@" + shortCommitSHA(shaKey),
+		Subtitle:     firstNonEmpty(target.Slug(), target.MountAlias),
 		StateJson: mustJSON(map[string]any{
 			"repo":           target.Slug(),
-			"sha":            meta.Hash,
+			"sha":            shaKey,
 			"selectedItemId": canonicalViewID,
 		}),
 		Root: &pluginv1.ViewNode{
@@ -1357,57 +1251,31 @@ func (p *Plugin) buildCommitSheetDocument(
 	return doc
 }
 
-func (p *Plugin) buildIssueRailDocument(loc, viewID string, target resolvedRepo, issue *ghIssue) *pluginv1.ViewDocument {
+func (p *Plugin) buildIssueRailDocument(loc, viewID string, target resolvedRepo, number int, isCrossRepo bool) *pluginv1.ViewDocument {
 	slug := target.Slug()
-	isClosed := strings.EqualFold(issue.State, "closed")
-	stateText := t(loc, "view.state_open", nil)
-	stateTone := "amber"
-	if isClosed {
-		stateText = t(loc, "view.state_closed", nil)
-		stateTone = "muted"
+	discussionDataKey := formatIssueSliceDataKey(slug, number, "discussion")
+	webURL := fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), slug, number)
+	sidebarProps := map[string]any{
+		"entityKind":    "issue",
+		"repo":          slug,
+		"number":        number,
+		"url":           webURL,
+		"quoteActionId": fmt.Sprintf("quote_issue:%d", number),
+		"quoteLabel":    t(loc, "view.quote_to_chat_btn", nil),
+		"openWebLabel":  t(loc, "view.open_in_github_btn", nil),
 	}
-
-	kvItems := []map[string]string{
-		{"key": t(loc, "view.meta_state", nil), "value": stateText},
-		{"key": t(loc, "view.meta_author", nil), "value": "@" + issue.User.Login},
-	}
-	if lbs := extractLabelNames(issue.Labels, 5); len(lbs) > 0 {
-		kvItems = append(kvItems, map[string]string{
-			"key":   t(loc, "view.meta_labels", nil),
-			"value": strings.Join(lbs, ", "),
-		})
-	}
-
-	actions := []*pluginv1.ViewNode{
-		{
-			Id:       "gh-issue-rail-quote",
-			Kind:     "button",
-			Label:    t(loc, "view.quote_to_chat_btn", nil),
-			ActionId: fmt.Sprintf("quote_issue:%d", issue.Number),
-			Tone:     "primary",
-		},
-	}
-	webURL := firstNonEmpty(issue.HTMLURL, fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), slug, issue.Number))
-	if strings.HasPrefix(webURL, "https://") || strings.HasPrefix(webURL, "http://") {
-		actions = append(actions, &pluginv1.ViewNode{
-			Id:                "gh-issue-rail-open-web",
-			Kind:              "button",
-			Label:             t(loc, "view.open_in_github_btn", nil),
-			ActionId:          "open_issue_web",
-			ActionKind:        "open_link",
-			ActionPayloadJson: mustJSON(map[string]string{"url": webURL}),
-			Tone:              "default",
-		})
+	if isCrossRepo {
+		sidebarProps["dataParams"] = map[string]string{"repo": slug}
 	}
 
 	doc := &pluginv1.ViewDocument{
 		ViewId:       viewID,
 		ChromeMode:   edgeChromeMode,
 		StaleAfterMs: defaultViewStaleMs,
-		DataRev:      p.bumpDataRev(),
+		DataRev:      p.computeDetailDataRev(loc, viewID, slug, strconv.Itoa(number)),
 		StateJson: mustJSON(map[string]any{
 			"repo":   slug,
-			"number": issue.Number,
+			"number": number,
 		}),
 		Root: &pluginv1.ViewNode{
 			Id:      "gh-issue-rail-root",
@@ -1429,21 +1297,17 @@ func (p *Plugin) buildIssueRailDocument(loc, viewID string, target resolvedRepo,
 						{
 							Id:   "gh-issue-rail-badge",
 							Kind: "badge",
-							Text: fmt.Sprintf("#%d · %s", issue.Number, stateText),
-							Tone: stateTone,
+							Text: fmt.Sprintf("#%d", number),
+							Tone: "muted",
 						},
 					},
 				},
 				{
-					Id:        "gh-issue-meta-kv",
-					Kind:      "kv",
-					PropsJson: mustJSON(map[string]any{"items": kvItems}),
-				},
-				{
-					Id:        "gh-issue-meta-actions",
-					Kind:      "stack",
-					PropsJson: `{"direction":"row"}`,
-					Children:  actions,
+					Id:         "gh-issue-meta-kv",
+					Kind:       "entity_sidebar",
+					DataKey:    discussionDataKey,
+					ClientOnly: true,
+					PropsJson:  mustJSON(sidebarProps),
 				},
 			},
 		},
@@ -1452,54 +1316,45 @@ func (p *Plugin) buildIssueRailDocument(loc, viewID string, target resolvedRepo,
 	return doc
 }
 
-func (p *Plugin) buildIssueSheetDocument(loc, viewID string, target resolvedRepo, issue *ghIssue, comments []ghIssueComment) *pluginv1.ViewDocument {
+func (p *Plugin) buildIssueSheetDocument(loc, viewID string, target resolvedRepo, number int, isCrossRepo bool) *pluginv1.ViewDocument {
 	slug := target.Slug()
-	threadComments := make([]map[string]any, 0, len(comments))
-	for _, c := range comments {
-		threadComments = append(threadComments, map[string]any{
-			"id":        strconv.FormatInt(c.ID, 10),
-			"author":    c.User.Login,
-			"createdAt": shortISODate(c.CreatedAt),
-			"body":      c.Body,
-			"url":       c.HTMLURL,
-		})
+	canonicalViewID := firstNonEmpty(viewID, formatIssueViewID(slug, number))
+	discussionDataKey := formatIssueSliceDataKey(slug, number, "discussion")
+	props := map[string]any{
+		"entityKind":       "issue",
+		"repo":             slug,
+		"number":           number,
+		"bodyTitle":        "",
+		"replyPlaceholder": t(loc, "view.reply_placeholder", nil),
+		"replySubmitLabel": t(loc, "view.reply_submit_btn", nil),
+		"replyActionId":    "reply_issue_or_pr",
+		"replyPayload": map[string]any{
+			"repo":   slug,
+			"kind":   "issue",
+			"number": number,
+		},
 	}
-	bodyMD := strings.TrimSpace(issue.Body)
-	if bodyMD == "" {
-		bodyMD = t(loc, "view.issue_body_empty", nil)
+	if isCrossRepo {
+		props["dataParams"] = map[string]string{"repo": slug}
 	}
-	canonicalViewID := firstNonEmpty(viewID, formatIssueViewID(slug, issue.Number))
 
 	doc := &pluginv1.ViewDocument{
 		ViewId:       canonicalViewID,
 		ChromeMode:   edgeChromeMode,
 		StaleAfterMs: defaultViewStaleMs,
-		DataRev:      p.bumpDataRev(),
-		Title:        fmt.Sprintf("#%d %s", issue.Number, issue.Title),
+		DataRev:      p.computeDetailDataRev(loc, canonicalViewID, slug, strconv.Itoa(number)),
+		Title:        fmt.Sprintf("#%d", number),
 		Subtitle:     slug + " · Issue",
 		StateJson: mustJSON(map[string]any{
 			"repo":           slug,
-			"number":         issue.Number,
+			"number":         number,
 			"selectedItemId": canonicalViewID,
 		}),
 		Root: &pluginv1.ViewNode{
-			Id:   "issue-comment-thread",
-			Kind: "comment_thread",
-			PropsJson: mustJSON(map[string]any{
-				"bodyTitle":        fmt.Sprintf("#%d %s", issue.Number, issue.Title),
-				"bodyAuthor":       issue.User.Login,
-				"bodyCreatedAt":    shortISODate(issue.UpdatedAt),
-				"bodyMarkdown":     bodyMD,
-				"comments":         threadComments,
-				"replyPlaceholder": t(loc, "view.reply_placeholder", nil),
-				"replySubmitLabel": t(loc, "view.reply_submit_btn", nil),
-				"replyActionId":    "reply_issue_or_pr",
-				"replyPayload": map[string]any{
-					"repo":   slug,
-					"kind":   "issue",
-					"number": issue.Number,
-				},
-			}),
+			Id:        "issue-comment-thread",
+			Kind:      "comment_thread",
+			DataKey:   discussionDataKey,
+			PropsJson: mustJSON(props),
 		},
 	}
 	doc.LayoutHash = computeLocalizedLayoutHash(doc, loc)
@@ -1578,26 +1433,63 @@ func (p *Plugin) handleReplyIssueOrPRAction(ctx context.Context, host *pluginsdk
 	}, nil
 }
 
-func (p *Plugin) handleSubmitPRReviewCommentsAction(ctx context.Context, host *pluginsdk.HostClient, loc string, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
-	var in struct {
-		Comments []struct {
-			Path string `json:"path"`
-			Line int    `json:"line"`
-			Side string `json:"side"`
-			Body string `json:"body"`
-		} `json:"comments"`
-		Path string `json:"path"`
-		Line int    `json:"line"`
-		Body string `json:"body"`
+func normalizeReviewSide(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "LEFT", "DELETIONS":
+		return "LEFT"
+	default:
+		return "RIGHT"
 	}
-	_ = json.Unmarshal([]byte(req.GetPayloadJson()), &in)
+}
+
+func (p *Plugin) handleSubmitPRReviewCommentsAction(ctx context.Context, host *pluginsdk.HostClient, loc string, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
+	type reviewCommentInput struct {
+		Path      string `json:"path"`
+		Line      int    `json:"line"`
+		StartLine int    `json:"startLine"`
+		Side      string `json:"side"`
+		StartSide string `json:"startSide"`
+		Body      string `json:"body"`
+	}
+	var in struct {
+		Event     string               `json:"event"`
+		Comments  []reviewCommentInput `json:"comments"`
+		Path      string               `json:"path"`
+		Line      int                  `json:"line"`
+		StartLine int                  `json:"startLine"`
+		Side      string               `json:"side"`
+		StartSide string               `json:"startSide"`
+		Body      string               `json:"body"`
+	}
+	if rawPayload := strings.TrimSpace(req.GetPayloadJson()); rawPayload != "" {
+		if err := json.Unmarshal([]byte(rawPayload), &in); err != nil {
+			msg := "审阅参数格式无效，请检查提交内容后重试"
+			if pluginsdk.NormalizeLocale(loc) == pluginsdk.LocaleEnUS {
+				msg = "Invalid review submission payload; please retry"
+			}
+			return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: msg}, nil
+		}
+	}
+
+	event := strings.ToUpper(strings.TrimSpace(in.Event))
+	switch event {
+	case "APPROVE", "REQUEST_CHANGES", "COMMENT":
+	default:
+		event = "COMMENT"
+	}
+
+	reviewBody := ""
 	if len(in.Comments) == 0 && strings.TrimSpace(in.Path) != "" && strings.TrimSpace(in.Body) != "" {
-		in.Comments = append(in.Comments, struct {
-			Path string `json:"path"`
-			Line int    `json:"line"`
-			Side string `json:"side"`
-			Body string `json:"body"`
-		}{Path: in.Path, Line: max(in.Line, 1), Body: in.Body})
+		in.Comments = append(in.Comments, reviewCommentInput{
+			Path:      in.Path,
+			Line:      max(in.Line, 1),
+			StartLine: in.StartLine,
+			Side:      in.Side,
+			StartSide: in.StartSide,
+			Body:      in.Body,
+		})
+	} else {
+		reviewBody = strings.TrimSpace(in.Body)
 	}
 
 	reviewComments := make([]map[string]any, 0, len(in.Comments))
@@ -1607,18 +1499,47 @@ func (p *Plugin) handleSubmitPRReviewCommentsAction(ctx context.Context, host *p
 		if fp == "" || bd == "" {
 			continue
 		}
-		side := strings.ToUpper(strings.TrimSpace(c.Side))
-		if side != "LEFT" {
-			side = "RIGHT"
+		side := normalizeReviewSide(c.Side)
+		endLine := max(c.Line, 1)
+		startLine := c.StartLine
+		var (
+			hasStart  bool
+			startSide string
+		)
+		if startLine > 0 {
+			startSide = side
+			if strings.TrimSpace(c.StartSide) != "" {
+				startSide = normalizeReviewSide(c.StartSide)
+			}
+			if startSide != side {
+				// 跨增删侧（LEFT ↔ RIGHT）：新旧行号分属不同坐标系，只要起止行均 > 0 即透传 start_line 与 start_side。
+				if endLine > 0 {
+					hasStart = true
+				}
+			} else {
+				// 同侧多行：反向选区自动交换起止行号；同侧起止行相同则退化为单行批注。
+				if startLine > endLine {
+					startLine, endLine = endLine, startLine
+				}
+				if startLine < endLine {
+					hasStart = true
+				}
+			}
 		}
-		reviewComments = append(reviewComments, map[string]any{
+		entry := map[string]any{
 			"path": fp,
-			"line": max(c.Line, 1),
+			"line": endLine,
 			"side": side,
 			"body": bd,
-		})
+		}
+		if hasStart {
+			entry["start_line"] = startLine
+			entry["start_side"] = startSide
+		}
+		reviewComments = append(reviewComments, entry)
 	}
-	if len(reviewComments) == 0 {
+	// GitHub REST API 约定：APPROVE 允许空总结与 0 行级批注直接批准；COMMENT / REQUEST_CHANGES 须提供总结语或至少 1 条行级批注。
+	if event != "APPROVE" && reviewBody == "" && len(reviewComments) == 0 {
 		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "view.err_empty_review_comments", nil)}, nil
 	}
 
@@ -1632,8 +1553,13 @@ func (p *Plugin) handleSubmitPRReviewCommentsAction(ctx context.Context, host *p
 	}
 
 	payload := map[string]any{
-		"event":    "COMMENT",
-		"comments": reviewComments,
+		"event": event,
+	}
+	if reviewBody != "" {
+		payload["body"] = reviewBody
+	}
+	if len(reviewComments) > 0 {
+		payload["comments"] = reviewComments
 	}
 	if pr, pErr := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num); pErr == nil && pr != nil && pr.Head.SHA != "" {
 		payload["commit_id"] = pr.Head.SHA
@@ -1645,11 +1571,24 @@ func (p *Plugin) handleSubmitPRReviewCommentsAction(ctx context.Context, host *p
 	}
 	p.invalidateHTTPCache()
 	p.bumpDataRev()
-	toast := t(loc, "view.toast_review_submitted", map[string]string{
+	toastVars := map[string]string{
 		"repo":   target.Slug(),
 		"number": strconv.Itoa(num),
 		"count":  strconv.Itoa(len(reviewComments)),
-	})
+	}
+	var toast string
+	switch event {
+	case "APPROVE":
+		toast = t(loc, "view.toast_review_approved", toastVars)
+	case "REQUEST_CHANGES":
+		toast = t(loc, "view.toast_review_changes_requested", toastVars)
+	default:
+		if len(reviewComments) > 0 {
+			toast = t(loc, "view.toast_review_submitted", toastVars)
+		} else {
+			toast = t(loc, "view.toast_review_commented", toastVars)
+		}
+	}
 	viewID := firstNonEmpty(strings.TrimSpace(req.GetViewId()), formatPRViewID(target.Slug(), num))
 	if host != nil {
 		_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
@@ -1661,8 +1600,11 @@ func (p *Plugin) handleSubmitPRReviewCommentsAction(ctx context.Context, host *p
 	}
 	p.trackPRByNumberBestEffort(ctx, host, req.GetSessionId(), target, num)
 	return &pluginv1.InvokeActionResponse{
-		Ok:         true,
-		ResultJson: mustJSON(map[string]any{"submitted": len(reviewComments)}),
+		Ok: true,
+		ResultJson: mustJSON(map[string]any{
+			"event":     event,
+			"submitted": len(reviewComments),
+		}),
 	}, nil
 }
 
@@ -1774,6 +1716,28 @@ func formatCommitViewID(slug, sha string) string {
 		return fmt.Sprintf("commit-%s@%s", slug, cleanSHA)
 	}
 	return fmt.Sprintf("commit-%s", cleanSHA)
+}
+
+func formatPRSliceDataKey(slug string, number int, subKind string) string {
+	if slug != "" {
+		return fmt.Sprintf("pr:%s#%d:%s", slug, number, subKind)
+	}
+	return fmt.Sprintf("pr:%d:%s", number, subKind)
+}
+
+func formatIssueSliceDataKey(slug string, number int, subKind string) string {
+	if slug != "" {
+		return fmt.Sprintf("issue:%s#%d:%s", slug, number, subKind)
+	}
+	return fmt.Sprintf("issue:%d:%s", number, subKind)
+}
+
+func formatCommitSliceDataKey(slug, sha, subKind string) string {
+	cleanSHA := strings.TrimSpace(sha)
+	if slug != "" {
+		return fmt.Sprintf("commit:%s@%s:%s", slug, cleanSHA, subKind)
+	}
+	return fmt.Sprintf("commit:%s:%s", cleanSHA, subKind)
 }
 
 func prioritizeCurrentBranchPRs(prs []ghPullRequest, branch, headSHA string) []ghPullRequest {
@@ -1920,16 +1884,6 @@ func (p *Plugin) extractActionRepoAndNumber(ctx context.Context, host *pluginsdk
 	return num, o, r
 }
 
-func (p *Plugin) emitRefreshViewEffect(ctx context.Context, host *pluginsdk.HostClient, viewID string) {
-	if host == nil {
-		return
-	}
-	_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
-		ViewId:      viewID,
-		RefreshView: true,
-	})
-}
-
 func buildRepoSelectOptions(loc string, target resolvedRepo) []map[string]string {
 	opts := make([]map[string]string, 0, len(target.Candidates)+1)
 	seen := make(map[string]bool)
@@ -1990,6 +1944,23 @@ func (p *Plugin) computeUnboundDataRev(loc, slot, viewID string, configured bool
 	return 1
 }
 
+func (p *Plugin) computeDetailDataRev(loc, viewID, slug, subjectID string) uint64 {
+	h := fnv.New64a()
+	write := func(s string) {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{0})
+	}
+	write(strconv.FormatUint(p.currentDataRev(), 10))
+	write("locale:" + pluginsdk.NormalizeLocale(loc))
+	write(viewID)
+	write(slug)
+	write(subjectID)
+	if rev := h.Sum64(); rev != 0 {
+		return rev
+	}
+	return 1
+}
+
 func (p *Plugin) computeMainDataRev(
 	loc, viewID string,
 	target resolvedRepo,
@@ -1997,19 +1968,13 @@ func (p *Plugin) computeMainDataRev(
 	configured bool,
 	accountLogin string,
 	authSnap deviceAuthSnapshot,
-	prs []ghPullRequest,
-	prErr error,
-	issues []ghIssue,
-	issueErr error,
-	commits []unifiedCommitItem,
-	commitErr error,
 ) uint64 {
 	h := fnv.New64a()
 	write := func(s string) {
 		_, _ = h.Write([]byte(s))
 		_, _ = h.Write([]byte{0})
 	}
-	write(strconv.FormatUint(p.dataRev.Load(), 10))
+	write(strconv.FormatUint(p.currentDataRev(), 10))
 	write("locale:" + pluginsdk.NormalizeLocale(loc))
 	write(viewID)
 	write(target.Slug())
@@ -2022,27 +1987,6 @@ func (p *Plugin) computeMainDataRev(
 	write(authSnap.Status + ":" + authSnap.UserCode)
 	for _, c := range target.Candidates {
 		write(c.Slug + "@" + c.Branch)
-	}
-	if prErr != nil {
-		write("prErr:" + prErr.Error())
-	} else {
-		for _, pr := range prs {
-			write(fmt.Sprintf("pr:%d:%s:%s", pr.Number, prDisplayState(&pr), pr.UpdatedAt))
-		}
-	}
-	if issueErr != nil {
-		write("isErr:" + issueErr.Error())
-	} else {
-		for _, it := range issues {
-			write(fmt.Sprintf("is:%d:%s:%s", it.Number, it.State, it.UpdatedAt))
-		}
-	}
-	if commitErr != nil {
-		write("cmErr:" + commitErr.Error())
-	} else {
-		for _, cm := range commits {
-			write(fmt.Sprintf("cm:%s:%t", cm.Hash, cm.Unpushed))
-		}
 	}
 	if rev := h.Sum64(); rev != 0 {
 		return rev

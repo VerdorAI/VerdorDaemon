@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
@@ -44,8 +45,16 @@ type ghUser struct {
 }
 
 type ghLabel struct {
-	Name  string `json:"name"`
-	Color string `json:"color"`
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Description string `json:"description,omitempty"`
+}
+
+type ghMilestone struct {
+	Title        string `json:"title"`
+	State        string `json:"state"`
+	OpenIssues   int    `json:"open_issues"`
+	ClosedIssues int    `json:"closed_issues"`
 }
 
 type ghBranchRef struct {
@@ -54,24 +63,28 @@ type ghBranchRef struct {
 }
 
 type ghPullRequest struct {
-	Number         int         `json:"number"`
-	Title          string      `json:"title"`
-	Body           string      `json:"body"`
-	State          string      `json:"state"`
-	Draft          bool        `json:"draft"`
-	Merged         bool        `json:"merged"`
-	MergedAt       string      `json:"merged_at"`
-	HTMLURL        string      `json:"html_url"`
-	User           ghUser      `json:"user"`
-	Head           ghBranchRef `json:"head"`
-	Base           ghBranchRef `json:"base"`
-	Additions      int         `json:"additions"`
-	Deletions      int         `json:"deletions"`
-	ChangedFiles   int         `json:"changed_files,omitempty"`
-	Comments       int         `json:"comments"`
-	ReviewDecision string      `json:"review_decision,omitempty"`
-	Labels         []ghLabel   `json:"labels"`
-	UpdatedAt      string      `json:"updated_at"`
+	Number            int          `json:"number"`
+	Title             string       `json:"title"`
+	Body              string       `json:"body"`
+	State             string       `json:"state"`
+	Draft             bool         `json:"draft"`
+	Merged            bool         `json:"merged"`
+	MergedAt          string       `json:"merged_at"`
+	HTMLURL           string       `json:"html_url"`
+	User              ghUser       `json:"user"`
+	Head              ghBranchRef  `json:"head"`
+	Base              ghBranchRef  `json:"base"`
+	Additions         int          `json:"additions"`
+	Deletions         int          `json:"deletions"`
+	ChangedFiles      int          `json:"changed_files,omitempty"`
+	Comments          int          `json:"comments"`
+	ReviewDecision    string       `json:"review_decision,omitempty"`
+	AuthorAssociation string       `json:"author_association,omitempty"`
+	Assignees         []ghUser     `json:"assignees,omitempty"`
+	Milestone         *ghMilestone `json:"milestone,omitempty"`
+	Labels            []ghLabel    `json:"labels"`
+	CreatedAt         string       `json:"created_at,omitempty"`
+	UpdatedAt         string       `json:"updated_at"`
 }
 
 type ghPRFile struct {
@@ -104,25 +117,32 @@ type ghReviewComment struct {
 }
 
 type ghIssueComment struct {
-	ID        int64  `json:"id"`
-	Body      string `json:"body"`
-	HTMLURL   string `json:"html_url,omitempty"`
-	CreatedAt string `json:"created_at,omitempty"`
-	UpdatedAt string `json:"updated_at,omitempty"`
-	User      ghUser `json:"user"`
+	ID                int64  `json:"id"`
+	Body              string `json:"body"`
+	HTMLURL           string `json:"html_url,omitempty"`
+	AuthorAssociation string `json:"author_association,omitempty"`
+	CreatedAt         string `json:"created_at,omitempty"`
+	UpdatedAt         string `json:"updated_at,omitempty"`
+	User              ghUser `json:"user"`
 }
 
 type ghIssue struct {
-	Number      int       `json:"number"`
-	Title       string    `json:"title"`
-	Body        string    `json:"body"`
-	State       string    `json:"state"`
-	HTMLURL     string    `json:"html_url"`
-	User        ghUser    `json:"user"`
-	Labels      []ghLabel `json:"labels"`
-	Comments    int       `json:"comments"`
-	UpdatedAt   string    `json:"updated_at"`
-	PullRequest any       `json:"pull_request,omitempty"`
+	Number            int          `json:"number"`
+	Title             string       `json:"title"`
+	Body              string       `json:"body"`
+	State             string       `json:"state"`
+	StateReason       string       `json:"state_reason,omitempty"`
+	HTMLURL           string       `json:"html_url"`
+	AuthorAssociation string       `json:"author_association,omitempty"`
+	User              ghUser       `json:"user"`
+	Assignees         []ghUser     `json:"assignees,omitempty"`
+	Milestone         *ghMilestone `json:"milestone,omitempty"`
+	Labels            []ghLabel    `json:"labels"`
+	Comments          int          `json:"comments"`
+	CreatedAt         string       `json:"created_at,omitempty"`
+	UpdatedAt         string       `json:"updated_at"`
+	ClosedAt          string       `json:"closed_at,omitempty"`
+	PullRequest       any          `json:"pull_request,omitempty"`
 }
 
 type ghCheckRun struct {
@@ -164,6 +184,10 @@ type ghPullRequestBundle struct {
 	ReviewComments []ghReviewComment
 	IssueComments  []ghIssueComment
 	ViaGraphQL     bool
+	Partial        bool
+	ChecksErr      error
+	ReviewsErr     error
+	CommentsErr    error
 }
 
 type githubAPIError struct {
@@ -568,6 +592,7 @@ func (p *Plugin) storeHTTPCache(cacheKey, etag, contentType string, body []byte)
 func (p *Plugin) invalidateHTTPCache() {
 	p.mu.Lock()
 	p.httpCache = make(map[string]cachedHTTPResponse)
+	p.bundleCache = make(map[string]cachedPRBundle)
 	p.mu.Unlock()
 }
 
@@ -654,7 +679,9 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
       merged
       mergedAt
       url
+      createdAt
       updatedAt
+      authorAssociation
       additions
       deletions
       changedFiles
@@ -664,11 +691,19 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
       baseRefName
       baseRefOid
       author { login avatarUrl }
-      labels(first: 10) { nodes { name color } }
+      labels(first: 20) { nodes { name color description } }
+      assignees(first: 10) { nodes { login avatarUrl } }
+      milestone {
+        title
+        state
+        openIssues: issues(states: OPEN) { totalCount }
+        closedIssues: issues(states: CLOSED) { totalCount }
+      }
       comments(last: 30) {
         nodes {
           databaseId
           body
+          authorAssociation
           createdAt
           url
           author { login avatarUrl }
@@ -722,11 +757,49 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
   }
 }`
 
-// fetchPullRequestBundle 优先在已登录态通过 GraphQL 单次查询聚合 PR 概览、Check Runs、Review Threads 与变更统计；
-// 若处于匿名公开只读态或 GraphQL 失败（如企业版 Schema 差异或仅模拟 REST 的环境），自动平滑降级至 RESTClient。
+func (p *Plugin) prBundleCacheKey(ctx context.Context, host *pluginsdk.HostClient, rawTok, owner, repo string, number int) string {
+	ghHost := p.resolveGitHubHost(ctx, host)
+	sum := sha256.Sum256([]byte(rawTok))
+	tokenFP := hex.EncodeToString(sum[:8])
+	return fmt.Sprintf("%s|%s|%s/%s#%d", ghHost, tokenFP, strings.ToLower(owner), strings.ToLower(repo), number)
+}
+
+func (p *Plugin) lookupCachedBundlePR(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) *ghPullRequest {
+	rawTok, hasTok := p.readToken(ctx, host)
+	if !hasTok || rawTok == "" {
+		return nil
+	}
+	bundleKey := p.prBundleCacheKey(ctx, host, rawTok, owner, repo, number)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if ent, ok := p.bundleCache[bundleKey]; ok && ent.bundle != nil && ent.bundle.PR != nil && !ent.bundle.Partial && time.Since(ent.fetchedAt) < httpCacheSoftTTL {
+		return ent.bundle.PR
+	}
+	return nil
+}
+
+// fetchPullRequestBundle 在已登录态优先命中 30s GraphQL 聚合缓存并通过 GraphQL 单次拉取；
+// 若处于匿名公开只读态或 GraphQL 失败则平滑降级至并发 RESTClient（复用 httpCache 30s 软 TTL + ETag 304 协商）。
 func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) (*ghPullRequestBundle, error) {
-	if _, hasTok := p.readToken(ctx, host); hasTok {
+	rawTok, hasTok := p.readToken(ctx, host)
+	if hasTok && rawTok != "" {
+		bundleKey := p.prBundleCacheKey(ctx, host, rawTok, owner, repo, number)
+		p.mu.Lock()
+		if ent, ok := p.bundleCache[bundleKey]; ok && ent.bundle != nil && !ent.bundle.Partial && time.Since(ent.fetchedAt) < httpCacheSoftTTL {
+			p.mu.Unlock()
+			return ent.bundle, nil
+		}
+		p.mu.Unlock()
+
 		if bundle, err := p.fetchPullRequestBundleGraphQL(ctx, host, owner, repo, number); err == nil && bundle != nil && bundle.PR != nil {
+			if !bundle.Partial {
+				p.mu.Lock()
+				if p.bundleCache == nil || len(p.bundleCache) >= maxCachedEntries {
+					p.bundleCache = make(map[string]cachedPRBundle)
+				}
+				p.bundleCache[bundleKey] = cachedPRBundle{bundle: bundle, fetchedAt: time.Now()}
+				p.mu.Unlock()
+			}
 			return bundle, nil
 		}
 	}
@@ -735,16 +808,63 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 		return nil, err
 	}
 	bundle := &ghPullRequestBundle{PR: pr}
+	var (
+		wg          sync.WaitGroup
+		checksErr   error
+		reviewsErr  error
+		commentsErr error
+	)
 	if pr.Head.SHA != "" {
-		if runs, cErr := p.fetchCheckRuns(ctx, host, owner, repo, pr.Head.SHA); cErr == nil && runs != nil {
-			bundle.Checks = runs.CheckRuns
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runs, cErr := p.fetchCheckRuns(ctx, host, owner, repo, pr.Head.SHA)
+			if cErr != nil {
+				checksErr = cErr
+				return
+			}
+			if runs != nil {
+				bundle.Checks = runs.CheckRuns
+			}
+		}()
+	}
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		rcs, rErr := p.fetchPullRequestReviewComments(ctx, host, owner, repo, number)
+		if rErr != nil {
+			reviewsErr = rErr
+			return
 		}
-	}
-	if rcs, rErr := p.fetchPullRequestReviewComments(ctx, host, owner, repo, number); rErr == nil {
 		bundle.ReviewComments = rcs
-	}
-	if ics, iErr := p.fetchIssueComments(ctx, host, owner, repo, number, 30); iErr == nil {
+	}()
+	go func() {
+		defer wg.Done()
+		ics, iErr := p.fetchIssueComments(ctx, host, owner, repo, number, 30)
+		if iErr != nil {
+			commentsErr = iErr
+			return
+		}
 		bundle.IssueComments = ics
+	}()
+	wg.Wait()
+	if checksErr != nil {
+		bundle.Partial = true
+		bundle.ChecksErr = checksErr
+		p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN,
+			"pr bundle check-runs sub-request degraded: "+checksErr.Error(), nil)
+	}
+	if reviewsErr != nil {
+		bundle.Partial = true
+		bundle.ReviewsErr = reviewsErr
+		p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN,
+			"pr bundle review-comments sub-request degraded: "+reviewsErr.Error(), nil)
+	}
+	if commentsErr != nil {
+		bundle.Partial = true
+		bundle.CommentsErr = commentsErr
+		p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN,
+			"pr bundle issue-comments sub-request degraded: "+commentsErr.Error(), nil)
 	}
 	return bundle, nil
 }
@@ -757,37 +877,56 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	var resp struct {
 		Repository *struct {
 			PullRequest *struct {
-				Number         int    `json:"number"`
-				Title          string `json:"title"`
-				Body           string `json:"body"`
-				State          string `json:"state"`
-				IsDraft        bool   `json:"isDraft"`
-				Merged         bool   `json:"merged"`
-				MergedAt       string `json:"mergedAt"`
-				URL            string `json:"url"`
-				UpdatedAt      string `json:"updatedAt"`
-				Additions      int    `json:"additions"`
-				Deletions      int    `json:"deletions"`
-				ChangedFiles   int    `json:"changedFiles"`
-				ReviewDecision string `json:"reviewDecision"`
-				HeadRefName    string `json:"headRefName"`
-				HeadRefOid     string `json:"headRefOid"`
-				BaseRefName    string `json:"baseRefName"`
-				BaseRefOid     string `json:"baseRefOid"`
-				Author         *struct {
+				Number            int    `json:"number"`
+				Title             string `json:"title"`
+				Body              string `json:"body"`
+				State             string `json:"state"`
+				IsDraft           bool   `json:"isDraft"`
+				Merged            bool   `json:"merged"`
+				MergedAt          string `json:"mergedAt"`
+				URL               string `json:"url"`
+				CreatedAt         string `json:"createdAt"`
+				UpdatedAt         string `json:"updatedAt"`
+				AuthorAssociation string `json:"authorAssociation"`
+				Additions         int    `json:"additions"`
+				Deletions         int    `json:"deletions"`
+				ChangedFiles      int    `json:"changedFiles"`
+				ReviewDecision    string `json:"reviewDecision"`
+				HeadRefName       string `json:"headRefName"`
+				HeadRefOid        string `json:"headRefOid"`
+				BaseRefName       string `json:"baseRefName"`
+				BaseRefOid        string `json:"baseRefOid"`
+				Author            *struct {
 					Login     string `json:"login"`
 					AvatarURL string `json:"avatarUrl"`
 				} `json:"author"`
 				Labels struct {
 					Nodes []ghLabel `json:"nodes"`
 				} `json:"labels"`
+				Assignees struct {
+					Nodes []struct {
+						Login     string `json:"login"`
+						AvatarURL string `json:"avatarUrl"`
+					} `json:"nodes"`
+				} `json:"assignees"`
+				Milestone *struct {
+					Title      string `json:"title"`
+					State      string `json:"state"`
+					OpenIssues struct {
+						TotalCount int `json:"totalCount"`
+					} `json:"openIssues"`
+					ClosedIssues struct {
+						TotalCount int `json:"totalCount"`
+					} `json:"closedIssues"`
+				} `json:"milestone"`
 				Comments struct {
 					Nodes []struct {
-						DatabaseID int64  `json:"databaseId"`
-						Body       string `json:"body"`
-						CreatedAt  string `json:"createdAt"`
-						URL        string `json:"url"`
-						Author     *struct {
+						DatabaseID        int64  `json:"databaseId"`
+						Body              string `json:"body"`
+						AuthorAssociation string `json:"authorAssociation"`
+						CreatedAt         string `json:"createdAt"`
+						URL               string `json:"url"`
+						Author            *struct {
 							Login     string `json:"login"`
 							AvatarURL string `json:"avatarUrl"`
 						} `json:"author"`
@@ -856,25 +995,45 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	if node.Author != nil {
 		author = ghUser{Login: node.Author.Login, AvatarURL: node.Author.AvatarURL}
 	}
+	var assignees []ghUser
+	for _, a := range node.Assignees.Nodes {
+		if strings.TrimSpace(a.Login) == "" {
+			continue
+		}
+		assignees = append(assignees, ghUser{Login: a.Login, AvatarURL: a.AvatarURL})
+	}
+	var milestone *ghMilestone
+	if node.Milestone != nil && strings.TrimSpace(node.Milestone.Title) != "" {
+		milestone = &ghMilestone{
+			Title:        node.Milestone.Title,
+			State:        strings.ToLower(strings.TrimSpace(node.Milestone.State)),
+			OpenIssues:   node.Milestone.OpenIssues.TotalCount,
+			ClosedIssues: node.Milestone.ClosedIssues.TotalCount,
+		}
+	}
 	pr := &ghPullRequest{
-		Number:         node.Number,
-		Title:          node.Title,
-		Body:           node.Body,
-		State:          state,
-		Draft:          node.IsDraft,
-		Merged:         node.Merged,
-		MergedAt:       node.MergedAt,
-		HTMLURL:        node.URL,
-		User:           author,
-		Head:           ghBranchRef{Ref: node.HeadRefName, SHA: node.HeadRefOid},
-		Base:           ghBranchRef{Ref: node.BaseRefName, SHA: node.BaseRefOid},
-		Additions:      node.Additions,
-		Deletions:      node.Deletions,
-		ChangedFiles:   node.ChangedFiles,
-		Comments:       len(node.Comments.Nodes),
-		ReviewDecision: node.ReviewDecision,
-		Labels:         node.Labels.Nodes,
-		UpdatedAt:      node.UpdatedAt,
+		Number:            node.Number,
+		Title:             node.Title,
+		Body:              node.Body,
+		State:             state,
+		Draft:             node.IsDraft,
+		Merged:            node.Merged,
+		MergedAt:          node.MergedAt,
+		HTMLURL:           node.URL,
+		User:              author,
+		Head:              ghBranchRef{Ref: node.HeadRefName, SHA: node.HeadRefOid},
+		Base:              ghBranchRef{Ref: node.BaseRefName, SHA: node.BaseRefOid},
+		Additions:         node.Additions,
+		Deletions:         node.Deletions,
+		ChangedFiles:      node.ChangedFiles,
+		Comments:          len(node.Comments.Nodes),
+		ReviewDecision:    node.ReviewDecision,
+		AuthorAssociation: node.AuthorAssociation,
+		Assignees:         assignees,
+		Milestone:         milestone,
+		Labels:            node.Labels.Nodes,
+		CreatedAt:         node.CreatedAt,
+		UpdatedAt:         node.UpdatedAt,
 	}
 
 	var issueComments []ghIssueComment
@@ -884,11 +1043,12 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 			cu = ghUser{Login: c.Author.Login, AvatarURL: c.Author.AvatarURL}
 		}
 		issueComments = append(issueComments, ghIssueComment{
-			ID:        c.DatabaseID,
-			Body:      c.Body,
-			HTMLURL:   c.URL,
-			CreatedAt: c.CreatedAt,
-			User:      cu,
+			ID:                c.DatabaseID,
+			Body:              c.Body,
+			HTMLURL:           c.URL,
+			AuthorAssociation: c.AuthorAssociation,
+			CreatedAt:         c.CreatedAt,
+			User:              cu,
 		})
 	}
 

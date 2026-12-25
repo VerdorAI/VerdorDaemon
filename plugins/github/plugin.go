@@ -30,6 +30,7 @@ type Plugin struct {
 
 	mu                     sync.Mutex
 	httpCache              map[string]cachedHTTPResponse // 按凭据指纹 + 方法 + URL + Accept 缓存 GET 响应与 ETag
+	bundleCache            map[string]cachedPRBundle     // 按凭据指纹 + repo#number 缓存 PR Bundle（覆盖 POST /graphql 与 REST 降级）
 	watchedProjectScopes   map[string]bool               // 记录已动态挂载 events:workspace 监听的项目作用域键
 	lastRefreshAt          time.Time                     // 工作区与 Git HEAD/分支事件触发刷新的防抖时间戳
 	deviceAuth             *deviceAuthSession            // 单实例 OAuth Device Flow 状态机与后台轮询句柄
@@ -44,10 +45,16 @@ type cachedHTTPResponse struct {
 	fetchedAt   time.Time
 }
 
+type cachedPRBundle struct {
+	bundle    *ghPullRequestBundle
+	fetchedAt time.Time
+}
+
 // NewPlugin 构造就绪的官方内置 GitHub [Plugin] 实例并装配公开 [pluginsdk.Server]。
 func NewPlugin() *Plugin {
 	p := &Plugin{
 		httpCache:            make(map[string]cachedHTTPResponse),
+		bundleCache:          make(map[string]cachedPRBundle),
 		watchedProjectScopes: make(map[string]bool),
 	}
 	p.dataRev.Store(1)
@@ -132,6 +139,7 @@ func (p *Plugin) resetRuntimeState() {
 	p.deviceAuth = nil
 	p.deviceAuthSeq++
 	p.httpCache = make(map[string]cachedHTTPResponse)
+	p.bundleCache = make(map[string]cachedPRBundle)
 	p.watchedProjectScopes = make(map[string]bool)
 	p.lastRefreshAt = time.Time{}
 	p.mu.Unlock()
@@ -179,4 +187,11 @@ func (p *Plugin) emitDiagnosticLog(ctx context.Context, host *pluginsdk.HostClie
 
 func (p *Plugin) bumpDataRev() uint64 {
 	return p.dataRev.Add(1)
+}
+
+func (p *Plugin) currentDataRev() uint64 {
+	if v := p.dataRev.Load(); v != 0 {
+		return v
+	}
+	return 1
 }

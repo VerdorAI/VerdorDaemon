@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
@@ -97,8 +100,12 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 	repoHint := extractStringField(req.GetParamsJson(), "repo", "slug")
 
 	switch {
+	case strings.HasPrefix(key, "repo:"):
+		payload, err = p.queryRepoListSlice(ctx, host, loc, strings.TrimPrefix(key, "repo:"), repoHint)
 	case strings.HasPrefix(key, "pr:"):
 		payload, err = p.queryPRSlice(ctx, host, loc, strings.TrimPrefix(key, "pr:"), repoHint)
+	case strings.HasPrefix(key, "issue:"):
+		payload, err = p.queryIssueSlice(ctx, host, loc, strings.TrimPrefix(key, "issue:"), repoHint)
 	case strings.HasPrefix(key, "commit:"):
 		staleMs = commitSliceStaleMs
 		payload, err = p.queryCommitSlice(ctx, host, loc, strings.TrimPrefix(key, "commit:"), repoHint)
@@ -113,9 +120,22 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 	if err != nil {
 		return &pluginv1.QueryDataResponse{ErrorMessage: err.Error()}, nil
 	}
+	skipCache := false
+	if uc, ok := payload.(uncacheableSlicePayload); ok {
+		payload = uc.payload
+		skipCache = true
+	}
 	rawJSON, mErr := json.Marshal(payload)
 	if mErr != nil {
 		return &pluginv1.QueryDataResponse{ErrorMessage: mErr.Error()}, nil
+	}
+	if skipCache {
+		return &pluginv1.QueryDataResponse{
+			NotModified:  false,
+			Etag:         "",
+			PayloadJson:  string(rawJSON),
+			StaleAfterMs: 0,
+		}, nil
 	}
 	etag := computeSliceETag(rawJSON)
 	if known := strings.TrimSpace(req.GetKnownEtag()); known != "" && known == etag {
@@ -131,6 +151,10 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 		PayloadJson:  string(rawJSON),
 		StaleAfterMs: staleMs,
 	}, nil
+}
+
+type uncacheableSlicePayload struct {
+	payload any
 }
 
 func computeSliceETag(payload []byte) string {
@@ -158,11 +182,43 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 
 	switch subKind {
 	case "files":
-		files, truncated, fErr := p.fetchPullRequestFiles(ctx, host, target.Owner, target.Repo, num, maxPRFilesCount)
+		var (
+			files          []ghPRFile
+			truncated      bool
+			fErr           error
+			reviewComments []ghReviewComment
+			rcErr          error
+			pr             *ghPullRequest
+			prErr          error
+			wg             sync.WaitGroup
+		)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			files, truncated, fErr = p.fetchPullRequestFiles(ctx, host, target.Owner, target.Repo, num, maxPRFilesCount)
+		}()
+		go func() {
+			defer wg.Done()
+			reviewComments, rcErr = p.fetchPullRequestReviewComments(ctx, host, target.Owner, target.Repo, num)
+		}()
+		go func() {
+			defer wg.Done()
+			if cachedPR := p.lookupCachedBundlePR(ctx, host, target.Owner, target.Repo, num); cachedPR != nil {
+				pr = cachedPR
+				return
+			}
+			pr, prErr = p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num)
+		}()
+		wg.Wait()
 		if fErr != nil {
 			return nil, fErr
 		}
-		reviewComments, _ := p.fetchPullRequestReviewComments(ctx, host, target.Owner, target.Repo, num)
+		if rcErr != nil {
+			return nil, rcErr
+		}
+		if prErr != nil {
+			return nil, prErr
+		}
 		byFile := groupReviewCommentsByFile(reviewComments)
 		items := make([]sliceFileChangeItem, 0, len(files))
 		for _, f := range files {
@@ -171,6 +227,7 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 		return map[string]any{
 			"repo":      target.Slug(),
 			"number":    num,
+			"state":     prDisplayState(pr),
 			"truncated": truncated,
 			"files":     items,
 		}, nil
@@ -196,6 +253,50 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 			"commits": items,
 		}, nil
 
+	case "discussion":
+		bundle, bErr := p.fetchPullRequestBundle(ctx, host, target.Owner, target.Repo, num)
+		if bErr != nil {
+			return nil, bErr
+		}
+		if bundle.CommentsErr != nil {
+			return nil, bundle.CommentsErr
+		}
+		pr := bundle.PR
+		threadComments := buildThreadCommentSliceItems(bundle.IssueComments)
+		bodyMD := strings.TrimSpace(pr.Body)
+		if bodyMD == "" {
+			bodyMD = t(loc, "view.pr_body_empty", nil)
+		}
+		branchFlow := ""
+		if pr.Head.Ref != "" && pr.Base.Ref != "" {
+			branchFlow = fmt.Sprintf("%s → %s", pr.Head.Ref, pr.Base.Ref)
+		}
+		return map[string]any{
+			"entityKind":          "pr",
+			"repo":                target.Slug(),
+			"number":              pr.Number,
+			"url":                 firstNonEmpty(pr.HTMLURL, fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), target.Slug(), pr.Number)),
+			"state":               prDisplayState(pr),
+			"stateLabel":          prLocalizedStateLabel(loc, pr),
+			"reviewDecision":      strings.TrimSpace(pr.ReviewDecision),
+			"reviewDecisionLabel": formatReviewDecision(loc, pr.ReviewDecision),
+			"branchFlow":          branchFlow,
+			"additions":           pr.Additions,
+			"deletions":           pr.Deletions,
+			"title":               pr.Title,
+			"bodyTitle":           pr.Title,
+			"bodyAuthor":          pr.User.Login,
+			"bodyAuthorAvatar":    pr.User.AvatarURL,
+			"bodyAuthorRole":      normalizeAuthorAssociation(pr.AuthorAssociation),
+			"bodyCreatedAt":       shortISODate(firstNonEmpty(pr.CreatedAt, pr.UpdatedAt)),
+			"bodyUpdatedAt":       shortISODate(pr.UpdatedAt),
+			"bodyMarkdown":        bodyMD,
+			"labels":              buildLabelSliceItems(pr.Labels),
+			"assignees":           buildUserSliceItems(pr.Assignees),
+			"milestone":           buildMilestoneSliceItem(pr.Milestone),
+			"comments":            threadComments,
+		}, nil
+
 	case "checks":
 		pr, pErr := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num)
 		if pErr != nil {
@@ -205,25 +306,234 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 		if ref == "" {
 			ref = strings.TrimSpace(pr.Head.Ref)
 		}
-		var checks []ghCheckRun
+		var (
+			checks         []ghCheckRun
+			checksDegraded bool
+		)
 		if ref != "" {
-			if runs, rErr := p.fetchCheckRuns(ctx, host, target.Owner, target.Repo, ref); rErr == nil && runs != nil {
+			runs, rErr := p.fetchCheckRuns(ctx, host, target.Owner, target.Repo, ref)
+			if rErr != nil {
+				var apiErr *githubAPIError
+				if errors.As(rErr, &apiErr) && apiErr.StatusCode == http.StatusForbidden && apiErr.RateLimit != "0" {
+					checksDegraded = true
+				} else {
+					return nil, rErr
+				}
+			} else if runs != nil {
 				checks = runs.CheckRuns
 			}
 		}
 		cs := summarizeCheckRuns(checks, loc)
-		return map[string]any{
+		res := map[string]any{
 			"repo":    target.Slug(),
 			"number":  num,
 			"ref":     ref,
 			"summary": cs.Text,
 			"tone":    cs.Tone,
 			"checks":  checks,
-		}, nil
+		}
+		if checksDegraded {
+			return uncacheableSlicePayload{payload: res}, nil
+		}
+		return res, nil
 
 	default:
 		return nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "pr:" + rest}))
 	}
+}
+
+func (p *Plugin) queryRepoListSlice(ctx context.Context, host *pluginsdk.HostClient, loc, subKind, repoHint string) (any, error) {
+	ownerHint, repoNameHint, _ := splitRepoSlug(repoHint)
+	target, err := p.resolveTargetRepo(ctx, host, ownerHint, repoNameHint, "")
+	if err != nil {
+		return nil, err
+	}
+	switch strings.TrimSpace(subKind) {
+	case "prs":
+		prs, pErr := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, "all", 25)
+		if pErr != nil {
+			return nil, pErr
+		}
+		ordered := prioritizeCurrentBranchPRs(prs, target.Branch, target.HeadSHA)
+		return map[string]any{
+			"repo":  target.Slug(),
+			"items": buildPRCompactItems(loc, target, ordered),
+		}, nil
+
+	case "issues":
+		issues, iErr := p.fetchIssues(ctx, host, target.Owner, target.Repo, "all", 25)
+		if iErr != nil {
+			return nil, iErr
+		}
+		return map[string]any{
+			"repo":  target.Slug(),
+			"items": buildIssueCompactItems(loc, target, issues),
+		}, nil
+
+	case "commits":
+		commits, cErr := p.listUnifiedCommits(ctx, host, target, target.Branch, 20)
+		if cErr != nil && len(commits) == 0 {
+			return nil, cErr
+		}
+		return map[string]any{
+			"repo":  target.Slug(),
+			"items": buildCommitCompactItems(loc, target, commits),
+		}, nil
+
+	default:
+		return nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "repo:" + subKind}))
+	}
+}
+
+func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient, loc, rest, repoHint string) (any, error) {
+	idx := strings.LastIndexByte(rest, ':')
+	if idx <= 0 {
+		return nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "issue:" + rest}))
+	}
+	targetPart := rest[:idx]
+	subKind := rest[idx+1:]
+	if repoHint != "" && !strings.Contains(targetPart, "#") {
+		targetPart = repoHint + "#" + targetPart
+	}
+	target, num, err := p.parseRepoAndNumberSpec(ctx, host, loc, targetPart)
+	if err != nil {
+		return nil, err
+	}
+	if subKind != "discussion" {
+		return nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "issue:" + rest}))
+	}
+	var (
+		issue    *ghIssue
+		iErr     error
+		comments []ghIssueComment
+		cErr     error
+		wg       sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		issue, iErr = p.fetchIssue(ctx, host, target.Owner, target.Repo, num)
+	}()
+	go func() {
+		defer wg.Done()
+		comments, cErr = p.fetchIssueComments(ctx, host, target.Owner, target.Repo, num, 50)
+	}()
+	wg.Wait()
+	if iErr != nil {
+		return nil, iErr
+	}
+	if cErr != nil {
+		return nil, cErr
+	}
+	isClosed := strings.EqualFold(issue.State, "closed")
+	stateKey := "open"
+	stateLabel := t(loc, "view.state_open", nil)
+	if isClosed {
+		stateKey = "closed"
+		stateLabel = t(loc, "view.state_closed", nil)
+	}
+	bodyMD := strings.TrimSpace(issue.Body)
+	if bodyMD == "" {
+		bodyMD = t(loc, "view.issue_body_empty", nil)
+	}
+	return map[string]any{
+		"entityKind":       "issue",
+		"repo":             target.Slug(),
+		"number":           issue.Number,
+		"url":              firstNonEmpty(issue.HTMLURL, fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), target.Slug(), issue.Number)),
+		"state":            stateKey,
+		"stateLabel":       stateLabel,
+		"stateReason":      strings.TrimSpace(issue.StateReason),
+		"title":            issue.Title,
+		"bodyTitle":        issue.Title,
+		"bodyAuthor":       issue.User.Login,
+		"bodyAuthorAvatar": issue.User.AvatarURL,
+		"bodyAuthorRole":   normalizeAuthorAssociation(issue.AuthorAssociation),
+		"bodyCreatedAt":    shortISODate(firstNonEmpty(issue.CreatedAt, issue.UpdatedAt)),
+		"bodyUpdatedAt":    shortISODate(issue.UpdatedAt),
+		"bodyMarkdown":     bodyMD,
+		"labels":           buildLabelSliceItems(issue.Labels),
+		"assignees":        buildUserSliceItems(issue.Assignees),
+		"milestone":        buildMilestoneSliceItem(issue.Milestone),
+		"comments":         buildThreadCommentSliceItems(comments),
+	}, nil
+}
+
+func normalizeAuthorAssociation(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "AUTHOR":
+		return strings.ToUpper(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func buildLabelSliceItems(labels []ghLabel) []map[string]string {
+	out := make([]map[string]string, 0, len(labels))
+	for _, lb := range labels {
+		name := strings.TrimSpace(lb.Name)
+		if name == "" {
+			continue
+		}
+		item := map[string]string{"name": name}
+		if c := strings.TrimPrefix(strings.TrimSpace(lb.Color), "#"); len(c) == 6 {
+			item["color"] = c
+		}
+		if d := strings.TrimSpace(lb.Description); d != "" {
+			item["description"] = d
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func buildUserSliceItems(users []ghUser) []map[string]string {
+	out := make([]map[string]string, 0, len(users))
+	for _, u := range users {
+		login := strings.TrimSpace(u.Login)
+		if login == "" {
+			continue
+		}
+		item := map[string]string{"login": login}
+		if u.AvatarURL != "" {
+			item["avatarUrl"] = u.AvatarURL
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func buildMilestoneSliceItem(ms *ghMilestone) map[string]any {
+	if ms == nil || strings.TrimSpace(ms.Title) == "" {
+		return nil
+	}
+	return map[string]any{
+		"title":        strings.TrimSpace(ms.Title),
+		"state":        strings.TrimSpace(ms.State),
+		"openIssues":   ms.OpenIssues,
+		"closedIssues": ms.ClosedIssues,
+	}
+}
+
+func buildThreadCommentSliceItems(comments []ghIssueComment) []map[string]any {
+	out := make([]map[string]any, 0, len(comments))
+	for _, c := range comments {
+		item := map[string]any{
+			"id":        strconv.FormatInt(c.ID, 10),
+			"author":    c.User.Login,
+			"createdAt": shortISODate(c.CreatedAt),
+			"body":      c.Body,
+			"url":       c.HTMLURL,
+		}
+		if c.User.AvatarURL != "" {
+			item["authorAvatar"] = c.User.AvatarURL
+		}
+		if role := normalizeAuthorAssociation(c.AuthorAssociation); role != "" {
+			item["role"] = role
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func (p *Plugin) buildSinglePRFileDiffPayload(ctx context.Context, host *pluginsdk.HostClient, target resolvedRepo, num int, filePath string) (map[string]any, error) {
@@ -425,8 +735,8 @@ func (p *Plugin) resolveCommitChanges(ctx context.Context, host *pluginsdk.HostC
 						"relativePath": f.GetRelativePath(),
 					},
 				}
-				// 对前 12 个非二进制文件顺带零网络预填本地轻量补丁，令 Sheet 展开首帧即出代码差异。
-				if i < 12 && !f.GetIsBinary() {
+				// 仅对前 3 个非二进制文件预填本地轻量补丁（与前端首帧锚点+邻近窗口 1:1 对齐），其余文件滚入视口再按需拉取。
+				if i < 3 && !f.GetIsBinary() {
 					if dResp, dErr := host.Git().GetCommitFileDiff(ctx, &pluginv1.GetGitCommitFileDiffRequest{
 						MountId:      target.MountID,
 						CommitSha:    meta.Hash,
@@ -627,9 +937,9 @@ func (p *Plugin) parseRepoAndSHASpec(ctx context.Context, host *pluginsdk.HostCl
 		return resolvedRepo{}, "", errors.New(t(loc, "tools.err_missing_ref", nil))
 	}
 	target, rErr := p.resolveTargetRepo(ctx, host, explicitOwner, explicitRepo, "")
-	if rErr != nil && explicitOwner == "" {
-		// 允许纯本地未关联 GitHub 远端但存在挂载的场景走 host.git@v1。
-		if host != nil {
+	if rErr != nil {
+		if explicitOwner == "" && host != nil {
+			// 允许纯本地未关联 GitHub 远端但存在挂载的场景走 host.git@v1。
 			if sumResp, sErr := host.Git().GetSummary(ctx, &pluginv1.GetGitSummaryRequest{}); sErr == nil && sumResp != nil && sumResp.GetSummary() != nil {
 				return resolvedRepo{MountID: sumResp.GetSummary().GetMountId(), Branch: sumResp.GetSummary().GetBranch()}, shaPart, nil
 			}
@@ -749,25 +1059,106 @@ func clampUnifiedDiffBytes(diff string, maxBytes int) (string, bool) {
 	if maxBytes <= 0 || len(diff) <= maxBytes {
 		return diff, false
 	}
-	cut := diff[:maxBytes]
-	if nl := strings.LastIndexByte(cut, '\n'); nl > maxBytes/2 {
-		cut = cut[:nl+1]
+	if nl := strings.LastIndexByte(diff[:maxBytes], '\n'); nl > maxBytes/2 {
+		return diff[:nl+1], true
 	}
-	return cut, true
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(diff[cut]) {
+		cut--
+	}
+	return diff[:cut], true
 }
 
 func extractSingleFileFromUnifiedDiff(fullDiff, targetPath string) string {
-	sections := strings.Split(fullDiff, "diff --git ")
-	needle := " b/" + targetPath + "\n"
-	for _, sec := range sections {
-		if sec == "" {
-			continue
+	target := strings.TrimSpace(targetPath)
+	if fullDiff == "" || target == "" {
+		return ""
+	}
+	const marker = "diff --git "
+	start := -1
+	if strings.HasPrefix(fullDiff, marker) {
+		start = 0
+	} else if idx := strings.Index(fullDiff, "\n"+marker); idx >= 0 {
+		start = idx + 1
+	}
+	for start >= 0 && start < len(fullDiff) {
+		nextStart := -1
+		end := len(fullDiff)
+		if rel := strings.Index(fullDiff[start+len(marker):], "\n"+marker); rel >= 0 {
+			end = start + len(marker) + rel + 1
+			nextStart = end
 		}
-		if strings.Contains(sec, needle) || strings.HasPrefix(sec, "a/"+targetPath+" b/"+targetPath) {
-			return "diff --git " + sec
+		section := fullDiff[start:end]
+		headerLine := section[len(marker):]
+		if nl := strings.IndexByte(headerLine, '\n'); nl >= 0 {
+			headerLine = headerLine[:nl]
 		}
+		headerLine = strings.TrimSuffix(headerLine, "\r")
+		if matchDiffHeaderTargetPath(headerLine, target) {
+			return section
+		}
+		start = nextStart
 	}
 	return ""
+}
+
+func matchDiffHeaderTargetPath(header, targetPath string) bool {
+	if header == "" || targetPath == "" {
+		return false
+	}
+	// 1. 标准未加引号格式：a/<old> b/<targetPath>
+	if header == "a/"+targetPath+" b/"+targetPath {
+		return true
+	}
+	if strings.HasSuffix(header, " b/"+targetPath) {
+		prefix := strings.TrimSuffix(header, " b/"+targetPath)
+		if (strings.HasPrefix(prefix, "a/") && !strings.Contains(prefix, " b/")) ||
+			(strings.HasPrefix(prefix, `"a/`) && strings.HasSuffix(prefix, `"`)) {
+			return true
+		}
+	}
+	// 2. 加引号路径格式："a/<old>" "b/<targetPath>" 或 a/<old> "b/<targetPath>"（含空格、引号或非 ASCII 八进制转义）
+	if strings.HasPrefix(header, `"`) {
+		aEnd := findClosingQuotedToken(header)
+		if aEnd > 0 && aEnd+2 < len(header) && header[aEnd+1] == ' ' {
+			bTok := header[aEnd+2:]
+			if bTok == "b/"+targetPath {
+				return true
+			}
+			if unquoted, err := strconv.Unquote(bTok); err == nil && unquoted == "b/"+targetPath {
+				return true
+			}
+		}
+	} else if strings.HasSuffix(header, `"`) {
+		if sep := strings.Index(header, ` "b/`); sep > 0 && strings.HasPrefix(header[:sep], "a/") {
+			bTok := header[sep+1:]
+			if unquoted, err := strconv.Unquote(bTok); err == nil && unquoted == "b/"+targetPath {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func findClosingQuotedToken(s string) int {
+	if len(s) < 2 || s[0] != '"' {
+		return -1
+	}
+	escaped := false
+	for i := 1; i < len(s); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if s[i] == '\\' {
+			escaped = true
+			continue
+		}
+		if s[i] == '"' {
+			return i
+		}
+	}
+	return -1
 }
 
 func convertLocalCommitToUnified(c *pluginv1.PluginGitCommitSummary) unifiedCommitItem {
