@@ -26,29 +26,43 @@ import (
 // ==============================
 
 type discoveredPlugin struct {
-	manifest      *Manifest                          // 解析后的插件清单（校验失败时包含基础占位信息）
-	manifestHash  string                             // 清单与入口文件联合计算的 SHA-256 哈希
-	dir           string                             // 插件根目录路径（含 manifest.json 与 ui/）
-	assetsFS      fs.FS                              // 内置插件单二进制嵌入式资产文件系统（优先于 dir）
-	entrypoint    string                             // 已解析且受限在 dir 内的入口二进制/WASM 绝对路径
-	dataDir       string                             // 分配给该插件的数据持久化目录
-	source        string                             // 插件来源："global"、"workspace" 或 "builtin"
-	workspaceRoot string                             // 关联的工作区根路径（仅 workspace 插件非空）
-	trust         TrustEvaluation                    // 当前计算得到的信任、启用与授权权限评估结果
-	loadErr       string                             // 清单加载或入口校验失败时的错误说明
-	builtinServer pluginv1.VerdorPluginServiceServer // 内置插件直接绑定的内存服务实现
-	builtinEntry  *BuiltinPluginEntry                // 内置插件原始注册规格（用于启停钩子与默认启用策略）
+	manifest               *Manifest                          // 解析后的插件清单（校验失败时包含基础占位信息）
+	manifestHash           string                             // 清单与入口文件联合计算的 SHA-256 哈希
+	dir                    string                             // 插件根目录路径（含 manifest.json 与 ui/）
+	assetsFS               fs.FS                              // 内置插件单二进制嵌入式资产文件系统（优先于 dir）
+	entrypoint             string                             // 已解析且受限在 dir 内的入口二进制/WASM 绝对路径
+	dataDir                string                             // 分配给该插件的数据持久化目录
+	source                 string                             // 插件来源："global"、"workspace" 或 "builtin"
+	workspaceRoot          string                             // 关联的工作区根路径（仅 workspace 插件非空）
+	trust                  TrustEvaluation                    // 当前计算得到的信任、启用与授权权限评估结果
+	loadErr                string                             // 清单加载或入口校验失败时的错误说明
+	builtinServer          pluginv1.VerdorPluginServiceServer // 内置插件直接绑定的内存服务实现
+	builtinEntry           *BuiltinPluginEntry                // 内置插件原始注册规格（用于启停钩子与默认启用策略）
+	originEcosystem        string                             // 来源生态："verdor" | "agents" | "claude_code" | "codex" | "custom"
+	readonlyExternal       bool                               // 标记为外部标准目录只读发现插件（绝不进入 NativeExternalPlugins）
+	originKey              string                             // SQLite external_discovery_overrides 稳定主键
+	discoveryApprovalState string                             // "active" | "needs_approval" | "discovered" | "disabled_by_user"
+	shadowedEcosystems     []string                           // 被本插件按确定性优先级覆盖去重的低优先级生态列表
+	sourceSHA256           string                             // 只读外部插件目录的确定性 SHA-256 指纹
+	hasNativeHooks         bool                               // 标识检测到原生 hooks/（只读模式下完全跳过执行）
+	externalRiskClass      string                             // 外部发现风险分级："safe" | "exec"
+	externalKey            string                             // 外部导入/发现稳定键（如 "superpowers@ai-marketplace"），用于精确去重
+	dedupSlug              string                             // 归一化插件短名，用于跨生态同名覆盖去重
+	bundleComponents       []importer.BundleComponent         // 只读外部插件在有界扫描期提取的组件清单
+	readmeRelPath          string                             // 只读外部插件的 README 相对路径
 }
 
 func (b *Broker) pluginsSettings(ctx context.Context) (enabled bool, disabledIDs []string) {
+	resolved := b.ResolveMarketplaceSettings(ctx)
+	enabled = resolved.PluginsEnabled
 	if b.cfg.ConfigManager == nil {
-		return true, nil
+		return enabled, nil
 	}
 	settings, err := b.cfg.ConfigManager.Settings(ctx)
 	if err != nil || settings == nil || settings.Plugins == nil {
-		return true, nil
+		return enabled, nil
 	}
-	return settings.Plugins.IsEnabled(), settings.Plugins.DisabledPlugins
+	return enabled, settings.Plugins.DisabledPlugins
 }
 
 func (b *Broker) resolveGlobalDirs() []string {
@@ -75,8 +89,14 @@ func (b *Broker) resolveDataDir(pluginID string) string {
 	return filepath.Join(base, pluginID)
 }
 
-// discover 扫描内置、全局与工作区插件目录，并为每个候选插件完成清单哈希校验与信任评估。
+// discover 扫描内置、托管全局、工作区及受控只读外部标准目录插件，并完成确定性优先级去重与信任评估。
 func (b *Broker) discover(ctx context.Context, workspaceRoot string) (bool, []*discoveredPlugin) {
+	enabled, list, _ := b.discoverWithStats(ctx, workspaceRoot)
+	return enabled, list
+}
+
+func (b *Broker) discoverWithStats(ctx context.Context, workspaceRoot string) (bool, []*discoveredPlugin, uint32) {
+	resolved := b.ResolveMarketplaceSettings(ctx)
 	pluginsEnabled, disabledIDs := b.pluginsSettings(ctx)
 	wsRoot := strings.TrimSpace(workspaceRoot)
 	if wsRoot != "" {
@@ -84,27 +104,65 @@ func (b *Broker) discover(ctx context.Context, workspaceRoot string) (bool, []*d
 	}
 
 	byKey := make(map[string]*discoveredPlugin)
+	winnersBySlug := make(map[string]*discoveredPlugin)
+	winnersByExtKey := make(map[string]*discoveredPlugin)
+	registerWinner := func(dp *discoveredPlugin) {
+		if dp == nil || dp.manifest == nil {
+			return
+		}
+		if slug := strings.ToLower(strings.TrimSpace(dp.dedupSlug)); slug != "" {
+			if _, exists := winnersBySlug[slug]; !exists {
+				winnersBySlug[slug] = dp
+			}
+		}
+		if idSlug := strings.ToLower(strings.TrimSpace(dp.manifest.ID)); idSlug != "" {
+			if _, exists := winnersBySlug[idSlug]; !exists {
+				winnersBySlug[idSlug] = dp
+			}
+		}
+		if ek := strings.ToLower(strings.TrimSpace(dp.externalKey)); ek != "" {
+			if _, exists := winnersByExtKey[ek]; !exists {
+				winnersByExtKey[ek] = dp
+			}
+			if idx := strings.IndexByte(ek, '@'); idx > 0 {
+				shortSlug := sanitizeExternalPluginSlug(ek[:idx])
+				if _, exists := winnersBySlug[shortSlug]; !exists {
+					winnersBySlug[shortSlug] = dp
+				}
+			}
+		}
+	}
 
-	// 1. 官方内部内置插件（verdor-* 保留通道）。
+	// 1. 官方内部内置插件（verdor-* 保留通道，最高优先级）。
 	b.mu.RLock()
-	for id, entry := range b.builtins {
+	builtinIDs := make([]string, 0, len(b.builtins))
+	for id := range b.builtins {
+		builtinIDs = append(builtinIDs, id)
+	}
+	sort.Strings(builtinIDs)
+	for _, id := range builtinIDs {
+		entry := b.builtins[id]
 		hash := ComputeBuiltinManifestHash(entry.ManifestRaw, entry.Manifest.Version)
 		trust := b.grants.EvaluateWithOptions(ctx, "builtin", "", entry.Manifest, hash, disabledIDs, !entry.DefaultDisabled)
-		byKey["builtin:"+id] = &discoveredPlugin{
-			manifest:      entry.Manifest,
-			manifestHash:  hash,
-			dir:           entry.UIDir,
-			assetsFS:      entry.AssetsFS,
-			dataDir:       b.resolveDataDir(id),
-			source:        "builtin",
-			trust:         trust,
-			builtinServer: entry.Server,
-			builtinEntry:  entry,
+		dp := &discoveredPlugin{
+			manifest:        entry.Manifest,
+			manifestHash:    hash,
+			dir:             entry.UIDir,
+			assetsFS:        entry.AssetsFS,
+			dataDir:         b.resolveDataDir(id),
+			source:          "builtin",
+			trust:           trust,
+			builtinServer:   entry.Server,
+			builtinEntry:    entry,
+			originEcosystem: contracts.OriginEcosystemVerdor,
+			dedupSlug:       strings.ToLower(strings.TrimSpace(id)),
 		}
+		byKey["builtin:"+id] = dp
+		registerWinner(dp)
 	}
 	b.mu.RUnlock()
 
-	// 2. 全局插件目录（~/.verdor/daemon/plugins/）。
+	// 2. 全局托管插件目录（~/.verdor/daemon/plugins/）。
 	for _, globalDir := range b.resolveGlobalDirs() {
 		entries, err := os.ReadDir(globalDir)
 		if err != nil {
@@ -119,15 +177,21 @@ func (b *Broker) discover(ctx context.Context, workspaceRoot string) (bool, []*d
 			if dp == nil {
 				continue
 			}
+			dp.originEcosystem = contracts.OriginEcosystemVerdor
+			dp.dedupSlug = strings.ToLower(strings.TrimSpace(dp.manifest.ID))
+			if origin, oErr := importer.LoadImportOrigin(pluginDir); oErr == nil && origin != nil {
+				dp.externalKey = strings.TrimSpace(origin.ExternalKey)
+			}
 			key := "global:" + dp.manifest.ID
 			if _, exists := byKey[key]; !exists {
 				byKey[key] = dp
+				registerWinner(dp)
 			}
 		}
 	}
 
-	// 3. 工作区局部插件（<workspace>/.verdor/plugins/<id>/）。
-	if wsRoot != "" {
+	// 3. 工作区局部插件（<workspace>/.verdor/plugins/<id>/，受 auto_discover_workspace 控制，恒 Default-Deny）。
+	if wsRoot != "" && resolved.AutoDiscoverWorkspace {
 		wsPluginDir := filepath.Join(wsRoot, ".verdor", "plugins")
 		if entries, err := os.ReadDir(wsPluginDir); err == nil {
 			for _, ent := range entries {
@@ -139,6 +203,11 @@ func (b *Broker) discover(ctx context.Context, workspaceRoot string) (bool, []*d
 				if dp == nil {
 					continue
 				}
+				dp.originEcosystem = contracts.OriginEcosystemVerdor
+				dp.dedupSlug = strings.ToLower(strings.TrimSpace(dp.manifest.ID))
+				if origin, oErr := importer.LoadImportOrigin(pluginDir); oErr == nil && origin != nil {
+					dp.externalKey = strings.TrimSpace(origin.ExternalKey)
+				}
 				if dp.trust.HashMismatch && b.cfg.Notices != nil {
 					b.cfg.Notices.PublishPluginStateChanged(&corev1.PluginStateChangedNotice{
 						PluginId:      dp.manifest.ID,
@@ -148,10 +217,52 @@ func (b *Broker) discover(ctx context.Context, workspaceRoot string) (bool, []*d
 						Enabled:       false,
 						Reason:        dp.trust.Reason,
 						ManifestHash:  dp.manifestHash,
+						Severity:      "warning",
+						ErrorReason:   string(contracts.ReasonPluginManifestHashMismatch),
+						ErrorMetadata: redact.SanitizeErrorMetadata(map[string]string{
+							"plugin_id":   dp.manifest.ID,
+							"plugin_name": pluginDisplayName(dp, dp.manifest.ID),
+						}),
 					})
 				}
 				byKey["workspace:"+dp.manifest.ID] = dp
+				registerWinner(dp)
 			}
+		}
+	}
+
+	// 4. 只读外部标准目录插件（确定性优先级：.agents > .claude > .codex > customDirs）。
+	var suppressedDuplicates uint32
+	extCandidates := b.scanRawExternalPlugins(ctx, resolved)
+	if len(extCandidates) > 0 {
+		overrides := b.loadExternalOverridesMap(ctx, wsRoot)
+		for _, extDP := range extCandidates {
+			if extDP == nil || extDP.manifest == nil {
+				continue
+			}
+			var winner *discoveredPlugin
+			if ek := strings.ToLower(strings.TrimSpace(extDP.externalKey)); ek != "" {
+				winner = winnersByExtKey[ek]
+			}
+			if winner == nil {
+				winner = winnersBySlug[strings.ToLower(strings.TrimSpace(extDP.dedupSlug))]
+			}
+			if winner != nil {
+				winner.shadowedEcosystems = appendUniqueEcosystem(winner.shadowedEcosystems, extDP.originEcosystem)
+				suppressedDuplicates++
+				continue
+			}
+
+			approvalState, trust := evaluateExternalDiscoveryState(
+				resolved,
+				extDP.externalRiskClass,
+				extDP.sourceSHA256,
+				overrides[extDP.originKey],
+			)
+			extDP.discoveryApprovalState = approvalState
+			extDP.trust = trust
+			byKey["external:"+extDP.originKey] = extDP
+			registerWinner(extDP)
 		}
 	}
 
@@ -163,9 +274,12 @@ func (b *Broker) discover(ctx context.Context, workspaceRoot string) (bool, []*d
 		if out[i].manifest.ID != out[j].manifest.ID {
 			return out[i].manifest.ID < out[j].manifest.ID
 		}
-		return out[i].source < out[j].source
+		if out[i].source != out[j].source {
+			return out[i].source < out[j].source
+		}
+		return out[i].originKey < out[j].originKey
 	})
-	return pluginsEnabled, out
+	return pluginsEnabled, out, suppressedDuplicates
 }
 
 func (b *Broker) loadDirPlugin(
@@ -437,6 +551,10 @@ func (b *Broker) toPluginInfo(ctx context.Context, dp *discoveredPlugin, plugins
 		rtKind = corev1.PluginRuntimeKind_PLUGIN_RUNTIME_KIND_BUILTIN
 	}
 
+	originEco := strings.TrimSpace(dp.originEcosystem)
+	if originEco == "" {
+		originEco = contracts.OriginEcosystemVerdor
+	}
 	info := &corev1.PluginInfo{
 		PluginId:                    m.ID,
 		DisplayName:                 m.LocalizedDisplayName(locale),
@@ -461,8 +579,22 @@ func (b *Broker) toPluginInfo(ctx context.Context, dp *discoveredPlugin, plugins
 		SupportsMention:             m.HasProvidedAbility(pluginsdk.AbilityContextMention),
 		SupportsCommitMessage:       m.HasProvidedAbility(pluginsdk.AbilityGitCommitMessage),
 		SupportsBoardTracking:       m.HasProvidedAbility(pluginsdk.AbilityBoardStatus),
+		OriginEcosystem:             originEco,
+		ReadonlyExternal:            dp.readonlyExternal,
+		OriginKey:                   dp.originKey,
+		DiscoveryApprovalState:      dp.discoveryApprovalState,
+		SourceSha256:                dp.sourceSHA256,
+		HasNativeHooks:              dp.hasNativeHooks,
 	}
-	if dp.source == "builtin" && dp.assetsFS != nil {
+	if len(dp.shadowedEcosystems) > 0 {
+		info.ShadowedEcosystems = append([]string(nil), dp.shadowedEcosystems...)
+	}
+	if dp.readonlyExternal {
+		for _, c := range dp.bundleComponents {
+			info.BundleComponents = append(info.BundleComponents, c.ToProto())
+		}
+		info.ReadmeRelPath = dp.readmeRelPath
+	} else if dp.source == "builtin" && dp.assetsFS != nil {
 		info.ReadmeRelPath = findEmbeddedReadmeRelPath(dp.assetsFS)
 	} else if dp.dir != "" && dp.source != "builtin" {
 		var comps []importer.BundleComponent

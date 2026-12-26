@@ -529,6 +529,9 @@ func (p *ExternalMCPPool) listServerToolsWithTimeout(ctx context.Context, cfg co
 			InputSchemaJSON:  schemaJSON,
 			RequiresApproval: reqApproval,
 			Source:           "external_mcp",
+			OriginEcosystem:  cfg.OriginEcosystem,
+			OriginScope:      cfg.OriginScope,
+			ReadonlyExternal: cfg.ReadonlyExternal,
 		})
 		toolInfos = append(toolInfos, contracts.McpToolInfo{
 			Name:        schema.Name,
@@ -588,6 +591,9 @@ func (p *ExternalMCPPool) CallTool(ctx context.Context, req contracts.MCPToolCal
 			Name:             req.ToolName,
 			RequiresApproval: resolveToolRequiresApproval(true, cfg, toolName),
 			Source:           "external_mcp",
+			OriginEcosystem:  cfg.OriginEcosystem,
+			OriginScope:      cfg.OriginScope,
+			ReadonlyExternal: cfg.ReadonlyExternal,
 		}
 		allowed, reason, hookErr := hook(ctx, req, def)
 		if hookErr != nil {
@@ -917,6 +923,12 @@ func cloneMcpServerConfig(cfg contracts.McpServerConfig) contracts.McpServerConf
 	cloned.Headers = maps.Clone(cfg.Headers)
 	cloned.Env = maps.Clone(cfg.Env)
 	cloned.ToolApprovalOverrides = maps.Clone(cfg.ToolApprovalOverrides)
+	if len(cfg.ShadowedEcosystems) > 0 {
+		cloned.ShadowedEcosystems = append([]string(nil), cfg.ShadowedEcosystems...)
+	}
+	if len(cfg.SensitiveEnvKeys) > 0 {
+		cloned.SensitiveEnvKeys = append([]string(nil), cfg.SensitiveEnvKeys...)
+	}
 	return cloned
 }
 

@@ -380,6 +380,7 @@ func (h *HostCallbackHub) emitStateChanged(auth *PluginSessionAuth, reason strin
 		Enabled:       true,
 		Reason:        reason,
 		GrantRevision: auth.Scope.GrantRevision,
+		Severity:      "info",
 	})
 }
 

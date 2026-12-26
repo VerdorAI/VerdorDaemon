@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,6 +95,9 @@ type ConfigServiceHandler struct {
 	automationHooks         []AutomationSettingsHook                                       // 可选自动化调度与 Webhook 设置变更广播回调列表
 	directSettingsHook      func(ctx context.Context)                                      // 可选直连配置变更后热重载回调（触发 DirectTLSController.Reload）
 	directEffectiveAddrFn   func() string                                                  // 可选直连监听器当前实际绑定地址只读查询回调（零反向依赖 internal/app）
+	marketplaceHooks        []func(ctx context.Context)                                    // 可选应用市场设置变更后热刷新与重扫广播回调（design/0087）
+	marketplaceMetricsFn    func(ctx context.Context) *corev1.MarketplaceLiveMetrics       // 可选实时能力汇总指标只读查询回调（design/0087）
+	onConfigChangedScopeFn  func(scope string, revision uint64)                            // 可选细粒度配置变更作用域广播回调（如 "marketplace"）
 	platformAIHook          PlatformAIHook                                                 // 可选平台高阶能力试测与脱敏调用诊断钩子（design/0067）
 	pluginLogsFn            PluginLogsProvider                                             // 可选插件近期结构化日志只读提供者（design/0077）
 	runtimeMeta             RuntimeLogMetadata                                             // 当前守护进程版本与启动代际元数据（design/0077）
@@ -111,6 +115,7 @@ type ConfigServiceHandler struct {
 	mcpRuntimeFn   func(context.Context) []contracts.McpServerRuntimeSnapshot
 	mcpReconnectFn func(context.Context, string) (contracts.McpServerRuntimeSnapshot, error)
 	pluginMCPFn    func(context.Context) []PluginMcpEntry
+	externalMCPFn  func(context.Context) []contracts.McpServerConfig
 	mcpRefreshFn   func(context.Context)
 
 	settingsRevision atomic.Uint64 // UpdateSettings 单调写修订号（BUG 0112）
@@ -263,6 +268,79 @@ func (h *ConfigServiceHandler) enrichDirectRuntimeSummary(summary *corev1.GetCon
 	}
 }
 
+// AddMarketplaceSettingsHook 追加应用市场与全局发现设置变更后的热刷新回调（design/0087）。
+func (h *ConfigServiceHandler) AddMarketplaceSettingsHook(fn func(ctx context.Context)) {
+	if h == nil || fn == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.marketplaceHooks = append(h.marketplaceHooks, fn)
+	h.mcpHooksMu.Unlock()
+}
+
+// SetMarketplaceMetricsProvider 注册实时能力汇总指标只读查询回调，供 GetConfigSummary 与 UpdateSettings 填充 live_metrics（design/0087）。
+func (h *ConfigServiceHandler) SetMarketplaceMetricsProvider(fn func(ctx context.Context) *corev1.MarketplaceLiveMetrics) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.marketplaceMetricsFn = fn
+	h.mcpHooksMu.Unlock()
+}
+
+// SetConfigChangedScopeHook 注册按作用域广播 ConfigChangedNotice 的回调（design/0087）。
+func (h *ConfigServiceHandler) SetConfigChangedScopeHook(fn func(scope string, revision uint64)) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.onConfigChangedScopeFn = fn
+	h.mcpHooksMu.Unlock()
+}
+
+// SetExternalMCPProvider 挂载外部标准目录只读自动发现 MCP 服务器提供钩子（design/0087）。
+func (h *ConfigServiceHandler) SetExternalMCPProvider(fn func(context.Context) []contracts.McpServerConfig) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.externalMCPFn = fn
+	h.mcpHooksMu.Unlock()
+}
+
+func (h *ConfigServiceHandler) enrichMarketplaceSummary(ctx context.Context, summary *corev1.GetConfigSummaryResponse) {
+	if h == nil || summary == nil || summary.Marketplace == nil {
+		return
+	}
+	h.mcpHooksMu.RLock()
+	fn := h.marketplaceMetricsFn
+	h.mcpHooksMu.RUnlock()
+	if fn != nil {
+		if metrics := fn(ctx); metrics != nil {
+			summary.Marketplace.LiveMetrics = metrics
+		}
+	}
+}
+
+func (h *ConfigServiceHandler) invokeMarketplaceHooks(ctx context.Context, rev uint64) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.RLock()
+	hooks := make([]func(context.Context), len(h.marketplaceHooks))
+	copy(hooks, h.marketplaceHooks)
+	scopeFn := h.onConfigChangedScopeFn
+	h.mcpHooksMu.RUnlock()
+	for _, hook := range hooks {
+		if hook != nil {
+			hook(ctx)
+		}
+	}
+	if scopeFn != nil {
+		scopeFn("marketplace", rev)
+	}
+}
+
 // SetMCPRuntimeProvider 挂载外部 MCP 实时运行态快照查询钩子（通常桥接 ExternalMCPPool.RuntimeSnapshots）。
 func (h *ConfigServiceHandler) SetMCPRuntimeProvider(fn func(context.Context) []contracts.McpServerRuntimeSnapshot) {
 	if h == nil {
@@ -375,6 +453,7 @@ func (h *ConfigServiceHandler) GetConfigSummary(ctx context.Context, _ *corev1.G
 	modelsCfg, _ := h.manager.Models(ctx)
 	h.modelCatalog.EnrichConfigSummaryWithModels(summary, modelsCfg)
 	h.enrichDirectRuntimeSummary(summary)
+	h.enrichMarketplaceSummary(ctx, summary)
 	return summary, nil
 }
 
@@ -538,6 +617,51 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		automationMutated = true
 	}
 
+	marketplaceMutated := false
+	if mp := req.GetMarketplace(); mp != nil {
+		if mp.GetCustomDiscoveryDirs() != nil {
+			if err := h.checkRemoteHostMutationAllowed(ctx, "remote custom discovery directory modification is disabled by host settings"); err != nil {
+				return nil, err
+			}
+		}
+		mpPatch := &contracts.MarketplaceSettingsPatch{
+			PluginsEnabled:        mp.PluginsEnabled,
+			AutoUseGlobal:         mp.AutoUseGlobal,
+			DiscoveryTrustMode:    mp.DiscoveryTrustMode,
+			AutoDiscoverWorkspace: mp.AutoDiscoverWorkspace,
+			BuiltinMarketEnabled:  mp.BuiltinMarketEnabled,
+			AutoLocalMarkets:      mp.AutoLocalMarkets,
+			AutoCheckUpdates:      mp.AutoCheckUpdates,
+		}
+		if lmp := mp.GetLocalMarketProviders(); lmp != nil {
+			mpPatch.LocalMarketProviders = &contracts.LocalMarketProvidersConfig{
+				ClaudeCode: lmp.ClaudeCode,
+				Codex:      lmp.Codex,
+			}
+		}
+		toEcoPatch := func(src *corev1.EcosystemDiscoveryFlagsPatch) *contracts.EcosystemCapabilityFlags {
+			if src == nil {
+				return nil
+			}
+			return &contracts.EcosystemCapabilityFlags{
+				Enabled: src.Enabled,
+				Skills:  src.Skills,
+				Plugins: src.Plugins,
+				Mcp:     src.Mcp,
+			}
+		}
+		mpPatch.AgentsEcosystem = toEcoPatch(mp.GetAgentsEcosystem())
+		mpPatch.ClaudeEcosystem = toEcoPatch(mp.GetClaudeEcosystem())
+		mpPatch.CodexEcosystem = toEcoPatch(mp.GetCodexEcosystem())
+		if mp.GetCustomDiscoveryDirs() != nil {
+			dirs := make([]string, len(mp.GetCustomDiscoveryDirs().GetDirs()))
+			copy(dirs, mp.GetCustomDiscoveryDirs().GetDirs())
+			mpPatch.CustomDiscoveryDirs = &dirs
+		}
+		patch.Marketplace = mpPatch
+		marketplaceMutated = true
+	}
+
 	if _, err := h.manager.UpdateSettings(ctx, patch); err != nil {
 		return nil, mapConfigErrorCtx(ctx, err)
 	}
@@ -576,6 +700,9 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	if directMutated {
 		h.invokeDirectSettingsHook(ctx)
 	}
+	if marketplaceMutated {
+		h.invokeMarketplaceHooks(ctx, rev)
+	}
 
 	// BUG 0112：解耦写 ACK 与读模型刷新——写盘成功即权威生效，后续 ConfigSummary 构造失败绝不反转写入结果。
 	summary, err := h.manager.ConfigSummary(ctx)
@@ -592,6 +719,7 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	modelsCfg, _ := h.manager.Models(ctx)
 	h.modelCatalog.EnrichConfigSummaryWithModels(summary, modelsCfg)
 	h.enrichDirectRuntimeSummary(summary)
+	h.enrichMarketplaceSummary(ctx, summary)
 	return &corev1.UpdateSettingsResponse{
 		Summary:  summary,
 		Applied:  true,
@@ -912,27 +1040,53 @@ func (h *ConfigServiceHandler) ListMcpServers(ctx context.Context, _ *corev1.Lis
 	if pluginFn != nil {
 		pluginEntries = pluginFn(ctx)
 	}
+	h.mcpHooksMu.RLock()
+	extMCPFn := h.externalMCPFn
+	h.mcpHooksMu.RUnlock()
+	var externalEntries []contracts.McpServerConfig
+	if extMCPFn != nil {
+		externalEntries = extMCPFn(ctx)
+	}
 
 	resp := &corev1.ListMcpServersResponse{
-		Servers: make([]*corev1.McpServerSummary, 0, len(servers)+len(pluginEntries)),
+		Servers: make([]*corev1.McpServerSummary, 0, len(servers)+len(pluginEntries)+len(externalEntries)),
 	}
-	seen := make(map[string]struct{}, len(servers)+len(pluginEntries))
+	seenIdx := make(map[string]int, len(servers)+len(pluginEntries)+len(externalEntries))
+
+	appendShadowed := func(idx int, eco string) {
+		eco = strings.TrimSpace(eco)
+		if eco == "" || idx < 0 || idx >= len(resp.Servers) {
+			return
+		}
+		for _, existing := range resp.Servers[idx].ShadowedEcosystems {
+			if existing == eco {
+				return
+			}
+		}
+		resp.Servers[idx].ShadowedEcosystems = append(resp.Servers[idx].ShadowedEcosystems, eco)
+	}
 
 	for _, s := range servers {
 		name := strings.TrimSpace(s.Name)
 		if name == "" {
 			continue
 		}
-		if _, dup := seen[name]; dup {
+		if _, dup := seenIdx[name]; dup {
 			continue
 		}
-		seen[name] = struct{}{}
 		s.Name = name
+		if s.OriginEcosystem == "" {
+			s.OriginEcosystem = contracts.OriginEcosystemVerdor
+		}
+		if s.OriginScope == "" {
+			s.OriginScope = contracts.OriginScopeGlobal
+		}
 		var snapPtr *contracts.McpServerRuntimeSnapshot
 		if snap, ok := snapByName[name]; ok {
 			cp := snap
 			snapPtr = &cp
 		}
+		seenIdx[name] = len(resp.Servers)
 		resp.Servers = append(resp.Servers, buildMcpServerSummary(s, "settings", "", snapPtr))
 	}
 
@@ -941,10 +1095,10 @@ func (h *ConfigServiceHandler) ListMcpServers(ctx context.Context, _ *corev1.Lis
 		if name == "" {
 			continue
 		}
-		if _, dup := seen[name]; dup {
+		if idx, dup := seenIdx[name]; dup {
+			appendShadowed(idx, entry.Config.OriginEcosystem)
 			continue
 		}
-		seen[name] = struct{}{}
 		cfg := entry.Config
 		cfg.Name = name
 		var snapPtr *contracts.McpServerRuntimeSnapshot
@@ -952,7 +1106,27 @@ func (h *ConfigServiceHandler) ListMcpServers(ctx context.Context, _ *corev1.Lis
 			cp := snap
 			snapPtr = &cp
 		}
+		seenIdx[name] = len(resp.Servers)
 		resp.Servers = append(resp.Servers, buildMcpServerSummary(cfg, "plugin", strings.TrimSpace(entry.PluginID), snapPtr))
+	}
+
+	for _, ext := range externalEntries {
+		name := strings.TrimSpace(ext.Name)
+		if name == "" {
+			continue
+		}
+		if idx, dup := seenIdx[name]; dup {
+			appendShadowed(idx, ext.OriginEcosystem)
+			continue
+		}
+		ext.Name = name
+		var snapPtr *contracts.McpServerRuntimeSnapshot
+		if snap, ok := snapByName[name]; ok {
+			cp := snap
+			snapPtr = &cp
+		}
+		seenIdx[name] = len(resp.Servers)
+		resp.Servers = append(resp.Servers, buildMcpServerSummary(ext, "external", "", snapPtr))
 	}
 
 	return resp, nil
@@ -1543,23 +1717,44 @@ func (h *ConfigServiceHandler) lookupMCPRuntimeSnapshot(ctx context.Context, nam
 	return nil
 }
 
+func sanitizeMcpTarget(rawURL, rawCommand string) string {
+	uStr := strings.TrimSpace(rawURL)
+	if uStr == "" {
+		return strings.TrimSpace(rawCommand)
+	}
+	parsed, err := url.Parse(uStr)
+	if err != nil || parsed == nil {
+		return uStr
+	}
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String()
+}
+
 func buildMcpServerSummary(
 	cfg contracts.McpServerConfig,
 	originKind string,
 	sourcePluginID string,
 	snap *contracts.McpServerRuntimeSnapshot,
 ) *corev1.McpServerSummary {
-	target := strings.TrimSpace(cfg.URL)
-	if target == "" {
-		target = strings.TrimSpace(cfg.Command)
-	}
+	target := sanitizeMcpTarget(cfg.URL, cfg.Command)
 	summary := &corev1.McpServerSummary{
-		Name:           cfg.Name,
-		Transport:      cfg.Transport,
-		Target:         target,
-		Enabled:        cfg.Enabled,
-		OriginKind:     originKind,
-		SourcePluginId: sourcePluginID,
+		Name:             cfg.Name,
+		Transport:        cfg.Transport,
+		Target:           target,
+		Enabled:          cfg.Enabled,
+		OriginKind:       originKind,
+		SourcePluginId:   sourcePluginID,
+		OriginEcosystem:  strings.TrimSpace(cfg.OriginEcosystem),
+		OriginScope:      strings.TrimSpace(cfg.OriginScope),
+		ReadonlyExternal: cfg.ReadonlyExternal,
+		ApprovalState:    strings.TrimSpace(cfg.ApprovalState),
+		OriginKey:        strings.TrimSpace(cfg.OriginKey),
+		SourceSha256:     strings.TrimSpace(cfg.SourceSHA256),
+	}
+	if len(cfg.ShadowedEcosystems) > 0 {
+		summary.ShadowedEcosystems = append([]string(nil), cfg.ShadowedEcosystems...)
 	}
 	if !cfg.Enabled {
 		summary.Connected = false

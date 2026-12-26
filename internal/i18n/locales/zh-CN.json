@@ -140,7 +140,15 @@
     "DIRECT_CREDENTIAL_ORIGIN_FORBIDDEN": "当前连接来源不允许签发、跨设备续期或吊销直连凭据",
     "DIRECT_CREDENTIAL_EXPIRED": "直连访问凭据已过期或被吊销，请重新连接以刷新授权",
     "DIRECT_PAIR_CODE_INVALID": "离线配对链接无效、已过期或已被使用，请重新生成后再试",
-    "DIRECT_TLS_UNAVAILABLE": "宿主机局域网直连监听当前不可用，请检查设备连接设置"
+    "DIRECT_TLS_UNAVAILABLE": "宿主机局域网直连监听当前不可用，请检查设备连接设置",
+    "DISCOVERY_DIR_RELATIVE_FORBIDDEN": "请输入以斜杠或主目录开头的完整绝对目录路径，且不能包含上级路径跳转",
+    "DISCOVERY_DIR_SYMLINK_FORBIDDEN": "出于安全考虑，扫描目录及其上级路径不能包含符号链接",
+    "DISCOVERY_DIR_FORBIDDEN_PATH": "为保护系统与凭据安全，不能将根目录、主目录、系统目录或敏感凭据目录设为扫描源",
+    "DISCOVERY_DIR_NOT_FOUND": "找不到指定的目录，请检查路径是否存在后重试",
+    "DISCOVERY_DIR_NOT_DIRECTORY": "所选路径不是有效文件夹，请选择一个目录后重试",
+    "DISCOVERY_DIR_LIMIT_EXCEEDED": "自定义扫描目录数量已达上限（最多 16 个），请移除不需要的目录后再添加",
+    "EXTERNAL_CAPABILITY_HASH_MISMATCH": "该外部扩展的内容自上次扫描后已发生变化，请重新扫描核对后再确认启用",
+    "EXTERNAL_CAPABILITY_READONLY_UNINSTALL_FORBIDDEN": "外部自动发现的扩展以只读方式接入，不会删除原目录文件；如需停用请选择「在幽篁中停用」"
   },
   "session": {
     "new_chat": "新对话",

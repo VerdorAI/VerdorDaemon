@@ -171,6 +171,9 @@ message PluginStateChangedNotice {
   string reason = 6;
   string manifest_hash = 7;
   uint64 grant_revision = 8;
+  string severity = 9; // "info" | "warning" | "error"
+  string error_reason = 10;
+  map<string, string> error_metadata = 11;
 }
 
 message PluginActionApprovalNotice {

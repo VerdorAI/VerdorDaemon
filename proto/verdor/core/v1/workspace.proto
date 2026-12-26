@@ -134,6 +134,13 @@ message SkillInfo {
   bool has_references = 6;
   string source_plugin_id = 7;
   string source_market_id = 8;
+  string origin_ecosystem = 9;
+  bool readonly_external = 10;
+  string origin_key = 11;
+  string discovery_approval_state = 12; // "active" | "needs_approval" | "discovered" | "disabled_by_user"
+  repeated string shadowed_ecosystems = 13;
+  string source_sha256 = 14;
+  string origin_scope = 15; // "global" | "workspace"
 }
 
 message ListSkillsRequest {

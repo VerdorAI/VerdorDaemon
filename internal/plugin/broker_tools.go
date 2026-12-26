@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -25,19 +26,31 @@ import (
 // 导出 AI 工具注册与运行时执行入口
 // ==============================
 
-// PluginSkillDir 描述单个已启用插件暴露的只读 `skills/` 目录路径及可选市场来源标识。
+// PluginSkillDir 描述单个已启用插件暴露的只读 `skills/` 目录路径及来源治理元数据。
 type PluginSkillDir struct {
-	PluginID  string // 插件唯一标识
-	SkillsDir string // 插件根目录下存在的 `skills/` 绝对路径
-	MarketID  string // 若插件来自市场安装，记录 "<sourceId>/<listingId>"（从 `.verdor-market.json` 安全读取）
+	PluginID         string // 插件唯一标识
+	SkillsDir        string // 插件根目录下存在的 `skills/` 绝对路径
+	MarketID         string // 若插件来自市场安装，记录 "<sourceId>/<listingId>"（从 `.verdor-market.json` 安全读取）
+	OriginEcosystem  string // 来源生态："verdor" | "agents" | "claude_code" | "codex" | "custom"
+	OriginScope      string // 来源作用域："global" | "workspace"
+	ReadonlyExternal bool   // 标识来自外部标准目录的只读自动发现插件
+	OriginKey        string // SQLite external_discovery_overrides 稳定主键
+	SourceSHA256     string // 来源插件目录 SHA-256 指纹
 }
 
-// ListEnabledSkillDirs 列举全部全局可信且启用的插件中真实存在的 Skill 只读目录（支持 `skillDirs` 多路径），供四级 Skill 注册表消费。
+// ListEnabledSkillDirs 列举全部全局可信且启用的插件（含已生效只读外部插件）暴露的 Skill 只读目录。
 func (b *Broker) ListEnabledSkillDirs(ctx context.Context) []PluginSkillDir {
-	pluginsEnabled, all := b.discover(ctx, "")
+	return b.ListEnabledSkillDirsForWorkspace(ctx, "")
+}
+
+// ListEnabledSkillDirsForWorkspace 列举指定工作区与全局作用域下全部可信且启用的插件（含已信任工作区插件与已生效只读外部插件）
+// 中真实存在的 Skill 只读目录，按确定性优先级排序（修复 M2）。
+func (b *Broker) ListEnabledSkillDirsForWorkspace(ctx context.Context, workspaceRoot string) []PluginSkillDir {
+	pluginsEnabled, all := b.discover(ctx, workspaceRoot)
 	if !pluginsEnabled {
 		return nil
 	}
+	sortDiscoveredByPriority(all)
 	var out []PluginSkillDir
 	for _, dp := range all {
 		if dp == nil || dp.manifest == nil || dp.dir == "" || dp.loadErr != "" {
@@ -49,28 +62,48 @@ func (b *Broker) ListEnabledSkillDirs(ctx context.Context) []PluginSkillDir {
 		if tripped, _ := b.grpcSup.IsTripped(dp.workspaceRoot, dp.manifest.ID); tripped {
 			continue
 		}
-		marketID := readPluginMarketID(dp.dir)
-		for _, relDir := range dp.manifest.EffectiveSkillDirs() {
+		var relDirs []string
+		var marketID string
+		if dp.readonlyExternal {
+			relDirs = dp.manifest.SkillDirs
+		} else {
+			relDirs = dp.manifest.EffectiveSkillDirs()
+			marketID = readPluginMarketID(dp.dir)
+		}
+		originEco := utility.FirstNonBlank(dp.originEcosystem, contracts.OriginEcosystemVerdor)
+		originScope := contracts.OriginScopeGlobal
+		if dp.source == "workspace" {
+			originScope = contracts.OriginScopeWorkspace
+		}
+		for _, relDir := range relDirs {
 			skillsDir, err := ResolveEntrypointPath(dp.dir, relDir)
 			if err != nil {
 				continue
 			}
-			info, statErr := os.Stat(skillsDir)
-			if statErr != nil || !info.IsDir() {
+			info, statErr := os.Lstat(skillsDir)
+			if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 				continue
 			}
 			out = append(out, PluginSkillDir{
-				PluginID:  dp.manifest.ID,
-				SkillsDir: skillsDir,
-				MarketID:  marketID,
+				PluginID:         dp.manifest.ID,
+				SkillsDir:        skillsDir,
+				MarketID:         marketID,
+				OriginEcosystem:  originEco,
+				OriginScope:      originScope,
+				ReadonlyExternal: dp.readonlyExternal,
+				OriginKey:        dp.originKey,
+				SourceSHA256:     dp.sourceSHA256,
 			})
 		}
 	}
 	return out
 }
 
-// ListEnabledNativeExternalPlugins 返回所有全局可信且启用、且目录内保留了原生 `.claude-plugin/plugin.json`
-// 或 `.codex-plugin/plugin.json` 的外部生态完整插件，供原生支持插件目录的外部引擎优先完整挂载。
+// ListEnabledNativeExternalPlugins 返回所有全局可信且启用、经用户显式导入/安装至 `~/.verdor/daemon/plugins/`
+// 且目录内保留了原生 `.claude-plugin/plugin.json` 或 `.codex-plugin/plugin.json` 的受管完整插件。
+//
+// 安全硬红线（design/0087 §2.2）：严禁将任何 `readonlyExternal == true` 的未导入外部目录插件或工作区随仓插件暴露给原生引擎，
+// 防止外部 `hooks/hooks.json` 绕过 ApprovalBroker 静默执行任意本机命令。
 func (b *Broker) ListEnabledNativeExternalPlugins(ctx context.Context) []contracts.NativeExternalPlugin {
 	pluginsEnabled, all := b.discover(ctx, "")
 	if !pluginsEnabled {
@@ -78,7 +111,10 @@ func (b *Broker) ListEnabledNativeExternalPlugins(ctx context.Context) []contrac
 	}
 	var out []contracts.NativeExternalPlugin
 	for _, dp := range all {
-		if dp == nil || dp.manifest == nil || dp.dir == "" || dp.loadErr != "" || dp.source == "builtin" {
+		if dp == nil || dp.manifest == nil || dp.dir == "" || dp.loadErr != "" {
+			continue
+		}
+		if dp.readonlyExternal || dp.source != "global" {
 			continue
 		}
 		if !dp.trust.Trusted || !dp.trust.Enabled {
@@ -120,10 +156,17 @@ type PluginMcpServerEntry struct {
 // ListEnabledMcpServerEntries 返回所有全局可信且启用的插件内联声明的 `mcpServers` 及其归属插件 ID，
 // 供 ConfigService 聚合真实来源（`origin_kind="plugin"`, `source_plugin_id`）与 ExternalMCPPool 复用。
 func (b *Broker) ListEnabledMcpServerEntries(ctx context.Context) []PluginMcpServerEntry {
-	pluginsEnabled, all := b.discover(ctx, "")
+	return b.ListEnabledMcpServerEntriesForWorkspace(ctx, "")
+}
+
+// ListEnabledMcpServerEntriesForWorkspace 返回指定工作区与全局作用域下全部可信且启用插件（含已信任工作区插件与已生效只读外部插件）
+// 内联声明的 `mcpServers` 及其来源治理元数据，按确定性优先级排序（修复 M2）。
+func (b *Broker) ListEnabledMcpServerEntriesForWorkspace(ctx context.Context, workspaceRoot string) []PluginMcpServerEntry {
+	pluginsEnabled, all := b.discover(ctx, workspaceRoot)
 	if !pluginsEnabled {
 		return nil
 	}
+	sortDiscoveredByPriority(all)
 	var out []PluginMcpServerEntry
 	for _, dp := range all {
 		if dp == nil || dp.manifest == nil || dp.loadErr != "" || len(dp.manifest.McpServers) == 0 {
@@ -135,7 +178,10 @@ func (b *Broker) ListEnabledMcpServerEntries(ctx context.Context) []PluginMcpSer
 		if tripped, _ := b.grpcSup.IsTripped(dp.workspaceRoot, dp.manifest.ID); tripped {
 			continue
 		}
-		secrets, _ := LoadPluginSecrets(dp.dataDir)
+		var secrets map[string]string
+		if !dp.readonlyExternal {
+			secrets, _ = LoadPluginSecrets(dp.dataDir)
+		}
 		for _, srv := range dp.manifest.McpServers {
 			cfg, ok := buildPluginMcpServerConfig(dp, srv, secrets)
 			if !ok {
@@ -153,7 +199,12 @@ func (b *Broker) ListEnabledMcpServerEntries(ctx context.Context) []PluginMcpSer
 // ListEnabledMcpServers 返回所有全局可信且启用的插件内联声明的 `mcpServers`，
 // 并从各插件隔离的 `secrets.json` 解析 `${SECRET:KEY}` 占位符后转换为 [contracts.McpServerConfig]。
 func (b *Broker) ListEnabledMcpServers(ctx context.Context) []contracts.McpServerConfig {
-	entries := b.ListEnabledMcpServerEntries(ctx)
+	return b.ListEnabledMcpServersForWorkspace(ctx, "")
+}
+
+// ListEnabledMcpServersForWorkspace 返回指定工作区与全局作用域下全部可信且启用插件的 [contracts.McpServerConfig] 列表。
+func (b *Broker) ListEnabledMcpServersForWorkspace(ctx context.Context, workspaceRoot string) []contracts.McpServerConfig {
+	entries := b.ListEnabledMcpServerEntriesForWorkspace(ctx, workspaceRoot)
 	if len(entries) == 0 {
 		return nil
 	}
@@ -162,6 +213,46 @@ func (b *Broker) ListEnabledMcpServers(ctx context.Context) []contracts.McpServe
 		out = append(out, e.Config)
 	}
 	return out
+}
+
+func sortDiscoveredByPriority(list []*discoveredPlugin) {
+	sort.SliceStable(list, func(i, j int) bool {
+		ri := pluginPriorityRank(list[i])
+		rj := pluginPriorityRank(list[j])
+		if ri != rj {
+			return ri < rj
+		}
+		if list[i].manifest != nil && list[j].manifest != nil && list[i].manifest.ID != list[j].manifest.ID {
+			return list[i].manifest.ID < list[j].manifest.ID
+		}
+		return list[i].originKey < list[j].originKey
+	})
+}
+
+func pluginPriorityRank(dp *discoveredPlugin) int {
+	if dp == nil {
+		return 100
+	}
+	if !dp.readonlyExternal {
+		switch dp.source {
+		case "workspace":
+			return 0
+		case "builtin":
+			return 1
+		default:
+			return 2
+		}
+	}
+	switch dp.originEcosystem {
+	case contracts.OriginEcosystemAgents:
+		return 3
+	case contracts.OriginEcosystemClaudeCode:
+		return 4
+	case contracts.OriginEcosystemCodex:
+		return 5
+	default:
+		return 6
+	}
 }
 
 func buildPluginMcpServerConfig(dp *discoveredPlugin, srv PluginMcpServerConfig, secrets map[string]string) (contracts.McpServerConfig, bool) {
@@ -178,6 +269,15 @@ func buildPluginMcpServerConfig(dp *discoveredPlugin, srv PluginMcpServerConfig,
 		return val
 	}
 
+	originScope := contracts.OriginScopeGlobal
+	if dp.source == "workspace" {
+		originScope = contracts.OriginScopeWorkspace
+	}
+	approvalState := contracts.DiscoveryApprovalActive
+	if dp.readonlyExternal && dp.discoveryApprovalState != "" {
+		approvalState = dp.discoveryApprovalState
+	}
+
 	cfg := contracts.McpServerConfig{
 		Name:              id,
 		Transport:         strings.ToLower(strings.TrimSpace(srv.Transport)),
@@ -186,6 +286,13 @@ func buildPluginMcpServerConfig(dp *discoveredPlugin, srv PluginMcpServerConfig,
 		StartupTimeoutSec: srv.StartupTimeoutSec,
 		ToolTimeoutSec:    srv.ToolTimeoutSec,
 		Enabled:           true,
+		OriginKind:        "plugin",
+		OriginEcosystem:   utility.FirstNonBlank(dp.originEcosystem, contracts.OriginEcosystemVerdor),
+		OriginScope:       originScope,
+		ReadonlyExternal:  dp.readonlyExternal,
+		ApprovalState:     approvalState,
+		OriginKey:         dp.originKey,
+		SourceSHA256:      dp.sourceSHA256,
 	}
 	if cwd := strings.TrimSpace(srv.Cwd); cwd != "" {
 		if filepath.IsAbs(cwd) {

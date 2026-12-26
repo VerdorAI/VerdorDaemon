@@ -324,3 +324,15 @@ message StreamRecoveryInfo {
   bool replay_complete = 4;
   bool snapshot_required = 5;
 }
+
+// MarketplaceLiveMetrics summarizes currently effective capabilities, pending approvals,
+// and deduplicated shadows for Settings -> Marketplace and immediate rescan results (design/0087).
+message MarketplaceLiveMetrics {
+  uint32 active_plugins = 1;
+  uint32 active_mcps = 2;
+  uint32 active_skills = 3;
+  uint32 active_markets = 4;
+  uint32 pending_approvals = 5;
+  uint32 suppressed_duplicates = 6;
+  int64 last_scanned_unix_ms = 7;
+}

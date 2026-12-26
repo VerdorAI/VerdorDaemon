@@ -39,23 +39,40 @@ type SkillRecord struct {
 	SourceSkillsRoot string // 发现该技能的受信任 skills 来源根目录绝对路径（供 ReadSkill 逐级 OpenRoot 防软链替换）
 	Enabled          bool   // 在目标会话或工作区上下文中是否处于启用状态
 	HasReferences    bool   // 源技能目录下是否存在 references/ 附属参考资料目录
-	SourceRepoID     string // 来源已登记项目库 ID（全局或插件来源时为空）
-	SourcePluginID   string // 若来自插件或市场安装，记录归属插件 ID（design/0037）
-	SourceMarketID   string // 若来自市场安装，记录 "<source_id>/<listing_id>"（design/0037）
+	SourceRepoID           string   // 来源已登记项目库 ID（全局或插件来源时为空）
+	SourcePluginID         string   // 若来自插件或市场安装，记录归属插件 ID（design/0037）
+	SourceMarketID         string   // 若来自市场安装，记录 "<source_id>/<listing_id>"（design/0037）
+	OriginEcosystem        string   // 来源生态："verdor" | "agents" | "claude_code" | "codex" | "custom"（design/0087）
+	OriginScope            string   // 来源作用域："global" | "workspace"（design/0087）
+	ReadonlyExternal       bool     // 标记来自外部标准目录的只读自动发现技能（design/0087）
+	OriginKey              string   // SQLite external_discovery_overrides 稳定主键（design/0087）
+	DiscoveryApprovalState string   // "active" | "needs_approval" | "discovered" | "disabled_by_user"（design/0087）
+	ShadowedEcosystems     []string // 被本技能覆盖去重的低优先级生态来源列表（design/0087）
+	SourceSHA256           string   // SKILL.md 文件 SHA-256 指纹（design/0087）
 }
 
 // ToProto 将 [SkillRecord] 投影为线协议结构 [*corev1.SkillInfo]。
 func (r SkillRecord) ToProto() *corev1.SkillInfo {
-	return &corev1.SkillInfo{
-		Name:           r.Name,
-		Description:    r.Description,
-		Scope:          r.Scope,
-		Path:           r.OriginPath,
-		Enabled:        r.Enabled,
-		HasReferences:  r.HasReferences,
-		SourcePluginId: r.SourcePluginID,
-		SourceMarketId: r.SourceMarketID,
+	out := &corev1.SkillInfo{
+		Name:                   r.Name,
+		Description:            r.Description,
+		Scope:                  r.Scope,
+		Path:                   r.OriginPath,
+		Enabled:                r.Enabled,
+		HasReferences:          r.HasReferences,
+		SourcePluginId:         r.SourcePluginID,
+		SourceMarketId:         r.SourceMarketID,
+		OriginEcosystem:        r.OriginEcosystem,
+		ReadonlyExternal:       r.ReadonlyExternal,
+		OriginKey:              r.OriginKey,
+		DiscoveryApprovalState: r.DiscoveryApprovalState,
+		SourceSha256:           r.SourceSHA256,
+		OriginScope:            r.OriginScope,
 	}
+	if len(r.ShadowedEcosystems) > 0 {
+		out.ShadowedEcosystems = append([]string(nil), r.ShadowedEcosystems...)
+	}
+	return out
 }
 
 // SkillRecordsToProto 按原顺序投影技能记录，空输入返回非 nil 空切片。

@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -174,7 +176,9 @@ func (b *Broker) InstallExternalPlugin(ctx context.Context, req *corev1.InstallE
 			State:        info.GetState(),
 			Trusted:      info.GetTrusted(),
 			Enabled:      info.GetEnabled(),
+			Reason:       "external_installed",
 			ManifestHash: info.GetManifestHash(),
+			Severity:     "info",
 		})
 	}
 	return &corev1.InstallExternalPluginResponse{
@@ -254,17 +258,45 @@ func (b *Broker) UpdateImportedPlugin(ctx context.Context, req *corev1.UpdateImp
 	}, nil
 }
 
-// UninstallPlugin 停止并删除全局已安装的插件目录（拒删内置与工作区随仓插件）及对应授权记录。
+// UninstallPlugin 停止并删除全局已安装的插件目录（拒删内置、工作区随仓与只读外部发现插件）及对应授权记录。
 func (b *Broker) UninstallPlugin(ctx context.Context, req *corev1.UninstallPluginRequest) (*corev1.UninstallPluginResponse, error) {
 	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "plugin_id is required")
 	}
 	pluginID := strings.TrimSpace(req.GetPluginId())
+
+	// 严禁对只读外部标准目录发现的插件执行物理删除（design/0087）；先检查是否命中只读外部插件。
+	pluginsDir := b.primaryGlobalPluginDir()
+	hasManagedDir := false
+	if pluginsDir != "" && pluginIDRegex.MatchString(pluginID) && !IsReservedPluginID(pluginID) {
+		if _, statErr := os.Lstat(filepath.Join(pluginsDir, pluginID)); statErr == nil {
+			hasManagedDir = true
+		}
+	}
+	if !hasManagedDir {
+		_, all := b.discover(ctx, "")
+		for _, dp := range all {
+			if dp == nil || dp.manifest == nil || !dp.readonlyExternal {
+				continue
+			}
+			if dp.manifest.ID == pluginID || dp.originKey == pluginID {
+				return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+					contracts.ErrInvalidArgument,
+					contracts.ReasonExternalCapabilityReadonlyUninstallForbid,
+					fmt.Sprintf("read-only external plugin %q cannot be uninstalled; disable it in Verdor instead", pluginID),
+					map[string]string{
+						"plugin_id":  dp.manifest.ID,
+						"origin_key": dp.originKey,
+					},
+				))
+			}
+		}
+	}
+
 	if !pluginIDRegex.MatchString(pluginID) || IsReservedPluginID(pluginID) {
 		return nil, status.Errorf(codes.InvalidArgument, "invalid or reserved plugin_id %q", pluginID)
 	}
 
-	pluginsDir := b.primaryGlobalPluginDir()
 	if pluginsDir == "" {
 		return nil, status.Error(codes.FailedPrecondition, "global plugins directory is not configured")
 	}
@@ -300,6 +332,7 @@ func (b *Broker) UninstallPlugin(ctx context.Context, req *corev1.UninstallPlugi
 			Trusted:  false,
 			Enabled:  false,
 			Reason:   "uninstalled",
+			Severity: "info",
 		})
 	}
 	b.notifyPluginsChanged()
@@ -333,6 +366,12 @@ func (b *Broker) resolveDataDirRoot() string {
 }
 
 func (b *Broker) resolveHomeDir() string {
+	b.extMu.RLock()
+	override := b.homeDirOverride
+	b.extMu.RUnlock()
+	if override != "" {
+		return override
+	}
 	if h := strings.TrimSpace(b.cfg.HomeDir); h != "" {
 		return h
 	}

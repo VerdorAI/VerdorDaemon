@@ -112,6 +112,7 @@ func (b *Broker) InstallMarketItem(ctx context.Context, req *corev1.InstallMarke
 			Enabled:      info.GetEnabled(),
 			ManifestHash: info.GetManifestHash(),
 			Reason:       "market_installed",
+			Severity:     "info",
 		})
 	}
 
@@ -144,9 +145,9 @@ func (b *Broker) marketService() *market.Service {
 		}
 	}
 
-	b.marketSvc = market.NewService(market.ServiceConfig{
+	svc := market.NewService(market.ServiceConfig{
 		Sources:        srcMgr,
-		HomeDir:        b.resolveHomeDir(),
+		HomeDir:        b.resolveExternalDiscoveryHomeDir(),
 		PluginsDir:     b.primaryGlobalPluginDir(),
 		PluginDataDir:  b.resolveDataDirRoot(),
 		StateDir:       b.resolveMarketStateDir(),
@@ -167,6 +168,9 @@ func (b *Broker) marketService() *market.Service {
 			}, nil
 		},
 	})
+	svc.SetMarketplaceSettingsProvider(b.ResolveMarketplaceSettings)
+	svc.SetExternalOverrideStore(b.effectiveOverrideStore())
+	b.marketSvc = svc
 	return b.marketSvc
 }
 

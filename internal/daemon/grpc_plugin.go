@@ -52,6 +52,12 @@ type PluginDataAndBoardServer interface {
 	UntrackPluginBoardStatus(ctx context.Context, req *corev1.UntrackPluginBoardStatusRequest) (*corev1.UntrackPluginBoardStatusResponse, error)
 }
 
+// PluginMarketplaceAdminServer 抽象设置中心「应用市场」立即重扫与只读外部发现决策 RPC（design/0087）。
+type PluginMarketplaceAdminServer interface {
+	RescanMarketplaceCapabilities(ctx context.Context, req *corev1.RescanMarketplaceCapabilitiesRequest) (*corev1.RescanMarketplaceCapabilitiesResponse, error)
+	SetExternalCapabilityDecision(ctx context.Context, req *corev1.SetExternalCapabilityDecisionRequest) (*corev1.SetExternalCapabilityDecisionResponse, error)
+}
+
 // PluginMarketServer 抽象插件多源市场引擎向 [PluginServer] 暴露的 8 个市场 RPC（design/0037）。
 type PluginMarketServer interface {
 	// ListMarketSources 返回已配置的市场源列表及运行态同步摘要。
@@ -474,6 +480,22 @@ func (s *PluginServer) UntrackPluginBoardStatus(ctx context.Context, req *corev1
 		return ds.UntrackPluginBoardStatus(ctx, req)
 	}
 	return nil, status.Error(codes.Unimplemented, "plugin board tracking service unavailable")
+}
+
+// RescanMarketplaceCapabilities 触发市场源与标准文件夹立即重扫并返回最新汇总指标（design/0087）。
+func (s *PluginServer) RescanMarketplaceCapabilities(ctx context.Context, req *corev1.RescanMarketplaceCapabilitiesRequest) (*corev1.RescanMarketplaceCapabilitiesResponse, error) {
+	if ms, ok := s.runtime.(PluginMarketplaceAdminServer); ok && ms != nil {
+		return ms.RescanMarketplaceCapabilities(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "marketplace rescan service unavailable")
+}
+
+// SetExternalCapabilityDecision 持久化用户在幽篁侧对只读外部发现能力的确认启用或停用决策（design/0087）。
+func (s *PluginServer) SetExternalCapabilityDecision(ctx context.Context, req *corev1.SetExternalCapabilityDecisionRequest) (*corev1.SetExternalCapabilityDecisionResponse, error) {
+	if ms, ok := s.runtime.(PluginMarketplaceAdminServer); ok && ms != nil {
+		return ms.SetExternalCapabilityDecision(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "external capability decision service unavailable")
 }
 
 func classifyPluginFailureFallback(pluginID, errMsg string) (string, map[string]string) {

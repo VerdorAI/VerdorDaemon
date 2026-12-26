@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -13,6 +15,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/market"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
 
@@ -79,6 +82,15 @@ type Broker struct {
 
 	marketMu  sync.Mutex      // 保护懒初始化的多源市场引擎 marketSvc
 	marketSvc *market.Service // 多源扩展市场引擎实例（按需初始化）
+
+	extMu                       sync.RWMutex
+	marketplaceSettingsProvider func(context.Context) contracts.ResolvedMarketplaceSettings
+	overrideStore               contracts.ExternalDiscoveryOverrideStore
+	memOverrides                *memoryExternalOverrideStore
+	homeDirOverride             string
+	rescanAggregator            func(ctx context.Context, workspaceRoot string, refreshRemote bool) (*corev1.MarketplaceLiveMetrics, []string)
+	onExternalDecisionChanged   func(ctx context.Context)
+	externalHashVerifier        func(ctx context.Context, workspaceRoot, capabilityKind, originKey string) (string, bool, error)
 }
 
 // NewBroker 构造就绪的插件 [Broker]，装配授权管理器、回调中心、WASM 运行时、
@@ -106,15 +118,24 @@ func NewBroker(cfg BrokerConfig) *Broker {
 		grpcCfg.SocketDir = cfg.ConfigManager.Paths().StateDir
 	}
 
+	var initialOverrideStore contracts.ExternalDiscoveryOverrideStore
+	if cfg.Store != nil {
+		if osStore, ok := cfg.Store.(contracts.ExternalDiscoveryOverrideStore); ok {
+			initialOverrideStore = osStore
+		}
+	}
+
 	b := &Broker{
-		cfg:       cfg,
-		grants:    grants,
-		approvals: approvals,
-		callback:  callback,
+		cfg:            cfg,
+		grants:         grants,
+		approvals:      approvals,
+		callback:       callback,
 		wasmRT:         NewWasmRuntime(callback),
 		mcpAdapt:       NewMcpAdapter(cfg.ConfigManager, cfg.McpInvoker),
 		builtins:       make(map[string]*BuiltinPluginEntry),
 		activeBuiltins: make(map[string]bool),
+		overrideStore:  initialOverrideStore,
+		memOverrides:   newMemoryExternalOverrideStore(),
 	}
 
 	b.eventRouter = NewPluginEventRouter(b.dispatchPluginEvent)
@@ -135,6 +156,12 @@ func NewBroker(cfg BrokerConfig) *Broker {
 				Trusted:       true,
 				Enabled:       false,
 				Reason:        reason,
+				Severity:      "error",
+				ErrorReason:   string(contracts.ReasonPluginDisabled),
+				ErrorMetadata: redact.SanitizeErrorMetadata(map[string]string{
+					"plugin_id": pluginID,
+					"detail":    reason,
+				}),
 			})
 		}
 		if origTrip != nil {
@@ -143,6 +170,121 @@ func NewBroker(cfg BrokerConfig) *Broker {
 	}
 	b.grpcSup = NewGrpcSupervisor(callback, grpcCfg)
 	return b
+}
+
+// ==============================
+// 导出应用市场策略、外部覆写与重扫装配钩子（design/0087）
+// ==============================
+
+// SetMarketplaceSettingsProvider 注入解析权威应用市场设置的回调，并同步更新已初始化的市场引擎。
+func (b *Broker) SetMarketplaceSettingsProvider(fn func(context.Context) contracts.ResolvedMarketplaceSettings) {
+	b.extMu.Lock()
+	b.marketplaceSettingsProvider = fn
+	b.extMu.Unlock()
+
+	b.marketMu.Lock()
+	svc := b.marketSvc
+	b.marketMu.Unlock()
+	if svc != nil {
+		svc.SetMarketplaceSettingsProvider(b.ResolveMarketplaceSettings)
+	}
+}
+
+// SetExternalOverrideStore 注入 SQLite v36 外部发现决策覆写存储，并同步更新已初始化的市场引擎。
+func (b *Broker) SetExternalOverrideStore(store contracts.ExternalDiscoveryOverrideStore) {
+	b.extMu.Lock()
+	b.overrideStore = store
+	b.extMu.Unlock()
+
+	b.marketMu.Lock()
+	svc := b.marketSvc
+	b.marketMu.Unlock()
+	if svc != nil {
+		svc.SetExternalOverrideStore(b.effectiveOverrideStore())
+	}
+}
+
+// SetHomeDir 覆盖用于只读外部发现与本机市场扫描的用户主目录（主要用于测试）。
+func (b *Broker) SetHomeDir(homeDir string) {
+	cleaned := strings.TrimSpace(homeDir)
+	b.extMu.Lock()
+	b.homeDirOverride = cleaned
+	b.extMu.Unlock()
+
+	b.marketMu.Lock()
+	svc := b.marketSvc
+	b.marketMu.Unlock()
+	if svc != nil {
+		svc.SetHomeDir(b.resolveExternalDiscoveryHomeDir())
+	}
+}
+
+// SetRescanAggregator 注册由应用层（Stage 1D）提供的全量实时指标重扫聚合函数。
+func (b *Broker) SetRescanAggregator(fn func(ctx context.Context, workspaceRoot string, refreshRemote bool) (*corev1.MarketplaceLiveMetrics, []string)) {
+	b.extMu.Lock()
+	b.rescanAggregator = fn
+	b.extMu.Unlock()
+}
+
+// SetOnExternalDecisionChanged 注册外部发现决策变更后的应用层联动刷新回调（用于刷新 Skill/MCP 与广播 ConfigChangedNotice）。
+func (b *Broker) SetOnExternalDecisionChanged(fn func(ctx context.Context)) {
+	b.extMu.Lock()
+	b.onExternalDecisionChanged = fn
+	b.extMu.Unlock()
+}
+
+// SetExternalHashVerifier 注册外部非插件能力（MCP / Skill）的实时源指纹核验钩子，供 SetExternalCapabilityDecision 防 TOCTOU 校验。
+func (b *Broker) SetExternalHashVerifier(fn func(ctx context.Context, workspaceRoot, capabilityKind, originKey string) (string, bool, error)) {
+	b.extMu.Lock()
+	b.externalHashVerifier = fn
+	b.extMu.Unlock()
+}
+
+// ResolveMarketplaceSettings 解析当前生效的应用市场设置快照（优先消费注入 provider，其次读取 ConfigManager，兜底返回全量默认策略）。
+func (b *Broker) ResolveMarketplaceSettings(ctx context.Context) contracts.ResolvedMarketplaceSettings {
+	b.extMu.RLock()
+	fn := b.marketplaceSettingsProvider
+	b.extMu.RUnlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	if b.cfg.ConfigManager != nil {
+		if settings, err := b.cfg.ConfigManager.Settings(ctx); err == nil && settings != nil {
+			return contracts.ResolveMarketplaceSettings(settings.Plugins)
+		}
+	}
+	return contracts.ResolveMarketplaceSettings(nil)
+}
+
+func (b *Broker) effectiveOverrideStore() contracts.ExternalDiscoveryOverrideStore {
+	b.extMu.RLock()
+	store := b.overrideStore
+	mem := b.memOverrides
+	b.extMu.RUnlock()
+	if store != nil {
+		return store
+	}
+	return mem
+}
+
+func (b *Broker) resolveExternalDiscoveryHomeDir() string {
+	b.extMu.RLock()
+	override := b.homeDirOverride
+	b.extMu.RUnlock()
+	if override != "" {
+		return override
+	}
+	if h := strings.TrimSpace(b.cfg.HomeDir); h != "" {
+		return h
+	}
+	if b.cfg.ConfigManager != nil {
+		if h := strings.TrimSpace(b.cfg.ConfigManager.Paths().HomeDir); h != "" {
+			return h
+		}
+		h, _ := os.UserHomeDir()
+		return h
+	}
+	return ""
 }
 
 // CallbackHub 返回底层 [HostCallbackHub] 实例，便于测试与外部装配排查。

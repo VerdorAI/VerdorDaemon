@@ -68,6 +68,9 @@ type MCPToolDefinition struct {
 	InputSchemaJSON  string // 工具入参的 JSON Schema 字符串
 	RequiresApproval bool   // 标识调用前是否必须经 ApprovalBroker 触发人工审批
 	Source           string // 工具来源分类："builtin" | "plugin" | "external_mcp"
+	OriginEcosystem  string // 外部自动发现工具归属生态（供 passthrough 会话级同生态抑制，design/0087）
+	OriginScope      string // "global" | "workspace"（design/0087）
+	ReadonlyExternal bool   // 标记来自外部标准目录的只读自动发现工具（design/0087）
 }
 
 // MCPTokenScope 区分会话级常规 MCP Token 与单轮顶层 Computer Use 专用凭据（C2）。

@@ -45,7 +45,7 @@ var skillSlugRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 // ==============================
 
 // ScanLocalSkills 只读扫描本机 `~/.agents/skills`、`~/.claude/skills`、`~/.codex/skills`
-// 以及可选 `<workspace>/.agents/skills` 中的合法 SKILL.md 技能目录。
+// 以及可选 `<workspace>/.agents/skills`、`<workspace>/.claude/skills`、`<workspace>/.codex/skills` 中的合法 SKILL.md 技能目录。
 //
 // 严格遵循 incidents/0007 与 incidents/0013 防线：
 // 逐层 Lstat 拒绝符号链接与 Windows Reparse Point，使用 os.OpenRoot 限制访问边界，
@@ -85,12 +85,26 @@ func (m *Manager) ScanLocalSkills(ctx context.Context, workspaceRoot string) ([]
 		})
 	}
 	if validWSRoot != "" {
-		sources = append(sources, scanSource{
-			origin:    "workspace",
-			baseRoot:  validWSRoot,
-			relSegs:   []string{".agents", "skills"},
-			isManaged: true,
-		})
+		sources = append(sources,
+			scanSource{
+				origin:    "workspace",
+				baseRoot:  validWSRoot,
+				relSegs:   []string{".agents", "skills"},
+				isManaged: true,
+			},
+			scanSource{
+				origin:    "claude",
+				baseRoot:  validWSRoot,
+				relSegs:   []string{".claude", "skills"},
+				isManaged: false,
+			},
+			scanSource{
+				origin:    "codex",
+				baseRoot:  validWSRoot,
+				relSegs:   []string{".codex", "skills"},
+				isManaged: false,
+			},
+		)
 	}
 	if homeDir != "" {
 		sources = append(sources,

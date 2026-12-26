@@ -33,13 +33,23 @@ type Registry struct {
 	mountProvider  MountProvider
 	pluginProvider PluginSkillDirProvider
 
+	settingsProvider             func(context.Context) contracts.ResolvedMarketplaceSettings
+	overrideStore                contracts.ExternalDiscoveryOverrideStore
+	workspacePluginSkillProvider WorkspacePluginSkillDirProvider
+	sessionSuppressedEcoProvider func(ctx context.Context, sessionID string) string
+
 	mu           sync.RWMutex
-	projectCache map[string][]contracts.SkillRecord // 按 projectID 缓存活跃挂载仓扫描结果
-	projectEpoch map[string]uint64                  // 按 projectID 维护缓存失效代次，防止卸载后旧扫描并发回填
-	globalEpoch  uint64                             // 全量失效代次
+	projectCache map[string]cachedProjectDiscovery // 按 projectID 缓存活跃挂载仓原始四生态扫描结果
+	projectEpoch map[string]uint64                 // 按 projectID 维护缓存失效代次，防止卸载后旧扫描并发回填
+	globalEpoch  uint64                            // 全量失效代次
 	sessions     map[string]*sessionSkillEntry
 
 	projMu sync.Mutex // 串行化磁盘投影目录软链增删，防止并发修改冲突
+}
+
+type cachedProjectDiscovery struct {
+	skills     []cachedProjectSkill
+	mountRoots []string
 }
 
 type sessionSkillEntry struct {
@@ -59,94 +69,206 @@ func NewRegistry(opts Options) *Registry {
 		homeDir:        strings.TrimSpace(opts.HomeDir),
 		mountProvider:  opts.MountProvider,
 		pluginProvider: opts.PluginProvider,
-		projectCache:   make(map[string][]contracts.SkillRecord),
+		projectCache:   make(map[string]cachedProjectDiscovery),
 		projectEpoch:   make(map[string]uint64),
 		sessions:       make(map[string]*sessionSkillEntry),
 	}
+}
+
+// SetMarketplaceSettingsProvider 注入可选的应用市场设置快照提供者（nil 时回退 ResolveMarketplaceSettings(nil)）。
+func (r *Registry) SetMarketplaceSettingsProvider(fn func(context.Context) contracts.ResolvedMarketplaceSettings) {
+	r.mu.Lock()
+	r.settingsProvider = fn
+	r.globalEpoch++
+	r.projectCache = make(map[string]cachedProjectDiscovery)
+	r.mu.Unlock()
+}
+
+// SetExternalOverrideStore 注入可选的 SQLite v36 外部发现审批与停用覆写仓储。
+func (r *Registry) SetExternalOverrideStore(store contracts.ExternalDiscoveryOverrideStore) {
+	r.mu.Lock()
+	r.overrideStore = store
+	r.mu.Unlock()
+}
+
+// SetHomeDir 设置或覆盖用于扫描全局标准目录（~/.agents、~/.claude、~/.codex）的用户主目录路径。
+func (r *Registry) SetHomeDir(homeDir string) {
+	r.mu.Lock()
+	r.homeDir = strings.TrimSpace(homeDir)
+	r.globalEpoch++
+	r.projectCache = make(map[string]cachedProjectDiscovery)
+	r.mu.Unlock()
+}
+
+// SetWorkspacePluginSkillProvider 注入工作区感知的已启用插件技能目录提供者，替代仅全局的 PluginProvider（修复 M2）。
+func (r *Registry) SetWorkspacePluginSkillProvider(fn WorkspacePluginSkillDirProvider) {
+	r.mu.Lock()
+	r.workspacePluginSkillProvider = fn
+	r.mu.Unlock()
+}
+
+// SetSessionSuppressedEcosystemProvider 注入会话级外部引擎同生态抑制查询回调：
+// 当会话运行于 passthrough 模式时返回 "claude_code" 或 "codex"，其余模式返回 ""，供 ProjectSessionSkills 防止双重加载。
+func (r *Registry) SetSessionSuppressedEcosystemProvider(fn func(ctx context.Context, sessionID string) string) {
+	r.mu.Lock()
+	r.sessionSuppressedEcoProvider = fn
+	r.mu.Unlock()
+}
+
+func (r *Registry) resolveSettings(ctx context.Context) contracts.ResolvedMarketplaceSettings {
+	r.mu.RLock()
+	fn := r.settingsProvider
+	r.mu.RUnlock()
+	if fn == nil {
+		return contracts.ResolveMarketplaceSettings(nil)
+	}
+	return fn(ctx)
+}
+
+func (r *Registry) sessionSuppressedEcosystem(ctx context.Context, sessionID string) string {
+	if strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	r.mu.RLock()
+	fn := r.sessionSuppressedEcoProvider
+	r.mu.RUnlock()
+	if fn == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(fn(ctx, sessionID)))
 }
 
 // ==============================
 // 导出 contracts.SkillRegistry 方法实现
 // ==============================
 
-// Discover 按「虚拟项目活跃挂载仓/工作区 > 用户全局 > 已启用插件」顺序汇聚去重，
-// 返回可见技能列表（默认 Enabled == true，不含会话显式覆盖）。
+// Discover 按「工作区四生态 > 全局五源 > 已启用插件（含工作区插件）」确定性优先级汇聚去重，
+// 结合应用市场设置与 SQLite v36 外部发现覆写表评估审批状态并记录被覆盖生态列表（design/0087）。
 func (r *Registry) Discover(ctx context.Context, workspaceRoot, projectID string) ([]contracts.SkillRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	seen := make(map[string]struct{})
+	resolved := r.resolveSettings(ctx)
+	if !resolved.PluginsEnabled {
+		return []contracts.SkillRecord{}, nil
+	}
+
+	r.mu.RLock()
+	homeDir := r.homeDir
+	overrideStore := r.overrideStore
+	wsPluginProvider := r.workspacePluginSkillProvider
+	r.mu.RUnlock()
+
+	trimmedWS := strings.TrimSpace(workspaceRoot)
+	trimmedProj := strings.TrimSpace(projectID)
+
+	mergedIdx := make(map[string]int, 16)
 	merged := make([]contracts.SkillRecord, 0, 16)
-	appendUnique := func(items []contracts.SkillRecord) {
-		for _, item := range items {
-			if _, exists := seen[item.Name]; exists {
+	addCandidate := func(rec contracts.SkillRecord, wsOverrideKey string) {
+		if idx, exists := mergedIdx[rec.Name]; exists {
+			appendShadowedEcosystem(&merged[idx], rec.OriginEcosystem)
+			return
+		}
+		evaluateSkillDiscoveryApproval(ctx, &rec, wsOverrideKey, trimmedWS, resolved, overrideStore)
+		mergedIdx[rec.Name] = len(merged)
+		merged = append(merged, rec)
+	}
+
+	// 优先级 ①：虚拟项目活跃挂载仓或单仓工作区（仅在 AutoDiscoverWorkspace == true 时扫描）。
+	var activeMountRoots []string
+	if resolved.AutoDiscoverWorkspace {
+		projectSkills, mountRoots, err := r.discoverProjectLevelRaw(ctx, trimmedWS, trimmedProj)
+		if err != nil {
+			return nil, err
+		}
+		activeMountRoots = mountRoots
+		for _, item := range projectSkills {
+			if !isEcosystemSkillEnabled(item.record.OriginEcosystem, resolved) {
 				continue
 			}
-			seen[item.Name] = struct{}{}
-			merged = append(merged, item)
+			addCandidate(item.record, item.workspaceRoot)
 		}
 	}
 
-	// 优先级 ②：虚拟项目活跃挂载仓（或旧版无虚拟项目单仓工作区）。
-	projectSkills, err := r.discoverProjectLevel(ctx, strings.TrimSpace(workspaceRoot), strings.TrimSpace(projectID))
-	if err != nil {
-		return nil, err
-	}
-	appendUnique(projectSkills)
-
-	// 优先级 ③：用户全局 Skill（优先 <daemonDir>/skills/*/SKILL.md，其次兼容 ~/.agents/skills/*/SKILL.md 与 ImportSkill 全局导入闭环）。
+	// 优先级 ②：用户全局目录（<daemonDir>/skills > ~/.agents > ~/.claude > ~/.codex > customDirs）。
 	if r.daemonDir != "" {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		userSkills, userErr := scanSkillDirEntries(filepath.Join(r.daemonDir, "skills"), contracts.SkillScopeUser, "")
+		userSkills, userErr := scanSkillDirEntriesWithOrigin(
+			filepath.Join(r.daemonDir, "skills"),
+			contracts.SkillScopeUser,
+			"",
+			contracts.OriginEcosystemVerdor,
+			contracts.OriginScopeGlobal,
+			false,
+		)
 		if userErr != nil {
 			return nil, userErr
 		}
-		appendUnique(userSkills)
-	}
-	if r.homeDir != "" {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		for _, rec := range userSkills {
+			addCandidate(rec, "")
 		}
-		agentsSkills, agentsErr := scanSkillDirEntries(filepath.Join(r.homeDir, ".agents", "skills"), contracts.SkillScopeUser, "")
-		if agentsErr != nil {
-			return nil, agentsErr
-		}
-		appendUnique(agentsSkills)
 	}
 
-	// 优先级 ④：已启用插件自带 Skill。
-	if r.pluginProvider != nil {
+	if homeDir != "" {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		sources, plugErr := r.pluginProvider(ctx)
-		if plugErr != nil {
-			return nil, fmt.Errorf("list plugin skill dirs: %w", plugErr)
+		for _, rec := range scanHomeEcosystemSkills(ctx, homeDir, resolved) {
+			addCandidate(rec, "")
 		}
-		for _, src := range sources {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			dir := strings.TrimSpace(src.SkillsDir)
-			if dir == "" {
+	}
+
+	for _, customDir := range resolved.CustomDiscoveryDirs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		for _, rec := range scanCustomDiscoveryDirSkills(ctx, customDir) {
+			addCandidate(rec, "")
+		}
+	}
+
+	// 优先级 ③：已启用插件自带 Skill（支持工作区插件与全局插件汇聚，修复 M2）。
+	pluginSources, plugErr := r.collectPluginSkillSources(ctx, wsPluginProvider, resolved.AutoDiscoverWorkspace, trimmedWS, trimmedProj, activeMountRoots)
+	if plugErr != nil {
+		return nil, plugErr
+	}
+	for _, src := range pluginSources {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		dir := strings.TrimSpace(src.SkillsDir)
+		if dir == "" {
+			continue
+		}
+		eco := strings.TrimSpace(src.OriginEcosystem)
+		if eco == "" {
+			eco = contracts.OriginEcosystemVerdor
+		}
+		orgScope := strings.TrimSpace(src.OriginScope)
+		if orgScope == "" {
+			orgScope = contracts.OriginScopeGlobal
+		}
+		plugSkills, scanErr := scanSkillDirEntriesWithOrigin(dir, contracts.SkillScopePlugin, "", eco, orgScope, src.ReadonlyExternal)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		pluginID := strings.TrimSpace(src.PluginID)
+		marketID := strings.TrimSpace(src.MarketID)
+		for _, rec := range plugSkills {
+			rec.SourcePluginID = pluginID
+			rec.SourceMarketID = marketID
+			// 插件侧的审批与启停已由 PluginBroker 统一门禁控制，此处仅保留来源元数据并标记为生效。
+			rec.DiscoveryApprovalState = contracts.DiscoveryApprovalActive
+			rec.Enabled = true
+			if idx, exists := mergedIdx[rec.Name]; exists {
+				appendShadowedEcosystem(&merged[idx], rec.OriginEcosystem)
 				continue
 			}
-			plugSkills, scanErr := scanSkillDirEntries(dir, contracts.SkillScopePlugin, "")
-			if scanErr != nil {
-				return nil, scanErr
-			}
-			pluginID := strings.TrimSpace(src.PluginID)
-			marketID := strings.TrimSpace(src.MarketID)
-			if pluginID != "" || marketID != "" {
-				for i := range plugSkills {
-					plugSkills[i].SourcePluginID = pluginID
-					plugSkills[i].SourceMarketID = marketID
-				}
-			}
-			appendUnique(plugSkills)
+			mergedIdx[rec.Name] = len(merged)
+			merged = append(merged, rec)
 		}
 	}
 
@@ -154,6 +276,75 @@ func (r *Registry) Discover(ctx context.Context, workspaceRoot, projectID string
 		return merged[i].Name < merged[j].Name
 	})
 	return merged, nil
+}
+
+func (r *Registry) collectPluginSkillSources(
+	ctx context.Context,
+	wsProvider WorkspacePluginSkillDirProvider,
+	autoDiscoverWorkspace bool,
+	workspaceRoot, projectID string,
+	activeMountRoots []string,
+) ([]PluginSkillSource, error) {
+	if wsProvider != nil {
+		var queryRoots []string
+		if autoDiscoverWorkspace {
+			seenRoots := make(map[string]struct{})
+			appendRoot := func(p string) {
+				p = strings.TrimSpace(p)
+				if p == "" {
+					return
+				}
+				clean := filepath.Clean(p)
+				if _, dup := seenRoots[clean]; dup {
+					return
+				}
+				seenRoots[clean] = struct{}{}
+				queryRoots = append(queryRoots, clean)
+			}
+			for _, mr := range activeMountRoots {
+				appendRoot(mr)
+			}
+			if projectID == "" {
+				appendRoot(workspaceRoot)
+			}
+		}
+		if len(queryRoots) == 0 {
+			queryRoots = []string{""}
+		}
+
+		var out []PluginSkillSource
+		seenSrc := make(map[string]struct{})
+		for _, root := range queryRoots {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			sources, err := wsProvider(ctx, root)
+			if err != nil {
+				return nil, fmt.Errorf("list workspace plugin skill dirs: %w", err)
+			}
+			for _, src := range sources {
+				key := strings.TrimSpace(src.PluginID) + "|" + filepath.Clean(strings.TrimSpace(src.SkillsDir))
+				if _, dup := seenSrc[key]; dup {
+					continue
+				}
+				seenSrc[key] = struct{}{}
+				out = append(out, src)
+			}
+		}
+		return out, nil
+	}
+
+	if r.pluginProvider == nil {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sources, err := r.pluginProvider(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list plugin skill dirs: %w", err)
+	}
+	return sources, nil
 }
 
 // ResolveSessionSkills 结合指定会话的显式开关状态解析完整技能视图（含已启用与已禁用项），
@@ -315,14 +506,17 @@ func (r *Registry) ProjectSessionSkills(ctx context.Context, sessionID, projectI
 	if err != nil {
 		return nil, err
 	}
+	// 过滤掉未启用项（needs_approval / discovered / disabled_by_user / 会话禁用）以及 passthrough 同生态外部发现项。
 	active := filterEnabledSkills(resolved)
+	suppressedEco := r.sessionSuppressedEcosystem(ctx, sessionID)
+	active = filterSuppressedEcosystemSkills(active, suppressedEco)
 
 	// 无虚拟项目或投影目录为空时严格跳过磁盘投射。
 	if projectID == "" || projectionDir == "" {
 		return active, nil
 	}
 
-	projected := r.collectProjectUnionActiveSkills(projectID, active)
+	projected := r.collectProjectUnionActiveSkills(ctx, projectID, sessionID, active)
 	if err := r.syncProjectionLinks(projectionDir, projected); err != nil {
 		return nil, err
 	}
@@ -339,7 +533,7 @@ func (r *Registry) RefreshProjectProjection(ctx context.Context, projectID, proj
 	if projectID == "" || projectionDir == "" {
 		return nil
 	}
-	projected := r.collectProjectUnionActiveSkills(projectID, nil)
+	projected := r.collectProjectUnionActiveSkills(ctx, projectID, "", nil)
 	return r.syncProjectionLinks(projectionDir, projected)
 }
 
@@ -557,7 +751,7 @@ func (r *Registry) InvalidateProject(projectID string) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		r.globalEpoch++
-		r.projectCache = make(map[string][]contracts.SkillRecord)
+		r.projectCache = make(map[string]cachedProjectDiscovery)
 		return
 	}
 	r.projectEpoch[projectID]++
@@ -610,7 +804,7 @@ func FormatSkillDeltaNotice(delta *contracts.SessionSkillDelta) string {
 // 私有发现、状态叠加与磁盘投射同步辅助
 // ==============================
 
-func (r *Registry) discoverProjectLevel(ctx context.Context, workspaceRoot, projectID string) ([]contracts.SkillRecord, error) {
+func (r *Registry) discoverProjectLevelRaw(ctx context.Context, workspaceRoot, projectID string) ([]cachedProjectSkill, []string, error) {
 	if projectID != "" {
 		r.mu.RLock()
 		cached, hit := r.projectCache[projectID]
@@ -618,24 +812,25 @@ func (r *Registry) discoverProjectLevel(ctx context.Context, workspaceRoot, proj
 		startProj := r.projectEpoch[projectID]
 		r.mu.RUnlock()
 		if hit {
-			out := make([]contracts.SkillRecord, len(cached))
-			copy(out, cached)
-			return out, nil
+			outSkills := make([]cachedProjectSkill, len(cached.skills))
+			copy(outSkills, cached.skills)
+			outRoots := append([]string(nil), cached.mountRoots...)
+			return outSkills, outRoots, nil
 		}
 
 		if r.mountProvider == nil {
-			return nil, nil
+			return nil, nil, nil
 		}
 		mounts, err := r.mountProvider(ctx, projectID)
 		if err != nil {
-			return nil, fmt.Errorf("list project mounts for %q: %w", projectID, err)
+			return nil, nil, fmt.Errorf("list project mounts for %q: %w", projectID, err)
 		}
 
-		seen := make(map[string]struct{})
-		collected := make([]contracts.SkillRecord, 0, 8)
+		collected := make([]cachedProjectSkill, 0, 8)
+		mountRoots := make([]string, 0, len(mounts))
 		for _, m := range mounts {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if !strings.EqualFold(strings.TrimSpace(m.Status), contracts.MountStatusActive) {
 				continue
@@ -644,75 +839,34 @@ func (r *Registry) discoverProjectLevel(ctx context.Context, workspaceRoot, proj
 			if rootPath == "" {
 				continue
 			}
-			repoSkills, scanErr := scanWorkspaceRootSkills(rootPath, strings.TrimSpace(m.RepoID))
+			mountRoots = append(mountRoots, rootPath)
+			repoSkills, scanErr := scanWorkspaceRootSkillsAllEcosystems(rootPath, strings.TrimSpace(m.RepoID))
 			if scanErr != nil {
-				return nil, scanErr
+				return nil, nil, scanErr
 			}
-			for _, rec := range repoSkills {
-				if _, exists := seen[rec.Name]; exists {
-					continue
-				}
-				seen[rec.Name] = struct{}{}
-				collected = append(collected, rec)
-			}
+			collected = append(collected, repoSkills...)
 		}
 
 		// 仅当扫描期间未发生 InvalidateProject 才写回缓存，防止挂载撤销后旧扫描并发回填脏数据。
 		r.mu.Lock()
 		if r.globalEpoch == startGlobal && r.projectEpoch[projectID] == startProj {
-			r.projectCache[projectID] = append([]contracts.SkillRecord(nil), collected...)
+			r.projectCache[projectID] = cachedProjectDiscovery{
+				skills:     append([]cachedProjectSkill(nil), collected...),
+				mountRoots: append([]string(nil), mountRoots...),
+			}
 		}
 		r.mu.Unlock()
-		return collected, nil
+		return collected, mountRoots, nil
 	}
 
 	if workspaceRoot == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	return scanWorkspaceRootSkills(workspaceRoot, "")
-}
-
-func scanWorkspaceRootSkills(rootPath, sourceRepoID string) ([]contracts.SkillRecord, error) {
-	absRoot, err := filepath.Abs(rootPath)
+	items, err := scanWorkspaceRootSkillsAllEcosystems(workspaceRoot, "")
 	if err != nil {
-		absRoot = filepath.Clean(rootPath)
+		return nil, nil, err
 	}
-	wsRoot, err := os.OpenRoot(absRoot)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("open workspace root %q: %w", absRoot, err)
-	}
-	defer func() { _ = wsRoot.Close() }()
-
-	relDirs := []string{
-		".verdor/skills",
-		".agents/skills",
-	}
-	seen := make(map[string]struct{})
-	out := make([]contracts.SkillRecord, 0, 8)
-	for _, rel := range relDirs {
-		// 经由 wsRoot.OpenRoot 打开工作区内的 skills 目录，阻断 .verdor/skills 或 .agents/skills 指向仓外的软链逃逸。
-		skillsRoot, openErr := wsRoot.OpenRoot(rel)
-		if openErr != nil {
-			continue
-		}
-		absSkillsDir := filepath.Join(absRoot, filepath.FromSlash(rel))
-		items, scanErr := scanSkillDirEntriesWithRoot(skillsRoot, absSkillsDir, contracts.SkillScopeProject, sourceRepoID)
-		_ = skillsRoot.Close()
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		for _, item := range items {
-			if _, exists := seen[item.Name]; exists {
-				continue
-			}
-			seen[item.Name] = struct{}{}
-			out = append(out, item)
-		}
-	}
-	return out, nil
+	return items, []string{workspaceRoot}, nil
 }
 
 func (r *Registry) syncProjectionLinks(projectionDir string, active []contracts.SkillRecord) error {
@@ -757,10 +911,19 @@ func (r *Registry) syncProjectionLinks(projectionDir string, active []contracts.
 		}
 
 		if !isLink {
+			// 单仓直挂去重：若投影槽位已是同一实体技能目录，跳过重复投射且不误报错。
+			if pathsPointToSameRealTarget(entryPath, desiredTarget) {
+				existingOK[name] = struct{}{}
+				continue
+			}
 			return fmt.Errorf("%w: projected skill path %q is a non-symlink entry", contracts.ErrPreconditionFailed, entryPath)
 		}
 
-		if filepath.Clean(currentTarget) == desiredTarget {
+		resolvedCurrent := currentTarget
+		if resolvedCurrent != "" && !filepath.IsAbs(resolvedCurrent) {
+			resolvedCurrent = filepath.Join(skillsProjDir, resolvedCurrent)
+		}
+		if filepath.Clean(resolvedCurrent) == desiredTarget || pathsPointToSameRealTarget(entryPath, desiredTarget) {
 			existingOK[name] = struct{}{}
 			continue
 		}
@@ -780,6 +943,9 @@ func (r *Registry) syncProjectionLinks(projectionDir string, active []contracts.
 	sort.Strings(names)
 	for _, name := range names {
 		linkPath := filepath.Join(skillsProjDir, name)
+		if pathsPointToSameRealTarget(linkPath, desired[name]) {
+			continue
+		}
 		if err := createSkillLink(linkPath, desired[name]); err != nil {
 			return err
 		}
@@ -808,7 +974,11 @@ func (r *Registry) resolveSessionContextHint(sessionID, projectID, workspaceRoot
 	return projectID, workspaceRoot
 }
 
-func (r *Registry) collectProjectUnionActiveSkills(projectID string, currentActive []contracts.SkillRecord) []contracts.SkillRecord {
+func (r *Registry) collectProjectUnionActiveSkills(
+	ctx context.Context,
+	projectID, currentSessionID string,
+	currentActive []contracts.SkillRecord,
+) []contracts.SkillRecord {
 	union := make(map[string]contracts.SkillRecord, len(currentActive))
 	for _, rec := range currentActive {
 		if rec.Enabled {
@@ -816,21 +986,38 @@ func (r *Registry) collectProjectUnionActiveSkills(projectID string, currentActi
 		}
 	}
 
+	type siblingSnapshot struct {
+		sessionID string
+		records   []contracts.SkillRecord
+	}
+
 	r.mu.RLock()
-	for _, entry := range r.sessions {
-		if entry == nil || entry.projectID != projectID {
+	var siblings []siblingSnapshot
+	for sid, entry := range r.sessions {
+		if entry == nil || entry.projectID != projectID || (currentSessionID != "" && sid == currentSessionID) {
 			continue
 		}
-		for name, rec := range entry.resolved {
-			if !rec.Enabled {
-				continue
+		recs := make([]contracts.SkillRecord, 0, len(entry.resolved))
+		for _, rec := range entry.resolved {
+			if rec.Enabled {
+				recs = append(recs, rec)
 			}
-			if _, exists := union[name]; !exists {
-				union[name] = rec
-			}
+		}
+		if len(recs) > 0 {
+			siblings = append(siblings, siblingSnapshot{sessionID: sid, records: recs})
 		}
 	}
 	r.mu.RUnlock()
+
+	// 在锁外逐一查询兄弟会话的 passthrough 同生态抑制策略（incidents/0006）。
+	for _, sib := range siblings {
+		suppressed := r.sessionSuppressedEcosystem(ctx, sib.sessionID)
+		for _, rec := range filterSuppressedEcosystemSkills(sib.records, suppressed) {
+			if _, exists := union[rec.Name]; !exists {
+				union[rec.Name] = rec
+			}
+		}
+	}
 
 	out := make([]contracts.SkillRecord, 0, len(union))
 	for _, rec := range union {
@@ -1065,11 +1252,18 @@ func applySessionOverrides(
 	enabledMap := make(map[string]contracts.SkillRecord, len(discovered))
 
 	for _, rec := range discovered {
-		rec.Enabled = true
-		if _, disabled := disabledOverride[rec.Name]; disabled {
+		// 外部只读技能若未处于 active 状态（needs_approval / discovered / disabled_by_user），
+		// 严禁被会话级 enabledOverride 绕过安全门禁。
+		gatedExternal := rec.ReadonlyExternal && rec.DiscoveryApprovalState != contracts.DiscoveryApprovalActive
+		if gatedExternal {
 			rec.Enabled = false
-		} else if _, enabled := enabledOverride[rec.Name]; enabled {
+		} else {
 			rec.Enabled = true
+			if _, disabled := disabledOverride[rec.Name]; disabled {
+				rec.Enabled = false
+			} else if _, enabled := enabledOverride[rec.Name]; enabled {
+				rec.Enabled = true
+			}
 		}
 		list = append(list, rec)
 		resolvedMap[rec.Name] = rec

@@ -13,9 +13,63 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// ==============================
+// 导出应用市场策略、外部覆写与缓存控制注入入口（design/0087）
+// ==============================
+
+// SetMarketplaceSettingsProvider 注册解析当前权威应用市场设置快照的回调函数。
+// 当未注册时回落至 [contracts.ResolveMarketplaceSettings](nil)，保持存量行为完全兼容。
+func (s *Service) SetMarketplaceSettingsProvider(fn func(context.Context) contracts.ResolvedMarketplaceSettings) {
+	s.mu.Lock()
+	s.settingsProvider = fn
+	s.mu.Unlock()
+}
+
+// SetExternalOverrideStore 注册 SQLite v36 外部发现决策覆写存储，用于无污染停用/启用自动发现的本机市场源。
+func (s *Service) SetExternalOverrideStore(store contracts.ExternalDiscoveryOverrideStore) {
+	s.mu.Lock()
+	s.overrideStore = store
+	s.mu.Unlock()
+}
+
+// SetHomeDir 覆盖用于自动发现本机外部助手市场源的用户主目录（主要用于测试与运行期热同步）。
+func (s *Service) SetHomeDir(homeDir string) {
+	s.mu.Lock()
+	s.homeDir = strings.TrimSpace(homeDir)
+	s.mu.Unlock()
+}
+
+// InvalidateAllCaches 清空所有市场源的内存快照缓存，供强制重扫与策略变更后立即刷新使用。
+func (s *Service) InvalidateAllCaches() {
+	s.mu.Lock()
+	clear(s.indexCache)
+	s.mu.Unlock()
+}
+
+// InvalidateSourceCache 清空指定 sourceID 的内存快照缓存。
+func (s *Service) InvalidateSourceCache(sourceID string) {
+	s.invalidateSourceCache(strings.ToLower(strings.TrimSpace(sourceID)))
+}
+
+// CountEnabledSources 统计当前已生效且处于启用状态的市场源数量，供实时指标汇总消费。
+func (s *Service) CountEnabledSources(ctx context.Context) uint32 {
+	sources, err := s.loadConfiguredSources(ctx)
+	if err != nil {
+		return 0
+	}
+	var count uint32
+	for _, src := range sources {
+		if src.Enabled {
+			count++
+		}
+	}
+	return count
+}
 
 // ==============================
 // 导出市场源管理与私有凭据隔离接口
@@ -78,6 +132,32 @@ func (s *Service) UpsertSource(ctx context.Context, req *corev1.UpsertMarketSour
 			cp := existingList[i]
 			existing = &cp
 			break
+		}
+	}
+
+	// M3 修复：对于自动发现的本机外部助手市场源，将启停决策写入 external_discovery_overrides，
+	// 严禁反写污染 settings.json.market_sources[]。
+	if existing != nil && existing.AutoDiscovered {
+		if overrideStore := s.externalOverrideStore(); overrideStore != nil {
+			eco := utility.FirstNonBlank(existing.Ecosystem, inferSourceEcosystem(*existing))
+			if _, oErr := overrideStore.UpsertExternalDiscoveryOverride(ctx, &contracts.ExternalDiscoveryOverride{
+				WorkspaceRoot:   "",
+				OriginKey:       marketSourceOriginKey(id),
+				CapabilityKind:  contracts.ExternalCapabilityKindMarketSource,
+				OriginEcosystem: eco,
+				Approved:        req.GetEnabled(),
+				Enabled:         req.GetEnabled(),
+				UpdatedUnixMs:   time.Now().UnixMilli(),
+			}); oErr != nil {
+				return nil, status.Errorf(codes.Internal, "save market source override %q: %v", id, oErr)
+			}
+			s.invalidateSourceCache(id)
+			saved := *existing
+			saved.Enabled = req.GetEnabled()
+			tokens, _ := s.loadAuthTokens()
+			return &corev1.UpsertMarketSourceResponse{
+				Source: s.sourceConfigToProto(saved, tokens),
+			}, nil
 		}
 	}
 
@@ -226,6 +306,32 @@ func (s *Service) RemoveSource(ctx context.Context, req *corev1.RemoveMarketSour
 		return nil, status.Errorf(codes.FailedPrecondition, "cannot remove builtin market source %q", id)
 	}
 
+	// M3 修复：对自动发现的本机市场源执行移除时，写入停用覆写防止下次扫描复活，
+	// 同时清理历史残留配置项而不污染 settings.json.market_sources[]。
+	if target.AutoDiscovered {
+		if overrideStore := s.externalOverrideStore(); overrideStore != nil {
+			eco := utility.FirstNonBlank(target.Ecosystem, inferSourceEcosystem(*target))
+			if _, oErr := overrideStore.UpsertExternalDiscoveryOverride(ctx, &contracts.ExternalDiscoveryOverride{
+				WorkspaceRoot:   "",
+				OriginKey:       marketSourceOriginKey(id),
+				CapabilityKind:  contracts.ExternalCapabilityKindMarketSource,
+				OriginEcosystem: eco,
+				Approved:        false,
+				Enabled:         false,
+				UpdatedUnixMs:   time.Now().UnixMilli(),
+			}); oErr != nil {
+				return nil, status.Errorf(codes.Internal, "disable auto-discovered market source %q: %v", id, oErr)
+			}
+			_, _ = s.persistRemoveSource(ctx, id)
+			if target.AuthSecretRef != "" {
+				_ = s.deleteAuthToken(target.AuthSecretRef)
+			}
+			_ = s.deleteAuthToken(defaultAuthRef(id))
+			s.invalidateSourceCache(id)
+			return &corev1.RemoveMarketSourceResponse{Removed: true, Id: id}, nil
+		}
+	}
+
 	removed, err := s.persistRemoveSource(ctx, id)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "remove market source %q: %v", id, err)
@@ -243,7 +349,40 @@ func (s *Service) RemoveSource(ctx context.Context, req *corev1.RemoveMarketSour
 // 私有源配置读取、持久化与隔离令牌存储
 // ==============================
 
+func marketSourceOriginKey(sourceID string) string {
+	return "market_source:" + strings.ToLower(strings.TrimSpace(sourceID))
+}
+
+func (s *Service) resolveMarketplaceSettings(ctx context.Context) contracts.ResolvedMarketplaceSettings {
+	s.mu.RLock()
+	fn := s.settingsProvider
+	s.mu.RUnlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return contracts.ResolveMarketplaceSettings(nil)
+}
+
+func (s *Service) externalOverrideStore() contracts.ExternalDiscoveryOverrideStore {
+	s.mu.RLock()
+	store := s.overrideStore
+	s.mu.RUnlock()
+	return store
+}
+
+func (s *Service) resolveHomeDir() string {
+	s.mu.RLock()
+	h := s.homeDir
+	s.mu.RUnlock()
+	return h
+}
+
 func (s *Service) loadConfiguredSources(ctx context.Context) ([]contracts.MarketSourceConfig, error) {
+	resolved := s.resolveMarketplaceSettings(ctx)
+	if !resolved.PluginsEnabled {
+		return []contracts.MarketSourceConfig{}, nil
+	}
+
 	var raw []contracts.MarketSourceConfig
 	if s.cfg.Sources != nil {
 		list, err := s.cfg.Sources.ListMarketSources(ctx)
@@ -263,6 +402,9 @@ func (s *Service) loadConfiguredSources(ctx context.Context) ([]contracts.Market
 	configuredURLs := make(map[string]bool, len(raw)+1)
 	for _, src := range raw {
 		if strings.EqualFold(src.ID, DefaultOfficialSourceID) {
+			if !resolved.BuiltinMarketEnabled {
+				continue
+			}
 			hasOfficial = true
 			src.Builtin = true
 		}
@@ -273,7 +415,7 @@ func (s *Service) loadConfiguredSources(ctx context.Context) ([]contracts.Market
 		}
 		out = append(out, src)
 	}
-	if !hasOfficial {
+	if !hasOfficial && resolved.BuiltinMarketEnabled {
 		out = append([]contracts.MarketSourceConfig{DefaultOfficialSource()}, out...)
 		// 重新建立索引，保持 O(N) 准确覆盖。
 		configuredIDs = make(map[string]int, len(out))
@@ -282,11 +424,17 @@ func (s *Service) loadConfiguredSources(ctx context.Context) ([]contracts.Market
 		}
 	}
 
-	// 自动发现宿主机 ~/.claude/plugins 与 ~/.codex/plugins/cache 中已配置的 Claude/Codex 市场源（只读，不修改宿主配置）。
-	if discovered := discoverLocalAgentMarketSources(s.cfg.HomeDir); len(discovered) > 0 {
+	// 受正交开关控制：仅在 auto_local_markets=true 时只读扫描本机 Claude Code / Codex 插件市场源，
+	// 并按 local_market_providers.{claude_code,codex} 分生态过滤。
+	if resolved.AutoLocalMarkets {
+		discovered := discoverLocalAgentMarketSourcesFiltered(
+			s.resolveHomeDir(),
+			resolved.LocalMarketClaudeCode,
+			resolved.LocalMarketCodex,
+		)
 		for _, autoSrc := range discovered {
 			if idx, exists := configuredIDs[autoSrc.ID]; exists {
-				// 用户已在 settings.json 中覆写该自动发现源（例如调整启停状态），保留用户状态并补齐生态标注。
+				// 兼容历史 settings.json 覆写条目，补齐自动发现与生态标注。
 				out[idx].AutoDiscovered = true
 				if out[idx].Ecosystem == "" {
 					out[idx].Ecosystem = autoSrc.Ecosystem
@@ -297,6 +445,28 @@ func (s *Service) loadConfiguredSources(ctx context.Context) ([]contracts.Market
 				continue
 			}
 			out = append(out, autoSrc)
+		}
+	}
+
+	// 叠加 SQLite external_discovery_overrides 中针对市场源的决策覆写（零污染 settings.json）。
+	if overrideStore := s.externalOverrideStore(); overrideStore != nil {
+		if overrides, err := overrideStore.ListExternalDiscoveryOverrides(ctx, ""); err == nil && len(overrides) > 0 {
+			byKey := make(map[string]*contracts.ExternalDiscoveryOverride, len(overrides))
+			for _, rec := range overrides {
+				if rec == nil || rec.WorkspaceRoot != "" || rec.CapabilityKind != contracts.ExternalCapabilityKindMarketSource {
+					continue
+				}
+				byKey[strings.TrimSpace(rec.OriginKey)] = rec
+			}
+			for i := range out {
+				if ov, ok := byKey[marketSourceOriginKey(out[i].ID)]; ok && ov != nil {
+					if !ov.Enabled {
+						out[i].Enabled = false
+					} else if out[i].AutoDiscovered {
+						out[i].Enabled = true
+					}
+				}
+			}
 		}
 	}
 	return out, nil

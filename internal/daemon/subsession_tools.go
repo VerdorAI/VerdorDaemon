@@ -117,12 +117,60 @@ func BuiltinSubSessionMCPToolDefs() []contracts.MCPToolDefinition {
 	return out
 }
 
-// MCPToolFilter 返回面向 `verdor-mcp-bridge` 的会话深度动态工具过滤钩子（依据 design/0017 与 design/0020 接入 SetToolFilter 能力）。
+// SuppressedEcosystemForSession 返回指定会话在 passthrough 模式下应自动抑制的同生态标识（"claude_code" | "codex"），
+// 避免外部 CLI 原生读取自身配置的同时又通过 verdor-mcp-bridge / ProjectSessionSkills 重复加载同一能力（design/0087）。
+// 当会话运行于 verdor_managed 模式或无法确定会话引擎时返回空串。
+func (p *DaemonCorePool) SuppressedEcosystemForSession(ctx context.Context, sessionID string) string {
+	if p == nil {
+		return ""
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ""
+	}
+	var (
+		kind       corev1.HarnessKind
+		providerID string
+		found      bool
+	)
+	p.mu.RLock()
+	actor := p.actors[sessionID]
+	p.mu.RUnlock()
+	if actor != nil {
+		kind = actor.HarnessKind()
+		providerID = actor.ProviderID()
+		found = true
+	} else if p.store != nil {
+		if rec, err := p.store.GetSession(ctx, sessionID); err == nil && rec != nil {
+			kind = rec.HarnessKind
+			providerID = rec.ProviderID
+			found = true
+		}
+	}
+	if !found {
+		return ""
+	}
+	if p.resolveHarnessIsolationMode(ctx, kind, providerID) != contracts.HarnessIsolationModePassthrough {
+		return ""
+	}
+	normPID := strings.ToLower(strings.TrimSpace(providerID))
+	switch {
+	case kind == corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE || normPID == "claude-code" || normPID == "claude_code":
+		return contracts.OriginEcosystemClaudeCode
+	case kind == corev1.HarnessKind_HARNESS_KIND_CODEX || normPID == "codex":
+		return contracts.OriginEcosystemCodex
+	default:
+		return ""
+	}
+}
+
+// MCPToolFilter 返回面向 `verdor-mcp-bridge` 的会话深度与隔离模式动态工具过滤钩子（依据 design/0017、design/0020 与 design/0087）。
 //
 // 规则：
-//   - 顶层会话（subsession_depth == 0 且 parent_session_id == ""）：完整保留全部工具（含 4 个编排工具）；
+//   - 顶层会话（subsession_depth == 0 且 parent_session_id == ""）：完整保留全部托管工具；
 //   - 子会话（subsession_depth >= 1 或 parent_session_id != ""）及无法识别的会话（Fail-Closed）：
-//     自动过滤隐藏并在 tools/call 阶段拦截 spawn_subsession、message_subsession、cancel_subsession、list_subsessions。
+//     自动过滤隐藏并在 tools/call 阶段拦截 spawn_subsession、message_subsession、cancel_subsession、list_subsessions；
+//   - 透传模式（passthrough）：自动抑制与会话引擎同生态的只读外部自动发现 MCP 工具，保留跨生态与 Verdor 托管能力。
 func (p *DaemonCorePool) MCPToolFilter() contracts.MCPToolFilterFunc {
 	return func(ctx context.Context, sessionID string, tools []contracts.MCPToolDefinition) []contracts.MCPToolDefinition {
 		if len(tools) == 0 {
@@ -131,7 +179,8 @@ func (p *DaemonCorePool) MCPToolFilter() contracts.MCPToolFilterFunc {
 		parentID, depth, found := p.resolveSessionLineage(ctx, sessionID)
 		isTopLevel := found && depth == 0 && parentID == ""
 		isAutoOrigin := p.IsAutomationOriginatedSession(ctx, sessionID)
-		if isTopLevel && !isAutoOrigin {
+		suppressedEco := p.SuppressedEcosystemForSession(ctx, sessionID)
+		if isTopLevel && !isAutoOrigin && suppressedEco == "" {
 			return tools
 		}
 		filtered := make([]contracts.MCPToolDefinition, 0, len(tools))
@@ -145,6 +194,9 @@ func (p *DaemonCorePool) MCPToolFilter() contracts.MCPToolFilterFunc {
 				if isSessionArchiveTool(t.Name) || isComputerToolName(t.Name) || isBrowserToolName(t.Name) || isAutomationWriteOrRunToolName(t.Name) {
 					continue
 				}
+			}
+			if suppressedEco != "" && t.ReadonlyExternal && strings.EqualFold(strings.TrimSpace(t.OriginEcosystem), suppressedEco) {
+				continue
 			}
 			filtered = append(filtered, t)
 		}

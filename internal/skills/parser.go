@@ -1,8 +1,11 @@
 package skills
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -215,30 +218,57 @@ func extractFallbackDescription(bodyLines []string) string {
 	return normalizeSingleLineDescription(heading)
 }
 
-// readSkillFileBounded 使用已打开的 os.Root 在单次硬上限内安全读取目标相对路径文件。
+// readSkillFileBounded 使用已打开的 os.Root 在单次硬上限内安全读取目标相对路径文件，拒绝符号链接。
 func readSkillFileBounded(root *os.Root, relPath string, maxBytes int64) (content string, truncated bool, err error) {
+	content, truncated, _, err = readSkillFileWithHash(root, relPath, maxBytes)
+	return content, truncated, err
+}
+
+const maxSkillHashDrainBytes = 4 * 1024 * 1024
+
+// readSkillFileWithHash 在 os.Root 沙箱内拒绝符号链接与非常规文件，读取有界文本并计算完整 SHA-256 指纹。
+func readSkillFileWithHash(root *os.Root, relPath string, maxBytes int64) (content string, truncated bool, sha256Hex string, err error) {
+	linfo, err := root.Lstat(relPath)
+	if err != nil {
+		return "", false, "", err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return "", false, "", fmt.Errorf("%w: target %q cannot be a symlink", contracts.ErrPreconditionFailed, relPath)
+	}
+	if linfo.IsDir() {
+		return "", false, "", fmt.Errorf("%w: target %q is a directory", contracts.ErrInvalidArgument, relPath)
+	}
+	if !linfo.Mode().IsRegular() {
+		return "", false, "", fmt.Errorf("%w: target %q is not a regular file", contracts.ErrPreconditionFailed, relPath)
+	}
+
 	f, err := root.Open(relPath)
 	if err != nil {
-		return "", false, err
+		return "", false, "", err
 	}
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
-		return "", false, err
+		return "", false, "", err
 	}
 	if info.IsDir() {
-		return "", false, fmt.Errorf("%w: target %q is a directory", contracts.ErrInvalidArgument, relPath)
+		return "", false, "", fmt.Errorf("%w: target %q is a directory", contracts.ErrInvalidArgument, relPath)
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
+		return "", false, "", fmt.Errorf("%w: target %q changed during open", contracts.ErrPreconditionFailed, relPath)
 	}
 
-	raw, truncated, err := utility.ReadLimited(f, maxBytes)
+	h := sha256.New()
+	raw, truncated, err := utility.ReadLimited(io.TeeReader(f, h), maxBytes)
 	if err != nil {
-		return "", false, err
+		return "", false, "", err
 	}
 	if truncated {
+		_, _ = io.Copy(h, io.LimitReader(f, maxSkillHashDrainBytes))
 		raw = trimUTF8Boundary(raw)
 	}
-	return string(raw), truncated, nil
+	return string(raw), truncated, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // trimUTF8Boundary 在字节截断点切碎末尾多字节 UTF-8 码点时安全回退最多 3 字节。
@@ -341,21 +371,25 @@ func sanitizeSkillResourcePath(raw string) (string, error) {
 // 所有目录名与解析出的 Skill 名均强制经过 ValidateSkillName 校验，且全程经由 os.OpenRoot(baseDir)
 // 向下打开子目录与 SKILL.md，严防符号链接逃逸出受信任的来源根目录。
 func scanSkillDirEntries(baseDir, scope, sourceRepoID string) ([]contracts.SkillRecord, error) {
-	info, err := os.Stat(baseDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("stat skills dir %q: %w", baseDir, err)
-	}
-	if !info.IsDir() {
-		return nil, nil
-	}
+	return scanSkillDirEntriesWithOrigin(baseDir, scope, sourceRepoID, contracts.OriginEcosystemVerdor, contracts.OriginScopeGlobal, false)
+}
 
+func scanSkillDirEntriesWithOrigin(
+	baseDir, scope, sourceRepoID, originEcosystem, originScope string,
+	readonlyExternal bool,
+) ([]contracts.SkillRecord, error) {
 	absBase, err := filepath.Abs(baseDir)
 	if err != nil {
 		absBase = filepath.Clean(baseDir)
 	}
+	exists, isDir, isLink, inspectErr := inspectDirNoLink(absBase)
+	if inspectErr != nil {
+		return nil, fmt.Errorf("stat skills dir %q: %w", baseDir, inspectErr)
+	}
+	if !exists || isLink || !isDir {
+		return nil, nil
+	}
+
 	baseRoot, err := os.OpenRoot(absBase)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrNotExist) {
@@ -365,10 +399,18 @@ func scanSkillDirEntries(baseDir, scope, sourceRepoID string) ([]contracts.Skill
 	}
 	defer func() { _ = baseRoot.Close() }()
 
-	return scanSkillDirEntriesWithRoot(baseRoot, absBase, scope, sourceRepoID)
+	return scanSkillDirEntriesWithRootMeta(baseRoot, absBase, scope, sourceRepoID, originEcosystem, originScope, readonlyExternal)
 }
 
 func scanSkillDirEntriesWithRoot(baseRoot *os.Root, absBase, scope, sourceRepoID string) ([]contracts.SkillRecord, error) {
+	return scanSkillDirEntriesWithRootMeta(baseRoot, absBase, scope, sourceRepoID, contracts.OriginEcosystemVerdor, contracts.OriginScopeWorkspace, false)
+}
+
+func scanSkillDirEntriesWithRootMeta(
+	baseRoot *os.Root,
+	absBase, scope, sourceRepoID, originEcosystem, originScope string,
+	readonlyExternal bool,
+) ([]contracts.SkillRecord, error) {
 	dirFile, err := baseRoot.Open(".")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -396,41 +438,117 @@ func scanSkillDirEntriesWithRoot(baseRoot *os.Root, absBase, scope, sourceRepoID
 		if err := ValidateSkillName(dirName); err != nil {
 			continue
 		}
+		if strings.HasPrefix(dirName, ".") {
+			continue
+		}
+		// 严格拒绝符号链接与重解析点子目录，阻断目录逃逸。
+		linfo, lerr := baseRoot.Lstat(dirName)
+		if lerr != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
+			continue
+		}
+		skillDir := filepath.Join(absBase, dirName)
+		if exists, isDir, isLink, iErr := inspectDirNoLink(skillDir); iErr != nil || !exists || !isDir || isLink {
+			continue
+		}
 		// 经由 baseRoot.OpenRoot(dirName) 打开子技能目录，内核级阻断指向 baseDir 外部的目录符号链接逃逸。
 		skillRoot, rootErr := baseRoot.OpenRoot(dirName)
 		if rootErr != nil {
 			continue
 		}
-		content, _, readErr := readSkillFileBounded(skillRoot, skillDocFilename, contracts.MaxSkillReadBytes)
-		if readErr != nil {
-			_ = skillRoot.Close()
-			continue
-		}
-		refs := listReferencesInRoot(skillRoot)
+		rec, ok := buildSkillRecordFromRoot(skillRoot, skillDir, absBase, dirName, scope, sourceRepoID, originEcosystem, originScope, readonlyExternal)
 		_ = skillRoot.Close()
-
-		parsedName, desc := parseSkillMarkdown(content)
-		finalName := parsedName
-		if finalName == "" {
-			finalName = dirName
-		}
-		if err := ValidateSkillName(finalName); err != nil {
-			// Frontmatter 中显式声明非法名称（如含 ../）时跳过该技能，防止路径穿越。
+		if !ok {
 			continue
 		}
-
-		skillDir := filepath.Join(absBase, dirName)
-		records = append(records, contracts.SkillRecord{
-			Name:             finalName,
-			Description:      desc,
-			Scope:            scope,
-			OriginPath:       filepath.Join(skillDir, skillDocFilename),
-			SkillDir:         skillDir,
-			SourceSkillsRoot: absBase,
-			Enabled:          true,
-			HasReferences:    len(refs) > 0,
-			SourceRepoID:     sourceRepoID,
-		})
+		records = append(records, rec)
 	}
 	return records, nil
+}
+
+// buildSkillRecordFromRoot 在已打开的 skillRoot 内安全读取非软链 SKILL.md（永不执行 scripts/）并组装 SkillRecord。
+func buildSkillRecordFromRoot(
+	skillRoot *os.Root,
+	skillDir, sourceSkillsRoot, dirName, scope, sourceRepoID, originEcosystem, originScope string,
+	readonlyExternal bool,
+) (contracts.SkillRecord, bool) {
+	content, _, shaHex, readErr := readSkillFileWithHash(skillRoot, skillDocFilename, contracts.MaxSkillReadBytes)
+	if readErr != nil {
+		return contracts.SkillRecord{}, false
+	}
+	refs := listReferencesInRoot(skillRoot)
+
+	parsedName, desc := parseSkillMarkdown(content)
+	finalName := parsedName
+	if finalName == "" {
+		finalName = dirName
+	}
+	if err := ValidateSkillName(finalName); err != nil {
+		// Frontmatter 中显式声明非法名称（如含 ../）时跳过该技能，防止路径穿越。
+		return contracts.SkillRecord{}, false
+	}
+
+	eco := strings.TrimSpace(originEcosystem)
+	if eco == "" {
+		eco = contracts.OriginEcosystemVerdor
+	}
+	orgScope := strings.TrimSpace(originScope)
+	if orgScope == "" {
+		orgScope = contracts.OriginScopeGlobal
+	}
+
+	return contracts.SkillRecord{
+		Name:                   finalName,
+		Description:            desc,
+		Scope:                  scope,
+		OriginPath:             filepath.Join(skillDir, skillDocFilename),
+		SkillDir:               skillDir,
+		SourceSkillsRoot:       sourceSkillsRoot,
+		Enabled:                true,
+		HasReferences:          len(refs) > 0,
+		SourceRepoID:           sourceRepoID,
+		OriginEcosystem:        eco,
+		OriginScope:            orgScope,
+		ReadonlyExternal:       readonlyExternal,
+		DiscoveryApprovalState: contracts.DiscoveryApprovalActive,
+		SourceSHA256:           shaHex,
+	}, true
+}
+
+// openTrustedSubdirRoot 从可信锚点根逐层校验 relSegs 均非软链/重解析点并以 os.OpenRoot 打开最终子目录。
+func openTrustedSubdirRoot(anchorRoot *os.Root, absAnchor string, relSegs ...string) (*os.Root, string, bool) {
+	if anchorRoot == nil || len(relSegs) == 0 {
+		return nil, "", false
+	}
+	var (
+		curRoot   = anchorRoot
+		ownsRoot  = false
+		curPath   = absAnchor
+	)
+	for _, seg := range relSegs {
+		linfo, err := curRoot.Lstat(seg)
+		if err != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
+			if ownsRoot {
+				_ = curRoot.Close()
+			}
+			return nil, "", false
+		}
+		nextPath := filepath.Join(curPath, seg)
+		if exists, isDir, isLink, iErr := inspectDirNoLink(nextPath); iErr != nil || !exists || !isDir || isLink {
+			if ownsRoot {
+				_ = curRoot.Close()
+			}
+			return nil, "", false
+		}
+		nextRoot, err := curRoot.OpenRoot(seg)
+		if ownsRoot {
+			_ = curRoot.Close()
+		}
+		if err != nil {
+			return nil, "", false
+		}
+		curRoot = nextRoot
+		ownsRoot = true
+		curPath = nextPath
+	}
+	return curRoot, curPath, true
 }

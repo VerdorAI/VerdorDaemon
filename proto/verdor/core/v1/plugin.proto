@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package verdor.core.v1;
 
+import "verdor/core/v1/common.proto";
+
 option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
 
 // PluginService exposes link preview resolution, plugin discovery/trust governance,
@@ -128,6 +130,14 @@ service PluginService {
   // UntrackPluginBoardStatus removes a tracked item from the current session's LiveBoard
   // Status section (row action or drag-to-trash discard).
   rpc UntrackPluginBoardStatus(UntrackPluginBoardStatusRequest) returns (UntrackPluginBoardStatusResponse);
+
+  // RescanMarketplaceCapabilities triggers an immediate rescan of configured market sources
+  // and standard-folder capabilities, returning fresh live counts (design/0087).
+  rpc RescanMarketplaceCapabilities(RescanMarketplaceCapabilitiesRequest) returns (RescanMarketplaceCapabilitiesResponse);
+
+  // SetExternalCapabilityDecision records user approval (hash-pinned) or Verdor-side disablement
+  // for a read-only externally discovered capability without modifying host files (design/0087).
+  rpc SetExternalCapabilityDecision(SetExternalCapabilityDecisionRequest) returns (SetExternalCapabilityDecisionResponse);
 }
 
 message PreviewLinkRequest {
@@ -335,6 +345,13 @@ message PluginInfo {
   repeated PluginBundleComponent bundle_components = 29;
   string readme_rel_path = 30;
   bool supports_board_tracking = 31;
+  string origin_ecosystem = 32;
+  bool readonly_external = 33;
+  string origin_key = 34;
+  string discovery_approval_state = 35; // "active" | "needs_approval" | "discovered" | "disabled_by_user"
+  repeated string shadowed_ecosystems = 36;
+  string source_sha256 = 37;
+  bool has_native_hooks = 38;
 }
 
 message ListPluginsRequest {
@@ -1195,4 +1212,36 @@ message SetPluginSecretsRequest {
 
 message SetPluginSecretsResponse {
   repeated PluginSecretKeyStatus keys = 1;
+}
+
+// -----------------------------------------------------------------------------
+// Marketplace Settings Immediate Rescan & Read-Only External Decisions (design/0087)
+// -----------------------------------------------------------------------------
+
+message RescanMarketplaceCapabilitiesRequest {
+  string workspace_root = 1;
+  bool refresh_remote_markets = 2;
+}
+
+message RescanMarketplaceCapabilitiesResponse {
+  MarketplaceLiveMetrics live_metrics = 1;
+  repeated string warnings = 2;
+}
+
+message SetExternalCapabilityDecisionRequest {
+  string origin_key = 1;
+  string workspace_root = 2;
+  string capability_kind = 3;      // "plugin" | "mcp" | "skill" | "market_source"
+  string origin_ecosystem = 4;     // "agents" | "claude_code" | "codex" | "custom" | "workspace"
+  string expected_source_sha256 = 5;
+  optional bool approved = 6;
+  optional bool enabled = 7;
+}
+
+message SetExternalCapabilityDecisionResponse {
+  string origin_key = 1;
+  string approval_state = 2;
+  bool approved = 3;
+  bool enabled = 4;
+  uint64 decision_rev = 5;
 }

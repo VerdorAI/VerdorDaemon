@@ -171,6 +171,72 @@ message DirectAdvertiseAddrs {
   repeated string addrs = 1;
 }
 
+// CustomDiscoveryDirs wraps repeated custom read-only discovery directories for explicit clear semantics (design/0087).
+message CustomDiscoveryDirs {
+  repeated string dirs = 1;
+}
+
+// LocalMarketProvidersSummary exposes per-ecosystem local external marketplace discovery toggles (design/0087).
+message LocalMarketProvidersSummary {
+  bool claude_code = 1;
+  bool codex = 2;
+}
+
+// LocalMarketProvidersPatch partially updates per-ecosystem local external marketplace discovery toggles (design/0087).
+message LocalMarketProvidersPatch {
+  optional bool claude_code = 1;
+  optional bool codex = 2;
+}
+
+// EcosystemDiscoveryFlags exposes runtime standard-folder auto-discovery switches for one ecosystem (design/0087).
+message EcosystemDiscoveryFlags {
+  bool enabled = 1;
+  bool skills = 2;
+  bool plugins = 3;
+  bool mcp = 4;
+}
+
+// EcosystemDiscoveryFlagsPatch partially updates runtime standard-folder switches for one ecosystem (design/0087).
+message EcosystemDiscoveryFlagsPatch {
+  optional bool enabled = 1;
+  optional bool skills = 2;
+  optional bool plugins = 3;
+  optional bool mcp = 4;
+}
+
+// MarketplaceSettingsSummary exposes Settings -> Marketplace configuration and live discovery counts (design/0087).
+message MarketplaceSettingsSummary {
+  bool plugins_enabled = 1;
+  bool auto_use_global = 2;
+  string discovery_trust_mode = 3; // "safe_auto" | "manual_all"
+  bool auto_discover_workspace = 4;
+  bool builtin_market_enabled = 5;
+  bool auto_local_markets = 6;
+  LocalMarketProvidersSummary local_market_providers = 7;
+  bool auto_check_updates = 8;
+  EcosystemDiscoveryFlags agents_ecosystem = 9;
+  EcosystemDiscoveryFlags claude_ecosystem = 10;
+  EcosystemDiscoveryFlags codex_ecosystem = 11;
+  repeated string custom_discovery_dirs = 12;
+  MarketplaceLiveMetrics live_metrics = 13;
+}
+
+// MarketplaceSettingsPatch partially updates Settings -> Marketplace configuration without zero-value overwrite (design/0087).
+message MarketplaceSettingsPatch {
+  optional bool plugins_enabled = 1;
+  optional bool auto_use_global = 2;
+  optional string discovery_trust_mode = 3;
+  optional bool auto_discover_workspace = 4;
+  optional bool builtin_market_enabled = 5;
+  optional bool auto_local_markets = 6;
+  LocalMarketProvidersPatch local_market_providers = 7;
+  optional bool auto_check_updates = 8;
+  EcosystemDiscoveryFlagsPatch agents_ecosystem = 9;
+  EcosystemDiscoveryFlagsPatch claude_ecosystem = 10;
+  EcosystemDiscoveryFlagsPatch codex_ecosystem = 11;
+  CustomDiscoveryDirs custom_discovery_dirs = 12;
+}
+
 message GetConfigSummaryRequest {}
 
 // GetConfigSummaryResponse strictly redacts all credentials and secrets.
@@ -223,6 +289,7 @@ message GetConfigSummaryResponse {
   bool direct_lan_beacon_enabled = 44;
   repeated string direct_advertise_addrs = 45;
   string direct_effective_listen_addr = 46;
+  MarketplaceSettingsSummary marketplace = 47;
 }
 
 message UpdateSettingsRequest {
@@ -259,6 +326,7 @@ message UpdateSettingsRequest {
   optional bool direct_advertise_endpoints_to_hub = 31;
   optional bool direct_lan_beacon_enabled = 32;
   DirectAdvertiseAddrs direct_advertise_addrs = 33;
+  MarketplaceSettingsPatch marketplace = 34;
 }
 
 message UpdateSettingsResponse {
@@ -398,6 +466,13 @@ message McpServerSummary {
   string origin_kind = 9;
   string source_plugin_id = 10;
   repeated McpToolSummary tools = 11;
+  string origin_ecosystem = 12;
+  string origin_scope = 13;
+  bool readonly_external = 14;
+  string approval_state = 15; // "active" | "needs_approval" | "discovered" | "disabled_by_user"
+  string origin_key = 16;
+  string source_sha256 = 17;
+  repeated string shadowed_ecosystems = 18;
 }
 
 message ListMcpServersRequest {}

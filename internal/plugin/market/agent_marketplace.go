@@ -54,8 +54,13 @@ func lockAgentMirror(sourceID string) *sync.Mutex {
 // discoverLocalAgentMarketSources 只读扫描宿主机 `~/.claude/plugins/` 与 `~/.codex/plugins/cache/`
 // 中已订阅或已缓存的 Claude Code / Codex 插件市场，绝不修改宿主机配置目录。
 func discoverLocalAgentMarketSources(homeDir string) []contracts.MarketSourceConfig {
+	return discoverLocalAgentMarketSourcesFiltered(homeDir, true, true)
+}
+
+// discoverLocalAgentMarketSourcesFiltered 按分生态开关（includeClaude / includeCodex）只读扫描宿主机本机插件市场源。
+func discoverLocalAgentMarketSourcesFiltered(homeDir string, includeClaude, includeCodex bool) []contracts.MarketSourceConfig {
 	home := strings.TrimSpace(homeDir)
-	if home == "" {
+	if home == "" || (!includeClaude && !includeCodex) {
 		return nil
 	}
 
@@ -83,143 +88,147 @@ func discoverLocalAgentMarketSources(homeDir string) []contracts.MarketSourceCon
 		out = append(out, src)
 	}
 
-	// 1. 解析 ~/.claude/plugins/known_marketplaces.json
-	claudePluginsDir := filepath.Join(home, ".claude", "plugins")
-	knownFile := filepath.Join(claudePluginsDir, "known_marketplaces.json")
-	if regular, _ := utility.IsRegularFileNoSymlink(knownFile); regular {
-		if raw, err := os.ReadFile(knownFile); err == nil {
-			var known map[string]struct {
-				Source struct {
-					Source string `json:"source"`
-					Repo   string `json:"repo"`
-					URL    string `json:"url"`
-					Path   string `json:"path"`
-				} `json:"source"`
-				InstallLocation string `json:"installLocation"`
-			}
-			if json.Unmarshal(raw, &known) == nil {
-				names := make([]string, 0, len(known))
-				for k := range known {
-					names = append(names, k)
+	// 1. 解析 ~/.claude/plugins/known_marketplaces.json 与 marketplaces/*（仅在开启 Claude Code 本地市场源时）
+	if includeClaude {
+		claudePluginsDir := filepath.Join(home, ".claude", "plugins")
+		knownFile := filepath.Join(claudePluginsDir, "known_marketplaces.json")
+		if regular, _ := utility.IsRegularFileNoSymlink(knownFile); regular {
+			if raw, err := os.ReadFile(knownFile); err == nil {
+				var known map[string]struct {
+					Source struct {
+						Source string `json:"source"`
+						Repo   string `json:"repo"`
+						URL    string `json:"url"`
+						Path   string `json:"path"`
+					} `json:"source"`
+					InstallLocation string `json:"installLocation"`
 				}
-				sort.Strings(names)
-				for _, mktName := range names {
-					entry := known[mktName]
-					slug := sanitizeIdentifier(mktName)
-					id := "local-claude-" + slug
-					if len(id) > 48 {
-						id = strings.TrimRight(id[:48], "-")
+				if json.Unmarshal(raw, &known) == nil {
+					names := make([]string, 0, len(known))
+					for k := range known {
+						names = append(names, k)
 					}
-					loc := strings.TrimSpace(entry.InstallLocation)
-					if loc != "" {
-						if st, statErr := os.Lstat(loc); statErr == nil && !isSymlinkOrReparsePoint(loc, st) {
-							if st.IsDir() && hasMarketplaceManifest(loc) {
+					sort.Strings(names)
+					for _, mktName := range names {
+						entry := known[mktName]
+						slug := sanitizeIdentifier(mktName)
+						id := "local-claude-" + slug
+						if len(id) > 48 {
+							id = strings.TrimRight(id[:48], "-")
+						}
+						loc := strings.TrimSpace(entry.InstallLocation)
+						if loc != "" {
+							if st, statErr := os.Lstat(loc); statErr == nil && !isSymlinkOrReparsePoint(loc, st) {
+								if st.IsDir() && hasMarketplaceManifest(loc) {
+									addSource(contracts.MarketSourceConfig{
+										ID:        id,
+										Name:      mktName,
+										Kind:      SourceKindAgentMarketplaceLocal,
+										URL:       filepath.Clean(loc),
+										Ecosystem: "claude_code",
+									})
+									continue
+								}
+								if st.Mode().IsRegular() {
+									// 兼容 Claude 将远程 URL marketplace 缓存成单个 JSON 文件（如 ~/.claude/plugins/marketplaces/lumina）。
+									addSource(contracts.MarketSourceConfig{
+										ID:        id,
+										Name:      mktName,
+										Kind:      SourceKindAgentMarketplaceLocal,
+										URL:       filepath.Clean(loc),
+										Ecosystem: "claude_code",
+									})
+									continue
+								}
+							}
+						}
+						switch strings.ToLower(strings.TrimSpace(entry.Source.Source)) {
+						case "url":
+							if u := strings.TrimSpace(entry.Source.URL); u != "" {
 								addSource(contracts.MarketSourceConfig{
 									ID:        id,
 									Name:      mktName,
-									Kind:      SourceKindAgentMarketplaceLocal,
-									URL:       filepath.Clean(loc),
+									Kind:      SourceKindAgentMarketplaceURL,
+									URL:       u,
 									Ecosystem: "claude_code",
 								})
-								continue
 							}
-							if st.Mode().IsRegular() {
-								// 兼容 Claude 将远程 URL marketplace 缓存成单个 JSON 文件（如 ~/.claude/plugins/marketplaces/lumina）。
+						case "github":
+							if repo := strings.TrimSpace(entry.Source.Repo); repo != "" && strings.Contains(repo, "/") {
 								addSource(contracts.MarketSourceConfig{
 									ID:        id,
 									Name:      mktName,
-									Kind:      SourceKindAgentMarketplaceLocal,
-									URL:       filepath.Clean(loc),
+									Kind:      SourceKindAgentMarketplaceGit,
+									URL:       "https://github.com/" + strings.TrimPrefix(repo, "/") + ".git",
 									Ecosystem: "claude_code",
 								})
-								continue
 							}
-						}
-					}
-					switch strings.ToLower(strings.TrimSpace(entry.Source.Source)) {
-					case "url":
-						if u := strings.TrimSpace(entry.Source.URL); u != "" {
-							addSource(contracts.MarketSourceConfig{
-								ID:        id,
-								Name:      mktName,
-								Kind:      SourceKindAgentMarketplaceURL,
-								URL:       u,
-								Ecosystem: "claude_code",
-							})
-						}
-					case "github":
-						if repo := strings.TrimSpace(entry.Source.Repo); repo != "" && strings.Contains(repo, "/") {
-							addSource(contracts.MarketSourceConfig{
-								ID:        id,
-								Name:      mktName,
-								Kind:      SourceKindAgentMarketplaceGit,
-								URL:       "https://github.com/" + strings.TrimPrefix(repo, "/") + ".git",
-								Ecosystem: "claude_code",
-							})
 						}
 					}
 				}
 			}
 		}
-	}
 
-	// 2. 补充扫描 ~/.claude/plugins/marketplaces/* 中尚未登记的本地市场目录
-	claudeMktsDir := filepath.Join(claudePluginsDir, "marketplaces")
-	if entries, err := os.ReadDir(claudeMktsDir); err == nil {
-		for _, ent := range entries {
-			if strings.HasPrefix(ent.Name(), ".") {
-				continue
+		// 2. 补充扫描 ~/.claude/plugins/marketplaces/* 中尚未登记的本地市场目录
+		claudeMktsDir := filepath.Join(claudePluginsDir, "marketplaces")
+		if entries, err := os.ReadDir(claudeMktsDir); err == nil {
+			for _, ent := range entries {
+				if strings.HasPrefix(ent.Name(), ".") {
+					continue
+				}
+				fullPath := filepath.Join(claudeMktsDir, ent.Name())
+				st, lErr := os.Lstat(fullPath)
+				if lErr != nil || isSymlinkOrReparsePoint(fullPath, st) || !st.IsDir() {
+					continue
+				}
+				if !hasMarketplaceManifest(fullPath) {
+					continue
+				}
+				slug := sanitizeIdentifier(ent.Name())
+				id := "local-claude-" + slug
+				if len(id) > 48 {
+					id = strings.TrimRight(id[:48], "-")
+				}
+				addSource(contracts.MarketSourceConfig{
+					ID:        id,
+					Name:      ent.Name(),
+					Kind:      SourceKindAgentMarketplaceLocal,
+					URL:       filepath.Clean(fullPath),
+					Ecosystem: "claude_code",
+				})
 			}
-			fullPath := filepath.Join(claudeMktsDir, ent.Name())
-			st, lErr := os.Lstat(fullPath)
-			if lErr != nil || isSymlinkOrReparsePoint(fullPath, st) || !st.IsDir() {
-				continue
-			}
-			if !hasMarketplaceManifest(fullPath) {
-				continue
-			}
-			slug := sanitizeIdentifier(ent.Name())
-			id := "local-claude-" + slug
-			if len(id) > 48 {
-				id = strings.TrimRight(id[:48], "-")
-			}
-			addSource(contracts.MarketSourceConfig{
-				ID:        id,
-				Name:      ent.Name(),
-				Kind:      SourceKindAgentMarketplaceLocal,
-				URL:       filepath.Clean(fullPath),
-				Ecosystem: "claude_code",
-			})
 		}
 	}
 
-	// 3. 扫描 ~/.codex/plugins/cache/<marketplace>/ 下的 Codex 本地缓存市场
-	codexCacheDir := filepath.Join(home, ".codex", "plugins", "cache")
-	if entries, err := os.ReadDir(codexCacheDir); err == nil {
-		for _, ent := range entries {
-			if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
-				continue
+	// 3. 扫描 ~/.codex/plugins/cache/<marketplace>/ 下的 Codex 本地缓存市场（仅在开启 Codex 本地市场源时）
+	if includeCodex {
+		codexCacheDir := filepath.Join(home, ".codex", "plugins", "cache")
+		if entries, err := os.ReadDir(codexCacheDir); err == nil {
+			for _, ent := range entries {
+				if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+					continue
+				}
+				mktPath := filepath.Join(codexCacheDir, ent.Name())
+				st, lErr := os.Lstat(mktPath)
+				if lErr != nil || isSymlinkOrReparsePoint(mktPath, st) || !st.IsDir() {
+					continue
+				}
+				if !hasCodexCachePlugins(mktPath) {
+					continue
+				}
+				slug := sanitizeIdentifier(ent.Name())
+				id := "local-codex-" + slug
+				if len(id) > 48 {
+					id = strings.TrimRight(id[:48], "-")
+				}
+				addSource(contracts.MarketSourceConfig{
+					ID:        id,
+					Name:      ent.Name(),
+					Kind:      SourceKindAgentMarketplaceLocal,
+					URL:       filepath.Clean(mktPath),
+					Ecosystem: "codex",
+				})
 			}
-			mktPath := filepath.Join(codexCacheDir, ent.Name())
-			st, lErr := os.Lstat(mktPath)
-			if lErr != nil || isSymlinkOrReparsePoint(mktPath, st) || !st.IsDir() {
-				continue
-			}
-			if !hasCodexCachePlugins(mktPath) {
-				continue
-			}
-			slug := sanitizeIdentifier(ent.Name())
-			id := "local-codex-" + slug
-			if len(id) > 48 {
-				id = strings.TrimRight(id[:48], "-")
-			}
-			addSource(contracts.MarketSourceConfig{
-				ID:        id,
-				Name:      ent.Name(),
-				Kind:      SourceKindAgentMarketplaceLocal,
-				URL:       filepath.Clean(mktPath),
-				Ecosystem: "codex",
-			})
 		}
 	}
 

@@ -392,6 +392,91 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 			cfg.Automation.MaxConcurrentRuns = &v
 		}
 	}
+	if patch.Marketplace != nil {
+		mp := patch.Marketplace
+		if cfg.Plugins == nil {
+			cfg.Plugins = &contracts.PluginsConfig{}
+		}
+		if mp.PluginsEnabled != nil {
+			v := *mp.PluginsEnabled
+			cfg.Plugins.Enabled = &v
+		}
+		if mp.AutoUseGlobal != nil {
+			v := *mp.AutoUseGlobal
+			cfg.Plugins.AutoUseGlobal = &v
+		}
+		if mp.DiscoveryTrustMode != nil {
+			cfg.Plugins.DiscoveryTrustMode = contracts.NormalizeDiscoveryTrustMode(*mp.DiscoveryTrustMode)
+		}
+		if mp.AutoDiscoverWorkspace != nil {
+			v := *mp.AutoDiscoverWorkspace
+			cfg.Plugins.AutoDiscoverWorkspace = &v
+		}
+		if mp.BuiltinMarketEnabled != nil {
+			v := *mp.BuiltinMarketEnabled
+			cfg.Plugins.BuiltinMarketEnabled = &v
+		}
+		if mp.AutoLocalMarkets != nil {
+			v := *mp.AutoLocalMarkets
+			cfg.Plugins.AutoLocalMarkets = &v
+		}
+		if mp.LocalMarketProviders != nil {
+			if cfg.Plugins.LocalMarketProviders == nil {
+				cfg.Plugins.LocalMarketProviders = &contracts.LocalMarketProvidersConfig{}
+			}
+			if mp.LocalMarketProviders.ClaudeCode != nil {
+				v := *mp.LocalMarketProviders.ClaudeCode
+				cfg.Plugins.LocalMarketProviders.ClaudeCode = &v
+			}
+			if mp.LocalMarketProviders.Codex != nil {
+				v := *mp.LocalMarketProviders.Codex
+				cfg.Plugins.LocalMarketProviders.Codex = &v
+			}
+		}
+		if mp.AutoCheckUpdates != nil {
+			v := *mp.AutoCheckUpdates
+			cfg.Plugins.AutoCheckUpdates = &v
+		}
+		if mp.AgentsEcosystem != nil || mp.ClaudeEcosystem != nil || mp.CodexEcosystem != nil {
+			if cfg.Plugins.Ecosystems == nil {
+				cfg.Plugins.Ecosystems = &contracts.EcosystemDiscoveryConfig{}
+			}
+			mergeEcoFlags := func(dst **contracts.EcosystemCapabilityFlags, src *contracts.EcosystemCapabilityFlags) {
+				if src == nil {
+					return
+				}
+				if *dst == nil {
+					*dst = &contracts.EcosystemCapabilityFlags{}
+				}
+				if src.Enabled != nil {
+					v := *src.Enabled
+					(*dst).Enabled = &v
+				}
+				if src.Skills != nil {
+					v := *src.Skills
+					(*dst).Skills = &v
+				}
+				if src.Plugins != nil {
+					v := *src.Plugins
+					(*dst).Plugins = &v
+				}
+				if src.Mcp != nil {
+					v := *src.Mcp
+					(*dst).Mcp = &v
+				}
+			}
+			mergeEcoFlags(&cfg.Plugins.Ecosystems.Agents, mp.AgentsEcosystem)
+			mergeEcoFlags(&cfg.Plugins.Ecosystems.ClaudeCode, mp.ClaudeEcosystem)
+			mergeEcoFlags(&cfg.Plugins.Ecosystems.Codex, mp.CodexEcosystem)
+		}
+		if mp.CustomDiscoveryDirs != nil {
+			cleanedDirs, vErr := ValidateCustomDiscoveryDirs(*mp.CustomDiscoveryDirs, m.paths.HomeDir, m.paths.RootDir)
+			if vErr != nil {
+				return nil, vErr
+			}
+			cfg.Plugins.CustomDiscoveryDirs = &cleanedDirs
+		}
+	}
 
 	if err := validateSettingsStruct(cfg); err != nil {
 		return nil, err
@@ -790,6 +875,7 @@ func (m *Manager) ListMarketSources(_ context.Context) ([]contracts.MarketSource
 		return nil, err
 	}
 
+	resolvedMarket := contracts.ResolveMarketplaceSettings(cfg.Plugins)
 	official := defaultOfficialMarketSource()
 	custom := make([]contracts.MarketSourceConfig, 0, len(cfg.MarketSources))
 	seen := map[string]struct{}{OfficialMarketSourceID: {}}
@@ -828,7 +914,9 @@ func (m *Manager) ListMarketSources(_ context.Context) ([]contracts.MarketSource
 	}
 
 	out := make([]contracts.MarketSourceConfig, 0, 1+len(custom))
-	out = append(out, official)
+	if resolvedMarket.BuiltinMarketEnabled {
+		out = append(out, official)
+	}
 	out = append(out, custom...)
 	return out, nil
 }

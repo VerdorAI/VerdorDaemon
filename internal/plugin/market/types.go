@@ -1,6 +1,7 @@
 package market
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -383,10 +384,13 @@ type Service struct {
 	targetArch     string
 	indexCacheTTL  time.Duration
 
-	mu          sync.RWMutex
-	memSources  []contracts.MarketSourceConfig   // 当 cfg.Sources 为 nil 时的内存源表
-	sourceStats map[string]*sourceRuntimeStatus  // 按 sourceID 记录的最近同步状态与错误
-	indexCache  map[string]*cachedStaticSnapshot // 按 sourceID 缓存的静态索引快照与 ETag
+	mu               sync.RWMutex
+	memSources       []contracts.MarketSourceConfig   // 当 cfg.Sources 为 nil 时的内存源表
+	sourceStats      map[string]*sourceRuntimeStatus  // 按 sourceID 记录的最近同步状态与错误
+	indexCache       map[string]*cachedStaticSnapshot // 按 sourceID 缓存的静态索引快照与 ETag
+	settingsProvider func(context.Context) contracts.ResolvedMarketplaceSettings
+	overrideStore    contracts.ExternalDiscoveryOverrideStore
+	homeDir          string
 }
 
 type sourceRuntimeStatus struct {
@@ -428,6 +432,7 @@ func NewService(cfg ServiceConfig) *Service {
 		memSources:     []contracts.MarketSourceConfig{DefaultOfficialSource()},
 		sourceStats:    make(map[string]*sourceRuntimeStatus),
 		indexCache:     make(map[string]*cachedStaticSnapshot),
+		homeDir:        strings.TrimSpace(cfg.HomeDir),
 	}
 }
 

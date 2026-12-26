@@ -19,41 +19,43 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	PluginService_PreviewLink_FullMethodName                = "/verdor.core.v1.PluginService/PreviewLink"
-	PluginService_ListPlugins_FullMethodName                = "/verdor.core.v1.PluginService/ListPlugins"
-	PluginService_SetPluginTrust_FullMethodName             = "/verdor.core.v1.PluginService/SetPluginTrust"
-	PluginService_ReadPluginAsset_FullMethodName            = "/verdor.core.v1.PluginService/ReadPluginAsset"
-	PluginService_ReadPluginBundleFile_FullMethodName       = "/verdor.core.v1.PluginService/ReadPluginBundleFile"
-	PluginService_GetPluginView_FullMethodName              = "/verdor.core.v1.PluginService/GetPluginView"
-	PluginService_InvokePluginAction_FullMethodName         = "/verdor.core.v1.PluginService/InvokePluginAction"
-	PluginService_RenderPluginTui_FullMethodName            = "/verdor.core.v1.PluginService/RenderPluginTui"
-	PluginService_ListPluginBoardStatus_FullMethodName      = "/verdor.core.v1.PluginService/ListPluginBoardStatus"
-	PluginService_ScanLocalExternalPlugins_FullMethodName   = "/verdor.core.v1.PluginService/ScanLocalExternalPlugins"
-	PluginService_InspectExternalPlugin_FullMethodName      = "/verdor.core.v1.PluginService/InspectExternalPlugin"
-	PluginService_InstallExternalPlugin_FullMethodName      = "/verdor.core.v1.PluginService/InstallExternalPlugin"
-	PluginService_UpdateImportedPlugin_FullMethodName       = "/verdor.core.v1.PluginService/UpdateImportedPlugin"
-	PluginService_UninstallPlugin_FullMethodName            = "/verdor.core.v1.PluginService/UninstallPlugin"
-	PluginService_BrowserImportCookies_FullMethodName       = "/verdor.core.v1.PluginService/BrowserImportCookies"
-	PluginService_ListMarketSources_FullMethodName          = "/verdor.core.v1.PluginService/ListMarketSources"
-	PluginService_UpsertMarketSource_FullMethodName         = "/verdor.core.v1.PluginService/UpsertMarketSource"
-	PluginService_RemoveMarketSource_FullMethodName         = "/verdor.core.v1.PluginService/RemoveMarketSource"
-	PluginService_SearchMarket_FullMethodName               = "/verdor.core.v1.PluginService/SearchMarket"
-	PluginService_GetMarketItem_FullMethodName              = "/verdor.core.v1.PluginService/GetMarketItem"
-	PluginService_InspectMarketItem_FullMethodName          = "/verdor.core.v1.PluginService/InspectMarketItem"
-	PluginService_InstallMarketItem_FullMethodName          = "/verdor.core.v1.PluginService/InstallMarketItem"
-	PluginService_CheckMarketUpdates_FullMethodName         = "/verdor.core.v1.PluginService/CheckMarketUpdates"
-	PluginService_ListPendingPluginApprovals_FullMethodName = "/verdor.core.v1.PluginService/ListPendingPluginApprovals"
-	PluginService_ResolvePluginApproval_FullMethodName      = "/verdor.core.v1.PluginService/ResolvePluginApproval"
-	PluginService_ListPluginSlashCommands_FullMethodName    = "/verdor.core.v1.PluginService/ListPluginSlashCommands"
-	PluginService_InvokePluginSlashCommand_FullMethodName   = "/verdor.core.v1.PluginService/InvokePluginSlashCommand"
-	PluginService_CompletePluginMention_FullMethodName      = "/verdor.core.v1.PluginService/CompletePluginMention"
-	PluginService_ResolvePluginMention_FullMethodName       = "/verdor.core.v1.PluginService/ResolvePluginMention"
-	PluginService_SuggestPluginCommitMessage_FullMethodName = "/verdor.core.v1.PluginService/SuggestPluginCommitMessage"
-	PluginService_GetPluginSecretStatus_FullMethodName      = "/verdor.core.v1.PluginService/GetPluginSecretStatus"
-	PluginService_SetPluginSecrets_FullMethodName           = "/verdor.core.v1.PluginService/SetPluginSecrets"
-	PluginService_QueryPluginData_FullMethodName            = "/verdor.core.v1.PluginService/QueryPluginData"
-	PluginService_TrackPluginBoardStatus_FullMethodName     = "/verdor.core.v1.PluginService/TrackPluginBoardStatus"
-	PluginService_UntrackPluginBoardStatus_FullMethodName   = "/verdor.core.v1.PluginService/UntrackPluginBoardStatus"
+	PluginService_PreviewLink_FullMethodName                   = "/verdor.core.v1.PluginService/PreviewLink"
+	PluginService_ListPlugins_FullMethodName                   = "/verdor.core.v1.PluginService/ListPlugins"
+	PluginService_SetPluginTrust_FullMethodName                = "/verdor.core.v1.PluginService/SetPluginTrust"
+	PluginService_ReadPluginAsset_FullMethodName               = "/verdor.core.v1.PluginService/ReadPluginAsset"
+	PluginService_ReadPluginBundleFile_FullMethodName          = "/verdor.core.v1.PluginService/ReadPluginBundleFile"
+	PluginService_GetPluginView_FullMethodName                 = "/verdor.core.v1.PluginService/GetPluginView"
+	PluginService_InvokePluginAction_FullMethodName            = "/verdor.core.v1.PluginService/InvokePluginAction"
+	PluginService_RenderPluginTui_FullMethodName               = "/verdor.core.v1.PluginService/RenderPluginTui"
+	PluginService_ListPluginBoardStatus_FullMethodName         = "/verdor.core.v1.PluginService/ListPluginBoardStatus"
+	PluginService_ScanLocalExternalPlugins_FullMethodName      = "/verdor.core.v1.PluginService/ScanLocalExternalPlugins"
+	PluginService_InspectExternalPlugin_FullMethodName         = "/verdor.core.v1.PluginService/InspectExternalPlugin"
+	PluginService_InstallExternalPlugin_FullMethodName         = "/verdor.core.v1.PluginService/InstallExternalPlugin"
+	PluginService_UpdateImportedPlugin_FullMethodName          = "/verdor.core.v1.PluginService/UpdateImportedPlugin"
+	PluginService_UninstallPlugin_FullMethodName               = "/verdor.core.v1.PluginService/UninstallPlugin"
+	PluginService_BrowserImportCookies_FullMethodName          = "/verdor.core.v1.PluginService/BrowserImportCookies"
+	PluginService_ListMarketSources_FullMethodName             = "/verdor.core.v1.PluginService/ListMarketSources"
+	PluginService_UpsertMarketSource_FullMethodName            = "/verdor.core.v1.PluginService/UpsertMarketSource"
+	PluginService_RemoveMarketSource_FullMethodName            = "/verdor.core.v1.PluginService/RemoveMarketSource"
+	PluginService_SearchMarket_FullMethodName                  = "/verdor.core.v1.PluginService/SearchMarket"
+	PluginService_GetMarketItem_FullMethodName                 = "/verdor.core.v1.PluginService/GetMarketItem"
+	PluginService_InspectMarketItem_FullMethodName             = "/verdor.core.v1.PluginService/InspectMarketItem"
+	PluginService_InstallMarketItem_FullMethodName             = "/verdor.core.v1.PluginService/InstallMarketItem"
+	PluginService_CheckMarketUpdates_FullMethodName            = "/verdor.core.v1.PluginService/CheckMarketUpdates"
+	PluginService_ListPendingPluginApprovals_FullMethodName    = "/verdor.core.v1.PluginService/ListPendingPluginApprovals"
+	PluginService_ResolvePluginApproval_FullMethodName         = "/verdor.core.v1.PluginService/ResolvePluginApproval"
+	PluginService_ListPluginSlashCommands_FullMethodName       = "/verdor.core.v1.PluginService/ListPluginSlashCommands"
+	PluginService_InvokePluginSlashCommand_FullMethodName      = "/verdor.core.v1.PluginService/InvokePluginSlashCommand"
+	PluginService_CompletePluginMention_FullMethodName         = "/verdor.core.v1.PluginService/CompletePluginMention"
+	PluginService_ResolvePluginMention_FullMethodName          = "/verdor.core.v1.PluginService/ResolvePluginMention"
+	PluginService_SuggestPluginCommitMessage_FullMethodName    = "/verdor.core.v1.PluginService/SuggestPluginCommitMessage"
+	PluginService_GetPluginSecretStatus_FullMethodName         = "/verdor.core.v1.PluginService/GetPluginSecretStatus"
+	PluginService_SetPluginSecrets_FullMethodName              = "/verdor.core.v1.PluginService/SetPluginSecrets"
+	PluginService_QueryPluginData_FullMethodName               = "/verdor.core.v1.PluginService/QueryPluginData"
+	PluginService_TrackPluginBoardStatus_FullMethodName        = "/verdor.core.v1.PluginService/TrackPluginBoardStatus"
+	PluginService_UntrackPluginBoardStatus_FullMethodName      = "/verdor.core.v1.PluginService/UntrackPluginBoardStatus"
+	PluginService_RescanMarketplaceCapabilities_FullMethodName = "/verdor.core.v1.PluginService/RescanMarketplaceCapabilities"
+	PluginService_SetExternalCapabilityDecision_FullMethodName = "/verdor.core.v1.PluginService/SetExternalCapabilityDecision"
 )
 
 // PluginServiceClient is the client API for PluginService service.
@@ -150,6 +152,12 @@ type PluginServiceClient interface {
 	// UntrackPluginBoardStatus removes a tracked item from the current session's LiveBoard
 	// Status section (row action or drag-to-trash discard).
 	UntrackPluginBoardStatus(ctx context.Context, in *UntrackPluginBoardStatusRequest, opts ...grpc.CallOption) (*UntrackPluginBoardStatusResponse, error)
+	// RescanMarketplaceCapabilities triggers an immediate rescan of configured market sources
+	// and standard-folder capabilities, returning fresh live counts (design/0087).
+	RescanMarketplaceCapabilities(ctx context.Context, in *RescanMarketplaceCapabilitiesRequest, opts ...grpc.CallOption) (*RescanMarketplaceCapabilitiesResponse, error)
+	// SetExternalCapabilityDecision records user approval (hash-pinned) or Verdor-side disablement
+	// for a read-only externally discovered capability without modifying host files (design/0087).
+	SetExternalCapabilityDecision(ctx context.Context, in *SetExternalCapabilityDecisionRequest, opts ...grpc.CallOption) (*SetExternalCapabilityDecisionResponse, error)
 }
 
 type pluginServiceClient struct {
@@ -510,6 +518,26 @@ func (c *pluginServiceClient) UntrackPluginBoardStatus(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *pluginServiceClient) RescanMarketplaceCapabilities(ctx context.Context, in *RescanMarketplaceCapabilitiesRequest, opts ...grpc.CallOption) (*RescanMarketplaceCapabilitiesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RescanMarketplaceCapabilitiesResponse)
+	err := c.cc.Invoke(ctx, PluginService_RescanMarketplaceCapabilities_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) SetExternalCapabilityDecision(ctx context.Context, in *SetExternalCapabilityDecisionRequest, opts ...grpc.CallOption) (*SetExternalCapabilityDecisionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetExternalCapabilityDecisionResponse)
+	err := c.cc.Invoke(ctx, PluginService_SetExternalCapabilityDecision_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PluginServiceServer is the server API for PluginService service.
 // All implementations must embed UnimplementedPluginServiceServer
 // for forward compatibility.
@@ -604,6 +632,12 @@ type PluginServiceServer interface {
 	// UntrackPluginBoardStatus removes a tracked item from the current session's LiveBoard
 	// Status section (row action or drag-to-trash discard).
 	UntrackPluginBoardStatus(context.Context, *UntrackPluginBoardStatusRequest) (*UntrackPluginBoardStatusResponse, error)
+	// RescanMarketplaceCapabilities triggers an immediate rescan of configured market sources
+	// and standard-folder capabilities, returning fresh live counts (design/0087).
+	RescanMarketplaceCapabilities(context.Context, *RescanMarketplaceCapabilitiesRequest) (*RescanMarketplaceCapabilitiesResponse, error)
+	// SetExternalCapabilityDecision records user approval (hash-pinned) or Verdor-side disablement
+	// for a read-only externally discovered capability without modifying host files (design/0087).
+	SetExternalCapabilityDecision(context.Context, *SetExternalCapabilityDecisionRequest) (*SetExternalCapabilityDecisionResponse, error)
 	mustEmbedUnimplementedPluginServiceServer()
 }
 
@@ -718,6 +752,12 @@ func (UnimplementedPluginServiceServer) TrackPluginBoardStatus(context.Context, 
 }
 func (UnimplementedPluginServiceServer) UntrackPluginBoardStatus(context.Context, *UntrackPluginBoardStatusRequest) (*UntrackPluginBoardStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UntrackPluginBoardStatus not implemented")
+}
+func (UnimplementedPluginServiceServer) RescanMarketplaceCapabilities(context.Context, *RescanMarketplaceCapabilitiesRequest) (*RescanMarketplaceCapabilitiesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RescanMarketplaceCapabilities not implemented")
+}
+func (UnimplementedPluginServiceServer) SetExternalCapabilityDecision(context.Context, *SetExternalCapabilityDecisionRequest) (*SetExternalCapabilityDecisionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetExternalCapabilityDecision not implemented")
 }
 func (UnimplementedPluginServiceServer) mustEmbedUnimplementedPluginServiceServer() {}
 func (UnimplementedPluginServiceServer) testEmbeddedByValue()                       {}
@@ -1370,6 +1410,42 @@ func _PluginService_UntrackPluginBoardStatus_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PluginService_RescanMarketplaceCapabilities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RescanMarketplaceCapabilitiesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).RescanMarketplaceCapabilities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_RescanMarketplaceCapabilities_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).RescanMarketplaceCapabilities(ctx, req.(*RescanMarketplaceCapabilitiesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_SetExternalCapabilityDecision_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetExternalCapabilityDecisionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).SetExternalCapabilityDecision(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_SetExternalCapabilityDecision_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).SetExternalCapabilityDecision(ctx, req.(*SetExternalCapabilityDecisionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PluginService_ServiceDesc is the grpc.ServiceDesc for PluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1516,6 +1592,14 @@ var PluginService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UntrackPluginBoardStatus",
 			Handler:    _PluginService_UntrackPluginBoardStatus_Handler,
+		},
+		{
+			MethodName: "RescanMarketplaceCapabilities",
+			Handler:    _PluginService_RescanMarketplaceCapabilities_Handler,
+		},
+		{
+			MethodName: "SetExternalCapabilityDecision",
+			Handler:    _PluginService_SetExternalCapabilityDecision_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

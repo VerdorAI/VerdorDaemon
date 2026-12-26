@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -77,6 +78,14 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 			contracts.ReasonPluginNotFound,
 			fmt.Sprintf("plugin %q not found", reqPluginID),
 			map[string]string{"plugin_name": reqPluginID, "plugin_id": reqPluginID},
+		))
+	}
+	if target.readonlyExternal {
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			fmt.Sprintf("read-only external plugin %q must be managed via SetExternalCapabilityDecision", target.manifest.ID),
+			map[string]string{"plugin_id": target.manifest.ID, "origin_key": target.originKey},
 		))
 	}
 	if target.loadErr != "" {
@@ -157,12 +166,316 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 			State:         info.GetState(),
 			Trusted:       info.GetTrusted(),
 			Enabled:       info.GetEnabled(),
+			Reason:        "trust_updated",
 			ManifestHash:  info.GetManifestHash(),
 			GrantRevision: rec.GrantRevision,
+			Severity:      "info",
 		})
 	}
 	b.notifyPluginsChanged()
 	return &corev1.SetPluginTrustResponse{Plugin: info}, nil
+}
+
+// RescanMarketplaceCapabilities 触发市场源与外部标准目录能力的即时重扫，并返回最新实时生效指标（design/0087）。
+func (b *Broker) RescanMarketplaceCapabilities(
+	ctx context.Context,
+	req *corev1.RescanMarketplaceCapabilitiesRequest,
+) (*corev1.RescanMarketplaceCapabilitiesResponse, error) {
+	wsRoot := ""
+	refreshRemote := false
+	if req != nil {
+		wsRoot = strings.TrimSpace(req.GetWorkspaceRoot())
+		if wsRoot != "" {
+			wsRoot = filepath.Clean(wsRoot)
+		}
+		refreshRemote = req.GetRefreshRemoteMarkets()
+	}
+
+	if refreshRemote {
+		b.marketService().InvalidateAllCaches()
+		_, _ = b.marketService().ListSources(ctx, &corev1.ListMarketSourcesRequest{Refresh: true})
+	}
+
+	b.extMu.RLock()
+	agg := b.rescanAggregator
+	b.extMu.RUnlock()
+	if agg != nil {
+		metrics, warnings := agg(ctx, wsRoot, refreshRemote)
+		if metrics == nil {
+			metrics = &corev1.MarketplaceLiveMetrics{LastScannedUnixMs: time.Now().UnixMilli()}
+		}
+		return &corev1.RescanMarketplaceCapabilitiesResponse{
+			LiveMetrics: metrics,
+			Warnings:    warnings,
+		}, nil
+	}
+
+	activePlugins, pendingApprovals, suppressed := b.ListExternalPluginSummaryStats(ctx, wsRoot)
+	activeMarkets := b.marketService().CountEnabledSources(ctx)
+	return &corev1.RescanMarketplaceCapabilitiesResponse{
+		LiveMetrics: &corev1.MarketplaceLiveMetrics{
+			ActivePlugins:        activePlugins,
+			ActiveMarkets:        activeMarkets,
+			PendingApprovals:     pendingApprovals,
+			SuppressedDuplicates: suppressed,
+			LastScannedUnixMs:    time.Now().UnixMilli(),
+		},
+	}, nil
+}
+
+// SetExternalCapabilityDecision 持久化用户在幽篁侧对单条只读外部发现能力（插件/MCP/技能/本机市场源）的审批或停用决策，
+// 绝不改写宿主机原目录或污染 settings.json；在 approved=true 时强制校验 expected_source_sha256 防 TOCTOU（design/0087）。
+func (b *Broker) SetExternalCapabilityDecision(
+	ctx context.Context,
+	req *corev1.SetExternalCapabilityDecisionRequest,
+) (*corev1.SetExternalCapabilityDecisionResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetOriginKey()) == "" {
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"origin_key is required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("origin_key", contracts.ReasonInvalidArgument, nil)))
+	}
+
+	originKey := strings.TrimSpace(req.GetOriginKey())
+	wsRoot := strings.TrimSpace(req.GetWorkspaceRoot())
+	if wsRoot != "" {
+		wsRoot = filepath.Clean(wsRoot)
+	}
+	kind := strings.ToLower(strings.TrimSpace(req.GetCapabilityKind()))
+	if kind == "" {
+		kind = inferExternalCapabilityKind(originKey)
+	}
+	switch kind {
+	case contracts.ExternalCapabilityKindPlugin,
+		contracts.ExternalCapabilityKindMCP,
+		contracts.ExternalCapabilityKindSkill,
+		contracts.ExternalCapabilityKindMarketSource:
+	default:
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			fmt.Sprintf("unsupported capability_kind %q", req.GetCapabilityKind()),
+			map[string]string{"origin_key": originKey},
+		))
+	}
+
+	eco := strings.ToLower(strings.TrimSpace(req.GetOriginEcosystem()))
+	if eco == "" {
+		eco = inferExternalEcosystemFromKey(originKey)
+	}
+
+	store := b.effectiveOverrideStore()
+	var existing *contracts.ExternalDiscoveryOverride
+	if prev, err := store.GetExternalDiscoveryOverride(ctx, wsRoot, originKey); err == nil && prev != nil {
+		existing = prev
+	}
+
+	approved := false
+	enabled := true
+	sourceSHA := ""
+	if existing != nil {
+		approved = existing.Approved
+		enabled = existing.Enabled
+		sourceSHA = existing.SourceSHA256
+		if eco == "" {
+			eco = existing.OriginEcosystem
+		}
+	}
+
+	resolved := b.ResolveMarketplaceSettings(ctx)
+	var matchedPlugin *discoveredPlugin
+	if kind == contracts.ExternalCapabilityKindPlugin {
+		for _, dp := range b.scanRawExternalPlugins(ctx, resolved) {
+			if dp != nil && dp.originKey == originKey {
+				matchedPlugin = dp
+				break
+			}
+		}
+		if matchedPlugin != nil && eco == "" {
+			eco = matchedPlugin.originEcosystem
+		}
+	}
+
+	if req.Approved != nil && req.GetApproved() {
+		expectedSHA := strings.TrimSpace(req.GetExpectedSourceSha256())
+		switch kind {
+		case contracts.ExternalCapabilityKindPlugin:
+			if matchedPlugin == nil {
+				return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+					contracts.ErrNotFound,
+					contracts.ReasonPluginNotFound,
+					fmt.Sprintf("external plugin %q not found", originKey),
+					map[string]string{"origin_key": originKey},
+				))
+			}
+			if expectedSHA == "" || expectedSHA != matchedPlugin.sourceSHA256 {
+				return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+					contracts.ErrPreconditionFailed,
+					contracts.ReasonExternalCapabilityHashMismatch,
+					fmt.Sprintf("source_sha256 mismatch for %q; refresh and review changes", originKey),
+					map[string]string{"origin_key": originKey},
+				))
+			}
+			sourceSHA = matchedPlugin.sourceSHA256
+		case contracts.ExternalCapabilityKindMCP, contracts.ExternalCapabilityKindSkill:
+			b.extMu.RLock()
+			verifier := b.externalHashVerifier
+			b.extMu.RUnlock()
+			if verifier != nil {
+				currentSHA, found, vErr := verifier(ctx, wsRoot, kind, originKey)
+				if vErr != nil {
+					return nil, status.Errorf(codes.Internal, "verify external capability hash: %v", vErr)
+				}
+				if !found {
+					return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+						contracts.ErrNotFound,
+						contracts.ReasonNotFound,
+						fmt.Sprintf("external %s %q not found", kind, originKey),
+						map[string]string{"origin_key": originKey},
+					))
+				}
+				if expectedSHA == "" || expectedSHA != strings.TrimSpace(currentSHA) {
+					return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+						contracts.ErrPreconditionFailed,
+						contracts.ReasonExternalCapabilityHashMismatch,
+						fmt.Sprintf("source_sha256 mismatch for %q; refresh and review changes", originKey),
+						map[string]string{"origin_key": originKey},
+					))
+				}
+				sourceSHA = strings.TrimSpace(currentSHA)
+			} else if expectedSHA != "" {
+				sourceSHA = expectedSHA
+			} else {
+				return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+					contracts.ErrPreconditionFailed,
+					contracts.ReasonExternalCapabilityHashMismatch,
+					fmt.Sprintf("expected_source_sha256 is required to approve %q", originKey),
+					map[string]string{"origin_key": originKey},
+				))
+			}
+		default:
+			if expectedSHA != "" {
+				sourceSHA = expectedSHA
+			}
+		}
+	}
+
+	if req.Approved != nil {
+		approved = req.GetApproved()
+		if approved && req.Enabled == nil {
+			enabled = true
+		}
+	}
+	if req.Enabled != nil {
+		enabled = req.GetEnabled()
+	}
+	if eco == "" {
+		eco = contracts.OriginEcosystemCustom
+	}
+
+	saved, err := store.UpsertExternalDiscoveryOverride(ctx, &contracts.ExternalDiscoveryOverride{
+		WorkspaceRoot:   wsRoot,
+		OriginKey:       originKey,
+		CapabilityKind:  kind,
+		OriginEcosystem: eco,
+		SourceSHA256:    sourceSHA,
+		Approved:        approved,
+		Enabled:         enabled,
+		UpdatedUnixMs:   time.Now().UnixMilli(),
+	})
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "save external capability decision: %v", err)
+	}
+
+	if kind == contracts.ExternalCapabilityKindMarketSource {
+		srcID := strings.TrimPrefix(originKey, "market_source:")
+		b.marketService().InvalidateSourceCache(srcID)
+	}
+
+	approvalState := contracts.DiscoveryApprovalActive
+	switch {
+	case !saved.Enabled:
+		approvalState = contracts.DiscoveryApprovalDisabledByUser
+	case kind == contracts.ExternalCapabilityKindPlugin && matchedPlugin != nil:
+		approvalState, _ = evaluateExternalDiscoveryState(resolved, matchedPlugin.externalRiskClass, matchedPlugin.sourceSHA256, saved)
+	case kind == contracts.ExternalCapabilityKindMarketSource:
+		approvalState = contracts.DiscoveryApprovalActive
+	case !saved.Approved:
+		approvalState = contracts.DiscoveryApprovalNeedsApproval
+	}
+
+	noticePluginID := originKey
+	noticeState := corev1.PluginLifecycleState_PLUGIN_LIFECYCLE_STATE_READY
+	if matchedPlugin != nil && matchedPlugin.manifest != nil {
+		noticePluginID = matchedPlugin.manifest.ID
+	}
+	switch approvalState {
+	case contracts.DiscoveryApprovalDisabledByUser, contracts.DiscoveryApprovalDiscovered:
+		noticeState = corev1.PluginLifecycleState_PLUGIN_LIFECYCLE_STATE_DISABLED
+	case contracts.DiscoveryApprovalNeedsApproval:
+		noticeState = corev1.PluginLifecycleState_PLUGIN_LIFECYCLE_STATE_UNTRUSTED
+	}
+
+	if b.cfg.Notices != nil {
+		b.cfg.Notices.PublishPluginStateChanged(&corev1.PluginStateChangedNotice{
+			PluginId:      noticePluginID,
+			WorkspaceRoot: wsRoot,
+			State:         noticeState,
+			Trusted:       saved.Approved || approvalState == contracts.DiscoveryApprovalActive,
+			Enabled:       saved.Enabled && approvalState == contracts.DiscoveryApprovalActive,
+			Reason:        "external_decision_updated",
+			ManifestHash:  saved.SourceSHA256,
+			GrantRevision: saved.DecisionRev,
+			Severity:      "info",
+		})
+	}
+
+	b.notifyPluginsChanged()
+	b.extMu.RLock()
+	onChanged := b.onExternalDecisionChanged
+	b.extMu.RUnlock()
+	if onChanged != nil {
+		onChanged(ctx)
+	}
+
+	return &corev1.SetExternalCapabilityDecisionResponse{
+		OriginKey:     saved.OriginKey,
+		ApprovalState: approvalState,
+		Approved:      saved.Approved,
+		Enabled:       saved.Enabled,
+		DecisionRev:   saved.DecisionRev,
+	}, nil
+}
+
+func inferExternalCapabilityKind(originKey string) string {
+	switch {
+	case strings.HasPrefix(originKey, "plugin:"):
+		return contracts.ExternalCapabilityKindPlugin
+	case strings.HasPrefix(originKey, "mcp:"):
+		return contracts.ExternalCapabilityKindMCP
+	case strings.HasPrefix(originKey, "skill:"):
+		return contracts.ExternalCapabilityKindSkill
+	case strings.HasPrefix(originKey, "market_source:"):
+		return contracts.ExternalCapabilityKindMarketSource
+	default:
+		return ""
+	}
+}
+
+func inferExternalEcosystemFromKey(originKey string) string {
+	parts := strings.Split(originKey, ":")
+	if len(parts) >= 3 && parts[0] != "market_source" {
+		return strings.ToLower(strings.TrimSpace(parts[1]))
+	}
+	if strings.HasPrefix(originKey, "market_source:local-codex-") {
+		return contracts.OriginEcosystemCodex
+	}
+	if strings.HasPrefix(originKey, "market_source:local-claude-") {
+		return contracts.OriginEcosystemClaudeCode
+	}
+	return ""
 }
 
 // ListPendingPluginApprovals 列举当前待用户决议的宿主插件动作审批单。

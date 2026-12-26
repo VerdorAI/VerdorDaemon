@@ -152,6 +152,16 @@ const (
 	ReasonDirectCredentialExpired         ErrorReason = "DIRECT_CREDENTIAL_EXPIRED"
 	ReasonDirectPairCodeInvalid           ErrorReason = "DIRECT_PAIR_CODE_INVALID"
 	ReasonDirectTLSUnavailable            ErrorReason = "DIRECT_TLS_UNAVAILABLE"
+
+	// Marketplace 全局发现与只读外部扩展域（design/0087）。
+	ReasonDiscoveryDirRelativeForbidden             ErrorReason = "DISCOVERY_DIR_RELATIVE_FORBIDDEN"
+	ReasonDiscoveryDirSymlinkForbidden              ErrorReason = "DISCOVERY_DIR_SYMLINK_FORBIDDEN"
+	ReasonDiscoveryDirForbiddenPath                 ErrorReason = "DISCOVERY_DIR_FORBIDDEN_PATH"
+	ReasonDiscoveryDirNotFound                      ErrorReason = "DISCOVERY_DIR_NOT_FOUND"
+	ReasonDiscoveryDirNotDirectory                  ErrorReason = "DISCOVERY_DIR_NOT_DIRECTORY"
+	ReasonDiscoveryDirLimitExceeded                 ErrorReason = "DISCOVERY_DIR_LIMIT_EXCEEDED"
+	ReasonExternalCapabilityHashMismatch            ErrorReason = "EXTERNAL_CAPABILITY_HASH_MISMATCH"
+	ReasonExternalCapabilityReadonlyUninstallForbid ErrorReason = "EXTERNAL_CAPABILITY_READONLY_UNINSTALL_FORBIDDEN"
 )
 
 // AllErrorReasons 返回本仓统一登记的全部结构化错误原因码副本，供 CI 与 i18n 词典对称性测试对账。
@@ -285,4 +295,12 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonDirectCredentialExpired,
 	ReasonDirectPairCodeInvalid,
 	ReasonDirectTLSUnavailable,
+	ReasonDiscoveryDirRelativeForbidden,
+	ReasonDiscoveryDirSymlinkForbidden,
+	ReasonDiscoveryDirForbiddenPath,
+	ReasonDiscoveryDirNotFound,
+	ReasonDiscoveryDirNotDirectory,
+	ReasonDiscoveryDirLimitExceeded,
+	ReasonExternalCapabilityHashMismatch,
+	ReasonExternalCapabilityReadonlyUninstallForbid,
 }

@@ -675,6 +675,17 @@ type McpServerConfig struct {
 	ToolTimeoutSec        int               `json:"tool_timeout_sec,omitempty"`        // 可选：单次工具调用超时时间（秒）
 	ToolApprovalOverrides map[string]string `json:"tool_approval_overrides,omitempty"` // 可选：按工具名称覆盖审批策略（"prompt" / "approve"）
 	Enabled               bool              `json:"enabled"`                           // 标识该 MCP 服务器是否处于启用状态
+
+	// 以下为仅驻留内存的发现与治理元数据，绝不写入 settings.json（design/0087）。
+	OriginKind         string   `json:"-"` // "settings" | "plugin" | "external"
+	OriginEcosystem    string   `json:"-"` // "verdor" | "agents" | "claude_code" | "codex" | "custom" | "workspace"
+	OriginScope        string   `json:"-"` // "global" | "workspace"
+	ReadonlyExternal   bool     `json:"-"` // 标记外部标准目录只读自动发现项
+	ApprovalState      string   `json:"-"` // "active" | "needs_approval" | "discovered" | "disabled_by_user"
+	OriginKey          string   `json:"-"` // SQLite external_discovery_overrides 稳定主键
+	SourceSHA256       string   `json:"-"` // 源配置文件指纹 SHA-256
+	ShadowedEcosystems []string `json:"-"` // 被本条目按优先级覆盖去重的低优先级生态列表
+	SensitiveEnvKeys   []string `json:"-"` // 随仓 .mcp.json 声明引用但未展开的环境变量键名
 }
 
 // McpToolInfo 描述 MCP 服务器暴露的单个工具摘要，供市场详情与运行态快照复用。
@@ -922,6 +933,7 @@ type SettingsPatch struct {
 	AutomationWebhookEnabled    *bool                     // 非 nil 时更新独立通用 Webhook HTTP 接收端点开关（默认 false）
 	AutomationWebhookListenAddr *string                   // 非 nil 时更新独立 Webhook HTTP 监听器绑定地址
 	AutomationMaxConcurrentRuns *uint32                   // 非 nil 时更新节点全局活跃自动化运行数上限（1..16，默认 2）
+	Marketplace                 *MarketplaceSettingsPatch // 非 nil 时局部更新应用市场与全局发现设置（design/0087）
 }
 
 // HarnessConfigPatch 对 settings.json 中指定执行引擎的配置条目执行选择性局部更新。

@@ -1338,6 +1338,29 @@ CREATE INDEX IF NOT EXISTS idx_session_tag_bindings_tag
 `,
 		apply: backfillLegacyRegisteredRepoTags,
 	},
+	{
+		// design/0087：只读外部标准目录发现能力与本机自动发现市场源的幽篁侧独立决策覆写表，
+		// 按 (workspace_root, origin_key) 持久化审批指纹锁与停用标记，绝不修改原宿主目录或污染 settings.json。
+		version: 36,
+		name:    "external_discovery_overrides",
+		sql: `
+CREATE TABLE IF NOT EXISTS external_discovery_overrides (
+	workspace_root   TEXT NOT NULL DEFAULT '',
+	origin_key       TEXT NOT NULL,
+	capability_kind  TEXT NOT NULL,
+	origin_ecosystem TEXT NOT NULL,
+	source_sha256    TEXT NOT NULL DEFAULT '',
+	approved         INTEGER NOT NULL DEFAULT 0,
+	enabled          INTEGER NOT NULL DEFAULT 1,
+	decision_rev     INTEGER NOT NULL DEFAULT 1,
+	updated_unix_ms  INTEGER NOT NULL,
+	PRIMARY KEY (workspace_root, origin_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_external_discovery_overrides_kind
+	ON external_discovery_overrides(capability_kind, origin_ecosystem);
+`,
+	},
 }
 
 // ==============================

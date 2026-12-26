@@ -459,12 +459,27 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		}
 	}
 
+	effectiveHome := strings.TrimSpace(paths.HomeDir)
+	if effectiveHome == "" {
+		effectiveHome, _ = os.UserHomeDir()
+	}
+	overrideStore, _ := r.deps.Store.(contracts.ExternalDiscoveryOverrideStore)
+	resolveMarketplaceSettings := func(c context.Context) contracts.ResolvedMarketplaceSettings {
+		if r.deps.Config == nil {
+			return contracts.ResolveMarketplaceSettings(nil)
+		}
+		cfg, sErr := r.deps.Config.Settings(c)
+		if sErr != nil || cfg == nil {
+			return contracts.ResolveMarketplaceSettings(nil)
+		}
+		return contracts.ResolveMarketplaceSettings(cfg.Plugins)
+	}
+
 	r.skills = r.deps.Skills
 	if r.skills == nil {
-		userHome, _ := os.UserHomeDir()
-		r.skills = skills.NewRegistry(skills.Options{
+		skillsReg := skills.NewRegistry(skills.Options{
 			DaemonDir: paths.DaemonDir,
-			HomeDir:   userHome,
+			HomeDir:   effectiveHome,
 			MountProvider: func(c context.Context, projectID string) ([]skills.MountSource, error) {
 				if projectMgr == nil || projectID == "" {
 					return nil, nil
@@ -505,14 +520,41 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 				out := make([]skills.PluginSkillSource, 0, len(dirs))
 				for _, d := range dirs {
 					out = append(out, skills.PluginSkillSource{
-						PluginID:  d.PluginID,
-						SkillsDir: d.SkillsDir,
-						MarketID:  d.MarketID,
+						PluginID:         d.PluginID,
+						SkillsDir:        d.SkillsDir,
+						MarketID:         d.MarketID,
+						OriginEcosystem:  d.OriginEcosystem,
+						OriginScope:      d.OriginScope,
+						ReadonlyExternal: d.ReadonlyExternal,
 					})
 				}
 				return out, nil
 			},
 		})
+		skillsReg.SetMarketplaceSettingsProvider(resolveMarketplaceSettings)
+		skillsReg.SetExternalOverrideStore(overrideStore)
+		skillsReg.SetWorkspacePluginSkillProvider(func(c context.Context, workspaceRoot string) ([]skills.PluginSkillSource, error) {
+			r.mu.RLock()
+			broker := r.pluginBroker
+			r.mu.RUnlock()
+			if broker == nil {
+				return nil, nil
+			}
+			dirs := broker.ListEnabledSkillDirsForWorkspace(c, workspaceRoot)
+			out := make([]skills.PluginSkillSource, 0, len(dirs))
+			for _, d := range dirs {
+				out = append(out, skills.PluginSkillSource{
+					PluginID:         d.PluginID,
+					SkillsDir:        d.SkillsDir,
+					MarketID:         d.MarketID,
+					OriginEcosystem:  d.OriginEcosystem,
+					OriginScope:      d.OriginScope,
+					ReadonlyExternal: d.ReadonlyExternal,
+				})
+			}
+			return out, nil
+		})
+		r.skills = skillsReg
 	}
 	r.mcpBridge = r.deps.MCPBridge
 
@@ -1150,6 +1192,185 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			}
 		}
 		broker.ActivateEnabledBuiltins(ctx)
+		broker.SetMarketplaceSettingsProvider(resolveMarketplaceSettings)
+		broker.SetExternalOverrideStore(overrideStore)
+		broker.SetHomeDir(effectiveHome)
+		broker.SetExternalHashVerifier(func(c context.Context, workspaceRoot, capabilityKind, originKey string) (string, bool, error) {
+			switch strings.ToLower(strings.TrimSpace(capabilityKind)) {
+			case contracts.ExternalCapabilityKindMCP:
+				extServers, _ := mcpbridge.DiscoverExternalMCPServers(c, mcpbridge.ExternalMCPDiscoveryOptions{
+					HomeDir:       effectiveHome,
+					WorkspaceRoot: workspaceRoot,
+					Settings:      resolveMarketplaceSettings(c),
+					OverrideStore: overrideStore,
+				})
+				for _, srv := range extServers {
+					if strings.TrimSpace(srv.OriginKey) == originKey {
+						return strings.TrimSpace(srv.SourceSHA256), true, nil
+					}
+				}
+				return "", false, nil
+			case contracts.ExternalCapabilityKindSkill:
+				if r.skills != nil {
+					if recs, dErr := r.skills.Discover(c, workspaceRoot, ""); dErr == nil {
+						for _, rec := range recs {
+							if strings.TrimSpace(rec.OriginKey) == originKey {
+								return strings.TrimSpace(rec.SourceSHA256), true, nil
+							}
+						}
+					}
+				}
+				return "", false, nil
+			default:
+				return "", false, nil
+			}
+		})
+		computeLiveMetrics := func(c context.Context, workspaceRoot string, refreshRemote bool) (*corev1.MarketplaceLiveMetrics, []string) {
+			resolved := resolveMarketplaceSettings(c)
+			metrics := &corev1.MarketplaceLiveMetrics{
+				LastScannedUnixMs: time.Now().UnixMilli(),
+			}
+			if !resolved.PluginsEnabled {
+				return metrics, nil
+			}
+			activePlugins, pendingPlugins, supPlugins := broker.ListExternalPluginSummaryStats(c, workspaceRoot)
+			metrics.ActivePlugins = activePlugins
+			metrics.PendingApprovals += pendingPlugins
+			metrics.SuppressedDuplicates += supPlugins
+
+			var warnings []string
+			if srcResp, sErr := broker.ListMarketSources(c, &corev1.ListMarketSourcesRequest{Refresh: refreshRemote}); sErr == nil && srcResp != nil {
+				for _, s := range srcResp.GetSources() {
+					if s.GetEnabled() {
+						metrics.ActiveMarkets++
+					}
+				}
+			}
+
+			if r.skills != nil {
+				if recs, dErr := r.skills.Discover(c, workspaceRoot, ""); dErr == nil {
+					for _, rec := range recs {
+						if rec.Enabled {
+							metrics.ActiveSkills++
+						} else if rec.DiscoveryApprovalState == contracts.DiscoveryApprovalNeedsApproval {
+							metrics.PendingApprovals++
+						}
+						metrics.SuppressedDuplicates += uint32(len(rec.ShadowedEcosystems))
+					}
+				}
+			}
+
+			seenMcp := make(map[string]struct{})
+			if r.deps.Config != nil {
+				if baseMcp, mErr := r.deps.Config.ListMcpServers(c); mErr == nil {
+					for _, s := range baseMcp {
+						name := strings.TrimSpace(s.Name)
+						if name == "" {
+							continue
+						}
+						seenMcp[name] = struct{}{}
+						if s.Enabled {
+							metrics.ActiveMcps++
+						}
+					}
+				}
+			}
+			for _, pMcp := range broker.ListEnabledMcpServersForWorkspace(c, workspaceRoot) {
+				name := strings.TrimSpace(pMcp.Name)
+				if name == "" {
+					continue
+				}
+				if _, dup := seenMcp[name]; dup {
+					metrics.SuppressedDuplicates++
+					continue
+				}
+				seenMcp[name] = struct{}{}
+				if pMcp.Enabled {
+					metrics.ActiveMcps++
+				}
+			}
+			extMcp, mcpWarns := mcpbridge.DiscoverExternalMCPServers(c, mcpbridge.ExternalMCPDiscoveryOptions{
+				HomeDir:       effectiveHome,
+				WorkspaceRoot: workspaceRoot,
+				Settings:      resolved,
+				OverrideStore: overrideStore,
+			})
+			warnings = append(warnings, mcpWarns...)
+			for _, srv := range extMcp {
+				name := strings.TrimSpace(srv.Name)
+				if name == "" {
+					continue
+				}
+				metrics.SuppressedDuplicates += uint32(len(srv.ShadowedEcosystems))
+				if _, dup := seenMcp[name]; dup {
+					metrics.SuppressedDuplicates++
+					continue
+				}
+				seenMcp[name] = struct{}{}
+				if srv.Enabled && srv.ApprovalState == contracts.DiscoveryApprovalActive {
+					metrics.ActiveMcps++
+				} else if srv.ApprovalState == contracts.DiscoveryApprovalNeedsApproval {
+					metrics.PendingApprovals++
+				}
+			}
+			return metrics, warnings
+		}
+		var marketplaceNoticeRev atomic.Uint64
+		refreshMarketplaceRuntime := func(c context.Context) {
+			r.mu.RLock()
+			skillsReg := r.skills
+			extPool := r.externalMCPPool
+			r.mu.RUnlock()
+			if skillsReg != nil {
+				skillsReg.InvalidateProject("")
+			}
+			if extPool != nil {
+				if cfgs, cErr := r.aggregateExternalMCPConfigs(c); cErr == nil {
+					_ = extPool.RefreshConfigs(c, cfgs)
+				}
+			}
+		}
+		broker.SetRescanAggregator(func(c context.Context, workspaceRoot string, refreshRemote bool) (*corev1.MarketplaceLiveMetrics, []string) {
+			refreshMarketplaceRuntime(c)
+			metrics, warns := computeLiveMetrics(c, workspaceRoot, refreshRemote)
+			if r.noticeBus != nil {
+				r.noticeBus.PublishConfigChanged("marketplace", marketplaceNoticeRev.Add(1))
+			}
+			return metrics, warns
+		})
+		broker.SetOnExternalDecisionChanged(func(c context.Context) {
+			refreshMarketplaceRuntime(c)
+			if r.noticeBus != nil {
+				r.noticeBus.PublishConfigChanged("marketplace", marketplaceNoticeRev.Add(1))
+			}
+		})
+		if mpSetter, ok := cfgServer.(interface {
+			AddMarketplaceSettingsHook(func(context.Context))
+			SetMarketplaceMetricsProvider(func(context.Context) *corev1.MarketplaceLiveMetrics)
+			SetConfigChangedScopeHook(func(string, uint64))
+			SetExternalMCPProvider(func(context.Context) []contracts.McpServerConfig)
+		}); ok {
+			mpSetter.AddMarketplaceSettingsHook(func(c context.Context) {
+				refreshMarketplaceRuntime(c)
+			})
+			mpSetter.SetMarketplaceMetricsProvider(func(c context.Context) *corev1.MarketplaceLiveMetrics {
+				m, _ := computeLiveMetrics(c, "", false)
+				return m
+			})
+			mpSetter.SetConfigChangedScopeHook(func(scope string, rev uint64) {
+				if r.noticeBus != nil {
+					r.noticeBus.PublishConfigChanged(scope, rev)
+				}
+			})
+			mpSetter.SetExternalMCPProvider(func(c context.Context) []contracts.McpServerConfig {
+				extMcp, _ := mcpbridge.DiscoverExternalMCPServers(c, mcpbridge.ExternalMCPDiscoveryOptions{
+					HomeDir:       effectiveHome,
+					Settings:      resolveMarketplaceSettings(c),
+					OverrideStore: overrideStore,
+				})
+				return extMcp
+			})
+		}
 		r.mu.Lock()
 		r.pluginBroker = broker
 		r.mu.Unlock()
@@ -1194,6 +1415,13 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	if r.mcpBridge != nil && r.corePool != nil {
 		r.mcpBridge.SetToolFilter(r.corePool.MCPToolFilter())
+	}
+	if r.corePool != nil {
+		if suppressorSetter, ok := r.skills.(interface {
+			SetSessionSuppressedEcosystemProvider(func(context.Context, string) string)
+		}); ok {
+			suppressorSetter.SetSessionSuppressedEcosystemProvider(r.corePool.SuppressedEcosystemForSession)
+		}
 	}
 	if issuer, ok := r.mcpBridge.(contracts.MCPTurnTokenIssuer); ok && issuer != nil && computerHub != nil {
 		computerHub.SetTokenIssuer(issuer)
@@ -1671,7 +1899,16 @@ func (r *Runtime) localComputerServer() corev1.ComputerServiceServer {
 func (r *Runtime) aggregateExternalMCPConfigs(ctx context.Context) ([]contracts.McpServerConfig, error) {
 	var merged []contracts.McpServerConfig
 	seen := make(map[string]struct{})
+	resolved := contracts.ResolveMarketplaceSettings(nil)
+	homeDir := ""
 	if r.deps.Config != nil {
+		homeDir = strings.TrimSpace(r.deps.Config.Paths().HomeDir)
+		if cfg, sErr := r.deps.Config.Settings(ctx); sErr == nil && cfg != nil {
+			resolved = contracts.ResolveMarketplaceSettings(cfg.Plugins)
+		}
+		if !resolved.PluginsEnabled {
+			return nil, nil
+		}
 		base, err := r.deps.Config.ListMcpServers(ctx)
 		if err != nil {
 			return nil, err
@@ -1684,6 +1921,9 @@ func (r *Runtime) aggregateExternalMCPConfigs(ctx context.Context) ([]contracts.
 			seen[name] = struct{}{}
 			merged = append(merged, srv)
 		}
+	}
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
 	}
 
 	r.mu.RLock()
@@ -1701,6 +1941,24 @@ func (r *Runtime) aggregateExternalMCPConfigs(ctx context.Context) ([]contracts.
 			seen[name] = struct{}{}
 			merged = append(merged, srv)
 		}
+	}
+
+	overrideStore, _ := r.deps.Store.(contracts.ExternalDiscoveryOverrideStore)
+	extServers, _ := mcpbridge.DiscoverExternalMCPServers(ctx, mcpbridge.ExternalMCPDiscoveryOptions{
+		HomeDir:       homeDir,
+		Settings:      resolved,
+		OverrideStore: overrideStore,
+	})
+	for _, srv := range extServers {
+		name := strings.TrimSpace(srv.Name)
+		if name == "" || !srv.Enabled || srv.ApprovalState != contracts.DiscoveryApprovalActive {
+			continue
+		}
+		if _, exists := seen[name]; exists {
+			continue
+		}
+		seen[name] = struct{}{}
+		merged = append(merged, srv)
 	}
 	return merged, nil
 }

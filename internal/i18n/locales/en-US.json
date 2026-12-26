@@ -140,7 +140,15 @@
     "DIRECT_CREDENTIAL_ORIGIN_FORBIDDEN": "This connection origin is not permitted to issue, renew another device's credential, or revoke direct access.",
     "DIRECT_CREDENTIAL_EXPIRED": "The direct connection credential has expired or was revoked. Reconnect to refresh authorization.",
     "DIRECT_PAIR_CODE_INVALID": "This direct pairing link is invalid, expired, or already used. Generate a new link and try again.",
-    "DIRECT_TLS_UNAVAILABLE": "Direct local network access is currently unavailable on this device. Check device connection settings."
+    "DIRECT_TLS_UNAVAILABLE": "Direct local network access is currently unavailable on this device. Check device connection settings.",
+    "DISCOVERY_DIR_RELATIVE_FORBIDDEN": "Enter a full absolute folder path without parent directory traversal.",
+    "DISCOVERY_DIR_SYMLINK_FORBIDDEN": "For security reasons, discovery folders and their parent paths cannot use symbolic links.",
+    "DISCOVERY_DIR_FORBIDDEN_PATH": "System, root, home, and sensitive credential directories cannot be added as discovery folders.",
+    "DISCOVERY_DIR_NOT_FOUND": "The specified folder could not be found. Check that the path exists and try again.",
+    "DISCOVERY_DIR_NOT_DIRECTORY": "The specified path is not a folder. Choose a directory and try again.",
+    "DISCOVERY_DIR_LIMIT_EXCEEDED": "Custom discovery folders have reached the maximum limit (16). Remove an unused folder before adding another.",
+    "EXTERNAL_CAPABILITY_HASH_MISMATCH": "This externally discovered extension changed since the last scan. Rescan and review it before confirming.",
+    "EXTERNAL_CAPABILITY_READONLY_UNINSTALL_FORBIDDEN": "Externally discovered extensions are read-only and cannot be uninstalled from disk. Disable it in Verdor instead."
   },
   "session": {
     "new_chat": "New Chat",

@@ -1,8 +1,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
@@ -87,6 +91,288 @@ func ValidateDirectAdvertiseAddrs(addrs []string) ([]string, error) {
 		cleaned = append(cleaned, addr)
 	}
 	return cleaned, nil
+}
+
+// ValidateCustomDiscoveryDirs 校验并规范化 settings.json plugins.custom_discovery_dirs（design/0087）：
+// - 最多 MaxCustomDiscoveryDirs（16）条，自动去重；
+// - 拒绝空串、相对路径与含 ".." 上级跳转段的路径；
+// - 拒绝目标及非系统标准软链祖先（防软链逃逸）；
+// - 拒绝根目录、$HOME 自身及其祖先、系统目录、敏感凭据目录及 Verdor 运行根（~/.verdor / verdorRoot）；
+// - 校验目标真实存在且为目录。
+func ValidateCustomDiscoveryDirs(raw []string, homeDir, verdorRoot string) ([]string, error) {
+	if len(raw) > contracts.MaxCustomDiscoveryDirs {
+		meta := map[string]string{
+			"limit":  strconv.Itoa(contracts.MaxCustomDiscoveryDirs),
+			"actual": strconv.Itoa(len(raw)),
+		}
+		return nil, contracts.NewCodedError(
+			contracts.ErrConfigInvalid,
+			contracts.ReasonDiscoveryDirLimitExceeded,
+			fmt.Sprintf("plugins.custom_discovery_dirs exceeds maximum %d entries (got %d)", contracts.MaxCustomDiscoveryDirs, len(raw)),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirLimitExceeded, meta))
+	}
+	if len(raw) == 0 {
+		return []string{}, nil
+	}
+
+	resolvedHome := strings.TrimSpace(homeDir)
+	if resolvedHome == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			resolvedHome = h
+		}
+	}
+	if resolvedHome != "" {
+		resolvedHome = filepath.Clean(resolvedHome)
+		if evalHome, err := filepath.EvalSymlinks(resolvedHome); err == nil {
+			resolvedHome = filepath.Clean(evalHome)
+		}
+	}
+
+	resolvedVerdor := strings.TrimSpace(verdorRoot)
+	if resolvedVerdor != "" {
+		resolvedVerdor = filepath.Clean(resolvedVerdor)
+		if evalVerdor, err := filepath.EvalSymlinks(resolvedVerdor); err == nil {
+			resolvedVerdor = filepath.Clean(evalVerdor)
+		}
+	}
+
+	cleaned := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+
+	for _, entry := range raw {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonDiscoveryDirRelativeForbidden,
+				"custom discovery directory cannot be empty",
+				nil,
+			).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirRelativeForbidden, nil))
+		}
+		if hasDotDotSegment(trimmed) {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonDiscoveryDirRelativeForbidden,
+				fmt.Sprintf("custom discovery directory %q cannot contain '..' segments", trimmed),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirRelativeForbidden, nil))
+		}
+
+		expanded := trimmed
+		if trimmed == "~" {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonDiscoveryDirForbiddenPath,
+				"home directory itself cannot be added as a custom discovery directory",
+				nil,
+			).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirForbiddenPath, nil))
+		}
+		if strings.HasPrefix(trimmed, "~/") || (runtime.GOOS == "windows" && strings.HasPrefix(trimmed, `~\`)) {
+			if resolvedHome == "" {
+				return nil, contracts.NewCodedError(
+					contracts.ErrConfigInvalid,
+					contracts.ReasonDiscoveryDirRelativeForbidden,
+					"unable to resolve home directory for '~/' path",
+					nil,
+				).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirRelativeForbidden, nil))
+			}
+			expanded = filepath.Join(resolvedHome, trimmed[2:])
+		}
+		if !filepath.IsAbs(expanded) {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonDiscoveryDirRelativeForbidden,
+				fmt.Sprintf("custom discovery directory %q must be an absolute path", trimmed),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirRelativeForbidden, nil))
+		}
+
+		cleanPath := filepath.Clean(expanded)
+		if isForbiddenDiscoveryDirPath(cleanPath, resolvedHome, resolvedVerdor) {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonDiscoveryDirForbiddenPath,
+				fmt.Sprintf("custom discovery directory %q is forbidden for security reasons", cleanPath),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirForbiddenPath, nil))
+		}
+
+		// 检查目标本身及用户可控路径上的符号链接。
+		linfo, err := os.Lstat(cleanPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, contracts.WrapCodedError(
+					contracts.ErrNotFound,
+					contracts.ReasonDiscoveryDirNotFound,
+					err,
+					fmt.Sprintf("custom discovery directory %q does not exist", cleanPath),
+					nil,
+				).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirNotFound, nil))
+			}
+			return nil, fmt.Errorf("stat custom discovery directory %q: %w", cleanPath, err)
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonDiscoveryDirSymlinkForbidden,
+				fmt.Sprintf("custom discovery directory %q cannot be a symbolic link", cleanPath),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirSymlinkForbidden, nil))
+		}
+		if !linfo.IsDir() {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonDiscoveryDirNotDirectory,
+				fmt.Sprintf("custom discovery path %q is not a directory", cleanPath),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirNotDirectory, nil))
+		}
+
+		evalPath, evalErr := filepath.EvalSymlinks(cleanPath)
+		if evalErr != nil {
+			return nil, fmt.Errorf("resolve custom discovery directory %q: %w", cleanPath, evalErr)
+		}
+		evalPath = filepath.Clean(evalPath)
+		if hasDisallowedAncestorSymlink(cleanPath, evalPath) {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonDiscoveryDirSymlinkForbidden,
+				fmt.Sprintf("custom discovery directory %q has a symbolic link in its parent path", cleanPath),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirSymlinkForbidden, nil))
+		}
+		if isForbiddenDiscoveryDirPath(evalPath, resolvedHome, resolvedVerdor) {
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonDiscoveryDirForbiddenPath,
+				fmt.Sprintf("custom discovery directory %q resolves to a forbidden path", cleanPath),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("custom_discovery_dirs", contracts.ReasonDiscoveryDirForbiddenPath, nil))
+		}
+
+		if _, dup := seen[evalPath]; dup {
+			continue
+		}
+		seen[evalPath] = struct{}{}
+		cleaned = append(cleaned, evalPath)
+	}
+	return cleaned, nil
+}
+
+func hasDotDotSegment(p string) bool {
+	normalized := strings.ReplaceAll(p, "\\", "/")
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDisallowedAncestorSymlink(cleanPath, evalPath string) bool {
+	if cleanPath == evalPath {
+		return false
+	}
+	// 允许 macOS 标准 OS 顶层别名 /var -> /private/var 与 /tmp -> /private/tmp。
+	if runtime.GOOS == "darwin" {
+		if strings.HasPrefix(cleanPath, "/var/") && "/private"+cleanPath == evalPath {
+			return false
+		}
+		if strings.HasPrefix(cleanPath, "/tmp/") && "/private"+cleanPath == evalPath {
+			return false
+		}
+	}
+	return true
+}
+
+func isPathEqualOrDescendant(path, base string) bool {
+	if base == "" {
+		return false
+	}
+	rel, err := filepath.Rel(base, path)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")
+}
+
+func isForbiddenDiscoveryDirPath(candidate, homeDir, verdorRoot string) bool {
+	p := filepath.Clean(candidate)
+	// 1. 拒绝文件系统根目录（/ 或 C:\）。
+	if filepath.Dir(p) == p {
+		return true
+	}
+	// 2. 拒绝 $HOME 自身及其任意祖先目录（如 /Users）。
+	if homeDir != "" {
+		if isPathEqualOrDescendant(homeDir, p) {
+			return true
+		}
+		// 拒绝家目录下的敏感凭据与 Verdor 默认目录。
+		sensitiveHomeSubs := []string{
+			".ssh",
+			".aws",
+			".gnupg",
+			".kube",
+			".docker",
+			".verdor",
+		}
+		for _, sub := range sensitiveHomeSubs {
+			if isPathEqualOrDescendant(p, filepath.Join(homeDir, sub)) {
+				return true
+			}
+		}
+	}
+	// 3. 拒绝当前运行实例的 Verdor 根目录（防自环扫描）。
+	if verdorRoot != "" && isPathEqualOrDescendant(p, verdorRoot) {
+		return true
+	}
+	// 4. 拒绝系统目录。
+	if runtime.GOOS == "windows" {
+		lower := strings.ToLower(p)
+		for _, prefix := range []string{`c:\windows`, `c:\program files`, `c:\program files (x86)`, `c:\programdata`} {
+			if lower == prefix || strings.HasPrefix(lower, prefix+`\`) {
+				return true
+			}
+		}
+		return false
+	}
+	exactForbidden := map[string]struct{}{
+		"/var":         {},
+		"/private":     {},
+		"/private/var": {},
+		"/tmp":         {},
+		"/private/tmp": {},
+	}
+	if _, bad := exactForbidden[p]; bad {
+		return true
+	}
+	forbiddenRoots := []string{
+		"/etc",
+		"/private/etc",
+		"/usr",
+		"/bin",
+		"/sbin",
+		"/proc",
+		"/sys",
+		"/dev",
+		"/System",
+		"/Library",
+		"/var/log",
+		"/var/run",
+		"/var/db",
+		"/var/lib",
+		"/var/spool",
+		"/private/var/log",
+		"/private/var/run",
+		"/private/var/db",
+	}
+	for _, root := range forbiddenRoots {
+		if isPathEqualOrDescendant(p, root) {
+			return true
+		}
+	}
+	return false
 }
 
 // ==============================
@@ -204,6 +490,15 @@ var forbiddenCamelCaseKeys = map[string]struct{}{
 	"originKind":                    {},
 	"expiresUnixMs":                 {},
 	"autoListenPort":                {},
+	"autoUseGlobal":                 {},
+	"discoveryTrustMode":            {},
+	"autoDiscoverWorkspace":         {},
+	"builtinMarketEnabled":          {},
+	"autoLocalMarkets":              {},
+	"localMarketProviders":          {},
+	"autoCheckUpdates":              {},
+	"customDiscoveryDirs":           {},
+	"disabledPlugins":               {},
 }
 
 func isForbiddenCamelKey(key string) bool {
@@ -233,7 +528,7 @@ func validateSettingsRawJSON(raw map[string]any) error {
 			return fmt.Errorf("%w: settings.json key %q must be snake_case", contracts.ErrConfigInvalid, k)
 		}
 		switch k {
-		case "direct", "hub", "bamboo_capabilities", "harness_pool", "update", "rollback", "browser", "computer_use", "automation":
+		case "direct", "hub", "bamboo_capabilities", "harness_pool", "update", "rollback", "browser", "computer_use", "automation", "plugins":
 			if obj, ok := v.(map[string]any); ok {
 				if err := validateNoForbiddenCamelCase(obj, k, nil); err != nil {
 					return err
