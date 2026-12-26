@@ -19,6 +19,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc/codes"
@@ -209,10 +210,15 @@ func (s *Service) inspectResolved(ctx context.Context, sourceID, listingID, requ
 	listing, advisories, err := s.fetchListingDetail(ctx, *src, listingID)
 	if err != nil {
 		if errors.Is(err, errListingNotFound) {
-			return nil, status.Errorf(codes.NotFound, "market item %q not found in source %q", listingID, src.ID)
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrNotFound,
+				contracts.ReasonMarketArtifactNotFound,
+				fmt.Sprintf("market item %q not found in source %q", listingID, src.ID),
+				nil,
+			))
 		}
 		s.recordSourceError(src.ID, err)
-		return nil, status.Errorf(codes.Unavailable, "fetch market item %q from %q: %v", listingID, src.ID, err)
+		return nil, classifyMarketUpstreamError(ctx, err, fmt.Sprintf("fetch market item %q from %q", listingID, src.ID))
 	}
 	s.recordSourceSuccess(src.ID, 0)
 

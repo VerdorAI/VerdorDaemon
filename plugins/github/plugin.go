@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,7 @@ type Plugin struct {
 type cachedHTTPResponse struct {
 	etag        string
 	contentType string
+	headers     http.Header
 	body        []byte
 	fetchedAt   time.Time
 }

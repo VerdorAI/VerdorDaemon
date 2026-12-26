@@ -459,7 +459,11 @@ func (p *Plugin) invokeDiffSlashCommand(ctx context.Context, host *pluginsdk.Hos
 
 	// 2. 未传参数时，优先检查当前本地分支是否已存在开放中的关联 PR。
 	if arg == "" && target.Slug() != "" && target.Branch != "" {
-		if prs, pErr := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, "open", 20); pErr == nil {
+		prs, pErr := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, "open", 20, target.Branch)
+		if pErr == nil && len(prs) == 0 {
+			prs, pErr = p.fetchPullRequests(ctx, host, target.Owner, target.Repo, "open", 20)
+		}
+		if pErr == nil {
 			for _, pr := range prs {
 				if strings.EqualFold(pr.Head.Ref, target.Branch) {
 					return p.renderAndOpenPRDiffSlash(ctx, host, loc, target, pr.Number)

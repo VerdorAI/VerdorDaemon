@@ -820,8 +820,12 @@ func (b *Broker) TrackPluginBoardStatus(ctx context.Context, req *corev1.TrackPl
 			out.Items = append(out.Items, converted)
 		}
 	}
-	if !out.Ok && strings.TrimSpace(pResp.GetErrorMessage()) != "" {
-		if reason, meta := classifyPluginResponseFailure(dp, dp.manifest.ID, pResp.GetErrorMessage()); reason != "" {
+	if !out.Ok {
+		errMsg := strings.TrimSpace(pResp.GetErrorMessage())
+		if errMsg == "" {
+			errMsg = "plugin TrackBoardStatus failed"
+		}
+		if reason, meta := classifyPluginResponseFailure(dp, dp.manifest.ID, errMsg); reason != "" {
 			out.ErrorReason = reason
 			out.ErrorMetadata = meta
 		}
@@ -877,8 +881,12 @@ func (b *Broker) UntrackPluginBoardStatus(ctx context.Context, req *corev1.Untra
 			out.Items = append(out.Items, converted)
 		}
 	}
-	if !out.Ok && strings.TrimSpace(pResp.GetErrorMessage()) != "" {
-		if reason, meta := classifyPluginResponseFailure(dp, dp.manifest.ID, pResp.GetErrorMessage()); reason != "" {
+	if !out.Ok {
+		errMsg := strings.TrimSpace(pResp.GetErrorMessage())
+		if errMsg == "" {
+			errMsg = "plugin UntrackBoardStatus failed"
+		}
+		if reason, meta := classifyPluginResponseFailure(dp, dp.manifest.ID, errMsg); reason != "" {
 			out.ErrorReason = reason
 			out.ErrorMetadata = meta
 		}

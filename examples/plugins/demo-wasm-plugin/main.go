@@ -119,7 +119,7 @@ func walkFields(data []byte, fn func(fieldNum uint32, wireType byte, val []byte,
 			fn(fieldNum, wireType, nil, v)
 		case 2:
 			l, m := binary.Uvarint(data)
-			if m <= 0 || int(l) > len(data[m:]) {
+			if m <= 0 || l > uint64(len(data[m:])) {
 				return
 			}
 			data = data[m:]

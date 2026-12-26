@@ -18,6 +18,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -382,7 +383,7 @@ func (s *Service) loadURLAgentMarketplace(ctx context.Context, src contracts.Mar
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("http %d from %s", resp.StatusCode, src.URL)
+		return nil, &marketHTTPStatusError{StatusCode: resp.StatusCode, URL: src.URL}
 	}
 	raw, err := readBoundedBody(resp.Body, 4*1024*1024)
 	if err != nil {
@@ -666,6 +667,24 @@ func buildBundleCountSummaryLocalized(locale string, skills, cmds, mcps, agents,
 	return strings.Join(parts, " · ")
 }
 
+type agentMarketplaceIndexError struct {
+	cause error
+}
+
+func (e *agentMarketplaceIndexError) Error() string {
+	if e == nil || e.cause == nil {
+		return ""
+	}
+	return e.cause.Error()
+}
+
+func (e *agentMarketplaceIndexError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
+
 // resolveAgentItemForInstall 将 Agent 市场源中的某个条目解析为可预审/安装的 [importer.ResolvedSource]。
 func (s *Service) resolveAgentItemForInstall(
 	ctx context.Context,
@@ -674,7 +693,7 @@ func (s *Service) resolveAgentItemForInstall(
 ) (*ListingWire, *importer.ResolvedSource, error) {
 	snap, err := s.fetchAgentMarketplaceSnapshot(ctx, src, false)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &agentMarketplaceIndexError{cause: err}
 	}
 	var matched *ListingWire
 	for i := range snap.Items {
@@ -752,10 +771,19 @@ func (s *Service) inspectAgentMarketItem(
 	listing, resolved, err := s.resolveAgentItemForInstall(ctx, src, listingID)
 	if err != nil {
 		if errors.Is(err, errListingNotFound) {
-			return nil, status.Errorf(codes.NotFound, "market item %q not found in source %q", listingID, src.ID)
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrNotFound,
+				contracts.ReasonMarketArtifactNotFound,
+				fmt.Sprintf("market item %q not found in source %q", listingID, src.ID),
+				nil,
+			))
 		}
-		s.recordSourceError(src.ID, err)
-		return nil, status.Errorf(codes.Unavailable, "resolve agent plugin %q from %q: %v", listingID, src.ID, err)
+		// 仅当市场源索引自身拉取失败时才记录源级错误，避免单个第三方子仓库失效连坐整个市场源健康状态。
+		var idxErr *agentMarketplaceIndexError
+		if errors.As(err, &idxErr) {
+			s.recordSourceError(src.ID, idxErr.cause)
+		}
+		return nil, classifyMarketUpstreamError(ctx, err, fmt.Sprintf("resolve agent plugin %q from %q", listingID, src.ID))
 	}
 	if resolved.Cleanup != nil {
 		defer resolved.Cleanup()
@@ -868,9 +896,14 @@ func (s *Service) installAgentMarketItem(
 	listing, resolved, err := s.resolveAgentItemForInstall(ctx, src, strings.TrimSpace(req.GetListingId()))
 	if err != nil {
 		if errors.Is(err, errListingNotFound) {
-			return nil, status.Errorf(codes.NotFound, "market item %q not found in source %q", req.GetListingId(), src.ID)
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrNotFound,
+				contracts.ReasonMarketArtifactNotFound,
+				fmt.Sprintf("market item %q not found in source %q", req.GetListingId(), src.ID),
+				nil,
+			))
 		}
-		return nil, status.Errorf(codes.Unavailable, "resolve agent plugin %q: %v", req.GetListingId(), err)
+		return nil, classifyMarketUpstreamError(ctx, err, fmt.Sprintf("resolve agent plugin %q", req.GetListingId()))
 	}
 	if resolved.Cleanup != nil {
 		defer resolved.Cleanup()

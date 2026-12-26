@@ -403,14 +403,8 @@ type cachedStaticSnapshot struct {
 
 // NewService 根据 cfg 构造就绪的多源市场 [Service]。
 func NewService(cfg ServiceConfig) *Service {
-	httpClient := cfg.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: DefaultHTTPTimeout}
-	}
-	dlClient := cfg.DownloadClient
-	if dlClient == nil {
-		dlClient = &http.Client{Timeout: DefaultDownloadTimeout}
-	}
+	httpClient := hardenRedirectAuthClient(cfg.HTTPClient, DefaultHTTPTimeout)
+	dlClient := hardenRedirectAuthClient(cfg.DownloadClient, DefaultDownloadTimeout)
 	targetOS := strings.TrimSpace(cfg.TargetOS)
 	if targetOS == "" {
 		targetOS = runtime.GOOS

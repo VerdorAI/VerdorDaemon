@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
@@ -17,12 +18,18 @@ import (
 // 导出经宿主审批的受控写操作处理器（Wave 4）
 // ==============================
 
-const maxProposedWorkspaceFileBytes = 512 * 1024 // 单次插件提议修改的最大文本字节数（512 KiB）
+const (
+	maxProposedWorkspaceFileBytes   = 512 * 1024 // 单次插件提议修改的最大文本字节数（512 KiB）
+	maxEditProposalsPerPlugin       = 16         // 单插件同时保留的最大待决写提案数量
+	maxEditProposalsTotal           = 64         // 全局同时保留的最大待决写提案总数
+	defaultEditProposalRetentionTTL = 5 * time.Minute
+)
 
 type workspaceEditProposal struct {
 	proposalID     string
 	approvalID     string
 	pluginID       string
+	workspaceRoot  string
 	projectID      string
 	mountID        string
 	relativePath   string
@@ -30,8 +37,68 @@ type workspaceEditProposal struct {
 	expectedSHA256 string
 	proposedSHA256 string
 	contentSHA256  string
+	createdUnixMs  int64
+	expiresUnixMs  int64
 	createNew      bool
 	applied        bool
+}
+
+func (h *HostCallbackHub) proposalNow() time.Time {
+	if h != nil && h.nowFn != nil {
+		return h.nowFn()
+	}
+	return time.Now()
+}
+
+func (h *HostCallbackHub) pruneEditProposalsLocked(nowMs int64) {
+	for id, prop := range h.editProposals {
+		if prop == nil || prop.applied || (prop.expiresUnixMs > 0 && nowMs >= prop.expiresUnixMs) {
+			if prop != nil {
+				prop.newContent = ""
+			}
+			delete(h.editProposals, id)
+		}
+	}
+}
+
+func (h *HostCallbackHub) evictExcessEditProposalsLocked(pluginID string) {
+	for {
+		pluginCnt := 0
+		var oldestPluginID, oldestAnyID string
+		var oldestPluginTs, oldestAnyTs int64
+		for id, prop := range h.editProposals {
+			if prop == nil {
+				delete(h.editProposals, id)
+				continue
+			}
+			if oldestAnyID == "" || prop.createdUnixMs < oldestAnyTs {
+				oldestAnyID = id
+				oldestAnyTs = prop.createdUnixMs
+			}
+			if prop.pluginID == pluginID {
+				pluginCnt++
+				if oldestPluginID == "" || prop.createdUnixMs < oldestPluginTs {
+					oldestPluginID = id
+					oldestPluginTs = prop.createdUnixMs
+				}
+			}
+		}
+		if pluginCnt >= maxEditProposalsPerPlugin && oldestPluginID != "" {
+			if old := h.editProposals[oldestPluginID]; old != nil {
+				old.newContent = ""
+			}
+			delete(h.editProposals, oldestPluginID)
+			continue
+		}
+		if len(h.editProposals) >= maxEditProposalsTotal && oldestAnyID != "" {
+			if old := h.editProposals[oldestAnyID]; old != nil {
+				old.newContent = ""
+			}
+			delete(h.editProposals, oldestAnyID)
+			continue
+		}
+		break
+	}
 }
 
 // ProposeWorkspaceEdit 校验 gRPC 入站令牌后委托 [HostCallbackHub.ProposeWorkspaceEditForAuth]。
@@ -141,14 +208,24 @@ func (h *HostCallbackHub) ProposeWorkspaceEditForAuth(ctx context.Context, auth 
 	_, _ = rand.Read(randBuf[:])
 	proposalID := "wprop_" + hex.EncodeToString(randBuf[:])
 
+	now := h.proposalNow()
+	nowMs := now.UnixMilli()
+	expMs := approvalInfo.GetExpiresUnixMs()
+	if expMs <= 0 {
+		expMs = now.Add(defaultEditProposalRetentionTTL).UnixMilli()
+	}
+
 	h.proposalMu.Lock()
 	if h.editProposals == nil {
 		h.editProposals = make(map[string]*workspaceEditProposal)
 	}
+	h.pruneEditProposalsLocked(nowMs)
+	h.evictExcessEditProposalsLocked(auth.PluginID)
 	h.editProposals[proposalID] = &workspaceEditProposal{
 		proposalID:     proposalID,
 		approvalID:     approvalInfo.GetApprovalId(),
 		pluginID:       auth.PluginID,
+		workspaceRoot:  strings.TrimSpace(auth.WorkspaceRoot),
 		projectID:      auth.Scope.ProjectID,
 		mountID:        mountID,
 		relativePath:   relPath,
@@ -156,6 +233,8 @@ func (h *HostCallbackHub) ProposeWorkspaceEditForAuth(ctx context.Context, auth 
 		expectedSHA256: expectedSHA,
 		proposedSHA256: proposedSHA,
 		contentSHA256:  bindingSHA,
+		createdUnixMs:  nowMs,
+		expiresUnixMs:  expMs,
 		createNew:      req.GetCreateNew(),
 	}
 	h.proposalMu.Unlock()
@@ -189,8 +268,11 @@ func (h *HostCallbackHub) ApplyApprovedWorkspaceEditForAuth(ctx context.Context,
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, "proposal_id and approval_id are required")
 	}
 
+	nowMs := h.proposalNow().UnixMilli()
+	propID := strings.TrimSpace(req.GetProposalId())
 	h.proposalMu.Lock()
-	prop := h.editProposals[strings.TrimSpace(req.GetProposalId())]
+	h.pruneEditProposalsLocked(nowMs)
+	prop := h.editProposals[propID]
 	h.proposalMu.Unlock()
 	if prop == nil {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_NOT_FOUND, "workspace edit proposal not found")
@@ -239,6 +321,8 @@ func (h *HostCallbackHub) ApplyApprovedWorkspaceEditForAuth(ctx context.Context,
 
 	h.proposalMu.Lock()
 	prop.applied = true
+	prop.newContent = ""
+	delete(h.editProposals, prop.proposalID)
 	h.proposalMu.Unlock()
 
 	return &pluginv1.ApplyApprovedWorkspaceEditResponse{

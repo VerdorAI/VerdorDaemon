@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -829,23 +830,18 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 // ComputeManifestHash 计算 `sha256(manifest.json || 0x00 || entrypoint 字节流)` 摘要，
 // 确保工作区插件的清单或入口文件任意字节发生修改时自动令既有信任失效。
 func ComputeManifestHash(pluginDir string, manifestBytes []byte, runtimeKind, entrypointRel string) (string, error) {
+	return computeManifestHashForOS(runtime.GOOS, pluginDir, manifestBytes, runtimeKind, entrypointRel)
+}
+
+func computeManifestHashForOS(goos, pluginDir string, manifestBytes []byte, runtimeKind, entrypointRel string) (string, error) {
 	h := sha256.New()
 	h.Write(manifestBytes)
 	h.Write([]byte{0})
 
 	if runtimeKind == "grpc" || runtimeKind == "wasm" {
-		cleaned := filepath.Clean(entrypointRel)
-		absEntry := filepath.Join(pluginDir, cleaned)
-		rel, err := filepath.Rel(pluginDir, absEntry)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			return "", fmt.Errorf("entrypoint %q escapes plugin directory", entrypointRel)
-		}
-		info, err := os.Lstat(absEntry)
+		absEntry, err := resolveEntrypointForOS(goos, runtimeKind, pluginDir, entrypointRel)
 		if err != nil {
-			return "", fmt.Errorf("stat entrypoint %q: %w", entrypointRel, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return "", fmt.Errorf("entrypoint %q must be a regular file", entrypointRel)
+			return "", err
 		}
 		data, err := os.ReadFile(absEntry)
 		if err != nil {
@@ -856,16 +852,60 @@ func ComputeManifestHash(pluginDir string, manifestBytes []byte, runtimeKind, en
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// ResolveEntrypointPath 安全解析位于 pluginDir 内部的可执行或 WASM 入口相对路径，拒绝目录逃逸。
+// resolveEntrypointForOS 在 pluginDir 内安全解析并校验 grpc/wasm 插件入口常规文件（拒绝逃逸与软链）。
+// 当 goos == "windows" 且 runtimeKind == "grpc" 时，若清单声明的无后缀入口不存在，安全回退探测同目录 `.exe` 常规文件。
+func resolveEntrypointForOS(goos, runtimeKind, pluginDir, entrypointRel string) (string, error) {
+	cleaned := filepath.Clean(entrypointRel)
+	if filepath.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("entrypoint %q must stay within plugin directory", entrypointRel)
+	}
+	absEntry := filepath.Join(pluginDir, cleaned)
+	rel, err := filepath.Rel(pluginDir, absEntry)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("entrypoint %q escapes plugin directory", entrypointRel)
+	}
+
+	info, err := os.Lstat(absEntry)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && goos == "windows" && runtimeKind == "grpc" && !strings.HasSuffix(strings.ToLower(absEntry), ".exe") {
+			exeCand := absEntry + ".exe"
+			relExe, relErr := filepath.Rel(pluginDir, exeCand)
+			if relErr == nil && relExe != ".." && !strings.HasPrefix(relExe, ".."+string(filepath.Separator)) {
+				if exeInfo, exeErr := os.Lstat(exeCand); exeErr == nil {
+					if regular, regErr := utility.IsRegularFileNoSymlink(exeCand); regErr != nil || !regular || exeInfo.Mode()&os.ModeSymlink != 0 || !exeInfo.Mode().IsRegular() {
+						return "", fmt.Errorf("entrypoint %q must be a regular file", entrypointRel)
+					}
+					return exeCand, nil
+				}
+			}
+		}
+		return "", fmt.Errorf("stat entrypoint %q: %w", entrypointRel, err)
+	}
+	if regular, regErr := utility.IsRegularFileNoSymlink(absEntry); regErr != nil || !regular || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("entrypoint %q must be a regular file", entrypointRel)
+	}
+	return absEntry, nil
+}
+
+// ResolveEntrypointPath 安全解析位于 pluginDir 内部的可执行、WASM 或子目录相对路径，拒绝目录逃逸；
+// 在 Windows 上若目标无后缀路径不存在但同目录存在 `.exe` 常规非软链文件，则自动兼容回退至 `.exe`。
 func ResolveEntrypointPath(pluginDir, entrypointRel string) (string, error) {
 	cleaned := filepath.Clean(entrypointRel)
-	if filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "..") {
+	if filepath.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("entrypoint %q must stay within plugin directory", entrypointRel)
 	}
 	abs := filepath.Join(pluginDir, cleaned)
 	rel, err := filepath.Rel(pluginDir, abs)
-	if err != nil || strings.HasPrefix(rel, "..") {
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("entrypoint %q escapes plugin directory", entrypointRel)
+	}
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(abs), ".exe") {
+		if _, err := os.Lstat(abs); errors.Is(err, os.ErrNotExist) {
+			exeCand := abs + ".exe"
+			if regular, rErr := utility.IsRegularFileNoSymlink(exeCand); rErr == nil && regular {
+				return exeCand, nil
+			}
+		}
 	}
 	return abs, nil
 }

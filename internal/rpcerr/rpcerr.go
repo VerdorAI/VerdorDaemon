@@ -399,7 +399,8 @@ func mapSentinel(err error) (codes.Code, contracts.ErrorReason) {
 		return codes.FailedPrecondition, contracts.ReasonPreconditionFailed
 	case errors.Is(err, context.Canceled):
 		return codes.Canceled, contracts.ReasonCanceled
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, os.ErrDeadlineExceeded):
 		return codes.DeadlineExceeded, contracts.ReasonDeadlineExceeded
 	default:
 		return codes.Internal, contracts.ReasonInternal

@@ -122,6 +122,7 @@ var allowedErrorMetadataKeys = map[string]struct{}{
 	"model_id":         {},
 	"session_id":       {},
 	"account_id":       {},
+	"detail":           {},
 }
 
 // basenameOnlyErrorMetadataKeys 标识即使调用方误传完整路径，也必须强制缩减为安全目录/文件基名的键集合。

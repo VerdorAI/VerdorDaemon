@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -195,7 +196,7 @@ func (b *Broker) loadDirPlugin(
 
 	var absEntry string
 	if m.Runtime.Kind == "grpc" || m.Runtime.Kind == "wasm" {
-		absEntry, err = ResolveEntrypointPath(pluginDir, m.Runtime.Entrypoint)
+		absEntry, err = resolveEntrypointForOS(runtime.GOOS, m.Runtime.Kind, pluginDir, m.Runtime.Entrypoint)
 		if err != nil {
 			return &discoveredPlugin{
 				manifest:      m,
@@ -247,10 +248,16 @@ func classifyPluginResponseFailure(dp *discoveredPlugin, fallbackID, errMsg stri
 	meta := redact.SanitizeErrorMetadata(map[string]string{
 		"plugin_name": pluginDisplayName(dp, pluginID),
 		"plugin_id":   pluginID,
+		"detail":      trimmed,
 	})
 	switch {
 	case strings.Contains(trimmed, "访问令牌") ||
+		strings.Contains(trimmed, "无权访问") ||
+		strings.Contains(trimmed, "身份验证失败") ||
 		strings.Contains(lower, "plugin_secret_required") ||
+		strings.Contains(lower, "unauthorized") ||
+		strings.Contains(lower, "http 401") ||
+		strings.Contains(lower, "status 401") ||
 		strings.Contains(lower, "access token") ||
 		strings.Contains(lower, "secret required") ||
 		strings.Contains(lower, "token required"):
@@ -260,8 +267,21 @@ func classifyPluginResponseFailure(dp *discoveredPlugin, fallbackID, errMsg stri
 		strings.Contains(lower, "permission denied") ||
 		strings.Contains(trimmed, "缺少所需权限"):
 		return string(contracts.ReasonPluginPermissionDenied), meta
+	case strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "secondary rate limit") ||
+		strings.Contains(lower, "too many requests") ||
+		strings.Contains(lower, "429") ||
+		strings.Contains(trimmed, "请求过于频繁") ||
+		strings.Contains(trimmed, "频率"):
+		return string(contracts.ReasonPluginRateLimited), meta
+	case strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "404") ||
+		strings.Contains(trimmed, "未关联") ||
+		strings.Contains(trimmed, "找不到") ||
+		strings.Contains(trimmed, "不存在"):
+		return string(contracts.ReasonNotFound), meta
 	default:
-		return "", nil
+		return string(contracts.ReasonPluginDataQueryFailed), meta
 	}
 }
 

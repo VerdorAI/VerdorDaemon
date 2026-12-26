@@ -109,6 +109,16 @@ const (
 	ReasonPluginAuthDeviceExpired    ErrorReason = "PLUGIN_AUTH_DEVICE_EXPIRED"
 	ReasonPluginAuthDeviceDenied     ErrorReason = "PLUGIN_AUTH_DEVICE_DENIED"
 	ReasonPluginGitRefForbidden      ErrorReason = "PLUGIN_GIT_REF_FORBIDDEN"
+	ReasonPluginRateLimited          ErrorReason = "PLUGIN_RATE_LIMITED"
+	ReasonPluginDataQueryFailed      ErrorReason = "PLUGIN_DATA_QUERY_FAILED"
+
+	// Market 扩展市场与远程包下载域（BUG 0168）。
+	ReasonMarketArtifactNotFound        ErrorReason = "MARKET_ARTIFACT_NOT_FOUND"
+	ReasonMarketArtifactAuthFailed      ErrorReason = "MARKET_ARTIFACT_AUTH_FAILED"
+	ReasonMarketArtifactRateLimited     ErrorReason = "MARKET_ARTIFACT_RATE_LIMITED"
+	ReasonMarketArtifactDownloadTimeout ErrorReason = "MARKET_ARTIFACT_DOWNLOAD_TIMEOUT"
+	ReasonMarketArtifactTooLarge        ErrorReason = "MARKET_ARTIFACT_TOO_LARGE"
+	ReasonMarketArtifactDownloadFailed  ErrorReason = "MARKET_ARTIFACT_DOWNLOAD_FAILED"
 
 	// Config 域新增。
 	ReasonConfigSocketPathTooLong           ErrorReason = "CONFIG_SOCKET_PATH_TOO_LONG"
@@ -242,6 +252,14 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonPluginAuthDeviceExpired,
 	ReasonPluginAuthDeviceDenied,
 	ReasonPluginGitRefForbidden,
+	ReasonPluginRateLimited,
+	ReasonPluginDataQueryFailed,
+	ReasonMarketArtifactNotFound,
+	ReasonMarketArtifactAuthFailed,
+	ReasonMarketArtifactRateLimited,
+	ReasonMarketArtifactDownloadTimeout,
+	ReasonMarketArtifactTooLarge,
+	ReasonMarketArtifactDownloadFailed,
 	ReasonConfigSocketPathTooLong,
 	ReasonConfigRemoteUpdateForbidden,
 	ReasonConfigDefaultModelMissingProvider,

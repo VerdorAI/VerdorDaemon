@@ -231,6 +231,16 @@ func (h *HostCallbackHub) Close() error {
 	h.tokens = make(map[string]*PluginSessionAuth)
 	h.mu.Unlock()
 
+	h.proposalMu.Lock()
+	for id, prop := range h.editProposals {
+		if prop != nil {
+			prop.newContent = ""
+		}
+		delete(h.editProposals, id)
+	}
+	h.editProposals = nil
+	h.proposalMu.Unlock()
+
 	h.artifactUploadMu.Lock()
 	h.artifactUploadOwners = nil
 	h.pluginUploadedBlobs = nil
@@ -282,6 +292,17 @@ func (h *HostCallbackHub) RevokePluginTokens(workspaceRoot, pluginID string) int
 		}
 	}
 	h.mu.Unlock()
+	h.proposalMu.Lock()
+	for id, prop := range h.editProposals {
+		if prop == nil || prop.pluginID != pid {
+			continue
+		}
+		if ws == "" || strings.TrimSpace(prop.workspaceRoot) == ws {
+			prop.newContent = ""
+			delete(h.editProposals, id)
+		}
+	}
+	h.proposalMu.Unlock()
 	return removed
 }
 

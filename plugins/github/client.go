@@ -279,11 +279,15 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 			if ct == "" {
 				ct = "application/json; charset=utf-8"
 			}
-			hdr := make(http.Header, 2)
+			hdr := cloneHTTPHeader(cached.headers)
+			if hdr == nil {
+				hdr = make(http.Header, 2)
+			}
 			hdr.Set("Content-Type", ct)
 			if cached.etag != "" {
 				hdr.Set("ETag", cached.etag)
 			}
+			tr.lastHeaders = cloneHTTPHeader(hdr)
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Status:     "200 OK",
@@ -340,16 +344,29 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 	tr.lastHeaders = respHeader
 
 	if code == http.StatusNotModified && isGet && hasCached && len(cached.body) > 0 {
-		tr.plugin.storeHTTPCache(cacheKey, cached.etag, cached.contentType, cached.body)
+		mergedHdr := cloneHTTPHeader(cached.headers)
+		if mergedHdr == nil {
+			mergedHdr = make(http.Header, len(respHeader)+2)
+		}
+		for k, vals := range respHeader {
+			if len(vals) > 0 {
+				mergedHdr[k] = append([]string(nil), vals...)
+			}
+		}
 		ct := cached.contentType
 		if ct == "" {
 			ct = "application/json; charset=utf-8"
 		}
-		respHeader.Set("Content-Type", ct)
+		mergedHdr.Set("Content-Type", ct)
+		if cached.etag != "" && mergedHdr.Get("ETag") == "" {
+			mergedHdr.Set("ETag", cached.etag)
+		}
+		tr.lastHeaders = cloneHTTPHeader(mergedHdr)
+		tr.plugin.storeHTTPCache(cacheKey, mergedHdr.Get("ETag"), ct, mergedHdr, cached.body)
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Status:     "200 OK",
-			Header:     respHeader,
+			Header:     mergedHdr,
 			Body:       io.NopCloser(bytes.NewReader(cached.body)),
 			Request:    req,
 		}, nil
@@ -376,7 +393,7 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 				})
 		}
 	} else if code >= 200 && code < 300 && isGet && tr.plugin != nil {
-		tr.plugin.storeHTTPCache(cacheKey, respHeader.Get("ETag"), respHeader.Get("Content-Type"), body)
+		tr.plugin.storeHTTPCache(cacheKey, respHeader.Get("ETag"), respHeader.Get("Content-Type"), respHeader, body)
 	}
 
 	return &http.Response{
@@ -575,7 +592,20 @@ func tokenCacheFingerprint(tok string, hasToken bool) string {
 	return "auth:" + hex.EncodeToString(sum[:8])
 }
 
-func (p *Plugin) storeHTTPCache(cacheKey, etag, contentType string, body []byte) {
+func cloneHTTPHeader(src http.Header) http.Header {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(http.Header, len(src))
+	for k, vals := range src {
+		if len(vals) > 0 {
+			dst[k] = append([]string(nil), vals...)
+		}
+	}
+	return dst
+}
+
+func (p *Plugin) storeHTTPCache(cacheKey, etag, contentType string, headers http.Header, body []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.httpCache) >= maxCachedEntries {
@@ -584,6 +614,7 @@ func (p *Plugin) storeHTTPCache(cacheKey, etag, contentType string, body []byte)
 	p.httpCache[cacheKey] = cachedHTTPResponse{
 		etag:        strings.TrimSpace(etag),
 		contentType: strings.TrimSpace(contentType),
+		headers:     cloneHTTPHeader(headers),
 		body:        append([]byte(nil), body...),
 		fetchedAt:   time.Now(),
 	}
@@ -700,6 +731,7 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
         closedIssues: issues(states: CLOSED) { totalCount }
       }
       comments(last: 30) {
+        totalCount
         nodes {
           databaseId
           body
@@ -920,7 +952,8 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 					} `json:"closedIssues"`
 				} `json:"milestone"`
 				Comments struct {
-					Nodes []struct {
+					TotalCount int `json:"totalCount"`
+					Nodes      []struct {
 						DatabaseID        int64  `json:"databaseId"`
 						Body              string `json:"body"`
 						AuthorAssociation string `json:"authorAssociation"`
@@ -1011,6 +1044,10 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 			ClosedIssues: node.Milestone.ClosedIssues.TotalCount,
 		}
 	}
+	totalComments := node.Comments.TotalCount
+	if totalComments < len(node.Comments.Nodes) {
+		totalComments = len(node.Comments.Nodes)
+	}
 	pr := &ghPullRequest{
 		Number:            node.Number,
 		Title:             node.Title,
@@ -1026,7 +1063,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 		Additions:         node.Additions,
 		Deletions:         node.Deletions,
 		ChangedFiles:      node.ChangedFiles,
-		Comments:          len(node.Comments.Nodes),
+		Comments:          totalComments,
 		ReviewDecision:    node.ReviewDecision,
 		AuthorAssociation: node.AuthorAssociation,
 		Assignees:         assignees,
@@ -1125,18 +1162,29 @@ func (p *Plugin) fetchPullRequest(ctx context.Context, host *pluginsdk.HostClien
 	return &pr, nil
 }
 
-func (p *Plugin) fetchPullRequests(ctx context.Context, host *pluginsdk.HostClient, owner, repo, state string, limit int) ([]ghPullRequest, error) {
+func (p *Plugin) fetchPullRequests(ctx context.Context, host *pluginsdk.HostClient, owner, repo, state string, limit int, headOpt ...string) ([]ghPullRequest, error) {
 	if state != "open" && state != "closed" && state != "all" {
 		state = "open"
 	}
-	if limit <= 0 || limit > 30 {
+	if limit <= 0 {
 		limit = 15
+	} else if limit > 100 {
+		limit = 100
 	}
 	q := url.Values{}
 	q.Set("state", state)
 	q.Set("per_page", strconv.Itoa(limit))
 	q.Set("sort", "updated")
 	q.Set("direction", "desc")
+	if len(headOpt) > 0 {
+		if rawHead := strings.TrimSpace(headOpt[0]); rawHead != "" {
+			if !strings.Contains(rawHead, ":") && strings.TrimSpace(owner) != "" {
+				q.Set("head", strings.TrimSpace(owner)+":"+rawHead)
+			} else {
+				q.Set("head", rawHead)
+			}
+		}
+	}
 	var prs []ghPullRequest
 	if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, "/pulls", q), &prs); err != nil {
 		return nil, err
@@ -1198,13 +1246,25 @@ func (p *Plugin) fetchPullRequestCommits(ctx context.Context, host *pluginsdk.Ho
 }
 
 func (p *Plugin) fetchPullRequestReviewComments(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) ([]ghReviewComment, error) {
-	q := url.Values{}
-	q.Set("per_page", "50")
-	var comments []ghReviewComment
-	if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/pulls/%d/comments", number), q), &comments); err != nil {
-		return nil, err
+	const (
+		perPage  = 100
+		maxPages = 3
+	)
+	var all []ghReviewComment
+	for page := 1; page <= maxPages; page++ {
+		q := url.Values{}
+		q.Set("per_page", strconv.Itoa(perPage))
+		q.Set("page", strconv.Itoa(page))
+		var batch []ghReviewComment
+		if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/pulls/%d/comments", number), q), &batch); err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) < perPage {
+			break
+		}
 	}
-	return comments, nil
+	return all, nil
 }
 
 func (p *Plugin) fetchIssueComments(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number, limit int) ([]ghIssueComment, error) {

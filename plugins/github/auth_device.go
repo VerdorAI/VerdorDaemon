@@ -3,7 +3,6 @@ package github
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -293,6 +292,16 @@ func (p *Plugin) pollDeviceFlow(
 			continue
 		}
 
+		statusCode := int(resp.GetStatusCode())
+		if statusCode >= http.StatusInternalServerError || statusCode == http.StatusTooManyRequests || statusCode == 0 {
+			if statusCode == http.StatusTooManyRequests {
+				intervalSec = min(intervalSec+5, 60)
+			} else {
+				intervalSec = min(intervalSec+2, 30)
+			}
+			continue
+		}
+
 		var tokResp deviceTokenHTTPResponse
 		if json.Unmarshal(resp.GetBody(), &tokResp) != nil {
 			continue
@@ -303,7 +312,13 @@ func (p *Plugin) pollDeviceFlow(
 			return
 		}
 
-		switch strings.TrimSpace(tokResp.Error) {
+		errCode := strings.TrimSpace(tokResp.Error)
+		if errCode == "" && (statusCode < 200 || statusCode >= 300) {
+			intervalSec = min(intervalSec+2, 30)
+			continue
+		}
+
+		switch errCode {
 		case "authorization_pending":
 			continue
 		case "slow_down":
@@ -448,18 +463,16 @@ func (p *Plugin) saveManualPATAction(ctx context.Context, host *pluginsdk.HostCl
 	}
 
 	ghHost := p.resolveGitHubHost(ctx, host)
-	var login, displayName string
-	var scopes []string
-	if user, headerScopes, err := p.fetchAuthenticatedUserWithToken(ctx, host, ghHost, pat); err == nil && user != nil {
-		login = strings.TrimSpace(user.Login)
-		displayName = strings.TrimSpace(user.Name)
-		scopes = headerScopes
-	} else {
-		var apiErr *githubAPIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
-			return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: apiErr.Error()}, nil
-		}
+	user, headerScopes, err := p.fetchAuthenticatedUserWithToken(ctx, host, ghHost, pat)
+	if err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
 	}
+	if user == nil || strings.TrimSpace(user.Login) == "" {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "client.err_unauthorized", nil)}, nil
+	}
+	login := strings.TrimSpace(user.Login)
+	displayName := strings.TrimSpace(user.Name)
+	scopes := headerScopes
 
 	saveResp, err := host.Auth().SaveAccount(ctx, secretGitHubTokenKey, pat, &pluginv1.PluginAuthAccountMeta{
 		Provider:      "github",

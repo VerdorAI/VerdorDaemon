@@ -19,6 +19,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -158,10 +159,15 @@ func (s *Service) GetItem(ctx context.Context, req *corev1.GetMarketItemRequest)
 	listing, advisories, err := s.fetchListingDetail(ctx, *src, strings.TrimSpace(req.GetListingId()))
 	if err != nil {
 		if errors.Is(err, errListingNotFound) {
-			return nil, status.Errorf(codes.NotFound, "market item %q not found in source %q", req.GetListingId(), src.ID)
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrNotFound,
+				contracts.ReasonMarketArtifactNotFound,
+				fmt.Sprintf("market item %q not found in source %q", req.GetListingId(), src.ID),
+				nil,
+			))
 		}
 		s.recordSourceError(src.ID, err)
-		return nil, status.Errorf(codes.Unavailable, "fetch market item %q from %q: %v", req.GetListingId(), src.ID, err)
+		return nil, classifyMarketUpstreamError(ctx, err, fmt.Sprintf("fetch market item %q from %q", req.GetListingId(), src.ID))
 	}
 	s.recordSourceSuccess(src.ID, 0)
 
@@ -332,7 +338,7 @@ func (s *Service) fetchStaticSnapshot(
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "VerdorDaemon-Market/1")
-	if tok := s.bearerTokenForSource(src); tok != "" {
+	if tok := s.bearerTokenForSource(src); tok != "" && sameOriginHost(src.URL, targetURL) {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	if cached != nil && cached.ETag != "" {
@@ -352,7 +358,7 @@ func (s *Service) fetchStaticSnapshot(
 		return cached.Snapshot, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("http %d from %s", resp.StatusCode, targetURL)
+		return nil, &marketHTTPStatusError{StatusCode: resp.StatusCode, URL: targetURL}
 	}
 
 	body, err := readBoundedBody(resp.Body, MaxCatalogResponseBytes)
@@ -382,7 +388,7 @@ func (s *Service) doJSONGet(ctx context.Context, src contracts.MarketSourceConfi
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "VerdorDaemon-Market/1")
-	if tok := s.bearerTokenForSource(src); tok != "" {
+	if tok := s.bearerTokenForSource(src); tok != "" && sameOriginHost(src.URL, targetURL) {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
@@ -396,7 +402,7 @@ func (s *Service) doJSONGet(ctx context.Context, src contracts.MarketSourceConfi
 		return errEndpointUnsupported
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("http %d from %s", resp.StatusCode, targetURL)
+		return &marketHTTPStatusError{StatusCode: resp.StatusCode, URL: targetURL}
 	}
 	body, err := readBoundedBody(resp.Body, MaxCatalogResponseBytes)
 	if err != nil {
@@ -415,7 +421,7 @@ func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("response body exceeds %d bytes limit", limit)
+		return nil, &marketSizeLimitError{Actual: int64(len(data)), Limit: limit}
 	}
 	return data, nil
 }

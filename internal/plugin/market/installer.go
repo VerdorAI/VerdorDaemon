@@ -7,16 +7,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -115,7 +121,7 @@ func (s *Service) InstallItem(ctx context.Context, req *corev1.InstallMarketItem
 		}
 		archivePath := filepath.Join(downloadDir, "package.zip")
 		if dlErr := s.downloadArtifactWithFallback(ctx, res.source, res.artifact, archivePath); dlErr != nil {
-			return nil, status.Errorf(codes.Unavailable, "download market artifact: %v", dlErr)
+			return nil, classifyMarketUpstreamError(ctx, dlErr, "download market artifact")
 		}
 		actualHex, vErr := VerifySHA256(archivePath, expectedHex)
 		if vErr != nil {
@@ -178,6 +184,10 @@ func (s *Service) InstallItem(ctx context.Context, req *corev1.InstallMarketItem
 
 	if downloadedArchivePath != "" {
 		if uErr := extractZipSafely(downloadedArchivePath, installStagingDir); uErr != nil {
+			var sizeErr *marketSizeLimitError
+			if errors.As(uErr, &sizeErr) {
+				return nil, classifyMarketUpstreamError(ctx, uErr, "extract market archive safely")
+			}
 			return nil, status.Errorf(codes.FailedPrecondition, "extract market archive safely: %v", uErr)
 		}
 		// 针对 skill_zip：若根目录直接含 SKILL.md，规范归入 skills/<pluginID>/SKILL.md。
@@ -320,10 +330,10 @@ func (s *Service) downloadSingleFile(ctx context.Context, src contracts.MarketSo
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("http %d downloading %s", resp.StatusCode, rawURL)
+		return &marketHTTPStatusError{StatusCode: resp.StatusCode, URL: rawURL}
 	}
 	if resp.ContentLength > MaxArtifactDownloadBytes {
-		return fmt.Errorf("artifact size %d exceeds %d bytes limit", resp.ContentLength, MaxArtifactDownloadBytes)
+		return &marketSizeLimitError{Actual: resp.ContentLength, Limit: MaxArtifactDownloadBytes}
 	}
 
 	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, privateFilePerm)
@@ -337,7 +347,7 @@ func (s *Service) downloadSingleFile(ctx context.Context, src contracts.MarketSo
 		return err
 	}
 	if written > MaxArtifactDownloadBytes {
-		return fmt.Errorf("artifact exceeds maximum download size %d bytes", MaxArtifactDownloadBytes)
+		return &marketSizeLimitError{Actual: written, Limit: MaxArtifactDownloadBytes}
 	}
 	if err := out.Close(); err != nil {
 		return err
@@ -349,19 +359,166 @@ func (s *Service) downloadSingleFile(ctx context.Context, src contracts.MarketSo
 }
 
 func sameOriginHost(sourceURL, targetURL string) bool {
-	return strings.EqualFold(extractHost(sourceURL), extractHost(targetURL))
+	su, err1 := url.Parse(strings.TrimSpace(sourceURL))
+	tu, err2 := url.Parse(strings.TrimSpace(targetURL))
+	if err1 != nil || err2 != nil || su == nil || tu == nil {
+		return false
+	}
+	if su.User != nil || tu.User != nil {
+		return false
+	}
+	srcScheme := strings.ToLower(strings.TrimSpace(su.Scheme))
+	dstScheme := strings.ToLower(strings.TrimSpace(tu.Scheme))
+	if (srcScheme != "http" && srcScheme != "https") || (dstScheme != "http" && dstScheme != "https") {
+		return false
+	}
+	// https 源严禁向 http 目标注入 Authorization 头，阻断明文降级凭据泄漏。
+	if srcScheme == "https" && dstScheme != "https" {
+		return false
+	}
+	if strings.TrimSpace(su.Host) == "" || strings.TrimSpace(tu.Host) == "" || su.Hostname() == "" || tu.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(su.Host, tu.Host)
 }
 
-func extractHost(raw string) string {
-	idx := strings.Index(raw, "://")
-	if idx < 0 {
-		return ""
+func hardenRedirectAuthClient(base *http.Client, defaultTimeout time.Duration) *http.Client {
+	var cloned http.Client
+	if base != nil {
+		cloned = *base
+	} else {
+		cloned = http.Client{Timeout: defaultTimeout}
 	}
-	rest := raw[idx+3:]
-	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-		rest = rest[:slash]
+	origCheck := cloned.CheckRedirect
+	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) > 0 && req != nil && req.URL != nil {
+			prev := via[len(via)-1]
+			first := via[0]
+			if (prev.URL != nil && !sameOriginHost(prev.URL.String(), req.URL.String())) ||
+				(first.URL != nil && !sameOriginHost(first.URL.String(), req.URL.String())) {
+				req.Header.Del("Authorization")
+			}
+		}
+		if origCheck != nil {
+			return origCheck(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
 	}
-	return rest
+	return &cloned
+}
+
+type marketHTTPStatusError struct {
+	StatusCode int
+	URL        string
+}
+
+func (e *marketHTTPStatusError) Error() string {
+	return fmt.Sprintf("http %d from %s", e.StatusCode, e.URL)
+}
+
+type marketSizeLimitError struct {
+	Actual int64
+	Limit  int64
+}
+
+func (e *marketSizeLimitError) Error() string {
+	return fmt.Sprintf("artifact size %d exceeds %d bytes limit", e.Actual, e.Limit)
+}
+
+var upstreamHTTPCodeRE = regexp.MustCompile(`(?i)\bhttp\s+(\d{3})\b`)
+
+func classifyMarketUpstreamError(ctx context.Context, err error, prefix string) error {
+	if err == nil {
+		return nil
+	}
+	if st, ok := status.FromError(err); ok && st.Code() != codes.Unavailable && st.Code() != codes.Unknown {
+		return rpcerr.ToStatus(ctx, err)
+	}
+	fallback := strings.TrimSpace(prefix)
+	if fallback != "" {
+		fallback = fallback + ": " + err.Error()
+	} else {
+		fallback = err.Error()
+	}
+
+	if errors.Is(err, context.Canceled) {
+		return rpcerr.ToStatus(ctx, contracts.WrapCodedError(context.Canceled, contracts.ReasonCanceled, err, fallback, nil))
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return rpcerr.ToStatus(ctx, contracts.WrapCodedError(context.DeadlineExceeded, contracts.ReasonMarketArtifactDownloadTimeout, err, fallback, nil))
+	}
+	var sizeErr *marketSizeLimitError
+	if errors.As(err, &sizeErr) {
+		return rpcerr.ToStatus(ctx, contracts.WrapCodedError(contracts.ErrPreconditionFailed, contracts.ReasonMarketArtifactTooLarge, err, fallback, nil))
+	}
+
+	httpCode := 0
+	var httpStatusErr *marketHTTPStatusError
+	if errors.As(err, &httpStatusErr) {
+		httpCode = httpStatusErr.StatusCode
+	} else if m := upstreamHTTPCodeRE.FindStringSubmatch(err.Error()); len(m) == 2 {
+		if parsed, convErr := strconv.Atoi(m[1]); convErr == nil {
+			httpCode = parsed
+		}
+	}
+	if httpCode > 0 {
+		switch {
+		case httpCode == http.StatusNotFound || httpCode == http.StatusGone:
+			return rpcerr.ToStatus(ctx, contracts.WrapCodedError(contracts.ErrNotFound, contracts.ReasonMarketArtifactNotFound, err, fallback, nil))
+		case httpCode == http.StatusUnauthorized || httpCode == http.StatusForbidden:
+			return rpcerr.ToStatus(ctx, contracts.WrapCodedError(contracts.ErrPermissionDenied, contracts.ReasonMarketArtifactAuthFailed, err, fallback, nil))
+		case httpCode == http.StatusTooManyRequests:
+			return marketRateLimitedStatus(ctx, fallback)
+		case httpCode == http.StatusRequestEntityTooLarge:
+			return rpcerr.ToStatus(ctx, contracts.WrapCodedError(contracts.ErrPreconditionFailed, contracts.ReasonMarketArtifactTooLarge, err, fallback, nil))
+		case httpCode == http.StatusRequestTimeout || httpCode == http.StatusGatewayTimeout:
+			return rpcerr.ToStatus(ctx, contracts.WrapCodedError(context.DeadlineExceeded, contracts.ReasonMarketArtifactDownloadTimeout, err, fallback, nil))
+		default:
+			return rpcerr.ToStatus(ctx, contracts.WrapCodedError(contracts.ErrPreconditionFailed, contracts.ReasonMarketArtifactDownloadFailed, err, fallback, nil))
+		}
+	}
+
+	lower := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, errListingNotFound) ||
+		(strings.Contains(lower, "repository") && strings.Contains(lower, "not found")) ||
+		(strings.Contains(lower, "remote branch") && strings.Contains(lower, "not found")) ||
+		strings.Contains(lower, "does not exist") ||
+		strings.Contains(lower, "returned error: 404") ||
+		strings.Contains(lower, "returned error: 410") ||
+		strings.Contains(lower, "not found in local marketplace"):
+		return rpcerr.ToStatus(ctx, contracts.WrapCodedError(contracts.ErrNotFound, contracts.ReasonMarketArtifactNotFound, err, fallback, nil))
+	case strings.Contains(lower, "authentication failed") ||
+		strings.Contains(lower, "could not read username") ||
+		strings.Contains(lower, "permission denied (publickey)") ||
+		strings.Contains(lower, "access denied") ||
+		strings.Contains(lower, "returned error: 401") ||
+		strings.Contains(lower, "returned error: 403"):
+		return rpcerr.ToStatus(ctx, contracts.WrapCodedError(contracts.ErrPermissionDenied, contracts.ReasonMarketArtifactAuthFailed, err, fallback, nil))
+	case strings.Contains(lower, "returned error: 429") ||
+		strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "too many requests"):
+		return marketRateLimitedStatus(ctx, fallback)
+	case strings.Contains(lower, "exceeds") && strings.Contains(lower, "bytes"):
+		return rpcerr.ToStatus(ctx, contracts.WrapCodedError(contracts.ErrPreconditionFailed, contracts.ReasonMarketArtifactTooLarge, err, fallback, nil))
+	default:
+		return rpcerr.ToStatus(ctx, contracts.WrapCodedError(contracts.ErrPreconditionFailed, contracts.ReasonMarketArtifactDownloadFailed, err, fallback, nil))
+	}
+}
+
+func marketRateLimitedStatus(ctx context.Context, fallback string) error {
+	st := status.New(codes.ResourceExhausted, fallback)
+	if detailed, err := st.WithDetails(&errdetails.ErrorInfo{
+		Reason: string(contracts.ReasonMarketArtifactRateLimited),
+		Domain: contracts.ErrorDomainVerdor,
+	}); err == nil {
+		return rpcerr.ToStatus(ctx, detailed.Err())
+	}
+	return rpcerr.ToStatus(ctx, st.Err())
 }
 
 // extractZipSafely 将 zipPath 安全解压至 dstDir，严格拦截路径穿越、符号链接条目与超限膨胀。
@@ -448,7 +605,7 @@ func extractZipSafely(zipPath, dstDir string) error {
 		}
 		totalWritten += n
 		if totalWritten > MaxExtractedTotalBytes {
-			return fmt.Errorf("extracted archive exceeds %d bytes safety limit", MaxExtractedTotalBytes)
+			return &marketSizeLimitError{Actual: totalWritten, Limit: MaxExtractedTotalBytes}
 		}
 		if st, sErr := os.Lstat(targetPath); sErr == nil {
 			hardenPrivateFile(targetPath, st)

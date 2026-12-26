@@ -218,9 +218,16 @@ func (p *Plugin) toolListPullRequests(ctx context.Context, host *pluginsdk.HostC
 	if (in.Author != "" || in.Head != "") && (fetchLim <= 0 || fetchLim < 30) {
 		fetchLim = 30
 	}
-	prs, err := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, in.State, fetchLim)
+	rawHead := strings.TrimSpace(in.Head)
+	prs, err := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, in.State, fetchLim, rawHead)
 	if err != nil {
 		return toolErr(err.Error()), nil
+	}
+	// 当仅传入不含 `:` 的分支名（如跨 Fork PR）且同仓 owner:<branch> 未命中时，回退无 head 参数拉取并在内存匹配分支名。
+	if len(prs) == 0 && rawHead != "" && !strings.Contains(rawHead, ":") {
+		if fallbackPRs, fbErr := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, in.State, fetchLim); fbErr == nil {
+			prs = fallbackPRs
+		}
 	}
 	authorFilter := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.Author), "@"))
 	headFilter := strings.TrimSpace(in.Head)

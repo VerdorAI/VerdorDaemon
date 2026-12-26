@@ -910,7 +910,22 @@ func TestVerdorPluginsSnapshotInterop(t *testing.T) {
 		t.Fatalf("UpsertSource failed: %v", err)
 	}
 
-	// 1. 检索两个分区
+	var snap SnapshotWire
+	if err := json.Unmarshal(rawSnapshot, &snap); err != nil {
+		t.Fatalf("decode VerdorPlugins snapshot: %v", err)
+	}
+	if len(snap.Items) < 3 {
+		t.Fatalf("expected >= 3 total items in snapshot, got %d", len(snap.Items))
+	}
+	wantLivePlugins := 0
+	for i := range snap.Items {
+		if !strings.EqualFold(snap.Items[i].Status, "unlisted") &&
+			normalizeSection(snap.Items[i].Section, snap.Items[i].Kind) == "plugins" {
+			wantLivePlugins++
+		}
+	}
+
+	// 1. 检索两个分区（与快照中非 unlisted 的 plugins 条目数严格对账，兼容未发版二进制插件下架隐藏）
 	pluginsResp, err := svc.Search(ctx, &corev1.SearchMarketRequest{
 		SourceId: "verdor-plugins-local",
 		Section:  "plugins",
@@ -919,8 +934,11 @@ func TestVerdorPluginsSnapshotInterop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search plugins failed: %v", err)
 	}
-	if len(pluginsResp.GetItems()) < 5 {
-		t.Fatalf("expected >= 5 items in plugins section, got %d", len(pluginsResp.GetItems()))
+	if len(pluginsResp.GetWarnings()) > 0 {
+		t.Fatalf("unexpected Search plugins warnings: %v", pluginsResp.GetWarnings())
+	}
+	if len(pluginsResp.GetItems()) != wantLivePlugins {
+		t.Fatalf("expected %d live items in plugins section, got %d", wantLivePlugins, len(pluginsResp.GetItems()))
 	}
 
 	mcpSkillsResp, err := svc.Search(ctx, &corev1.SearchMarketRequest{
