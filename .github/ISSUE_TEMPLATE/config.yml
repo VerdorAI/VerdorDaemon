@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 报告安全漏洞（私密披露） / Report a Security Vulnerability (Private)
+    url: https://github.com/VerdorAI/VerdorDaemon/security/advisories/new
+    about: 发现安全漏洞、凭据泄露或越权风险时请勿提公开 Issue，请通过 GitHub Security Advisories 私密上报。 / Please report security issues privately via Security Advisories.
+  - name: 贡献指南与 PR/Issue 协作政策 / Contributing & PR Policy
+    url: https://github.com/VerdorAI/VerdorDaemon/blob/master/CONTRIBUTING.md
+    about: 当前阶段暂不接受外部 PR；待主体完善后仅开放 Fix PR，Feature 请统一提交 Issue 审定（另附 CONTRIBUTING.en.md）。 / External PRs are paused at this stage; once open, only Fix PRs are accepted while Features go through Issues first.

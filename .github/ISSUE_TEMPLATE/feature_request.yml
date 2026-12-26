@@ -1,0 +1,130 @@
+name: 功能需求提案 (Feature Request · 简体中文)
+description: 为 VerdorDaemon（纯 Go 零 CGO 守护内核） 提交新功能、能力增强或体验建议（经核心团队审定后安排开发）
+title: "feat(<module>): "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 填写前必读
+        - **不接受直接提交 Feature PR**：所有新特性设想请先在此提交 Feature Issue，经核心维护团队评估审定后统一安排开发（详见 [CONTRIBUTING.md](https://github.com/VerdorAI/VerdorDaemon/blob/master/CONTRIBUTING.md)）。
+        - 请聚焦「痛点与使用场景」以及「能力边界与明确非目标（Non-Goals）」。
+        - 请勿包含任何明文密钥、私有凭据、内部看板信息或本机绝对路径；跨仓引用请使用 `VerdorAI/<repo>#<number>` 格式。
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 涉及模块
+      description: 请选择本需求主要涉及的核心模块、命令、接口或子系统
+      options:
+        - "daemon / app（会话 Actor 与运行时装配）"
+        - "storage（SQLite WAL 与 Schema 迁移）"
+        - "harness（内生 Bamboo / 外部原生引擎 / ACP）"
+        - "transport / config（UDS / Direct TLS / Hub 中继 / 配置）"
+        - "plugin / pluginsdk / market（插件宿主、SDK 与扩展市场）"
+        - "mcpbridge / skills / preview（MCP 网关、Skills 与链接预览）"
+        - "project / workspace / artifact（虚拟项目、Git/FS 与产物 CAS）"
+        - "automation / background / browser / computer（自动化、后台任务、浏览器与电脑控制）"
+        - "usage / platformai / contracts（用量配额、平台 AI 与纯契约）"
+        - "proto / build / ci（协议契约、纯 Go 构建与发布）"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 优先级建议
+      options:
+        - "中 (Normal)"
+        - "高 (High)"
+        - "低 (Low)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: compatibility
+    attributes:
+      label: 兼容性影响
+      options:
+        - "纯增量向后兼容"
+        - "可能涉及破坏性变更 (BREAKING CHANGE)"
+        - "待评估"
+    validations:
+      required: true
+
+  - type: input
+    id: summary
+    attributes:
+      label: 简要描述
+      description: 用一两句话概括拟新增的核心能力与预期价值
+      placeholder: 例如：支持在 XXX 场景下执行 YYY 以解决 ZZZ 痛点
+    validations:
+      required: true
+
+  - type: textarea
+    id: background
+    attributes:
+      label: 需求背景与痛点
+      description: 说明当前缺少什么能力、现有变通做法存在哪些局限，以及补齐该能力后的核心收益
+      placeholder: |
+        当前痛点：
+        现有替代做法的局限：
+        预期收益：
+    validations:
+      required: true
+
+  - type: textarea
+    id: scenarios
+    attributes:
+      label: 预期能力与使用场景
+      description: 列出典型输入、触发方式与期望行为输出（含边界情况）
+      placeholder: |
+        - 场景 1：<典型输入、触发方式与期望行为输出>
+        - 场景 2：<边界情况或扩展能力诉求>
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope_and_non_goals
+    attributes:
+      label: 边界与非目标 (Scope & Non-Goals)
+      description: 既写清期望交付的功能边界，也明确列出本次故意不做的内容，避免范围无限蔓延
+      value: |
+        - 纳入范围：
+        - 明确不做（Non-Goals）：
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案与兼容性考量（可选）
+      description: 是否对比过已有配置/插件/外部方案？是否会新增配置项、环境变量或对外契约约束？
+      placeholder: |
+        - 备选思路：
+        - 兼容与迁移：
+    validations:
+      required: false
+
+  - type: textarea
+    id: references
+    attributes:
+      label: 关联项（可选）
+      description: 相关 Issue、PR 或公开参考链接；跨仓引用请使用 owner/repo#编号（涉及架构、协议、依赖或交互设计决策的提案需经团队评审）
+      placeholder: |
+        - 关联计划：part of #
+        - 参考链接：
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: pre_submit
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已检索现有 Issues，确认未重复提交同类功能需求
+          required: true
+        - label: 我理解 Feature 提案须经审定决策后再推进，不会在未经审定前直接发起 Feature PR
+          required: true
+        - label: 提交内容已脱敏，不含密钥、Token、私有内部信息或本机绝对路径
+          required: true

@@ -1,0 +1,127 @@
+name: Bug Report (English)
+description: Report a bug, crash, or unexpected behavior in VerdorDaemon (Pure-Go Zero-CGO Daemon Kernel)
+title: "fix(<module>): "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Before Submitting
+        - **Do not report security vulnerabilities publicly**: Please disclose security flaws privately via [SECURITY.en.md](https://github.com/VerdorAI/VerdorDaemon/blob/master/SECURITY.en.md).
+        - Provide concrete error logs, stack traces, or minimal reproduction steps, and redact all keys, tokens, private hosts, and local absolute paths before pasting.
+        - Use `VerdorAI/<repo>#<number>` for cross-repository references instead of bare `#number`.
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: Affected Area
+      description: Select the module, interface, or workflow impacted by this bug
+      options:
+        - "daemon / app (Session actor & runtime wiring)"
+        - "storage (SQLite WAL & schema migrations)"
+        - "harness (Built-in Bamboo / native harnesses / ACP)"
+        - "transport / config (UDS / Direct TLS / Hub relay / config)"
+        - "plugin / pluginsdk / market (Plugin host, SDK & marketplace)"
+        - "mcpbridge / skills / preview (MCP bridge, skills & link preview)"
+        - "project / workspace / artifact (Projects, Git/FS & artifact CAS)"
+        - "automation / background / browser / computer (Automation, background tasks, browser & computer control)"
+        - "usage / platformai / contracts (Usage/quota, platform AI & contracts)"
+        - "proto / build / ci (Proto contracts, pure-Go build & release)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      options:
+        - "Normal"
+        - "Critical"
+        - "Blocker"
+        - "Minor"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      options:
+        - "macOS (Apple Silicon / Intel)"
+        - "Linux (x86_64 / arm64)"
+        - "Windows (x64 / arm64)"
+        - "Docker / Container"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version & Runtime Details
+      description: Provide software version, OS version, and relevant companion versions
+      placeholder: "e.g. verdor v0.2.3-rc.17 / Go 1.26 / macOS 26.0 / Harness: Claude Code"
+    validations:
+      required: true
+
+  - type: input
+    id: summary
+    attributes:
+      label: Brief Summary
+      description: Summarize the bug symptom and core impact in 1-2 sentences
+      placeholder: e.g. Running XXX triggers YYY error and causes ZZZ failure
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Actual Behavior & Error Logs
+      description: Describe the erroneous behavior, error codes, or redacted stack trace
+      placeholder: |
+        Error description:
+
+        Key logs / stack trace (sanitized):
+        ```text
+        ```
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce & Preconditions
+      description: Provide minimal steps and configuration needed to reproduce the issue reliably
+      value: |
+        1. Preconditions & configuration:
+        2. Action or command executed:
+        3. Observed unexpected result:
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: Describe what should happen under normal operation
+    validations:
+      required: true
+
+  - type: textarea
+    id: clues
+    attributes:
+      label: Initial Root-Cause Clues (Optional)
+      description: Share any suspected code paths, uncovered edge cases, or race-condition clues if already investigated
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: pre_submit
+    attributes:
+      label: Pre-Submission Checklist
+      options:
+        - label: I have searched existing issues to confirm this bug is not a duplicate
+          required: true
+        - label: I confirm this report does not disclose security exploit details
+          required: true
+        - label: All logs and details are sanitized with no secrets, tokens, private info, or local absolute paths
+          required: true

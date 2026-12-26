@@ -56,8 +56,7 @@ go test ./plugins/... ./pkg/pluginsdk/...
    - `internal/daemon` must never import `internal/storage`, `internal/config`, `internal/harness`, `internal/plugin`, `internal/project`, `internal/skills`, or `internal/mcpbridge` directly — cross-module collaboration flows through `internal/contracts` wired in `internal/app`;
    - `pkg/pluginsdk` and `plugins/` must never import any `internal/*` package (`plugins/` also forbids `os/exec`, enforced by `plugins/import_boundary_test.go`).
 3. **Dependency Governance Gate**:
-   - Follow [Dependency Governance & OSS Reuse (spec/0009)](https://github.com/VerdorAI/VerdorDocument/blob/master/engineering/spec/0009-stack-dependency-governance-and-oss-reuse.md) and the [VerdorDaemon Library Registry (spec/0010)](https://github.com/VerdorAI/VerdorDocument/blob/master/engineering/spec/0010-stack-daemon-library-registry.md);
-   - Prefer the Go standard library and registered OSS libraries; never add unreviewed third-party dependencies or break the `CGO_ENABLED=0` baseline.
+   - Prefer the Go standard library and existing dependencies; never introduce unreviewed third-party dependencies or break the `CGO_ENABLED=0` baseline. Adding dependencies or altering protocol/architecture boundaries involves core team architecture and supply-chain decisions and requires maintainer review first.
 4. **Security & Storage Invariants**:
    - Enforce mode `0700` on all private directories and `0600` on sensitive files (protected NTFS DACLs on Windows), rejecting symlinks and Reparse Points;
    - Keep Unix Domain Socket paths and temporary takeover paths strictly `< 100` UTF-8 bytes;

@@ -1,0 +1,130 @@
+name: Feature Request (English)
+description: Propose a new feature, capability enhancement, or UX improvement for VerdorDaemon (Pure-Go Zero-CGO Daemon Kernel)
+title: "feat(<module>): "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Before Submitting
+        - **Direct Feature PRs are not accepted**: Please propose new feature ideas via a Feature Issue first. Implementation proceeds only after core-team review and decision (see [CONTRIBUTING.en.md](https://github.com/VerdorAI/VerdorDaemon/blob/master/CONTRIBUTING.en.md)).
+        - Focus on the problem, concrete user scenarios, and explicit Scope & Non-Goals.
+        - Never include secrets, credentials, private internal trackers, or local absolute paths; use `VerdorAI/<repo>#<number>` for cross-repository references.
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: Affected Module
+      description: Select the primary module, command, interface, or subsystem involved
+      options:
+        - "daemon / app (Session actor & runtime wiring)"
+        - "storage (SQLite WAL & schema migrations)"
+        - "harness (Built-in Bamboo / native harnesses / ACP)"
+        - "transport / config (UDS / Direct TLS / Hub relay / config)"
+        - "plugin / pluginsdk / market (Plugin host, SDK & marketplace)"
+        - "mcpbridge / skills / preview (MCP bridge, skills & link preview)"
+        - "project / workspace / artifact (Projects, Git/FS & artifact CAS)"
+        - "automation / background / browser / computer (Automation, background tasks, browser & computer control)"
+        - "usage / platformai / contracts (Usage/quota, platform AI & contracts)"
+        - "proto / build / ci (Proto contracts, pure-Go build & release)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Suggested Priority
+      options:
+        - "Normal"
+        - "High"
+        - "Low"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: compatibility
+    attributes:
+      label: Compatibility Impact
+      options:
+        - "Additive / Backward-compatible"
+        - "Potential breaking change (BREAKING CHANGE)"
+        - "To be evaluated"
+    validations:
+      required: true
+
+  - type: input
+    id: summary
+    attributes:
+      label: Brief Summary
+      description: Summarize the proposed capability and expected value in 1-2 sentences
+      placeholder: e.g. Support YYY in XXX scenario to solve ZZZ pain point
+    validations:
+      required: true
+
+  - type: textarea
+    id: background
+    attributes:
+      label: Background & Pain Points
+      description: Explain what is missing today, the limitations of existing workarounds, and the expected benefit
+      placeholder: |
+        Current pain point:
+        Limitations of current workarounds:
+        Expected value:
+    validations:
+      required: true
+
+  - type: textarea
+    id: scenarios
+    attributes:
+      label: Expected Capabilities & User Scenarios
+      description: Describe typical inputs, triggers, expected outputs, and edge cases
+      placeholder: |
+        - Scenario 1: <typical input, trigger, and expected output>
+        - Scenario 2: <edge case or extension requirement>
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope_and_non_goals
+    attributes:
+      label: Scope & Non-Goals
+      description: Clearly define both what is in scope and what is intentionally excluded to prevent scope creep
+      value: |
+        - In Scope:
+        - Non-Goals:
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives & Compatibility Considerations (Optional)
+      description: Have existing configs, plugins, or workarounds been considered? Any new config keys, env vars, or public contracts?
+      placeholder: |
+        - Alternatives considered:
+        - Compatibility & migration:
+    validations:
+      required: false
+
+  - type: textarea
+    id: references
+    attributes:
+      label: References (Optional)
+      description: Related issues, PRs, or public references; use `owner/repo#number` for cross-repo links (proposals affecting architecture, protocols, dependencies, or UX decisions require team review)
+      placeholder: |
+        - Related plan: part of #
+        - Reference: 
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: pre_submit
+    attributes:
+      label: Pre-Submission Checklist
+      options:
+        - label: I have searched existing issues to confirm this is not a duplicate request
+          required: true
+        - label: I understand Feature proposals require core-team review before development and will not open unsolicited Feature PRs
+          required: true
+        - label: All content is sanitized with no secrets, tokens, private info, or local absolute paths
+          required: true

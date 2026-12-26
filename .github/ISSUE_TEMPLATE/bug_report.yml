@@ -1,0 +1,127 @@
+name: 缺陷报告 (Bug Report · 简体中文)
+description: 报告 VerdorDaemon（纯 Go 零 CGO 守护内核） 的缺陷、异常崩溃或与预期不符的行为
+title: "fix(<module>): "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 填写前必读
+        - **安全漏洞请勿公开提交**：如涉及安全缺陷、凭据泄漏或权限绕过，请通过 [SECURITY.md](https://github.com/VerdorAI/VerdorDaemon/blob/master/SECURITY.md) 私密上报。
+        - 请提供具体的错误日志、堆栈或稳定复现步骤，并在粘贴日志前移除所有密钥、Token、内网地址及本机绝对路径。
+        - 跨仓引用请使用 `VerdorAI/<repo>#<number>` 格式，避免裸 `#编号` 引发跨仓误关联。
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 影响范围
+      description: 请选择缺陷波及的功能模块、接口或流程
+      options:
+        - "daemon / app（会话 Actor 与运行时装配）"
+        - "storage（SQLite WAL 与 Schema 迁移）"
+        - "harness（内生 Bamboo / 外部原生引擎 / ACP）"
+        - "transport / config（UDS / Direct TLS / Hub 中继 / 配置）"
+        - "plugin / pluginsdk / market（插件宿主、SDK 与扩展市场）"
+        - "mcpbridge / skills / preview（MCP 网关、Skills 与链接预览）"
+        - "project / workspace / artifact（虚拟项目、Git/FS 与产物 CAS）"
+        - "automation / background / browser / computer（自动化、后台任务、浏览器与电脑控制）"
+        - "usage / platformai / contracts（用量配额、平台 AI 与纯契约）"
+        - "proto / build / ci（协议契约、纯 Go 构建与发布）"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 严重程度
+      options:
+        - "一般 (Normal)"
+        - "严重 (Critical)"
+        - "阻断 (Blocker)"
+        - "轻微 (Minor)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: 发生环境
+      options:
+        - "macOS (Apple Silicon / Intel)"
+        - "Linux (x86_64 / arm64)"
+        - "Windows (x64 / arm64)"
+        - "Docker / 容器部署"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本与环境信息
+      description: 填写版本号、系统版本及关联组件版本
+      placeholder: "例如：verdor v0.2.3-rc.17 / Go 1.26 / macOS 26.0 / Harness: Claude Code"
+    validations:
+      required: true
+
+  - type: input
+    id: summary
+    attributes:
+      label: 简要描述
+      description: 用一两句话概括缺陷表现与核心影响
+      placeholder: 例如：在执行 XXX 操作时触发 YYY 异常导致 ZZZ 失败
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 缺陷表现与错误日志
+      description: 详细描述实际错误行为、异常响应码、报错信息或脱敏后的关键堆栈
+      placeholder: |
+        错误描述：
+
+        关键日志 / 堆栈（已脱敏）：
+        ```text
+        ```
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤与前置条件
+      description: 给出可照步复现的最小操作步骤与必要配置条件
+      value: |
+        1. 前置条件与配置：
+        2. 触发操作或执行命令：
+        3. 观察到的异常结果：
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+      description: 说明在正确情况下系统应当表现出的行为
+    validations:
+      required: true
+
+  - type: textarea
+    id: clues
+    attributes:
+      label: 根因初判与排查线索（可选）
+      description: 若已初步定位代码位置、边界未覆盖或并发竞态线索，欢迎在此补充
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: pre_submit
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已检索现有 Issues，确认未重复报告该缺陷
+          required: true
+        - label: 我确认本报告不包含安全漏洞利用细节
+          required: true
+        - label: 所有日志与描述已完成脱敏，不含密钥、Token、私有信息或本机绝对路径
+          required: true

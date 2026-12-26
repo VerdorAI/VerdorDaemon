@@ -56,8 +56,7 @@ go test ./plugins/... ./pkg/pluginsdk/...
    - `internal/daemon` 不得直接导入 `internal/storage`、`internal/config`、`internal/harness`、`internal/plugin`、`internal/project`、`internal/skills` 或 `internal/mcpbridge`，一切跨模块协作经 `internal/contracts` 由 `internal/app` 装配；
    - `pkg/pluginsdk` 与 `plugins/` 严禁导入任何 `internal/*` 包（`plugins/` 另禁 `os/exec`，由 `plugins/import_boundary_test.go` 强制拦截）。
 3. **依赖库治理门禁**：
-   - 遵循中央文档 [依赖库治理与开源复用规范（spec/0009）](https://github.com/VerdorAI/VerdorDocument/blob/master/engineering/spec/0009-stack-dependency-governance-and-oss-reuse.md) 与 [VerdorDaemon 依赖库登记表（spec/0010）](https://github.com/VerdorAI/VerdorDocument/blob/master/engineering/spec/0010-stack-daemon-library-registry.md)；
-   - 优先复用 Go 标准库与已登记开源库，严禁擅自引入未评审第三方依赖或破坏 `CGO_ENABLED=0` 基线。
+   - 优先复用 Go 标准库与仓库现有依赖，严禁擅自引入未评审第三方依赖或破坏 `CGO_ENABLED=0` 基线；若涉及新增依赖、调整对外协议或跨层架构边界，因关联团队的统一架构与供应链决策，须先提交 Issue 经核心团队评审。
 4. **安全与存储不变量**：
    - 所有私有目录强制 `0700`、敏感文件强制 `0600`（Windows 施加受保护 NTFS DACL），拒绝符号链接与 Reparse Point；
    - Unix Domain Socket 路径及临时接管路径严格 `< 100` UTF-8 字节；
