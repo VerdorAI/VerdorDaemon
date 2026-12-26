@@ -202,3 +202,42 @@ func TestLinkCardsSlashDiffCommitMentionsAndGitEvents(t *testing.T) {
 		t.Fatal("expected RefreshView uiEffect emitted on git_head_changed")
 	}
 }
+
+func TestUpsertBoardTrackSameMillisecondMonotonicPinOrder(t *testing.T) {
+	const frozenUnixMs int64 = 1798293563654
+	var tracks []storedBoardTrack
+
+	tracks = upsertBoardTrack(tracks, storedBoardTrack{
+		ItemID:        "issue:momentstream/billing-service#77",
+		Kind:          "issue",
+		State:         "open",
+		TrackSource:   "manual",
+		UpdatedUnixMs: frozenUnixMs,
+	}, true)
+	tracks = upsertBoardTrack(tracks, storedBoardTrack{
+		ItemID:        "pr:momentstream/billing-service#251",
+		Kind:          "pr",
+		State:         "open",
+		TrackSource:   "manual",
+		UpdatedUnixMs: frozenUnixMs,
+	}, true)
+
+	if len(tracks) != 2 || tracks[0].ItemID != "pr:momentstream/billing-service#251" {
+		t.Fatalf("expected second same-ms manual track pinned at index 0, got %+v", tracks)
+	}
+	if tracks[0].UpdatedUnixMs <= tracks[1].UpdatedUnixMs {
+		t.Fatalf("expected strictly monotonic UpdatedUnixMs (%d > %d)", tracks[0].UpdatedUnixMs, tracks[1].UpdatedUnixMs)
+	}
+
+	// 后续同毫秒 MCP 访问旧 manual 项时，既不降级为 mcp 也不抢夺最新人工置顶首位。
+	tracks = upsertBoardTrack(tracks, storedBoardTrack{
+		ItemID:        "issue:momentstream/billing-service#77",
+		Kind:          "issue",
+		State:         "closed",
+		TrackSource:   "mcp",
+		UpdatedUnixMs: frozenUnixMs,
+	}, false)
+	if tracks[0].ItemID != "pr:momentstream/billing-service#251" || tracks[1].TrackSource != "manual" || tracks[1].Lifecycle != "completed" {
+		t.Fatalf("expected manual pin order preserved while refreshing state/lifecycle, got %+v", tracks)
+	}
+}

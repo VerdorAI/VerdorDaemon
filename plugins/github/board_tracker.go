@@ -233,6 +233,14 @@ func (p *Plugin) saveBoardSessionState(ctx context.Context, host *pluginsdk.Host
 
 func upsertBoardTrack(existing []storedBoardTrack, incoming storedBoardTrack, allowPromoteToManual bool) []storedBoardTrack {
 	incoming.Lifecycle = lifecycleForEntityState(incoming.State)
+	nextUpdatedMs := incoming.UpdatedUnixMs
+	for _, cur := range existing {
+		if cur.UpdatedUnixMs >= nextUpdatedMs {
+			nextUpdatedMs = cur.UpdatedUnixMs + 1
+		}
+	}
+	incoming.UpdatedUnixMs = nextUpdatedMs
+
 	found := false
 	out := make([]storedBoardTrack, 0, len(existing)+1)
 	for _, cur := range existing {
@@ -248,11 +256,10 @@ func upsertBoardTrack(existing []storedBoardTrack, incoming storedBoardTrack, al
 		if merged.CanonicalURL == "" {
 			merged.CanonicalURL = cur.CanonicalURL
 		}
-		// 已是 manual 时绝不因后续 MCP 工具访问降级为 mcp。
-		if cur.TrackSource == "manual" && !allowPromoteToManual {
+		// 已是 manual 时绝不因后续 MCP 工具访问降级为 mcp，亦不打乱人工置顶先后顺序。
+		if cur.TrackSource == "manual" && (!allowPromoteToManual || incoming.TrackSource != "manual") {
 			merged.TrackSource = "manual"
-		} else if cur.TrackSource == "manual" && incoming.TrackSource != "manual" {
-			merged.TrackSource = "manual"
+			merged.UpdatedUnixMs = cur.UpdatedUnixMs
 		}
 		out = append(out, merged)
 	}
