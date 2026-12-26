@@ -111,16 +111,40 @@ type writingThrottleKey struct {
 type artifactEventMeta struct {
 	projectID  string
 	sessionID  string
+	sessionIDs map[string]struct{}
 	artifactID string
 }
 
-// 可选仓储扩展接口，用于分片上传与孤儿清理的精细原子操作。
+func (m artifactEventMeta) matchesSession(want string) bool {
+	target := strings.TrimSpace(want)
+	if target == "" {
+		return true
+	}
+	if strings.TrimSpace(m.sessionID) == target {
+		return true
+	}
+	if len(m.sessionIDs) > 0 {
+		_, ok := m.sessionIDs[target]
+		return ok
+	}
+	return false
+}
+
+// 可选仓储扩展接口，用于分片上传、孤儿清理、关联会话查询与评论草稿删除归因的精细原子操作。
 type artifactBlobRecorder interface {
 	RecordArtifactBlob(ctx context.Context, blob contracts.ArtifactBlobRecord) error
 }
 
 type unreferencedBlobDeleter interface {
 	DeleteUnreferencedBlobRecord(ctx context.Context, sha256 string) (bool, error)
+}
+
+type artifactSessionLinksLister interface {
+	ListArtifactLinkedSessions(ctx context.Context, artifactID string) ([]string, error)
+}
+
+type unsentCommentWithThreadDeleter interface {
+	DeleteUnsentCommentWithThread(ctx context.Context, commentID string) (bool, bool, *contracts.CommentThreadRecord, error)
 }
 
 // NewService 根据 cfg 构造并初始化产物领域服务。
@@ -757,6 +781,37 @@ func (s *Service) RestoreArtifactVersion(ctx context.Context, req *corev1.Restor
 		return nil, s.mapArtifactError(ctx, err)
 	}
 
+	linkedRel := strings.TrimSpace(art.LinkedRelativePath)
+	if linkedRel != "" {
+		cleanLinked, pErr := validateLinkedMarkdownPath(linkedRel)
+		if pErr != nil {
+			return nil, s.mapError(ctx, pErr)
+		}
+		linkedRel = cleanLinked
+	}
+	// 若绑定了工作区 .md 文件且配置了 WorkspaceSyncer，同 UpdateArtifact 一样在写锁下复核版本并回写磁盘文件。
+	if art.TypeName == TypeDocument && art.LinkedMountID != "" && linkedRel != "" && s.workspaceSyncer != nil {
+		freshBeforeSync, gErr := s.artifactRepo.GetArtifact(ctx, artID, false)
+		if gErr != nil {
+			return nil, s.mapArtifactError(ctx, gErr)
+		}
+		if freshBeforeSync.HeadVersion != baseVer {
+			return nil, s.codedStatus(ctx, contracts.ErrPreconditionFailed, contracts.ReasonArtifactVersionConflict, fmt.Sprintf("artifact %q version conflict: base=%d latest=%d", artID, baseVer, freshBeforeSync.HeadVersion), nil)
+		}
+		for _, f := range targetFiles {
+			if f.Path == "document.md" {
+				docBytes, rErr := s.readBlobAll(ctx, f.BlobSHA256)
+				if rErr != nil {
+					return nil, s.mapArtifactError(ctx, rErr)
+				}
+				if _, syncErr := s.workspaceSyncer(ctx, art.ProjectID, sessionID, art.LinkedMountID, linkedRel, "", docBytes); syncErr != nil {
+					return nil, s.mapWorkspaceSyncError(ctx, syncErr)
+				}
+				break
+			}
+		}
+	}
+
 	nowMs := s.now().UnixMilli()
 	nextVer := baseVer + 1
 	note := strings.TrimSpace(req.GetNote())
@@ -1039,6 +1094,7 @@ func (s *Service) EmitWritingProgress(ev *corev1.ArtifactWritingEvent) {
 	meta := artifactEventMeta{
 		projectID:  s.resolveArtifactProjectID(artID),
 		sessionID:  strings.TrimSpace(cloned.GetSessionId()),
+		sessionIDs: s.collectArtifactSessionIDs(context.Background(), artID, nil, cloned.GetSessionId()),
 		artifactID: artID,
 	}
 	s.broadcastEvent(meta, &corev1.WatchArtifactEventsResponse{
@@ -1069,6 +1125,19 @@ func (s *Service) ReleaseTurnLocks(sessionID, turnID, _ string) {
 // ==============================
 // 统一评论线程领域门面（ARTIFACT 与 WORKSPACE_FILE）
 // ==============================
+
+// GetCommentThread 按 threadID 单键查询持久化评论线程及其完整条目列表。
+func (s *Service) GetCommentThread(ctx context.Context, threadID string) (*corev1.CommentThread, error) {
+	tid := strings.TrimSpace(threadID)
+	if tid == "" {
+		return nil, s.codedStatus(ctx, contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "thread_id is required", nil)
+	}
+	rec, err := s.commentRepo.GetCommentThread(ctx, tid)
+	if err != nil {
+		return nil, s.mapCommentError(ctx, err)
+	}
+	return toProtoCommentThread(*rec), nil
+}
 
 // ListCommentThreads 查询符合条件的持久化评论线程列表。
 func (s *Service) ListCommentThreads(ctx context.Context, req *corev1.ListCommentThreadsRequest) (*corev1.ListCommentThreadsResponse, error) {
@@ -1241,16 +1310,56 @@ func (s *Service) DeleteUnsentComment(ctx context.Context, req *corev1.DeleteUns
 	if req == nil || strings.TrimSpace(req.GetCommentId()) == "" {
 		return nil, s.codedStatus(ctx, contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "comment_id is required", nil)
 	}
-	deleted, threadDeleted, threadID, targetKind, targetID, err := s.commentRepo.DeleteUnsentComment(ctx, req.GetCommentId())
+	cid := strings.TrimSpace(req.GetCommentId())
+
+	var (
+		deleted       bool
+		threadDeleted bool
+		threadID      string
+		targetKind    corev1.CommentTargetKind
+		targetID      string
+		creatorSID    string
+		sentSID       string
+		err           error
+	)
+	if ext, ok := s.commentRepo.(unsentCommentWithThreadDeleter); ok {
+		var thRec *contracts.CommentThreadRecord
+		deleted, threadDeleted, thRec, err = ext.DeleteUnsentCommentWithThread(ctx, cid)
+		if thRec != nil {
+			threadID = thRec.ThreadID
+			targetKind = thRec.TargetKind
+			targetID = thRec.TargetID
+			creatorSID = thRec.CreatorSessionID
+			sentSID = thRec.SentSessionID
+		}
+	} else {
+		if threads, lErr := s.commentRepo.ListCommentThreads(ctx, contracts.CommentListFilter{IncludeResolved: true, OnlyUnsent: true}); lErr == nil {
+			for _, th := range threads {
+				for _, e := range th.Entries {
+					if e.CommentID == cid {
+						creatorSID = th.CreatorSessionID
+						sentSID = th.SentSessionID
+						break
+					}
+				}
+				if creatorSID != "" {
+					break
+				}
+			}
+		}
+		deleted, threadDeleted, threadID, targetKind, targetID, err = s.commentRepo.DeleteUnsentComment(ctx, cid)
+	}
 	if err != nil {
 		return nil, s.mapCommentError(ctx, err)
 	}
 	if deleted {
 		if threadDeleted {
 			s.publishCommentChanged(ctx, nil, &corev1.CommentThread{
-				ThreadId:   threadID,
-				TargetKind: targetKind,
-				TargetId:   targetID,
+				ThreadId:         threadID,
+				TargetKind:       targetKind,
+				TargetId:         targetID,
+				CreatorSessionId: creatorSID,
+				SentSessionId:    sentSID,
 			}, "deleted", threadID)
 		} else if remaining, gErr := s.commentRepo.GetCommentThread(ctx, threadID); gErr == nil {
 			s.publishCommentChanged(ctx, nil, toProtoCommentThread(*remaining), "deleted", "")
@@ -1943,14 +2052,59 @@ func (s *Service) buildArtifactSummary(ctx context.Context, r contracts.Artifact
 	}
 }
 
+func (s *Service) collectArtifactSessionIDs(ctx context.Context, artifactID string, knownArt *contracts.ArtifactRecord, explicit ...string) map[string]struct{} {
+	set := make(map[string]struct{}, len(explicit)+4)
+	add := func(raw string) {
+		if sid := strings.TrimSpace(raw); sid != "" {
+			set[sid] = struct{}{}
+		}
+	}
+	for _, sid := range explicit {
+		add(sid)
+	}
+	artID := strings.TrimSpace(artifactID)
+	if knownArt != nil {
+		add(knownArt.CreatorSessionID)
+		add(knownArt.LatestSessionID)
+	} else if artID != "" && s.artifactRepo != nil {
+		if art, err := s.artifactRepo.GetArtifact(ctx, artID, true); err == nil && art != nil {
+			add(art.CreatorSessionID)
+			add(art.LatestSessionID)
+		}
+	}
+	if artID != "" {
+		if lister, ok := s.artifactRepo.(artifactSessionLinksLister); ok {
+			if linked, err := lister.ListArtifactLinkedSessions(ctx, artID); err == nil {
+				for _, sid := range linked {
+					add(sid)
+				}
+			}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
 func (s *Service) publishVersionChanged(summary *corev1.ArtifactSummary, action string) {
 	if summary == nil {
 		return
 	}
 	nowMs := s.now().UnixMilli()
+	primarySID := strings.TrimSpace(summary.GetLatestSessionId())
+	if primarySID == "" {
+		primarySID = strings.TrimSpace(summary.GetCreatorSessionId())
+	}
+	artStub := &contracts.ArtifactRecord{
+		ArtifactID:       summary.GetArtifactId(),
+		CreatorSessionID: summary.GetCreatorSessionId(),
+		LatestSessionID:  summary.GetLatestSessionId(),
+	}
 	meta := artifactEventMeta{
 		projectID:  summary.GetProjectId(),
-		sessionID:  summary.GetLatestSessionId(),
+		sessionID:  primarySID,
+		sessionIDs: s.collectArtifactSessionIDs(context.Background(), summary.GetArtifactId(), artStub, primarySID),
 		artifactID: summary.GetArtifactId(),
 	}
 	s.broadcastEvent(meta, &corev1.WatchArtifactEventsResponse{
@@ -1994,6 +2148,7 @@ func (s *Service) broadcastHoldChanged(snap *holdSnapshot, held bool) {
 	meta := artifactEventMeta{
 		projectID:  projID,
 		sessionID:  hold.GetSessionId(),
+		sessionIDs: s.collectArtifactSessionIDs(context.Background(), hold.GetArtifactId(), nil, hold.GetSessionId()),
 		artifactID: hold.GetArtifactId(),
 	}
 	s.broadcastEvent(meta, &corev1.WatchArtifactEventsResponse{
@@ -2113,9 +2268,14 @@ func (s *Service) publishCommentChanged(
 	}
 
 	nowMs := s.now().UnixMilli()
+	primarySID := strings.TrimSpace(thread.GetCreatorSessionId())
+	if primarySID == "" {
+		primarySID = strings.TrimSpace(thread.GetSentSessionId())
+	}
 	meta := artifactEventMeta{
 		projectID:  projectID,
-		sessionID:  thread.GetCreatorSessionId(),
+		sessionID:  primarySID,
+		sessionIDs: s.collectArtifactSessionIDs(ctx, artID, art, thread.GetCreatorSessionId(), thread.GetSentSessionId()),
 		artifactID: artID,
 	}
 	var threadPayload *corev1.CommentThread
@@ -2184,7 +2344,7 @@ func matchesEventFilter(filter *corev1.WatchArtifactEventsRequest, meta artifact
 			return false
 		}
 	}
-	if sid := strings.TrimSpace(filter.GetSessionId()); sid != "" && meta.sessionID != sid {
+	if sid := strings.TrimSpace(filter.GetSessionId()); sid != "" && !meta.matchesSession(sid) {
 		return false
 	}
 	return true

@@ -328,14 +328,18 @@ func (p *ArtifactToolProvider) beginArtifactTurnWrite(
 	}
 }
 
-// requireSessionArtifactAccess 校验目标产物必须归属当前会话作用域（项目隔离或单仓会话关联），
-// 防止跨项目与跨会话读取、篡改、删除或版本恢复越权（P0-2）。
+// requireSessionArtifactAccess 校验目标产物必须归属当前会话作用域（项目隔离或单仓会话关联）；
+// 当 requireSessionOwnership 为 true（如更新、软删、恢复或覆盖导入等变更操作）时，
+// 即使在同一虚拟项目下也要求产物与当前会话直接关联（CreatorSessionId、LatestSessionId 或 artifact_session_links），
+// 防止同项目跨会话误改或误删其他会话产物。
 func (p *ArtifactToolProvider) requireSessionArtifactAccess(
 	ctx context.Context,
 	sessCtx *contracts.ArtifactSessionContext,
 	artifactID string,
 	includeDeleted bool,
+	requireSessionOwnership ...bool,
 ) (*corev1.GetArtifactResponse, error) {
+	forWrite := len(requireSessionOwnership) > 0 && requireSessionOwnership[0]
 	artID := strings.TrimSpace(artifactID)
 	if artID == "" {
 		return nil, fmt.Errorf("artifact_id is required")
@@ -366,7 +370,19 @@ func (p *ArtifactToolProvider) requireSessionArtifactAccess(
 		if artProj != scopeProj {
 			return nil, fmt.Errorf("artifact %q is outside the current project scope", artID)
 		}
-		return artResp, nil
+		if !forWrite {
+			return artResp, nil
+		}
+		if scopeSess == "" {
+			return nil, fmt.Errorf("authenticated session is required to modify artifact %q", artID)
+		}
+		if strings.TrimSpace(art.GetCreatorSessionId()) == scopeSess || strings.TrimSpace(art.GetLatestSessionId()) == scopeSess {
+			return artResp, nil
+		}
+		if p.sessionHasLinkedArtifact(ctx, scopeSess, artID, includeDeleted, scopeProj) {
+			return artResp, nil
+		}
+		return nil, fmt.Errorf("artifact %q belongs to another session and cannot be modified by session %q", artID, scopeSess)
 	}
 
 	// 单仓会话（sessCtx.ProjectID == ""）：目标产物必须同样无项目归属且与当前会话关联。
@@ -376,7 +392,7 @@ func (p *ArtifactToolProvider) requireSessionArtifactAccess(
 	if strings.TrimSpace(art.GetCreatorSessionId()) == scopeSess || strings.TrimSpace(art.GetLatestSessionId()) == scopeSess {
 		return artResp, nil
 	}
-	if p.sessionHasLinkedArtifact(ctx, scopeSess, artID, includeDeleted) {
+	if p.sessionHasLinkedArtifact(ctx, scopeSess, artID, includeDeleted, "") {
 		return artResp, nil
 	}
 	return nil, fmt.Errorf("artifact %q is outside the current session scope", artID)
@@ -387,11 +403,14 @@ func (p *ArtifactToolProvider) sessionHasLinkedArtifact(
 	sessionID string,
 	artifactID string,
 	includeDeleted bool,
+	expectedProjectID string,
 ) bool {
+	wantProj := strings.TrimSpace(expectedProjectID)
 	cursor := ""
 	seenCursors := make(map[string]struct{})
 	for page := 0; page < 20; page++ {
 		resp, err := p.svc.ListArtifacts(ctx, &corev1.ListArtifactsRequest{
+			ProjectId:      wantProj,
 			SessionId:      sessionID,
 			IncludeDeleted: includeDeleted,
 			PageSize:       200,
@@ -401,7 +420,7 @@ func (p *ArtifactToolProvider) sessionHasLinkedArtifact(
 			return false
 		}
 		for _, item := range resp.GetArtifacts() {
-			if item != nil && strings.TrimSpace(item.GetArtifactId()) == artifactID && strings.TrimSpace(item.GetProjectId()) == "" {
+			if item != nil && strings.TrimSpace(item.GetArtifactId()) == artifactID && strings.TrimSpace(item.GetProjectId()) == wantProj {
 				return true
 			}
 		}
@@ -518,10 +537,24 @@ func (p *ArtifactToolProvider) verifyCommentThreadScope(
 	}
 }
 
+type singleCommentThreadReader interface {
+	GetCommentThread(ctx context.Context, threadID string) (*corev1.CommentThread, error)
+}
+
 func (p *ArtifactToolProvider) findCommentThreadByID(ctx context.Context, threadID string) (*corev1.CommentThread, error) {
 	tid := strings.TrimSpace(threadID)
 	if tid == "" {
 		return nil, fmt.Errorf("thread_id is required")
+	}
+	if reader, ok := p.svc.(singleCommentThreadReader); ok {
+		th, err := reader.GetCommentThread(ctx, tid)
+		if err != nil {
+			return nil, err
+		}
+		if th == nil {
+			return nil, fmt.Errorf("comment thread %q not found", tid)
+		}
+		return th, nil
 	}
 	resp, err := p.svc.ListCommentThreads(ctx, &corev1.ListCommentThreadsRequest{
 		IncludeResolved: true,
@@ -535,6 +568,58 @@ func (p *ArtifactToolProvider) findCommentThreadByID(ctx context.Context, thread
 		}
 	}
 	return nil, fmt.Errorf("comment thread %q not found", tid)
+}
+
+func sanitizeCommentThreadForSession(th *corev1.CommentThread, sessCtx *contracts.ArtifactSessionContext) *corev1.CommentThread {
+	if th == nil {
+		return nil
+	}
+	currSID := ""
+	if sessCtx != nil {
+		currSID = strings.TrimSpace(sessCtx.SessionID)
+	}
+	entries := th.GetEntries()
+	needFilter := false
+	for _, e := range entries {
+		if e == nil || (e.GetSentUnixMs() == 0 && strings.TrimSpace(e.GetAuthorSessionId()) != currSID) {
+			needFilter = true
+			break
+		}
+	}
+	if !needFilter {
+		return th
+	}
+	cloned, ok := proto.Clone(th).(*corev1.CommentThread)
+	if !ok || cloned == nil {
+		return th
+	}
+	kept := make([]*corev1.CommentEntry, 0, len(entries))
+	for _, e := range cloned.GetEntries() {
+		if e == nil {
+			continue
+		}
+		if e.GetSentUnixMs() == 0 && strings.TrimSpace(e.GetAuthorSessionId()) != currSID {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	cloned.Entries = kept
+	return cloned
+}
+
+func threadHasVisibleUnsentEntry(th *corev1.CommentThread) bool {
+	if th == nil {
+		return false
+	}
+	if th.GetSentUnixMs() == 0 {
+		return true
+	}
+	for _, e := range th.GetEntries() {
+		if e != nil && e.GetSentUnixMs() == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // ==============================
@@ -581,27 +666,23 @@ func (p *ArtifactToolProvider) handleList(
 
 	projID := strings.TrimSpace(args.ProjectID)
 	sessFilter := strings.TrimSpace(args.SessionID)
+	effSessionID := strings.TrimSpace(sessionID)
+	if sessCtx != nil && strings.TrimSpace(sessCtx.SessionID) != "" {
+		effSessionID = strings.TrimSpace(sessCtx.SessionID)
+	}
 	switch strings.ToLower(strings.TrimSpace(args.Scope)) {
-	case "session":
-		if sessFilter == "" {
-			sessFilter = sessionID
-		}
-	case "project":
-		if projID == "" && sessCtx != nil {
-			projID = strings.TrimSpace(sessCtx.ProjectID)
-		}
-	case "all":
-		// 若会话绑定到具体虚拟项目，依然限制在同一项目作用域内防止跨项目越权。
+	case "project", "all":
+		// 仅显式传 scope == "project" 或 "all" 时放宽为项目级只读列表；仍严格限制在当前项目边界内。
 		if projID == "" && sessCtx != nil && strings.TrimSpace(sessCtx.ProjectID) != "" {
 			projID = strings.TrimSpace(sessCtx.ProjectID)
 		}
 	default:
-		if projID == "" && sessFilter == "" {
-			if sessCtx != nil && strings.TrimSpace(sessCtx.ProjectID) != "" {
-				projID = strings.TrimSpace(sessCtx.ProjectID)
-			} else if sessionID != "" {
-				sessFilter = sessionID
-			}
+		// 默认 scope == ""（或 "session"）且存在会话上下文时，默认按当前会话过滤产物列表。
+		if sessFilter == "" && effSessionID != "" {
+			sessFilter = effSessionID
+		}
+		if projID == "" && sessCtx != nil && strings.TrimSpace(sessCtx.ProjectID) != "" {
+			projID = strings.TrimSpace(sessCtx.ProjectID)
 		}
 	}
 
@@ -955,7 +1036,7 @@ func (p *ArtifactToolProvider) handleUpdate(
 		return toolErrorResult("at least one of files, edits, delete_paths, or title must be provided"), nil
 	}
 
-	if _, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false); err != nil {
+	if _, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false, true); err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 
@@ -1008,7 +1089,7 @@ func (p *ArtifactToolProvider) handleDelete(
 	if artID == "" {
 		return toolErrorResult("artifact_id is required"), nil
 	}
-	if _, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false); err != nil {
+	if _, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false, true); err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 
@@ -1075,7 +1156,7 @@ func (p *ArtifactToolProvider) handleRestore(
 	if artID == "" || args.TargetVersion == 0 {
 		return toolErrorResult("artifact_id and target_version are required"), nil
 	}
-	if _, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false); err != nil {
+	if _, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false, true); err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 
@@ -1197,37 +1278,35 @@ func (p *ArtifactToolProvider) handleCommentRead(
 		}
 	}
 
-	includeResolved := args.IncludeResolved
 	if threadID != "" {
-		// 指定 thread_id 精确读取时允许查看已解决线程，避免找不到已解决历史线程。
-		includeResolved = true
+		matched, fErr := p.findCommentThreadByID(ctx, threadID)
+		if fErr != nil {
+			return toolErrorResult(fErr.Error()), nil
+		}
+		if targetKind != corev1.CommentTargetKind_COMMENT_TARGET_KIND_UNSPECIFIED && matched.GetTargetKind() != targetKind {
+			return toolErrorResult(fmt.Sprintf("comment thread %q does not match requested target_kind", threadID)), nil
+		}
+		if targetID != "" && strings.TrimSpace(matched.GetTargetId()) != targetID {
+			return toolErrorResult(fmt.Sprintf("comment thread %q does not belong to target %q", threadID, targetID)), nil
+		}
+		if err := p.verifyCommentThreadScope(ctx, sessCtx, matched); err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		sanitized := sanitizeCommentThreadForSession(matched, sessCtx)
+		if args.OnlyUnsent && !threadHasVisibleUnsentEntry(sanitized) {
+			return artifactProtoJSONResult(&corev1.ListCommentThreadsResponse{})
+		}
+		return artifactProtoJSONResult(&corev1.ListCommentThreadsResponse{Threads: []*corev1.CommentThread{sanitized}})
 	}
 
 	resp, err := p.svc.ListCommentThreads(ctx, &corev1.ListCommentThreadsRequest{
 		TargetKind:      targetKind,
 		TargetId:        targetID,
-		IncludeResolved: includeResolved,
+		IncludeResolved: args.IncludeResolved,
 		OnlyUnsent:      args.OnlyUnsent,
 	})
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
-	}
-
-	if threadID != "" {
-		var matched *corev1.CommentThread
-		for _, th := range resp.GetThreads() {
-			if th != nil && strings.TrimSpace(th.GetThreadId()) == threadID {
-				matched = th
-				break
-			}
-		}
-		if matched == nil {
-			return toolErrorResult(fmt.Sprintf("comment thread %q not found", threadID)), nil
-		}
-		if err := p.verifyCommentThreadScope(ctx, sessCtx, matched); err != nil {
-			return toolErrorResult(err.Error()), nil
-		}
-		return artifactProtoJSONResult(&corev1.ListCommentThreadsResponse{Threads: []*corev1.CommentThread{matched}})
 	}
 
 	filtered := make([]*corev1.CommentThread, 0, len(resp.GetThreads()))
@@ -1246,7 +1325,11 @@ func (p *ArtifactToolProvider) handleCommentRead(
 			}
 			continue
 		}
-		filtered = append(filtered, th)
+		sanitized := sanitizeCommentThreadForSession(th, sessCtx)
+		if args.OnlyUnsent && !threadHasVisibleUnsentEntry(sanitized) {
+			continue
+		}
+		filtered = append(filtered, sanitized)
 	}
 	if len(filtered) == 0 && scopeErr != nil {
 		return toolErrorResult(scopeErr.Error()), nil
@@ -1368,7 +1451,7 @@ func (p *ArtifactToolProvider) handleImport(
 		}
 		// 前置核验目标产物归属作用域，防止越权向跨项目/跨会话产物导入写入。
 		var accessErr error
-		existingArt, accessErr = p.requireSessionArtifactAccess(ctx, sessCtx, artID, false)
+		existingArt, accessErr = p.requireSessionArtifactAccess(ctx, sessCtx, artID, false, true)
 		if accessErr != nil {
 			return toolErrorResult(accessErr.Error()), nil
 		}

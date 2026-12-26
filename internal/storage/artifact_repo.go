@@ -1062,6 +1062,37 @@ INSERT INTO artifact_version_files (
 	return nil
 }
 
+// ListArtifactLinkedSessions 查询 artifact_session_links 表中关联至指定产物的全部会话 ID。
+func (s *SQLiteStore) ListArtifactLinkedSessions(ctx context.Context, artifactID string) ([]string, error) {
+	aid := strings.TrimSpace(artifactID)
+	if aid == "" {
+		return nil, nil
+	}
+	rows, err := s.sqlDB.QueryContext(ctx, `
+SELECT session_id
+FROM artifact_session_links
+WHERE artifact_id = ?`, aid)
+	if err != nil {
+		return nil, fmt.Errorf("list artifact_session_links for %q: %w", aid, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []string
+	for rows.Next() {
+		var sid string
+		if scanErr := rows.Scan(&sid); scanErr != nil {
+			return nil, fmt.Errorf("scan artifact_session_links: %w", scanErr)
+		}
+		if trimmed := strings.TrimSpace(sid); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate artifact_session_links: %w", err)
+	}
+	return out, nil
+}
+
 func touchArtifactSessionLinkTx(ctx context.Context, tx *sql.Tx, sessionID, artifactID string, touchedUnixMs int64) error {
 	var exists int
 	err := tx.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE session_id = ?`, sessionID).Scan(&exists)

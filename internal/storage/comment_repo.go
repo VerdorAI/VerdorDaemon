@@ -420,9 +420,19 @@ func (s *SQLiteStore) DeleteCommentThread(ctx context.Context, threadID string) 
 // DeleteUnsentComment 删除单条尚未发送的评论草稿；若所在线程已无其余条目则一并删除线程。
 // 若目标评论已标记发送（sent_unix_ms > 0），则拒绝删除并返回 [contracts.ErrPreconditionFailed]。
 func (s *SQLiteStore) DeleteUnsentComment(ctx context.Context, commentID string) (bool, bool, string, corev1.CommentTargetKind, string, error) {
+	deleted, threadDeleted, th, err := s.DeleteUnsentCommentWithThread(ctx, commentID)
+	if th == nil {
+		return deleted, threadDeleted, "", corev1.CommentTargetKind_COMMENT_TARGET_KIND_UNSPECIFIED, "", err
+	}
+	return deleted, threadDeleted, th.ThreadID, th.TargetKind, th.TargetID, err
+}
+
+// DeleteUnsentCommentWithThread 在单事务内删除未发送评论草稿并返回原评论线程元数据（含 creator_session_id），
+// 供上层事件总线在空线程被级联移除时仍能精准投递至按单 session_id 订阅的客户端。
+func (s *SQLiteStore) DeleteUnsentCommentWithThread(ctx context.Context, commentID string) (bool, bool, *contracts.CommentThreadRecord, error) {
 	cid := strings.TrimSpace(commentID)
 	if cid == "" {
-		return false, false, "", corev1.CommentTargetKind_COMMENT_TARGET_KIND_UNSPECIFIED, "", fmt.Errorf("%w: comment_id is required", contracts.ErrInvalidArgument)
+		return false, false, nil, fmt.Errorf("%w: comment_id is required", contracts.ErrInvalidArgument)
 	}
 
 	s.writeMu.Lock()
@@ -430,59 +440,75 @@ func (s *SQLiteStore) DeleteUnsentComment(ctx context.Context, commentID string)
 
 	tx, err := s.sqlDB.BeginTx(ctx, nil)
 	if err != nil {
-		return false, false, "", corev1.CommentTargetKind_COMMENT_TARGET_KIND_UNSPECIFIED, "", fmt.Errorf("begin delete unsent comment tx: %w", err)
+		return false, false, nil, fmt.Errorf("begin delete unsent comment tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	var (
-		threadID      string
+		threadRec     contracts.CommentThreadRecord
 		entrySentMs   int64
-		threadSentMs  int64
 		targetKindInt int32
-		targetID      string
+		statusInt     int32
 	)
 	err = tx.QueryRowContext(ctx, `
-SELECT e.thread_id, e.sent_unix_ms, t.sent_unix_ms, t.target_kind, t.target_id
+SELECT
+	e.thread_id, e.sent_unix_ms,
+	t.target_kind, t.target_id, t.creator_session_id, t.anchor_json,
+	t.status, t.sent_session_id, t.sent_unix_ms, t.created_unix_ms, t.updated_unix_ms, t.resolved_unix_ms
 FROM comment_entries e
 JOIN comment_threads t ON t.thread_id = e.thread_id
-WHERE e.comment_id = ?`, cid).Scan(&threadID, &entrySentMs, &threadSentMs, &targetKindInt, &targetID)
+WHERE e.comment_id = ?`, cid).Scan(
+		&threadRec.ThreadID,
+		&entrySentMs,
+		&targetKindInt,
+		&threadRec.TargetID,
+		&threadRec.CreatorSessionID,
+		&threadRec.AnchorJSON,
+		&statusInt,
+		&threadRec.SentSessionID,
+		&threadRec.SentUnixMs,
+		&threadRec.CreatedUnixMs,
+		&threadRec.UpdatedUnixMs,
+		&threadRec.ResolvedUnixMs,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, false, "", corev1.CommentTargetKind_COMMENT_TARGET_KIND_UNSPECIFIED, "", nil
+		return false, false, nil, nil
 	}
 	if err != nil {
-		return false, false, "", corev1.CommentTargetKind_COMMENT_TARGET_KIND_UNSPECIFIED, "", fmt.Errorf("query comment entry %q: %w", cid, err)
+		return false, false, nil, fmt.Errorf("query comment entry %q: %w", cid, err)
 	}
 
-	targetKind := corev1.CommentTargetKind(targetKindInt)
-	if entrySentMs > 0 || threadSentMs > 0 {
-		return false, false, threadID, targetKind, targetID, fmt.Errorf("%w: cannot delete already sent comment %q", contracts.ErrPreconditionFailed, cid)
+	threadRec.TargetKind = corev1.CommentTargetKind(targetKindInt)
+	threadRec.Status = corev1.CommentThreadStatus(statusInt)
+	if entrySentMs > 0 || threadRec.SentUnixMs > 0 {
+		return false, false, &threadRec, fmt.Errorf("%w: cannot delete already sent comment %q", contracts.ErrPreconditionFailed, cid)
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM comment_entries WHERE comment_id = ?`, cid); err != nil {
-		return false, false, threadID, targetKind, targetID, fmt.Errorf("delete unsent comment entry %q: %w", cid, err)
+		return false, false, &threadRec, fmt.Errorf("delete unsent comment entry %q: %w", cid, err)
 	}
 
 	var remaining int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM comment_entries WHERE thread_id = ?`, threadID).Scan(&remaining); err != nil {
-		return false, false, threadID, targetKind, targetID, fmt.Errorf("count remaining entries in thread %q: %w", threadID, err)
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM comment_entries WHERE thread_id = ?`, threadRec.ThreadID).Scan(&remaining); err != nil {
+		return false, false, &threadRec, fmt.Errorf("count remaining entries in thread %q: %w", threadRec.ThreadID, err)
 	}
 
 	threadDeleted := false
 	if remaining == 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM comment_threads WHERE thread_id = ?`, threadID); err != nil {
-			return false, false, threadID, targetKind, targetID, fmt.Errorf("delete empty comment thread %q: %w", threadID, err)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM comment_threads WHERE thread_id = ?`, threadRec.ThreadID); err != nil {
+			return false, false, &threadRec, fmt.Errorf("delete empty comment thread %q: %w", threadRec.ThreadID, err)
 		}
 		threadDeleted = true
 	} else {
-		if _, err := tx.ExecContext(ctx, `UPDATE comment_threads SET updated_unix_ms = ? WHERE thread_id = ?`, time.Now().UnixMilli(), threadID); err != nil {
-			return false, false, threadID, targetKind, targetID, fmt.Errorf("update thread %q updated_unix_ms: %w", threadID, err)
+		if _, err := tx.ExecContext(ctx, `UPDATE comment_threads SET updated_unix_ms = ? WHERE thread_id = ?`, time.Now().UnixMilli(), threadRec.ThreadID); err != nil {
+			return false, false, &threadRec, fmt.Errorf("update thread %q updated_unix_ms: %w", threadRec.ThreadID, err)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return false, false, threadID, targetKind, targetID, fmt.Errorf("commit delete unsent comment %q: %w", cid, err)
+		return false, false, &threadRec, fmt.Errorf("commit delete unsent comment %q: %w", cid, err)
 	}
-	return true, threadDeleted, threadID, targetKind, targetID, nil
+	return true, threadDeleted, &threadRec, nil
 }
 
 // MarkCommentsSent 批量将未发送的评论线程及其内部草稿条目标记为已发送至指定会话（幂等不覆写首次发送时间）。

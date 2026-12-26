@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -266,7 +267,7 @@ func (m *Manager) CreateWorktree(ctx context.Context, workspaceRoot, branch, bas
 			meta,
 		).WithViolations(contracts.NewFieldViolation("branch", contracts.ReasonGitBranchInvalidName, meta))
 	}
-	if strings.Contains(branch, "..") || strings.HasPrefix(branch, "-") {
+	if strings.Contains(branch, "..") || strings.HasPrefix(branch, "-") || hasGitRefUnsafeChars(branch) {
 		meta := map[string]string{"branch": branch}
 		return nil, contracts.NewCodedError(
 			contracts.ErrInvalidArgument,
@@ -276,17 +277,43 @@ func (m *Manager) CreateWorktree(ctx context.Context, workspaceRoot, branch, bas
 		).WithViolations(contracts.NewFieldViolation("branch", contracts.ReasonGitBranchInvalidName, meta))
 	}
 
-	dest := strings.TrimSpace(targetPath)
-	if dest == "" {
+	cleanBaseRef := strings.TrimSpace(baseRef)
+	if cleanBaseRef != "" {
+		if strings.HasPrefix(cleanBaseRef, "-") || hasGitRefUnsafeChars(cleanBaseRef) {
+			meta := map[string]string{"branch": cleanBaseRef}
+			return nil, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonGitBranchInvalidName,
+				fmt.Sprintf("invalid base_ref %q", cleanBaseRef),
+				meta,
+			).WithViolations(contracts.NewFieldViolation("base_ref", contracts.ReasonGitBranchInvalidName, meta))
+		}
+	}
+
+	managedWorktreesBase := filepath.Join(filepath.Dir(topLevel), ".verdor-worktrees")
+	rawTarget := strings.TrimSpace(targetPath)
+	var dest string
+	if rawTarget == "" {
 		repoName := filepath.Base(topLevel)
 		sanitized := sanitizeBranchForPath(branch)
-		dest = filepath.Join(filepath.Dir(topLevel), ".verdor-worktrees", fmt.Sprintf("%s-%s", repoName, sanitized))
-	} else if !filepath.IsAbs(dest) {
-		dest = filepath.Join(topLevel, dest)
+		dest = filepath.Join(managedWorktreesBase, fmt.Sprintf("%s-%s", repoName, sanitized))
+		if resolved, rErr := resolveWorktreeTargetPath(dest); rErr == nil {
+			dest = resolved
+		} else {
+			dest = filepath.Clean(dest)
+		}
+	} else {
+		validatedDest, pathErr := m.validateWorktreeTargetPath(rawTarget, topLevel, root, managedWorktreesBase)
+		if pathErr != nil {
+			return nil, pathErr
+		}
+		dest = validatedDest
 	}
-	dest = filepath.Clean(dest)
 
-	if info, statErr := os.Stat(dest); statErr == nil {
+	if info, statErr := os.Lstat(dest); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: target worktree path %q must not be a symlink", contracts.ErrPermissionDenied, dest)
+		}
 		meta := map[string]string{"branch": branch}
 		if !info.IsDir() {
 			return nil, contracts.NewCodedError(
@@ -307,24 +334,24 @@ func (m *Manager) CreateWorktree(ctx context.Context, workspaceRoot, branch, bas
 		}
 	}
 
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return nil, fmt.Errorf("create worktree parent dir: %w", err)
 	}
 
-	// 检测目标本地分支是否已存在，已存在则直接检出而非 -b 新建。
+	// 检测目标本地分支是否已存在，已存在则直接检出而非 -b 新建；使用 `--` 阻断选项注入。
 	_, _, refErr := runGit(ctx, topLevel, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 	var args []string
 	if refErr == nil {
-		args = []string{"worktree", "add", dest, branch}
+		args = []string{"worktree", "add", "--", dest, branch}
 	} else {
-		args = []string{"worktree", "add", "-b", branch, dest}
-		if ref := strings.TrimSpace(baseRef); ref != "" {
-			args = append(args, ref)
+		args = []string{"worktree", "add", "-b", branch, "--", dest}
+		if cleanBaseRef != "" {
+			args = append(args, cleanBaseRef)
 		}
 	}
 
 	if _, stderr, err := runGit(ctx, topLevel, args...); err != nil {
-		return nil, classifyGitWorktreeAddError(err, stderr, branch, strings.TrimSpace(baseRef))
+		return nil, classifyGitWorktreeAddError(err, stderr, branch, cleanBaseRef)
 	}
 
 	resolvedDest := dest
@@ -914,6 +941,90 @@ func parseWorktreeListPorcelain(output string) []*corev1.WorktreeInfo {
 	}
 	flush()
 	return result
+}
+
+func hasGitRefUnsafeChars(ref string) bool {
+	for _, r := range ref {
+		if r == 0 || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveWorktreeTargetPath(rawPath string) (string, error) {
+	cleaned := filepath.Clean(rawPath)
+	if !filepath.IsAbs(cleaned) {
+		return "", fmt.Errorf("%w: worktree path %q must be absolute", contracts.ErrInvalidArgument, rawPath)
+	}
+	if st, err := os.Lstat(cleaned); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: target worktree path %q must not be a symlink", contracts.ErrPermissionDenied, rawPath)
+	}
+	cur := cleaned
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			out := resolved
+			for i := len(tail) - 1; i >= 0; i-- {
+				out = filepath.Join(out, tail[i])
+			}
+			return filepath.Clean(out), nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: resolve worktree path %q: %v", contracts.ErrPermissionDenied, rawPath, err)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+	return cleaned, nil
+}
+
+func (m *Manager) validateWorktreeTargetPath(rawTarget, topLevel, root, managedWorktreesBase string) (string, error) {
+	if strings.ContainsRune(rawTarget, 0) {
+		return "", fmt.Errorf("%w: target worktree path contains NUL byte", contracts.ErrInvalidArgument)
+	}
+	if utility.HasParentSegment(rawTarget) {
+		return "", fmt.Errorf("%w: target worktree path %q contains parent traversal '..'", contracts.ErrPermissionDenied, rawTarget)
+	}
+	cand := rawTarget
+	if !filepath.IsAbs(cand) {
+		cand = filepath.Join(topLevel, cand)
+	}
+	resolvedDest, err := resolveWorktreeTargetPath(cand)
+	if err != nil {
+		return "", err
+	}
+
+	var allowedBases []string
+	addBase := func(p string) {
+		if strings.TrimSpace(p) == "" {
+			return
+		}
+		if resolved, rErr := resolveWorktreeTargetPath(p); rErr == nil {
+			allowedBases = append(allowedBases, resolved)
+		} else {
+			allowedBases = append(allowedBases, filepath.Clean(p))
+		}
+	}
+	addBase(managedWorktreesBase)
+	if m != nil && strings.TrimSpace(m.daemonDir) != "" {
+		addBase(filepath.Join(m.daemonDir, "worktrees"))
+	}
+	addBase(topLevel)
+	addBase(root)
+
+	for _, base := range allowedBases {
+		if base == "" || resolvedDest == base {
+			continue
+		}
+		if utility.IsPathWithinBase(resolvedDest, base) {
+			return resolvedDest, nil
+		}
+	}
+	return "", fmt.Errorf("%w: target worktree path %q escapes managed worktree and authorized workspace boundaries", contracts.ErrPermissionDenied, rawTarget)
 }
 
 func sanitizeBranchForPath(branch string) string {
