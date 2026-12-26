@@ -1,75 +1,75 @@
-<!-- init-deep:synced@03c201b -->
+<!-- init-deep:synced@34d452a -->
 
 # daemon · 知识索引
 
 ## 概述
 
-`VerdorDaemon` 的核心多会话运行时宿主，负责管理活跃 `SessionActor` 池、懒唤醒与三层闲置休眠驱逐（`pool_idle.go`）、单会话单协程事件循环（含权限模式无缝热切、多形态附件暂存与同轮上下文净变更前置注入）、跨端 HITL 工具审批仲裁（`ApprovalBroker`）、全局事件通知总线（`NoticeBus`）、会话语义标签管理、受控自更新 RPC，以及向 `internal/transport` 暴露 gRPC 服务端点适配器（`ConfigService` 已收口于 `internal/config`）。
+`VerdorDaemon` 的核心多会话运行时宿主，统筹活跃 `SessionActor` 池、懒唤醒与三层闲置休眠驱逐、单会话单协程事件循环与权威 `SessionRuntimeState` 投影、运行中消息投递（原生 Steer / 边界停段重发 / FollowUp 队列与重启富载荷恢复）、对话途中权限模式/模型/思考深度热切优先与安全边界重启续跑、每会话保序后台任务队列与防休眠保护、跨渠道对话接续与四大崩溃点恢复、会话归档 v2（四阶段风险预检、30 天快照自动释放与受控 `request_session_archive` 工具）、纯内存瞬时回调总线 `CallbackBus`、跨端 HITL 审批仲裁 `ApprovalBroker` 与外部工具统一审批表、全局通知总线 `NoticeBus`、输入舱草稿/Right Side/Recap/自动打标，以及向 `internal/transport` 暴露全套 `verdor.core.v1` gRPC 服务端点适配器。
 
 ## 目录结构
 
 ```text
 internal/daemon/
-├── doc.go                        # 包级契约：Actor、序列号、慢消费者断路与审批仲裁
-├── pool.go / pool_sessions.go    # DaemonCorePool：会话注册表、CreateSessionStream、ForkSession 与级联删除
-├── pool_idle.go                  # 三层闲置治理（热体休眠、ACP 空桶回收、进程软上限 LRU 与冷 Actor 卸载）
-├── pool_tags.go                  # 会话标签定义/绑定及 UpdateSessionMetadata（触发上下文净变更入队）
+├── doc.go                                # 包级契约：单协程 Actor、序列号、慢端断路与审批仲裁
+├── pool.go / pool_sessions.go / pool_idle.go / pool_tags.go / pool_automation.go
+│                                         # DaemonCorePool：会话生命周期、三层闲置治理、统一标签库批量更新与自动化探测
+├── pool_archive.go / pool_archive_git.go / pool_archive_preview.go / pool_archive_restore.go / pool_archive_maintenance.go / archive_tool.go
+│                                         # 会话归档 v2（四阶段预检、30 天快照 GC、闲置自动归档与 AI request_session_archive 工具）
+├── pool_continuation.go / actor_continuation.go / continuation_{budget,extract,i18n,preview,purify,summary}.go
+│                                         # 跨渠道对话接续 6 项 RPC、历史净化/预算核算、流式摘要与四大崩溃点恢复
 ├── actor.go / actor_commands.go / actor_events.go / actor_buffers.go / actor_watch.go / actor_slash.go / actor_rollback.go
-│                                 # SessionActor：单会话单协程循环、1024 幂等环、2048 帧环、慢端断路、对称 /undo · /redo 斜杠命令与双轨三模原位回退（支持休眠态 FILES_ONLY 零唤醒）
-├── actor_delivery.go              # 同轮注入的异步回执、整轮结算后的宿主追问队列与持久恢复（design/0054）
-├── actor_control_mode.go         # AI_MANAGED ⇄ USER_TAKEN_OVER 控制权互斥门禁、接管增量摘要与跨会话审批决策上下文提取（design/0044）
-├── actor_lifecycle.go            # singleflight 懒唤醒 EnsureHarness、休眠与拓扑变更重建屏障
-├── actor_mode_switch.go          # 对话途中权限模式（含 YOLO）于安全边界掐断重启与续跑编排
-├── actor_attachments.go          # 回合多模态附件校验（16 枚 / 单图 10 MiB / 总 20 MiB）、压缩包拦截与暂存
-├── approval.go                   # ApprovalBroker：First-Decision-Wins 跨端审批仲裁
-├── notice.go                     # NoticeBus：512 条历史重放与 256 帧有界全局通知流
-├── metadata.go                   # 客户端身份提取与跨端元信息辅助
-├── grpc_node.go / grpc_node_update.go
-│                                 # NodeService（Handshake / ListHarnesses / WarmupHarness / CheckDaemonUpdate / UpdateDaemon）
-├── grpc_notice.go / grpc_session.go / grpc_workspace.go / grpc_plugin.go / grpc_project.go
-│                                 # Notice / Session / Workspace / Plugin / Project gRPC 适配
-├── mcp_bridge_wiring.go          # 会话级 MCP 网关与内置工具接线
-├── project_tool.go / project_translate.go # 虚拟项目工具及路径转义接线
-├── subsession_tools.go           # 子会话派发与生命周期工具
-├── subsession_orchestration_tools.go # 跨 Provider 发现（list_available_providers）、read/wait_subsessions 与 create_new_session（design/0044）
-└── *_test.go                     # Actor、懒唤醒、模式切换、控制权互斥、标签净变更、自更新与回归测试
+│                                         # SessionActor：主循环、1024 幂等环、2048 帧环、慢端断路、/undo·/redo 与双轨三模回退
+├── actor_runtime_state.go / actor_lifecycle.go / actor_reopen_async.go / actor_mode_switch.go / actor_approval_exec.go
+│                                         # 权威 SessionRuntimeState 镜像、singleflight 懒唤醒、循环外异步重建、热切与循环外审批执行
+├── actor_delivery.go / actor_deliver_turn.go / actor_boundary_delivery.go / actor_manage_delivery.go / actor_turn_queue.go
+│                                         # 同轮 Steer / ReAct 边界插入 / 宿主队列（上限 64）/ 休眠队列落库与原生下一步输入预测
+├── actor_background.go / actor_attachments.go / actor_control_mode.go / attachments_perm_*.go
+│                                         # 每会话 128 槽保序后台队列（8 槽终态预留）防休眠、附件暂存与 AI_MANAGED ⇄ USER_TAKEN_OVER 互斥门禁
+├── approval.go / external_approval_broker.go / notice.go / notice_summary.go / notice_repo_description.go / callback.go / metadata.go
+│                                         # ApprovalBroker、统一外部审批注册表、NoticeBus（512 历史/256 队列）、纯内存 CallbackBus（128 队列）
+├── session_draft.go / session_right_side.go / session_recap.go / session_autotag.go / rename_proposal.go / computer_redact.go
+│                                         # 输入舱草稿、Right Side 乐观并发持久化、会话 Recap、自动打标、改名提案与 Computer C5 脱敏
+├── mcp_bridge_wiring.go / project_tool.go / project_tool_batch.go / project_translate.go / subsession_tools.go / subsession_orchestration_tools.go
+│                                         # 会话 MCP 网关接线、虚拟项目挂载/批量工具与跨 Provider 子会话编排工具
+├── grpc_{node,node_auth,node_direct,node_installer,node_update,notice,callback,session,archive,workspace,workspace_presets,plugin,project,usage,browser,computer,automation,artifact}.go
+│                                         # 除 ConfigService（在 internal/config）与 BackgroundService（在 internal/background）外的全部 gRPC 服务适配
+└── *_test.go                             # Actor、懒唤醒、投递/边界插入、回退、归档 v2、接续、标签、自更新、双语错误与回归测试
 ```
 
 ## 导航指南
 
 | 任务 | 位置 | 说明 |
 | --- | --- | --- |
-| 修改会话池、流式建会或会话分叉 | `pool.go` / `pool_sessions.go` | `CreateSessionStream`、`ForkSession`、`ListSessionForkPoints`、`GetSessionSnapshot` 窗口化分页 |
-| 调整懒唤醒与三层闲置休眠驱逐 | `pool_idle.go` / `actor_lifecycle.go` | `reapIdleOnce`（休眠 TTL、空桶回收、软上限 LRU、冷 Actor 卸载）与 `EnsureHarness` |
-| 调整对话途中权限模式或 YOLO 热切 | `actor_mode_switch.go` | 工具安全边界掐断重启与自动续跑，不触碰项目挂载安全审批 |
-| 调整附件校验与缩略图落盘限制 | `actor_attachments.go` | 禁压缩包内联，支持图像/文件链接暂存与 256 KiB 缩略图上限 |
-| 调整标签管理与元数据批量更新 | `pool_tags.go` | `UpdateSessionMetadata`、标题/置顶不入上下文变更队列 |
-| 调整单会话事件循环或幂等窗口 | `actor.go` / `actor_buffers.go` | 1024 幂等环形表、2048 帧内存环 |
-| 调整 AI 托管控制权与跨 Provider 编排 | `actor_control_mode.go` / `subsession_orchestration_tools.go` | `TakeoverSession` / `ReleaseSessionControl`、`InternalParentMCP` 门禁、`list_available_providers` / `read_subsession` / `wait_subsessions` / `create_new_session` |
-| 排查流式订阅缺口与慢消费者 | `actor_watch.go` / `actor_events.go` | `StreamGapEvent` 与 256 帧订阅者队列 |
-| 修改审批并发裁决语义 | `approval.go` | `ApprovalBroker.Resolve`、`ErrAlreadyResolved` |
-| 修改受控自更新检查与流式升级 | `grpc_node.go` / `grpc_node_update.go` | `CheckDaemonUpdate` / `UpdateDaemon` 四重安全守卫（互斥、来源、可更新、忙锁） |
-| 增改其余 gRPC 服务接口映射 | `grpc_*.go` / `metadata.go` | 请求校验与领域错误映射为 gRPC 状态码（`ConfigService` 在 `internal/config`） |
+| 修改会话池、流式建会、闲置驱逐或统一标签管理 | `pool.go` / `pool_sessions.go` / `pool_idle.go` / `pool_tags.go` | `reapIdleOnce`、`GetSessionSnapshot` 窗口分页、批量标签 RPC |
+| 修改会话归档 v2、30 天快照清理或 AI 归档工具 | `pool_archive*.go` / `archive_tool.go` / `grpc_archive.go` | `request_session_archive` 禁 SubSession、禁无快照强删、禁 YOLO 豁免 |
+| 修改跨渠道对话接续与崩溃恢复 | `pool_continuation.go` / `actor_continuation.go` / `continuation_*.go` | `PrepareContinuation` 只读事务预览与流式摘要授权 |
+| 调整单会话主循环、权威运行态或异步重建 | `actor.go` / `actor_runtime_state.go` / `actor_lifecycle.go` / `actor_reopen_async.go` | 1024 幂等环、2048 帧环、`SessionRuntimeState` 修订投影 |
+| 调整运行中消息插入、宿主队列或模型/模式热切 | `actor_delivery.go` / `actor_boundary_delivery.go` / `actor_turn_queue.go` / `actor_mode_switch.go` | 严格区分原生同轮 Steer 与安全边界重启续跑 |
+| 调整每会话后台任务保序队列或纯内存回调流 | `actor_background.go` / `callback.go` / `grpc_callback.go` | 后台活跃任务阻断会话休眠；`CallbackBus` 不写 SQLite 满队丢最旧瞬时帧 |
+| 调整输入舱草稿、Right Side 面板或平台 AI 回合后能力 | `session_draft.go` / `session_right_side.go` / `session_recap.go` / `session_autotag.go` | 草稿与 Right Side 读写均不唤醒休眠 `SessionActor` |
+| 修改审批仲裁或统一外部工具审批注册表 | `approval.go` / `external_approval_broker.go` / `actor_approval_exec.go` | First-Decision-Wins；审批副作用迁出 Actor 主循环执行 |
+| 修改节点直连配对、引擎托管安装、认证或自更新 | `grpc_node*.go` | `CreateDirectPairLink`（仅 UDS/Hub）、`InstallHarness` / `UpdateDaemon` 远端开关守卫 |
+| 调整 AI 托管控制权与跨 Provider 子会话编排 | `actor_control_mode.go` / `subsession_*.go` | `TakeoverSession`/`ReleaseSessionControl` 与 8 项子会话工具 |
 
 ## 约定
 
-- 每个活跃会话独占一个运行 `SessionActor` 循环的 goroutine，串行分配严格单调递增的 `seq`；
-- 幂等窗口维护容量 `IdempotencyTableCapacity`（1024）的 `client_cmd_id` 环形表，重复指令直接返回 `COMMAND_ACK_STATUS_DUPLICATE`；
-- 订阅者队列容量 `SessionSubscriberQueueSize`（256）溢出时仅对该慢消费者触发断路并发送 `StreamGapEvent`（`codes.ResourceExhausted`），绝不阻塞 Actor；
-- 同轮 `Steer` 必须核验目标轮和驱动能力，不得自动转成中断或追问；`FollowUp` 由具备投递事务的宿主在整轮结算后启动。无对应能力时显式拒绝；
-- `UpdateDaemon` 仅接受来自官方基址的签名制品（SHA-256 + Ed25519），远程渠道受 `allow_remote_update` 开关阻断，且在 `activeTurnCount > 0 || runningTaskCount > 0` 且 `force_when_busy == false` 时拒绝原地替换；
-- `EnsureHarness` 采用 `singleflight` 合并并发唤醒，且在全部等待方 `ctx` 取消时立即释放多余句柄并按精确令牌吊销 MCP Token。
+- **单协程 Actor 与序列号不变量**：每个活跃会话独占一个 `SessionActor` goroutine 串行分配 `seq`；幂等环容量 `1024`，内存帧环容量 `2048`；慢消费者队列（`256`）溢出仅对该订阅者发 `StreamGapEvent`（`ResourceExhausted`），绝不阻塞 Actor；
+- **循环外异步副作用**：审批后置执行（`actor_approval_exec.go`）与 Harness 重建（`actor_reopen_async.go`）均迁出 Actor 主循环异步运行，杜绝阻塞流式事件与控制面命令；
+- **YOLO 审批安全红线**：切入全自动（YOLO）模式仅自动放行 `a.harnessApprovalIDs` 及标记 `autoApproveOnYOLO=true` 的常规外部 MCP/插件工具，绝不放行 `request_project_mount`、`request_session_archive` 或子会话越界安全审批；
+- **无唤醒轻量持久化**：读写输入舱草稿（`session_draft.go`）、Right Side 面板（`session_right_side.go`）与休眠态 `FILES_ONLY` 回退均不唤醒休眠中的 `SessionActor`；
+- **严格零同级实现依赖**：本包不得直接 `import` `internal/storage`、`internal/config`、`internal/harness`、`internal/plugin`、`internal/project`、`internal/skills` 或 `internal/mcpbridge`，一律经 `internal/contracts` 接口由 `internal/app` 装配。
 
 ## 反模式
 
-- 在 `SessionActor` 事件循环外直接修改会话状态或分配 `seq`；
-- 在多个客户端并发响应审批时绕过 `ApprovalBroker` 直接更新 Harness 状态（会破坏 First-Decision-Wins 语义）；
-- 切入 YOLO 权限模式时顺带自动批准虚拟项目挂载（`request_project_mount`）或子会话越界安全审批（仅允许自动放行 `a.harnessApprovalIDs`）；
-- 在 `internal/daemon` 中直接 `import` `internal/storage`、`internal/config`、`internal/harness` 或 `internal/plugin` 等同级实现包（须通过 `internal/contracts` 接口由 `internal/app` 装配）。
+- 在 `SessionActor` 事件循环外直接修改会话状态、分配 `seq` 或在主循环内同步等待慢速外部 I/O / Harness 重启；
+- 绕过 `ApprovalBroker` 直接响应 Harness 审批（破坏多端 First-Decision-Wins 语义）；
+- 把瞬时高频回调（如长文件编辑进度、单文件 Diff 预览）写入 SQLite `events` 表或 `NoticeBus`（应走纯内存 `CallbackBus`）；
+- 在 `internal/daemon` 直接导入同级持久化/引擎/插件实现包。
 
 ## 调试路径
 
 1. **订阅端报 `ResourceExhausted` / `StreamGap`** → 检查 `actor_watch.go` 中 `after_seq` 是否早于可用历史或消费过慢触发 256 帧断路；
-2. **休眠会话恢复失败或并发唤醒卡顿** → 核查 `actor_lifecycle.go` 中 `EnsureHarness` 唤醒单飞屏障与 `pool_idle.go` 休眠收尾等待；
-3. **UpdateDaemon 报 `REMOTE_UPDATE_DISABLED` / `NOT_UPDATABLE` / `BUSY_ACTIVE_TURNS`** → 检查请求来源（是否远端通道）、`InstallInfo.Updatable` 与当前活跃回合/后台任务计数；
-4. **测试验证** → 运行 `go test ./internal/daemon/...`。
+2. **休眠会话恢复失败、并发唤醒卡顿或误休眠** → 核查 `actor_lifecycle.go` 单飞唤醒、`pool_idle.go` 驱逐策略与 `actor_background.go` 活跃后台任务防休眠计数；
+3. **运行中插话或模式/模型切换行为异常** → 核查 `actor_boundary_delivery.go`、`actor_mode_switch.go` 与 `SessionRuntimeState` 字段；
+4. **归档或自更新被拒绝** → 检查 `pool_archive*.go` 的结构化 `ErrorInfo` 原因码与 `grpc_node_update.go` 四重守卫；
+5. **测试验证** → 运行 `go test ./internal/daemon/...`。
