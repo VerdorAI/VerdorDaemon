@@ -129,12 +129,12 @@ func (a *ClaudeAdapter) OnSystemTaskStarted(taskID, toolUseID, taskType, descrip
 	})
 
 	if outFile != "" {
-		_, _ = a.tracker.TailExternalLogFile(key, outFile)
+		_, _ = a.tracker.WatchExternalLogFile(key, outFile)
 	}
 }
 
 // OnSystemTaskProgress 消费 Claude `system/task_progress` 帧。
-// 自动跳过已识别子代理任务；对已收录后台任务增量采集 outputFile 日志并追加可选进度时间线事件。
+// 自动跳过已识别子代理任务；对已收录后台任务持续增量采集 outputFile 日志并追加可选进度时间线事件。
 func (a *ClaudeAdapter) OnSystemTaskProgress(taskID, description, summary, outputFile string) {
 	if a == nil || a.tracker == nil {
 		return
@@ -163,7 +163,7 @@ func (a *ClaudeAdapter) OnSystemTaskProgress(taskID, description, summary, outpu
 		return
 	}
 	if outFile != "" {
-		_, _ = a.tracker.TailExternalLogFile(tid, outFile)
+		_, _ = a.tracker.WatchExternalLogFile(tid, outFile)
 	}
 	if sum != "" {
 		a.tracker.AppendTimelineEvent(tid, &corev1.TaskTimelineEvent{
@@ -562,7 +562,7 @@ func (a *ClaudeAdapter) handleBashToolResult(tuid, outputText string, isError bo
 			a.tracker.PromoteNow(key)
 			tailed := 0
 			if outFile != "" {
-				tailed, _ = a.tracker.TailExternalLogFile(key, outFile)
+				tailed, _ = a.tracker.WatchExternalLogFile(key, outFile)
 			}
 			if tailed == 0 {
 				initial := firstNonEmpty(combineStdoutStderr(meta.Stdout, meta.Stderr), outputText)
@@ -643,17 +643,22 @@ func (a *ClaudeAdapter) handleMonitorToolResult(tuid, outputText string, isError
 		a.tracker.BindExternalID(tuid, retID)
 		key = retID
 	}
+	resStatus := strings.ToLower(strings.TrimSpace(meta.Status))
+	monitorEnded := isError || isClaudeTerminalStatus(resStatus)
 	if hasMeta {
 		if outFile := firstNonEmpty(meta.OutputFile, meta.OutputFileSnake); outFile != "" {
 			a.mu.Lock()
 			a.taskOutputFiles[key] = outFile
 			a.mu.Unlock()
-			_, _ = a.tracker.TailExternalLogFile(key, outFile)
+			if monitorEnded {
+				_, _ = a.tracker.TailExternalLogFile(key, outFile)
+			} else {
+				_, _ = a.tracker.WatchExternalLogFile(key, outFile)
+			}
 		}
 	}
 
-	resStatus := strings.ToLower(strings.TrimSpace(meta.Status))
-	if isError || isClaudeTerminalStatus(resStatus) {
+	if monitorEnded {
 		finalStatus := corev1.TaskStatus_TASK_STATUS_FAILED
 		if !isError {
 			finalStatus = mapClaudeTaskStatus(resStatus, nil)

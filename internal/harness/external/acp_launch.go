@@ -47,6 +47,7 @@ type ACPLaunchConfig struct {
 	StaticAdditionalDirs   []string                 // 通过驱动配置或选项显式声明的静态附加目录（独立于动态项目挂载）
 	AdditionalDirs         []string                 // 当代理支持时透传的附加工作区目录列表
 	SandboxAllowedPaths    []string                 // 外部驱动文件读写沙盒放行路径白名单（含活跃挂载目标与去重 GitCommonDir）
+	AllowedLogRoots        []string                 // 允许后台任务实时采集器安全读取的外部日志根目录白名单（遵循 os.OpenRoot 边界）
 	SystemPrompt           string                   // 当代理支持时按追加模式注入的系统提示词正文
 	MCPBridge              *contracts.MCPBridgeSpec // 可选：会话作用域 verdor-mcp-bridge 聚合网关连接规格
 	SupportsSkillIsolation bool                     // 驱动经探针确认是否支持屏蔽外部自带全局 Skill
@@ -150,6 +151,7 @@ func OpenACPSession(
 		effectiveCWD:           effectiveCWD,
 		staticAddDirs:          mergeAllowedDirs(cfg.StaticAdditionalDirs),
 		allowedPaths:           allowedPaths,
+		allowedLogRoots:        buildACPAllowedLogRoots(cfg, workspaceRoot, effectiveCWD, allowedPaths),
 		caps:                   defaultACPCapabilities(false),
 		autoApprovePermissions: cfg.AutoApprovePermissions,
 		restartOnModeSwitch:    cfg.RestartOnModeSwitch,

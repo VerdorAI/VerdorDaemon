@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -106,6 +107,7 @@ type codexSession struct {
 	toolNames           map[string]string
 	toolStartTimes      map[string]time.Time
 	collabSubagentIDs   map[string]string // collabAgentToolCall item.ID -> 稳定的规范 SubagentID，防止 started/completed 双 ID 分裂
+	collabThreadToSubID map[string]string // Codex 子代理 threadId -> 规范 SubagentID，用于精准隔离路由子线程流式事件
 	pendingApprovals    map[string]codexPendingServerReq
 	compactWaitCh       chan struct{}
 
@@ -648,7 +650,7 @@ func (s *codexSession) Close(_ context.Context) error {
 		tid := s.threadID
 		s.stateMu.Unlock()
 
-		if s.conn != nil && tid != "" {
+		if s.conn != nil {
 			s.conn.detachThread(tid, s)
 		}
 		if s.bgTracker != nil {
@@ -720,11 +722,15 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 		Method:     method,
 	}
 
-	var ev contracts.CanonicalEvent
+	var (
+		ev          contracts.CanonicalEvent
+		reqThreadID string
+	)
 	switch method {
 	case "item/commandExecution/requestApproval":
 		var p codexCommandApprovalParams
 		_ = json.Unmarshal(rawParams, &p)
+		reqThreadID = p.ThreadID
 		inBytes, _ := json.Marshal(map[string]any{
 			"command": p.Command,
 			"cwd":     p.CWD,
@@ -741,6 +747,7 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 	case "item/fileChange/requestApproval":
 		var p codexFileChangeApprovalParams
 		_ = json.Unmarshal(rawParams, &p)
+		reqThreadID = p.ThreadID
 		inBytes, _ := json.Marshal(map[string]any{
 			"grantRoot": p.GrantRoot,
 		})
@@ -756,6 +763,7 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 	case "item/permissions/requestApproval":
 		var p codexPermissionsApprovalParams
 		_ = json.Unmarshal(rawParams, &p)
+		reqThreadID = p.ThreadID
 		reqRecord.Permissions = p.Permissions
 		inBytes, _ := json.Marshal(map[string]any{
 			"permissions": p.Permissions,
@@ -772,6 +780,7 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 	case "item/tool/requestUserInput":
 		var p codexRequestUserInputParams
 		_ = json.Unmarshal(rawParams, &p)
+		reqThreadID = p.ThreadID
 		reqRecord.Questions = p.Questions
 		// 统一复用 AskUserQuestion 工具名与结构化载荷，使 VerdorDesktop AskUserQuestionCard 直接渲染。
 		inBytes, _ := json.Marshal(map[string]any{
@@ -804,6 +813,10 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 			Message: "unsupported codex server request method: " + method,
 		})
 		return
+	}
+
+	if _, subID := s.scopedEmitterForThread(reqThreadID); subID != "" {
+		ev.SubagentID = subID
 	}
 
 	s.stateMu.Lock()
@@ -895,26 +908,32 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 	case "item/agentMessage/delta":
 		var p codexDeltaNotification
 		if json.Unmarshal(rawParams, &p) == nil {
-			s.emitter.EmitText(p.ItemID, p.Delta)
+			emit, _ := s.scopedEmitterForThread(p.ThreadID)
+			emit.EmitText(p.ItemID, p.Delta)
 		}
 
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		var p codexDeltaNotification
 		if json.Unmarshal(rawParams, &p) == nil {
-			s.emitter.EmitThinking(p.ItemID, p.Delta)
+			emit, _ := s.scopedEmitterForThread(p.ThreadID)
+			emit.EmitThinking(p.ItemID, p.Delta)
 		}
 
 	case "item/commandExecution/outputDelta":
 		var p codexDeltaNotification
 		if json.Unmarshal(rawParams, &p) == nil {
+			emit, subID := s.scopedEmitterForThread(p.ThreadID)
 			s.stateMu.Lock()
-			toolName := s.toolNames[p.ItemID]
+			toolName := s.toolNames[contracts.ToolCallSlotKey(subID, p.ItemID)]
+			if toolName == "" && subID == "" {
+				toolName = s.toolNames[p.ItemID]
+			}
 			s.stateMu.Unlock()
 			if toolName == "" {
 				toolName = "bash"
 			}
-			s.emitter.EmitToolDelta(p.ItemID, toolName, p.Delta, false)
-			if s.bgAdapter != nil {
+			emit.EmitToolDelta(p.ItemID, toolName, p.Delta, false)
+			if subID == "" && s.bgAdapter != nil {
 				s.bgAdapter.OnCommandOutputDelta(p.ItemID, p.ProcessID, p.Delta)
 			}
 		}
@@ -922,19 +941,21 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 	case "item/commandExecution/terminalInteraction":
 		var p codexTerminalInteractionParams
 		if json.Unmarshal(rawParams, &p) == nil && s.bgAdapter != nil {
-			s.bgAdapter.OnTerminalInteraction(p.ItemID, p.ProcessID, p.Stdin)
+			if _, subID := s.scopedEmitterForThread(p.ThreadID); subID == "" {
+				s.bgAdapter.OnTerminalInteraction(p.ItemID, p.ProcessID, p.Stdin)
+			}
 		}
 
 	case "item/started":
 		var p codexItemNotification
 		if json.Unmarshal(rawParams, &p) == nil {
-			s.handleItemStarted(p.Item)
+			s.handleItemStartedForThread(p.ThreadID, p.Item)
 		}
 
 	case "item/completed":
 		var p codexItemNotification
 		if json.Unmarshal(rawParams, &p) == nil {
-			s.handleItemCompleted(p.Item)
+			s.handleItemCompletedForThread(p.ThreadID, p.Item)
 		}
 
 	case "thread/tokenUsage/updated":
@@ -969,16 +990,66 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 	}
 }
 
+func (s *codexSession) registerCollabThreadsLocked(subID string, receiverThreads []string, agentsStates map[string]codexCollabSt, agentThreadID string) {
+	if subID == "" {
+		return
+	}
+	if s.collabThreadToSubID == nil {
+		s.collabThreadToSubID = make(map[string]string)
+	}
+	parentTID := strings.TrimSpace(s.threadID)
+	bind := func(raw string) {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			return
+		}
+		s.collabThreadToSubID[clean] = subID
+		if !s.closed && s.conn != nil && clean != parentTID {
+			s.conn.attachChildThread(clean, s)
+		}
+	}
+	for _, tid := range receiverThreads {
+		bind(tid)
+	}
+	for tid := range agentsStates {
+		bind(tid)
+	}
+	bind(agentThreadID)
+}
+
+func (s *codexSession) scopedEmitterForThread(threadID string) (harness.ScopedEmitter, string) {
+	cleanTID := strings.TrimSpace(threadID)
+	if cleanTID == "" {
+		return s.emitter.WithScope(""), ""
+	}
+	s.stateMu.Lock()
+	parentTID := strings.TrimSpace(s.threadID)
+	subID := ""
+	if cleanTID != parentTID && len(s.collabThreadToSubID) > 0 {
+		subID = s.collabThreadToSubID[cleanTID]
+	}
+	s.stateMu.Unlock()
+	if subID == "" {
+		return s.emitter.WithScope(""), ""
+	}
+	return s.emitter.WithSubagent(subID), subID
+}
+
 func (s *codexSession) handleItemStarted(item codexItemEntry) {
+	s.handleItemStartedForThread("", item)
+}
+
+func (s *codexSession) handleItemStartedForThread(threadID string, item codexItemEntry) {
+	_, subID := s.scopedEmitterForThread(threadID)
 	switch item.Type {
 	case "commandExecution":
 		inBytes, _ := json.Marshal(map[string]any{"command": item.Command, "cwd": item.CWD})
-		s.recordToolStart(item.ID, "bash", string(inBytes))
-		if s.bgAdapter != nil {
+		s.recordToolStartScoped(subID, item.ID, "bash", string(inBytes))
+		if subID == "" && s.bgAdapter != nil {
 			s.bgAdapter.OnCommandStarted(item.ID, item.ProcessID, item.Source, item.Command, item.CWD)
 		}
 	case "sleep":
-		if s.bgAdapter != nil {
+		if subID == "" && s.bgAdapter != nil {
 			var durMs int64
 			if item.DurationMs != nil {
 				durMs = *item.DurationMs
@@ -987,7 +1058,7 @@ func (s *codexSession) handleItemStarted(item codexItemEntry) {
 		}
 	case "fileChange":
 		inBytes, _ := json.Marshal(map[string]any{"changes": item.Changes})
-		s.recordToolStart(item.ID, "file_change", string(inBytes))
+		s.recordToolStartScoped(subID, item.ID, "file_change", string(inBytes))
 	case "mcpToolCall":
 		toolName := item.Tool
 		if strings.TrimSpace(item.Server) != "" {
@@ -997,16 +1068,16 @@ func (s *codexSession) handleItemStarted(item codexItemEntry) {
 		if inJSON == "" {
 			inJSON = "{}"
 		}
-		s.recordToolStart(item.ID, toolName, inJSON)
+		s.recordToolStartScoped(subID, item.ID, toolName, inJSON)
 	case "dynamicToolCall":
 		inJSON := rawJSONToString(item.Arguments)
 		if inJSON == "" {
 			inJSON = "{}"
 		}
-		s.recordToolStart(item.ID, item.Tool, inJSON)
+		s.recordToolStartScoped(subID, item.ID, item.Tool, inJSON)
 	case "webSearch":
 		inBytes, _ := json.Marshal(map[string]any{"query": item.Query})
-		s.recordToolStart(item.ID, "web_search", string(inBytes))
+		s.recordToolStartScoped(subID, item.ID, "web_search", string(inBytes))
 	case "collabAgentToolCall":
 		subID := "codex-collab:" + item.ID
 		if len(item.ReceiverThreads) > 0 && strings.TrimSpace(item.ReceiverThreads[0]) != "" {
@@ -1017,6 +1088,7 @@ func (s *codexSession) handleItemStarted(item codexItemEntry) {
 			s.collabSubagentIDs = make(map[string]string)
 		}
 		s.collabSubagentIDs[item.ID] = subID
+		s.registerCollabThreadsLocked(subID, item.ReceiverThreads, item.AgentsStates, item.AgentThreadID)
 		s.stateMu.Unlock()
 		s.emitter.Emit(contracts.CanonicalEvent{
 			Kind:                contracts.CanonicalEventSubagentUpdated,
@@ -1029,6 +1101,14 @@ func (s *codexSession) handleItemStarted(item codexItemEntry) {
 		})
 	case "subAgentActivity":
 		subID := "codex-thread:" + utility.FirstNonBlank(item.AgentThreadID, item.ID)
+		s.stateMu.Lock()
+		if tid := strings.TrimSpace(item.AgentThreadID); tid != "" {
+			if existing := s.collabThreadToSubID[tid]; existing != "" {
+				subID = existing
+			}
+		}
+		s.registerCollabThreadsLocked(subID, nil, nil, item.AgentThreadID)
+		s.stateMu.Unlock()
 		s.emitter.Emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventSubagentUpdated,
 			SubagentID:      subID,
@@ -1036,27 +1116,45 @@ func (s *codexSession) handleItemStarted(item codexItemEntry) {
 			SubagentTitle:   utility.FirstNonBlank(item.AgentPath, item.Kind, "Subagent"),
 			SubagentState:   "running",
 		})
+		if detail := utility.FirstNonBlank(strings.TrimSpace(item.Text), strings.TrimSpace(item.Prompt)); detail != "" {
+			s.emitter.Emit(contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventSubagentMessage,
+				ItemID:           "codex-activity-" + item.ID,
+				SenderSubagentID: subID,
+				TextDelta:        detail,
+				IsMessageChunk:   false,
+			})
+		}
 	case "contextCompaction":
-		s.emitter.Emit(contracts.CanonicalEvent{
-			Kind:             contracts.CanonicalEventCompactionUpdated,
-			CompactionID:     item.ID,
-			CompactionStatus: "in_progress",
-		})
+		if subID == "" {
+			s.emitter.Emit(contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventCompactionUpdated,
+				CompactionID:     item.ID,
+				CompactionStatus: "in_progress",
+			})
+		}
 	}
 }
 
 func (s *codexSession) handleItemCompleted(item codexItemEntry) {
+	s.handleItemCompletedForThread("", item)
+}
+
+func (s *codexSession) handleItemCompletedForThread(threadID string, item codexItemEntry) {
+	emit, subID := s.scopedEmitterForThread(threadID)
 	switch item.Type {
 	case "userMessage":
-		s.handleSteerUserMessageCompleted(item)
+		if subID == "" {
+			s.handleSteerUserMessageCompleted(item)
+		}
 	case "agentMessage":
 		if strings.TrimSpace(item.Text) != "" {
-			s.emitter.EmitFinalTextIfEmpty(item.ID, item.Text)
+			emit.EmitFinalTextIfEmpty(item.ID, item.Text)
 		}
 	case "commandExecution":
 		isErr := item.Status == "failed" || (item.ExitCode != nil && *item.ExitCode != 0)
-		s.recordToolEnd(item.ID, "bash", item.AggregatedOut, isErr, item.DurationMs)
-		if s.bgAdapter != nil {
+		s.recordToolEndScoped(subID, item.ID, "bash", item.AggregatedOut, isErr, item.DurationMs)
+		if subID == "" && s.bgAdapter != nil {
 			var exitCode *int32
 			if item.ExitCode != nil {
 				ec := int32(*item.ExitCode)
@@ -1065,13 +1163,13 @@ func (s *codexSession) handleItemCompleted(item codexItemEntry) {
 			s.bgAdapter.OnCommandCompleted(item.ID, item.ProcessID, item.Source, item.Status, exitCode, item.AggregatedOut)
 		}
 	case "sleep":
-		if s.bgAdapter != nil {
+		if subID == "" && s.bgAdapter != nil {
 			s.bgAdapter.OnSleepCompleted(item.ID, item.Status)
 		}
 	case "fileChange":
 		isErr := item.Status == "failed" || item.Status == "declined"
 		outBytes, _ := json.Marshal(item.Changes)
-		s.recordToolEnd(item.ID, "file_change", string(outBytes), isErr, nil)
+		s.recordToolEndScoped(subID, item.ID, "file_change", string(outBytes), isErr, nil)
 	case "mcpToolCall":
 		toolName := item.Tool
 		if strings.TrimSpace(item.Server) != "" {
@@ -1082,41 +1180,62 @@ func (s *codexSession) handleItemCompleted(item codexItemEntry) {
 		if isErr && len(item.Error) > 0 {
 			outStr = rawJSONToString(item.Error)
 		}
-		s.recordToolEnd(item.ID, toolName, outStr, isErr, item.DurationMs)
+		s.recordToolEndScoped(subID, item.ID, toolName, outStr, isErr, item.DurationMs)
 	case "dynamicToolCall":
 		isErr := item.Status == "failed" || (item.Success != nil && !*item.Success)
-		s.recordToolEnd(item.ID, item.Tool, rawJSONToString(item.ContentItems), isErr, item.DurationMs)
+		s.recordToolEndScoped(subID, item.ID, item.Tool, rawJSONToString(item.ContentItems), isErr, item.DurationMs)
 	case "webSearch":
-		s.recordToolEnd(item.ID, "web_search", item.Query, false, nil)
+		s.recordToolEndScoped(subID, item.ID, "web_search", item.Query, false, nil)
 	case "collabAgentToolCall":
 		s.stateMu.Lock()
-		subID := s.collabSubagentIDs[item.ID]
+		collabSubID := s.collabSubagentIDs[item.ID]
 		delete(s.collabSubagentIDs, item.ID)
-		s.stateMu.Unlock()
-		if subID == "" {
-			subID = "codex-collab:" + item.ID
+		if collabSubID == "" {
+			collabSubID = "codex-collab:" + item.ID
 			if len(item.ReceiverThreads) > 0 && strings.TrimSpace(item.ReceiverThreads[0]) != "" {
-				subID = "codex-thread:" + strings.TrimSpace(item.ReceiverThreads[0])
+				collabSubID = "codex-thread:" + strings.TrimSpace(item.ReceiverThreads[0])
+			}
+		}
+		s.registerCollabThreadsLocked(collabSubID, item.ReceiverThreads, item.AgentsStates, item.AgentThreadID)
+		s.stateMu.Unlock()
+		if len(item.AgentsStates) > 0 {
+			keys := make([]string, 0, len(item.AgentsStates))
+			for tid := range item.AgentsStates {
+				keys = append(keys, tid)
+			}
+			sort.Strings(keys)
+			for _, tid := range keys {
+				if msg := strings.TrimSpace(item.AgentsStates[tid].Message); msg != "" {
+					s.emitter.Emit(contracts.CanonicalEvent{
+						Kind:             contracts.CanonicalEventSubagentMessage,
+						ItemID:           "codex-collab-msg-" + item.ID + "-" + tid,
+						SenderSubagentID: collabSubID,
+						TextDelta:        msg,
+						IsMessageChunk:   false,
+					})
+				}
 			}
 		}
 		subState, idleReason := resolveCodexCollabCompletedState(item)
 		s.emitter.Emit(contracts.CanonicalEvent{
 			Kind:               contracts.CanonicalEventSubagentUpdated,
-			SubagentID:         subID,
+			SubagentID:         collabSubID,
 			ParentToolCallID:   item.ID,
 			RecognitionTier:    "acp_native",
 			SubagentState:      subState,
 			SubagentIdleReason: idleReason,
 		})
 	case "contextCompaction":
-		s.emitter.Emit(contracts.CanonicalEvent{
-			Kind:             contracts.CanonicalEventCompactionUpdated,
-			CompactionID:     item.ID,
-			CompactionStatus: "completed",
-			ContextWindow: &contracts.ContextWindowSnapshot{
-				Compacted: true,
-			},
-		})
+		if subID == "" {
+			s.emitter.Emit(contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventCompactionUpdated,
+				CompactionID:     item.ID,
+				CompactionStatus: "completed",
+				ContextWindow: &contracts.ContextWindowSnapshot{
+					Compacted: true,
+				},
+			})
+		}
 	}
 }
 
@@ -1141,19 +1260,52 @@ func resolveCodexCollabCompletedState(item codexItemEntry) (state string, idleRe
 }
 
 func (s *codexSession) recordToolStart(id, name, inputJSON string) {
+	s.recordToolStartScoped("", id, name, inputJSON)
+}
+
+func (s *codexSession) recordToolStartScoped(subID, id, name, inputJSON string) {
+	slot := contracts.ToolCallSlotKey(subID, id)
 	s.stateMu.Lock()
-	s.toolNames[id] = name
-	s.toolStartTimes[id] = time.Now()
+	if s.toolNames == nil {
+		s.toolNames = make(map[string]string)
+	}
+	if s.toolStartTimes == nil {
+		s.toolStartTimes = make(map[string]time.Time)
+	}
+	s.toolNames[slot] = name
+	if subID == "" {
+		s.toolNames[id] = name
+	}
+	s.toolStartTimes[slot] = time.Now()
 	s.stateMu.Unlock()
+	if subID != "" {
+		s.emitter.WithSubagent(subID).EmitToolStart(id, name, inputJSON)
+		return
+	}
 	s.emitter.EmitToolStart(id, name, inputJSON)
 }
 
 func (s *codexSession) recordToolEnd(id, fallbackName, output string, isErr bool, durPtr *int64) {
+	s.recordToolEndScoped("", id, fallbackName, output, isErr, durPtr)
+}
+
+func (s *codexSession) recordToolEndScoped(subID, id, fallbackName, output string, isErr bool, durPtr *int64) {
+	slot := contracts.ToolCallSlotKey(subID, id)
 	s.stateMu.Lock()
-	name := s.toolNames[id]
-	startedAt := s.toolStartTimes[id]
-	delete(s.toolNames, id)
-	delete(s.toolStartTimes, id)
+	name := s.toolNames[slot]
+	startedAt := s.toolStartTimes[slot]
+	if name == "" && subID == "" {
+		name = s.toolNames[id]
+	}
+	if startedAt.IsZero() && subID == "" {
+		startedAt = s.toolStartTimes[id]
+	}
+	delete(s.toolNames, slot)
+	delete(s.toolStartTimes, slot)
+	if subID == "" {
+		delete(s.toolNames, id)
+		delete(s.toolStartTimes, id)
+	}
 	s.stateMu.Unlock()
 	if name == "" {
 		name = fallbackName
@@ -1164,14 +1316,23 @@ func (s *codexSession) recordToolEnd(id, fallbackName, output string, isErr bool
 	} else if !startedAt.IsZero() {
 		durMs = time.Since(startedAt).Milliseconds()
 	}
+	if subID != "" {
+		s.emitter.WithSubagent(subID).EmitToolEnd(id, name, output, isErr, durMs)
+		return
+	}
 	s.emitter.EmitToolEnd(id, name, output, isErr, durMs)
 }
 
 func (s *codexSession) handleTokenUsageUpdated(p codexThreadTokenUsageNotif) {
+	reqTID := strings.TrimSpace(p.ThreadID)
 	last := p.TokenUsage.Last
 	total := p.TokenUsage.Total
 
 	s.stateMu.Lock()
+	if reqTID != "" && reqTID != s.threadID {
+		s.stateMu.Unlock()
+		return
+	}
 	var delta contracts.UsageTotals
 	if !s.hasLastTotalUsage {
 		delta = breakdownToUsageTotals(total)

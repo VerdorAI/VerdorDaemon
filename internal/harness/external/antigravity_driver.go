@@ -426,6 +426,7 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 		StaticAdditionalDirs:   explicitAddDirs,
 		AdditionalDirs:         addDirs,
 		SandboxAllowedPaths:    opts.SandboxAllowedPaths,
+		AllowedLogRoots:        buildAntigravityAllowedLogRoots(opts, env, nil),
 		SystemPrompt:           composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
 		MCPBridge:              opts.MCPBridge,
 		SupportsSkillIsolation: false,
@@ -589,6 +590,7 @@ func prepareAntigravityACPLaunchPlan(
 		StaticAdditionalDirs:   explicitAddDirs,
 		AdditionalDirs:         addDirs,
 		SandboxAllowedPaths:    opts.SandboxAllowedPaths,
+		AllowedLogRoots:        buildAntigravityAllowedLogRoots(opts, env, isoProfile),
 		SystemPrompt:           composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
 		MCPBridge:              opts.MCPBridge,
 		SupportsSkillIsolation: isoProfile.SupportsSkillIsolation,
@@ -729,11 +731,12 @@ func openAntigravityStreamJSON(
 	}
 
 	streamBaseEnv := enrichedProcessEnv(buildProcessEnv(cfg, opts.HarnessOptions), filepath.Dir(binPath))
+	streamEnv := buildAntigravityAccountRuntimeEnv(streamBaseEnv, opts.AccountRuntime)
 	mp, err := sup.StartCommand(context.Background(), supervisor.ProcessSpec{
 		Name:      binPath,
 		Args:      args,
 		Dir:       effectiveCWD,
-		Env:       buildAntigravityAccountRuntimeEnv(streamBaseEnv, opts.AccountRuntime),
+		Env:       streamEnv,
 		Stdin:     stdinR,
 		Stdout:    stdoutW,
 		Stderr:    stderrBuf,
@@ -756,6 +759,7 @@ func openAntigravityStreamJSON(
 		sessionID:              strings.TrimSpace(opts.SessionID),
 		workspaceRoot:          workspaceRoot,
 		effectiveCWD:           effectiveCWD,
+		allowedLogRoots:        buildAntigravityAllowedLogRoots(opts, streamEnv, isoProfile),
 		externalSessionID:      strings.TrimSpace(opts.ExternalSessionID),
 		registeredReposSummary: strings.TrimSpace(opts.RegisteredReposSummary),
 		caps:                   streamCaps,
@@ -794,20 +798,107 @@ func antigravityCapabilities(protoName string) *corev1.HarnessCapabilities {
 		}
 	}
 	return &corev1.HarnessCapabilities{
-		SupportsSteer:                false,
-		SupportsFollowUp:             false,
-		SupportsApprovalRewrite:      false,
-		SupportsCheckpointUndo:       false,
-		UsesCoreModelCatalog:         false,
-		SupportsSessionResume:        true,
-		SupportsStreaming:            true,
-		SupportsToolApproval:         true,
+		SupportsSteer:                     false,
+		SupportsFollowUp:                  false,
+		SupportsApprovalRewrite:           false,
+		SupportsCheckpointUndo:            false,
+		UsesCoreModelCatalog:              false,
+		SupportsSessionResume:             true,
+		SupportsStreaming:                 true,
+		SupportsToolApproval:              true,
 		SupportsSkillIsolation:            false,
 		SupportsMcpOverride:               true,
 		SupportsConversationRollback:      true,
 		SupportsCrossProviderContinuation: true,
 		SupportsNativeModelSwitch:         true,
 	}
+}
+
+func buildACPAllowedLogRoots(cfg ACPLaunchConfig, workspaceRoot, effectiveCWD string, allowedPaths []string) []string {
+	seen := make(map[string]struct{})
+	var roots []string
+	addRoot := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" || !filepath.IsAbs(p) {
+			return
+		}
+		clean := filepath.Clean(p)
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		seen[clean] = struct{}{}
+		roots = append(roots, clean)
+	}
+
+	for _, r := range cfg.AllowedLogRoots {
+		addRoot(r)
+	}
+	addRoot(workspaceRoot)
+	addRoot(effectiveCWD)
+	for _, p := range allowedPaths {
+		addRoot(p)
+	}
+	return roots
+}
+
+func buildAntigravityAllowedLogRoots(opts contracts.OpenSessionOptions, env []string, isoProfile *AntigravityIsolationProfile) []string {
+	seen := make(map[string]struct{})
+	var roots []string
+	addRoot := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" || !filepath.IsAbs(p) {
+			return
+		}
+		clean := filepath.Clean(p)
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		seen[clean] = struct{}{}
+		roots = append(roots, clean)
+	}
+	// 严格收窄至 antigravity-cli 下的日志子目录（brain / log / persistent_terminals），
+	// 绝不放行直接存放 OAuth 凭据（antigravity-oauth-token / oauth_creds.json）的父级目录。
+	addAntigravityCLISubdirs := func(cliRoot string) {
+		base := strings.TrimSpace(cliRoot)
+		if base == "" || !filepath.IsAbs(base) {
+			return
+		}
+		addRoot(filepath.Join(base, "brain"))
+		addRoot(filepath.Join(base, "log"))
+		addRoot(filepath.Join(base, "persistent_terminals"))
+	}
+
+	addRoot(opts.WorkspaceRoot)
+	addRoot(opts.EffectiveCWD)
+	for _, p := range opts.SandboxAllowedPaths {
+		addRoot(p)
+	}
+	if isoProfile != nil && strings.TrimSpace(isoProfile.ProfileDir) != "" {
+		addAntigravityCLISubdirs(filepath.Join(strings.TrimSpace(isoProfile.ProfileDir), "antigravity-cli"))
+	}
+	if opts.AccountRuntime != nil && strings.TrimSpace(opts.AccountRuntime.IsolatedDir) != "" {
+		iso := strings.TrimSpace(opts.AccountRuntime.IsolatedDir)
+		addAntigravityCLISubdirs(filepath.Join(iso, ".gemini", "antigravity-cli"))
+		addAntigravityCLISubdirs(filepath.Join(iso, "antigravity-cli"))
+	}
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		switch strings.ToUpper(strings.TrimSpace(k)) {
+		case "GEMINI_CLI_HOME", "ANTIGRAVITY_CLI_HOME", "GEMINI_DIR":
+			addAntigravityCLISubdirs(filepath.Join(v, "antigravity-cli"))
+			addAntigravityCLISubdirs(v)
+		case "HOME", "USERPROFILE":
+			addAntigravityCLISubdirs(filepath.Join(v, ".gemini", "antigravity-cli"))
+		}
+	}
+	if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
+		addAntigravityCLISubdirs(filepath.Join(homeDir, ".gemini", "antigravity-cli"))
+	}
+	return roots
 }
 
 func resolveAntigravityProtocol(cfg *contracts.HarnessConfigEntry, opts map[string]string) string {

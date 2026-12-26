@@ -214,7 +214,7 @@ func TestDeliveryGuardDuringHandoff(t *testing.T) {
 			}
 			h.end(turn, corev1.TurnStatus_TURN_STATUS_COMPLETED)
 			deadline := time.Now().Add(3 * time.Second)
-			for a.ActiveTurnID() != "" && len(h.started) == 0 && time.Now().Before(deadline) {
+			for (a.ActiveTurnID() != "" || !a.delivery.paused.Load()) && len(h.started) == 0 && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
 			if !a.delivery.paused.Load() || len(h.started) > 0 || a.ActiveTurnID() != "" {
@@ -303,7 +303,7 @@ func TestDeliveryPausedDuringPendingWorkspaceSync(t *testing.T) {
 	h.end(turn, corev1.TurnStatus_TURN_STATUS_COMPLETED)
 
 	deadline := time.Now().Add(3 * time.Second)
-	for a.ActiveTurnID() != "" && len(h.started) == 0 && time.Now().Before(deadline) {
+	for (a.ActiveTurnID() != "" || !a.delivery.paused.Load()) && len(h.started) == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	if !a.delivery.paused.Load() || len(h.started) > 0 || a.ActiveTurnID() != "" {

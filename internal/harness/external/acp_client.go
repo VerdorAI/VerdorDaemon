@@ -161,6 +161,16 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 	}
 
 	switch {
+	case u.UserMessageChunk != nil:
+		if routedSubID == "" {
+			if text := extractACPContentText(u.UserMessageChunk.Content); text != "" {
+				if sess.agyAdapter != nil {
+					sess.agyAdapter.OnScheduleNotificationText(text)
+				}
+				sess.observeAgySubagentNotificationText(text)
+			}
+		}
+
 	case u.AgentMessageChunk != nil:
 		if text := extractACPContentText(u.AgentMessageChunk.Content); text != "" {
 			var itemID string
@@ -180,9 +190,6 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 						sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", nowMs)
 					}
 				}
-			}
-			if effectiveSubID == "" && sess.agyAdapter != nil {
-				sess.agyAdapter.OnScheduleNotificationText(text)
 			}
 			sess.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventTextDelta,
@@ -668,12 +675,19 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				}
 			}
 		}
+		joinedText := strings.Join(parts, "\n")
+		if routedSubID == "" && recipient == "" && strings.TrimSpace(joinedText) != "" {
+			if sess.agyAdapter != nil {
+				sess.agyAdapter.OnScheduleNotificationText(joinedText)
+			}
+			sess.observeAgySubagentNotificationText(joinedText)
+		}
 		sess.emit(contracts.CanonicalEvent{
 			Kind:                contracts.CanonicalEventSubagentMessage,
 			ItemID:              string(msg.MessageId),
 			SenderSubagentID:    sender,
 			RecipientSubagentID: recipient,
-			TextDelta:           strings.Join(parts, "\n"),
+			TextDelta:           joinedText,
 			IsMessageChunk:      false,
 			TimestampUnixMs:     nowMs,
 		})
@@ -687,6 +701,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				recipient = route.RecipientSubagentID
 			} else if routedSubID != "" {
 				sender = routedSubID
+			}
+			if routedSubID == "" && recipient == "" && sess.agyAdapter != nil {
+				sess.agyAdapter.OnScheduleNotificationText(text)
 			}
 			sess.emit(contracts.CanonicalEvent{
 				Kind:                contracts.CanonicalEventSubagentMessage,

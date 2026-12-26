@@ -28,8 +28,9 @@ type EventEmitter struct {
 	closed             bool            // 标记发射器是否已进入关闭态
 	turnID             string          // 当前绑定的活跃回合 ID
 	externalSessionID  string          // 当前缓存的外部执行引擎会话 ID
-	settled            bool            // 标记当前回合是否已发射过 turn_settled
-	streamedTextScopes map[string]bool // 按逻辑流作用域键记录本回合是否已发射流式 text_delta
+	settled                bool            // 标记当前回合是否已发射过 turn_settled
+	streamedTextScopes     map[string]bool // 按逻辑流作用域键记录本回合是否已发射流式 text_delta
+	streamedThinkingScopes map[string]bool // 按逻辑流作用域键记录本回合是否已发射流式 thinking_delta
 
 	sendMu   sync.RWMutex                  // 协同保护 ch 的并发写入与最终关闭
 	ch       chan contracts.CanonicalEvent // 对外暴露的规范化事件缓冲通道
@@ -43,9 +44,10 @@ func NewEventEmitter(bufSize int) *EventEmitter {
 		bufSize = DefaultEventBufferSize
 	}
 	return &EventEmitter{
-		streamedTextScopes: make(map[string]bool),
-		ch:                 make(chan contracts.CanonicalEvent, bufSize),
-		closedCh:           make(chan struct{}),
+		streamedTextScopes:     make(map[string]bool),
+		streamedThinkingScopes: make(map[string]bool),
+		ch:                     make(chan contracts.CanonicalEvent, bufSize),
+		closedCh:               make(chan struct{}),
 	}
 }
 
@@ -67,6 +69,7 @@ func (e *EventEmitter) BeginTurn(turnID string) {
 	e.turnID = strings.TrimSpace(turnID)
 	e.settled = false
 	clear(e.streamedTextScopes)
+	clear(e.streamedThinkingScopes)
 	e.stateMu.Unlock()
 }
 
@@ -152,6 +155,18 @@ func (e *EventEmitter) EmitThinking(itemID, delta string) {
 		ItemID:        itemID,
 		ThinkingDelta: delta,
 	}, false)
+}
+
+// EmitFinalThinkingIfEmpty 仅当主对话流在本回合尚未发射过任何思考增量时，补发完整思考块快照。
+func (e *EventEmitter) EmitFinalThinkingIfEmpty(itemID, fullThinking string) {
+	if e == nil || fullThinking == "" {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:          contracts.CanonicalEventThinkingDelta,
+		ItemID:        itemID,
+		ThinkingDelta: fullThinking,
+	}, true)
 }
 
 // EmitToolStart 发射工具调用开始事件。
@@ -401,6 +416,20 @@ func (s ScopedEmitter) EmitThinking(itemID, delta string) {
 	s.emitter.emitScoped(s.scopeKey, ev, false)
 }
 
+// EmitFinalThinkingIfEmpty 仅当当前作用域在本回合尚未发射过流式思考增量时，补发完整思考块快照。
+func (s ScopedEmitter) EmitFinalThinkingIfEmpty(itemID, fullThinking string) {
+	if s.emitter == nil || fullThinking == "" {
+		return
+	}
+	ev := contracts.CanonicalEvent{
+		Kind:          contracts.CanonicalEventThinkingDelta,
+		ItemID:        itemID,
+		ThinkingDelta: fullThinking,
+	}
+	s.applyDecorators(&ev)
+	s.emitter.emitScoped(s.scopeKey, ev, true)
+}
+
 // EmitToolStart 在当前作用域发射工具调用开始事件。
 func (s ScopedEmitter) EmitToolStart(toolCallID, toolName, inputJSON string) {
 	if s.emitter == nil {
@@ -531,7 +560,20 @@ func (e *EventEmitter) emitScoped(scopeKey string, ev contracts.CanonicalEvent, 
 			e.stateMu.Unlock()
 			return
 		}
+		if e.streamedTextScopes == nil {
+			e.streamedTextScopes = make(map[string]bool)
+		}
 		e.streamedTextScopes[scopeKey] = true
+	}
+	if ev.Kind == contracts.CanonicalEventThinkingDelta && ev.ThinkingDelta != "" {
+		if onlyIfNotStreamed && e.streamedThinkingScopes[scopeKey] {
+			e.stateMu.Unlock()
+			return
+		}
+		if e.streamedThinkingScopes == nil {
+			e.streamedThinkingScopes = make(map[string]bool)
+		}
+		e.streamedThinkingScopes[scopeKey] = true
 	}
 	if ev.TurnID == "" {
 		ev.TurnID = e.turnID

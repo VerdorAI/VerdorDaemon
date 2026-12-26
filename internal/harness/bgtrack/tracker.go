@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -35,6 +36,9 @@ const (
 	// DefaultMaxExternalTailBytes 定义通过 [Tracker.TailExternalLogFile] 归档单个外部日志文件的累计字节上限（4 MiB，design/0081）。
 	DefaultMaxExternalTailBytes int64 = 4 << 20
 
+	// DefaultExternalLogPollInterval 定义运行中后台任务关联外部日志文件的默认实时轮询间隔（250ms）。
+	DefaultExternalLogPollInterval = 250 * time.Millisecond
+
 	// PromoteAfterOptionKey 定义引擎扩展选项中配置晋升阈值的毫秒键名（design/0081）。
 	PromoteAfterOptionKey = "bgtrack_promote_after_ms"
 )
@@ -60,9 +64,10 @@ type TrackerOptions struct {
 	WorkspaceRoot         string                                            // 归属工作区根目录绝对路径
 	SourceEngine          string                                            // 默认来源引擎标识（如 "antigravity"、"claude-code"、"codex"、"pi"、"acp"）
 	PromoteAfter          time.Duration                                     // 普通命令晋升等待时长；<=0 采用默认 10s，否则钳位至 [1s, 30s]
-	PrePromoteBufferBytes int                                               // 晋升前单任务首段输出有界缓冲上限；<=0 采用默认 64 KiB
-	MaxExternalTailBytes  int64                                             // 单任务外部日志增量归档总上限；<=0 采用默认 4 MiB
-	Clock                 Clock                                             // 时钟与单次定时器实现；nil 时默认使用 [RealClock]
+	PrePromoteBufferBytes   int                                               // 晋升前单任务首段输出有界缓冲上限；<=0 采用默认 64 KiB
+	MaxExternalTailBytes    int64                                             // 单任务外部日志增量归档总上限；<=0 采用默认 4 MiB
+	ExternalLogPollInterval time.Duration                                     // 运行中外部日志文件实时增量轮询间隔；<=0 采用默认 250ms
+	Clock                   Clock                                             // 时钟与单次定时器实现；nil 时默认使用 [RealClock]
 	AllowedLogRoots       []string                                          // 允许 [Tracker.TailExternalLogFile] 访问的根目录白名单
 	OnTaskUpdated         func(task *corev1.BackgroundTaskSummary)          // 任务晋升或摘要变更回调（严格在释放锁后调用）
 	OnLogChunk            func(taskID string, chunk []byte)                 // 已晋升任务只读日志增量回调（严格在释放锁后调用）
@@ -178,17 +183,18 @@ func IsSubagentTaskType(taskType string) bool {
 // 空闲态不驻留任何后台 goroutine，仅在存在待晋升同步命令时按需通过 [Clock.AfterFunc] 挂接单次定时器；
 // 所有外部回调均严格在释放内部互斥锁后调用，避免调用方重入引发死锁。
 type Tracker struct {
-	sessionID             string
-	workspaceRoot         string
-	sourceEngine          string
-	promoteAfter          time.Duration
-	prePromoteBufferBytes int
-	maxExternalTailBytes  int64
-	clock                 Clock
-	tailer                *SafeFileTailer
-	onTaskUpdated         func(*corev1.BackgroundTaskSummary)
-	onLogChunk            func(taskID string, chunk []byte)
-	onTimelineEvent       func(taskID string, ev *corev1.TaskTimelineEvent)
+	sessionID               string
+	workspaceRoot           string
+	sourceEngine            string
+	promoteAfter            time.Duration
+	prePromoteBufferBytes   int
+	maxExternalTailBytes    int64
+	externalLogPollInterval time.Duration
+	clock                   Clock
+	tailer                  *SafeFileTailer
+	onTaskUpdated           func(*corev1.BackgroundTaskSummary)
+	onLogChunk              func(taskID string, chunk []byte)
+	onTimelineEvent         func(taskID string, ev *corev1.TaskTimelineEvent)
 
 	mu          sync.Mutex           // 保护下方全部状态表与运行期字段
 	closed      bool                 // 标记 Tracker 是否已调用 Close
@@ -196,6 +202,8 @@ type Tracker struct {
 	slots       map[string]*taskSlot // taskID -> 任务槽位
 	keyIndex    map[string]*taskSlot // 任意别名（taskID/key/toolCallID/externalTaskID）-> 任务槽位
 	closeHooks  []func()             // Close 时在锁外按逆序触发的联动清理钩子
+	pollStopCh  chan struct{}        // 非 nil 表示外部日志实时轮询协程正在运行
+	pollDoneCh  chan struct{}        // 轮询协程退出后关闭，供 Close 确定性回收
 }
 
 // NewTracker 按 opts 创建并发安全的 [Tracker] 实例。
@@ -212,21 +220,26 @@ func NewTracker(opts TrackerOptions) *Tracker {
 	if maxTail <= 0 {
 		maxTail = DefaultMaxExternalTailBytes
 	}
+	pollInterval := opts.ExternalLogPollInterval
+	if pollInterval <= 0 {
+		pollInterval = DefaultExternalLogPollInterval
+	}
 	engine := normalizeEngine(opts.SourceEngine)
 	return &Tracker{
-		sessionID:             strings.TrimSpace(opts.SessionID),
-		workspaceRoot:         strings.TrimSpace(opts.WorkspaceRoot),
-		sourceEngine:          engine,
-		promoteAfter:          clampPromoteAfter(opts.PromoteAfter),
-		prePromoteBufferBytes: preBuf,
-		maxExternalTailBytes:  maxTail,
-		clock:                 clk,
-		tailer:                NewSafeFileTailer(opts.AllowedLogRoots),
-		onTaskUpdated:         opts.OnTaskUpdated,
-		onLogChunk:            opts.OnLogChunk,
-		onTimelineEvent:       opts.OnTimelineEvent,
-		slots:                 make(map[string]*taskSlot),
-		keyIndex:              make(map[string]*taskSlot),
+		sessionID:               strings.TrimSpace(opts.SessionID),
+		workspaceRoot:           strings.TrimSpace(opts.WorkspaceRoot),
+		sourceEngine:            engine,
+		promoteAfter:            clampPromoteAfter(opts.PromoteAfter),
+		prePromoteBufferBytes:   preBuf,
+		maxExternalTailBytes:    maxTail,
+		externalLogPollInterval: pollInterval,
+		clock:                   clk,
+		tailer:                  NewSafeFileTailer(opts.AllowedLogRoots),
+		onTaskUpdated:           opts.OnTaskUpdated,
+		onLogChunk:              opts.OnLogChunk,
+		onTimelineEvent:         opts.OnTimelineEvent,
+		slots:                   make(map[string]*taskSlot),
+		keyIndex:                make(map[string]*taskSlot),
 	}
 }
 
@@ -562,6 +575,10 @@ func (t *Tracker) UpsertImmediate(spec ImmediateTaskSpec) string {
 // `DetectedLocalUrl` 元数据供后续满 10 秒晋升时携带，绝不提前绕过晋升门禁；
 // 若任务已晋升，则同步更新本地 URL 并在释放锁后触发 [TrackerOptions.OnLogChunk]。
 func (t *Tracker) AppendOutput(key string, chunk []byte) {
+	t.appendOutput(key, chunk, true)
+}
+
+func (t *Tracker) appendOutput(key string, chunk []byte, recordSnapshot bool) {
 	if t == nil || len(chunk) == 0 {
 		return
 	}
@@ -585,6 +602,10 @@ func (t *Tracker) AppendOutput(key string, chunk []byte) {
 	if slot == nil || slot.managedExternally {
 		t.mu.Unlock()
 		return
+	}
+
+	if recordSnapshot {
+		slot.lastSnapshot = retainTailString(slot.lastSnapshot+string(chunk), snapshotHistoryCapBytes)
 	}
 
 	detected := t.detectURLWithCarryLocked(slot, chunk)
@@ -640,7 +661,7 @@ func (t *Tracker) AppendDeduplicatedLogSnapshot(key string, fullOrRecent string)
 	slot.lastSnapshot = retainTailString(slot.lastSnapshot+delta, snapshotHistoryCapBytes)
 	t.mu.Unlock()
 
-	t.AppendOutput(trimmedKey, []byte(delta))
+	t.appendOutput(trimmedKey, []byte(delta), false)
 }
 
 // AppendAgentInputMarker 向对应任务的只读日志流追加可读分隔记录（`\r\n[智能体输入] <input>\r\n`），
@@ -654,7 +675,8 @@ func (t *Tracker) AppendAgentInputMarker(key string, input string) {
 		display = "<Enter>"
 	}
 	marker := "\r\n[智能体输入] " + display + "\r\n"
-	t.AppendOutput(key, []byte(marker))
+	// 交互轨迹标记不写入 lastSnapshot，避免破坏后续外部日志快照的后缀重叠去重。
+	t.appendOutput(key, []byte(marker), false)
 }
 
 // AppendTimelineEvent 为任务记录一条结构化时间线事件，自动补齐 EventId 与 TimestampUnixMs。
@@ -714,7 +736,11 @@ func (t *Tracker) FinishCommand(key string, status corev1.TaskStatus, exitCode *
 		return
 	}
 
-	var emitSummary *corev1.BackgroundTaskSummary
+	var (
+		emitSummary   *corev1.BackgroundTaskSummary
+		drainTaskID   string
+		drainLogFiles []string
+	)
 
 	t.mu.Lock()
 	if t.closed {
@@ -726,10 +752,36 @@ func (t *Tracker) FinishCommand(key string, status corev1.TaskStatus, exitCode *
 		t.mu.Unlock()
 		return
 	}
+	if slot.promoted && !slot.finished && len(slot.watchedLogFiles) > 0 {
+		drainTaskID = slot.taskID
+		drainLogFiles = make([]string, 0, len(slot.watchedLogFiles))
+		for path := range slot.watchedLogFiles {
+			drainLogFiles = append(drainLogFiles, path)
+		}
+		clear(slot.watchedLogFiles)
+	}
+	t.mu.Unlock()
+
+	// 若该已晋升任务挂载了实时轮询的外部日志文件，终态广播前先在锁外执行一次最终增量排空。
+	for _, path := range drainLogFiles {
+		_, _ = t.TailExternalLogFile(drainTaskID, path)
+	}
+
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
+	slot = t.keyIndex[trimmedKey]
+	if slot == nil || slot.managedExternally {
+		t.mu.Unlock()
+		return
+	}
 	if slot.promoteTimer != nil {
 		slot.promoteTimer.Stop()
 		slot.promoteTimer = nil
 	}
+	clear(slot.watchedLogFiles)
 	if !slot.promoted {
 		t.deleteSlotLocked(slot)
 		t.mu.Unlock()
@@ -806,11 +858,12 @@ func (t *Tracker) BindExternalID(existingKey, externalID string) bool {
 	}
 
 	var (
-		emitSummary *corev1.BackgroundTaskSummary
-		emitLogID   string
-		emitLog     []byte
-		emitEventID string
-		emitEvents  []*corev1.TaskTimelineEvent
+		supersededSummary *corev1.BackgroundTaskSummary
+		emitSummary       *corev1.BackgroundTaskSummary
+		emitLogID         string
+		emitLog           []byte
+		emitEventID       string
+		emitEvents        []*corev1.TaskTimelineEvent
 	)
 
 	t.mu.Lock()
@@ -833,6 +886,21 @@ func (t *Tracker) BindExternalID(existingKey, externalID string) bool {
 		if dropped.promoteTimer != nil {
 			dropped.promoteTimer.Stop()
 			dropped.promoteTimer = nil
+		}
+		if dropped.promoted && !dropped.finished && !dropped.managedExternally && dropped.summary != nil {
+			now := t.clock.NowUnixMs()
+			dropped.finished = true
+			supersededSummary = cloneSummary(dropped.summary)
+			supersededSummary.Status = corev1.TaskStatus_TASK_STATUS_CANCELLED
+			supersededSummary.StatusReason = "superseded_by_native_task"
+			supersededSummary.UpdatedUnixMs = now
+			supersededSummary.FinishedUnixMs = now
+			supersededSummary.Capabilities = buildExternalCapabilities(
+				supersededSummary.Category,
+				corev1.TaskStatus_TASK_STATUS_CANCELLED,
+				supersededSummary.SourceEngine,
+				supersededSummary.ExternalTaskId,
+			)
 		}
 		if !keeper.managedExternally {
 			if keeper.summary.ToolCallId == "" && dropped.summary != nil && dropped.summary.ToolCallId != "" {
@@ -877,12 +945,33 @@ func (t *Tracker) BindExternalID(existingKey, externalID string) bool {
 				keeper.summary.UpdatedUnixMs = t.clock.NowUnixMs()
 				emitSummary = cloneSummary(keeper.summary)
 			}
+			for f, off := range dropped.tailOffsets {
+				if keeper.tailOffsets == nil {
+					keeper.tailOffsets = make(map[string]int64)
+				}
+				if off > keeper.tailOffsets[f] {
+					keeper.tailOffsets[f] = off
+				}
+			}
+			for f := range dropped.watchedLogFiles {
+				if keeper.watchedLogFiles == nil {
+					keeper.watchedLogFiles = make(map[string]struct{})
+				}
+				keeper.watchedLogFiles[f] = struct{}{}
+			}
+			if len(keeper.watchedLogFiles) > 0 && !keeper.finished {
+				t.ensureLogPollerLocked()
+			}
 		}
+		clear(dropped.watchedLogFiles)
 		t.repointAliasesLocked(dropped, keeper)
 		t.indexAliasLocked(keeper, srcKey)
 		t.indexAliasLocked(keeper, extID)
 		delete(t.slots, dropped.taskID)
 		t.mu.Unlock()
+		if supersededSummary != nil {
+			t.dispatch(supersededSummary, "", nil, "", nil)
+		}
 		t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
 		t.dispatchEvents(emitEventID, emitEvents)
 		return true
@@ -929,7 +1018,7 @@ func (t *Tracker) TailExternalLogFile(key, filePath string) (int, error) {
 		return 0, nil
 	}
 	slot := t.keyIndex[trimmedKey]
-	if slot == nil || slot.managedExternally {
+	if slot == nil || slot.managedExternally || slot.finished {
 		t.mu.Unlock()
 		return 0, nil
 	}
@@ -947,7 +1036,8 @@ func (t *Tracker) TailExternalLogFile(key, filePath string) (int, error) {
 		if remaining < step {
 			step = remaining
 		}
-		data, nextOffset, exists, err := t.tailer.ReadDelta(filePath, offset, step)
+		reqOffset := offset
+		data, nextOffset, exists, err := t.tailer.ReadDelta(filePath, reqOffset, step)
 		if err != nil {
 			return totalAppended, err
 		}
@@ -955,7 +1045,6 @@ func (t *Tracker) TailExternalLogFile(key, filePath string) (int, error) {
 			return totalAppended, nil
 		}
 
-		offset = nextOffset
 		var (
 			emitSummary *corev1.BackgroundTaskSummary
 			emitLogID   string
@@ -969,40 +1058,67 @@ func (t *Tracker) TailExternalLogFile(key, filePath string) (int, error) {
 			return totalAppended, nil
 		}
 		currSlot := t.keyIndex[trimmedKey]
-		if currSlot == nil || currSlot.managedExternally {
-			t.mu.Unlock()
-			return totalAppended, nil
-		}
-		currSlot.tailOffsets[filePath] = offset
-		if len(data) == 0 {
+		if currSlot == nil || currSlot.managedExternally || currSlot.finished {
 			t.mu.Unlock()
 			return totalAppended, nil
 		}
 
-		currSlot.totalTailedBytes += int64(len(data))
+		effectiveData := data
+		committed := currSlot.tailOffsets[filePath]
+		if committed > reqOffset {
+			// 并发排空或另一轮询调用已在锁外窗口推进偏移，按已提交水位裁剪对齐，杜绝双发乱序与偏移倒退。
+			if nextOffset <= committed {
+				t.mu.Unlock()
+				return totalAppended, nil
+			}
+			readStart := nextOffset - int64(len(data))
+			if readStart < 0 {
+				readStart = 0
+			}
+			if committed > readStart {
+				trim := int(committed - readStart)
+				if trim >= len(data) {
+					currSlot.tailOffsets[filePath] = nextOffset
+					t.mu.Unlock()
+					return totalAppended, nil
+				}
+				effectiveData = data[trim:]
+			}
+		}
+
+		currSlot.tailOffsets[filePath] = nextOffset
+		offset = nextOffset
+		if len(effectiveData) == 0 {
+			t.mu.Unlock()
+			return totalAppended, nil
+		}
+
+		currSlot.totalTailedBytes += int64(len(effectiveData))
 		remaining = t.maxExternalTailBytes - currSlot.totalTailedBytes
 		if remaining <= 0 && int64(len(data)) == step {
 			currSlot.summary.LogTruncated = true
 		}
 
-		detected := t.detectURLWithCarryLocked(currSlot, data)
+		detected := t.detectURLWithCarryLocked(currSlot, effectiveData)
 		urlChanged := detected != "" && currSlot.summary.DetectedLocalUrl != detected
 		if urlChanged {
 			currSlot.summary.DetectedLocalUrl = detected
 		}
+		// 同步更新快照去重窗口，避免后续 manage_task(status) 或完成回执重复输出已实时流式采集过的日志。
+		currSlot.lastSnapshot = retainTailString(currSlot.lastSnapshot+string(effectiveData), snapshotHistoryCapBytes)
 
 		if !currSlot.promoted {
-			appendPrePromoteBufferLocked(currSlot, data, t.prePromoteBufferBytes)
+			appendPrePromoteBufferLocked(currSlot, effectiveData, t.prePromoteBufferBytes)
 		} else {
 			emitLogID = currSlot.taskID
-			emitLog = bytes.Clone(data)
+			emitLog = bytes.Clone(effectiveData)
 			currSlot.summary.LogSizeBytes += uint64(len(emitLog))
 			if urlChanged {
 				currSlot.summary.UpdatedUnixMs = t.clock.NowUnixMs()
 				emitSummary = cloneSummary(currSlot.summary)
 			}
 		}
-		totalAppended += len(data)
+		totalAppended += len(effectiveData)
 		continueNow = int64(len(data)) == step && remaining > 0
 		t.mu.Unlock()
 
@@ -1013,6 +1129,61 @@ func (t *Tracker) TailExternalLogFile(key, filePath string) (int, error) {
 	}
 
 	return totalAppended, nil
+}
+
+// HasExternalLogSource 报告 key 对应的任务槽位是否已关联外部实时日志文件源（处于轮询监听中或已有偏移记录），
+// 供适配器在权威文件日志接管后避免回退灌入截断状态摘要或工具包装信封。
+func (t *Tracker) HasExternalLogSource(key string) bool {
+	if t == nil {
+		return false
+	}
+	trimmedKey := strings.TrimSpace(key)
+	if trimmedKey == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return false
+	}
+	slot := t.keyIndex[trimmedKey]
+	if slot == nil || slot.managedExternally {
+		return false
+	}
+	return len(slot.watchedLogFiles) > 0 || len(slot.tailOffsets) > 0
+}
+
+// WatchExternalLogFile 立即执行一次受白名单守卫的 [Tracker.TailExternalLogFile] 读取，
+// 并将 filePath 注册到对应活跃任务的实时轮询表（按 [TrackerOptions.ExternalLogPollInterval]
+// 周期增量读取新增字节并实时推流，直至任务结束、路径被安全守卫拒绝或 [Tracker.Close]）。
+func (t *Tracker) WatchExternalLogFile(key, filePath string) (int, error) {
+	if t == nil {
+		return 0, nil
+	}
+	trimmedKey := strings.TrimSpace(key)
+	trimmedPath := strings.TrimSpace(filePath)
+	if trimmedKey == "" || trimmedPath == "" {
+		return 0, nil
+	}
+
+	n, err := t.TailExternalLogFile(trimmedKey, trimmedPath)
+	if errors.Is(err, ErrUnsafeLogPath) {
+		return n, err
+	}
+
+	t.mu.Lock()
+	if !t.closed {
+		if slot := t.keyIndex[trimmedKey]; slot != nil && !slot.managedExternally && !slot.finished &&
+			(slot.summary == nil || IsActiveStatus(slot.summary.Status)) {
+			if slot.watchedLogFiles == nil {
+				slot.watchedLogFiles = make(map[string]struct{})
+			}
+			slot.watchedLogFiles[trimmedPath] = struct{}{}
+			t.ensureLogPollerLocked()
+		}
+	}
+	t.mu.Unlock()
+	return n, err
 }
 
 // MarkACPManaged 为指定 toolCallID 与 terminalTaskID 注册 [SourceACPManaged] 最高优先级占位，
@@ -1028,9 +1199,11 @@ func (t *Tracker) MarkACPManaged(toolCallID, terminalTaskID string) {
 		return
 	}
 
+	var supersededSummary *corev1.BackgroundTaskSummary
+
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.closed {
+		t.mu.Unlock()
 		return
 	}
 
@@ -1040,12 +1213,32 @@ func (t *Tracker) MarkACPManaged(toolCallID, terminalTaskID string) {
 			existing.promoteTimer.Stop()
 			existing.promoteTimer = nil
 		}
+		if existing.promoted && !existing.finished && !existing.managedExternally && existing.summary != nil {
+			now := t.clock.NowUnixMs()
+			existing.finished = true
+			existing.summary.Status = corev1.TaskStatus_TASK_STATUS_CANCELLED
+			existing.summary.StatusReason = "superseded_by_acp_terminal"
+			existing.summary.UpdatedUnixMs = now
+			existing.summary.FinishedUnixMs = now
+			existing.summary.Capabilities = buildExternalCapabilities(
+				existing.summary.Category,
+				corev1.TaskStatus_TASK_STATUS_CANCELLED,
+				existing.summary.SourceEngine,
+				existing.summary.ExternalTaskId,
+			)
+			supersededSummary = cloneSummary(existing.summary)
+		}
 		existing.tier = SourceACPManaged
 		existing.managedExternally = true
 		existing.preBuf = nil
 		existing.preEvents = nil
+		clear(existing.watchedLogFiles)
 		t.indexAliasLocked(existing, tcID)
 		t.indexAliasLocked(existing, termID)
+		t.mu.Unlock()
+		if supersededSummary != nil {
+			t.dispatch(supersededSummary, "", nil, "", nil)
+		}
 		return
 	}
 
@@ -1059,6 +1252,7 @@ func (t *Tracker) MarkACPManaged(toolCallID, terminalTaskID string) {
 	t.slots[id] = slot
 	t.indexAliasLocked(slot, tcID)
 	t.indexAliasLocked(slot, termID)
+	t.mu.Unlock()
 }
 
 // ReconcileMissingExternalTasks 将当前仍处活跃态但外部 ID 未出现在 activeExternalIDs 中的任务收敛至 finalStatus，
@@ -1079,7 +1273,43 @@ func (t *Tracker) ReconcileMissingByCategory(category corev1.TaskCategory, activ
 	}
 	trimmedReason := strings.TrimSpace(reason)
 
-	var updates []*corev1.BackgroundTaskSummary
+	var (
+		drainTargets []watchedLogTarget
+		updates      []*corev1.BackgroundTaskSummary
+	)
+
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return 0
+	}
+	for _, slot := range t.slots {
+		if slot.managedExternally || !slot.promoted || slot.finished || slot.summary == nil {
+			continue
+		}
+		if !IsActiveStatus(slot.summary.Status) {
+			continue
+		}
+		if category != corev1.TaskCategory_TASK_CATEGORY_UNSPECIFIED && slot.summary.Category != category {
+			continue
+		}
+		extID := strings.TrimSpace(slot.summary.ExternalTaskId)
+		if extID == "" {
+			continue
+		}
+		if _, alive := activeExternalIDs[extID]; alive {
+			continue
+		}
+		for path := range slot.watchedLogFiles {
+			drainTargets = append(drainTargets, watchedLogTarget{taskID: slot.taskID, filePath: path})
+		}
+	}
+	t.mu.Unlock()
+
+	// 收敛终态前在锁外先排空缺失任务的最后一段日志文件增量，避免遗漏退出前最后 0–250ms 的输出。
+	for _, target := range drainTargets {
+		_, _ = t.TailExternalLogFile(target.taskID, target.filePath)
+	}
 
 	t.mu.Lock()
 	if t.closed {
@@ -1109,6 +1339,7 @@ func (t *Tracker) ReconcileMissingByCategory(category corev1.TaskCategory, activ
 			slot.promoteTimer = nil
 		}
 		slot.finished = true
+		clear(slot.watchedLogFiles)
 		slot.summary.Status = targetStatus
 		slot.summary.StatusReason = trimmedReason
 		slot.summary.UpdatedUnixMs = now
@@ -1189,12 +1420,24 @@ func (t *Tracker) Close() {
 		}
 		slot.preBuf = nil
 		slot.preEvents = nil
+		clear(slot.watchedLogFiles)
 	}
 	clear(t.slots)
 	clear(t.keyIndex)
 	hooks := t.closeHooks
 	t.closeHooks = nil
+	pollStop := t.pollStopCh
+	pollDone := t.pollDoneCh
+	t.pollStopCh = nil
+	t.pollDoneCh = nil
 	t.mu.Unlock()
+
+	if pollStop != nil {
+		close(pollStop)
+		if pollDone != nil {
+			<-pollDone
+		}
+	}
 
 	for i := len(hooks) - 1; i >= 0; i-- {
 		hooks[i]()
@@ -1237,6 +1480,27 @@ func (t *Tracker) activeScheduleSnapshots() []*corev1.BackgroundTaskSummary {
 	return out
 }
 
+func (t *Tracker) activeExternalCommandSnapshots() []*corev1.BackgroundTaskSummary {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return nil
+	}
+	var out []*corev1.BackgroundTaskSummary
+	for _, slot := range t.slots {
+		if slot == nil || slot.managedExternally || !slot.promoted || slot.finished || slot.summary == nil {
+			continue
+		}
+		if slot.summary.Category == corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND && IsActiveStatus(slot.summary.Status) {
+			out = append(out, cloneSummary(slot.summary))
+		}
+	}
+	return out
+}
+
 // IsActiveStatus 判断给定任务状态是否处于运行或待触发的活跃生命周期（RUNNING 或 SCHEDULED）。
 func IsActiveStatus(status corev1.TaskStatus) bool {
 	return status == corev1.TaskStatus_TASK_STATUS_RUNNING ||
@@ -1266,9 +1530,111 @@ type taskSlot struct {
 	urlCarry          string                        // 跨分片本地 URL 探测尾部窗口（<= 256 B）
 	lastSnapshot      string                        // 最近一次快照去重窗口（<= 64 KiB）
 	tailOffsets       map[string]int64              // 外部日志文件路径 -> 已读取字节偏移
+	watchedLogFiles   map[string]struct{}           // 运行中持续实时轮询的外部日志文件路径集合
 	totalTailedBytes  int64                         // 该任务累计从外部日志文件归档的总字节数
 	nextEventSeq      uint64                        // 结构化时间线事件自增序号
 	summary           *corev1.BackgroundTaskSummary // 当前任务规范摘要
+}
+
+type watchedLogTarget struct {
+	taskID   string
+	filePath string
+}
+
+func (t *Tracker) ensureLogPollerLocked() {
+	if t.closed || t.pollStopCh != nil {
+		return
+	}
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	t.pollStopCh = stopCh
+	t.pollDoneCh = doneCh
+	interval := t.externalLogPollInterval
+	if interval <= 0 {
+		interval = DefaultExternalLogPollInterval
+	}
+	go t.runExternalLogPoller(interval, stopCh, doneCh)
+}
+
+func (t *Tracker) hasWatchedLogTargetsLocked() bool {
+	for _, slot := range t.slots {
+		if slot == nil || slot.managedExternally || slot.finished || len(slot.watchedLogFiles) == 0 {
+			continue
+		}
+		if slot.summary != nil && !IsActiveStatus(slot.summary.Status) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (t *Tracker) snapshotWatchedLogTargets() []watchedLogTarget {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return nil
+	}
+	var targets []watchedLogTarget
+	for _, slot := range t.slots {
+		if slot == nil || slot.managedExternally || slot.finished || len(slot.watchedLogFiles) == 0 {
+			continue
+		}
+		if slot.summary != nil && !IsActiveStatus(slot.summary.Status) {
+			continue
+		}
+		for filePath := range slot.watchedLogFiles {
+			targets = append(targets, watchedLogTarget{
+				taskID:   slot.taskID,
+				filePath: filePath,
+			})
+		}
+	}
+	return targets
+}
+
+func (t *Tracker) unwatchExternalLogFile(taskID, filePath string) {
+	t.mu.Lock()
+	if slot := t.slots[taskID]; slot != nil {
+		delete(slot.watchedLogFiles, filePath)
+	}
+	t.mu.Unlock()
+}
+
+func (t *Tracker) runExternalLogPoller(interval time.Duration, stopCh <-chan struct{}, doneCh chan struct{}) {
+	defer close(doneCh)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			targets := t.snapshotWatchedLogTargets()
+			if len(targets) == 0 {
+				t.mu.Lock()
+				if t.pollStopCh == stopCh && !t.hasWatchedLogTargetsLocked() {
+					t.pollStopCh = nil
+					t.pollDoneCh = nil
+					t.mu.Unlock()
+					return
+				}
+				t.mu.Unlock()
+				continue
+			}
+			for _, target := range targets {
+				select {
+				case <-stopCh:
+					return
+				default:
+				}
+				if _, err := t.TailExternalLogFile(target.taskID, target.filePath); errors.Is(err, ErrUnsafeLogPath) {
+					t.unwatchExternalLogFile(target.taskID, target.filePath)
+				}
+			}
+		}
+	}
 }
 
 func (t *Tracker) onPromoteTimerFired(slot *taskSlot, timerRef Timer) {
@@ -1408,6 +1774,7 @@ func (t *Tracker) deleteSlotLocked(slot *taskSlot) {
 	}
 	slot.preBuf = nil
 	slot.preEvents = nil
+	clear(slot.watchedLogFiles)
 }
 
 func (t *Tracker) repointAliasesLocked(from, to *taskSlot) {
@@ -1644,6 +2011,7 @@ func applyImmediateSpecLocked(slot *taskSlot, spec ImmediateTaskSpec, engine str
 	slot.summary.UpdatedUnixMs = now
 	if !IsActiveStatus(slot.summary.Status) {
 		slot.finished = true
+		clear(slot.watchedLogFiles)
 		if slot.summary.FinishedUnixMs == 0 {
 			slot.summary.FinishedUnixMs = now
 		}
@@ -1873,6 +2241,12 @@ func computeSnapshotDelta(prev, curr string) string {
 	}
 	if strings.HasPrefix(curr, prev) {
 		return curr[len(prev):]
+	}
+	// 当累计流式日志超过 64 KiB 滑动窗口且终态回传了完整大快照时，直接按尾部窗口定位增量起点，防止 KMP 退化为全量重放。
+	if len(prev) >= snapshotHistoryCapBytes-utf8.UTFMax && len(curr) > len(prev) {
+		if idx := strings.LastIndex(curr, prev); idx >= 0 {
+			return curr[idx+len(prev):]
+		}
 	}
 
 	// 计算 curr 的 KMP 前缀函数 pi，然后用 prev（至多取尾部 len(curr) 字节）做一次线性扫描。

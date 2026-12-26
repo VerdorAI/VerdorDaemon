@@ -553,6 +553,7 @@ type codexMuxConn struct {
 	closed       bool
 	lastActiveAt time.Time
 	threads      map[string]*codexSession
+	childThreads map[string]*codexSession
 	cachedModels []codexModelItem
 
 	procDone  chan struct{}
@@ -631,6 +632,7 @@ func startAndInitializeCodexMuxConn(
 		pendingRPC:   make(map[int64]chan codexRPCMessage),
 		lastActiveAt: time.Now(),
 		threads:      make(map[string]*codexSession),
+		childThreads: make(map[string]*codexSession),
 		procDone:     make(chan struct{}),
 	}
 
@@ -715,13 +717,47 @@ func (c *codexMuxConn) attachThread(threadID string, sess *codexSession) {
 	c.mu.Unlock()
 }
 
-func (c *codexMuxConn) detachThread(threadID string, sess *codexSession) {
-	if strings.TrimSpace(threadID) == "" {
+func (c *codexMuxConn) attachChildThread(childThreadID string, sess *codexSession) {
+	trimmed := strings.TrimSpace(childThreadID)
+	if c == nil || trimmed == "" || sess == nil {
 		return
 	}
 	c.mu.Lock()
-	if cur, ok := c.threads[threadID]; ok && (sess == nil || cur == sess) {
-		delete(c.threads, threadID)
+	if !c.closed {
+		if c.childThreads == nil {
+			c.childThreads = make(map[string]*codexSession)
+		}
+		if _, isPrimary := c.threads[trimmed]; !isPrimary {
+			c.childThreads[trimmed] = sess
+		}
+		c.lastActiveAt = time.Now()
+	}
+	c.mu.Unlock()
+}
+
+func (c *codexMuxConn) detachThread(threadID string, sess *codexSession) {
+	if c == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(threadID)
+	c.mu.Lock()
+	var removedSess *codexSession
+	if trimmed != "" {
+		if cur, ok := c.threads[trimmed]; ok && (sess == nil || cur == sess) {
+			removedSess = cur
+			delete(c.threads, trimmed)
+		}
+	}
+	targetSess := sess
+	if targetSess == nil {
+		targetSess = removedSess
+	}
+	if targetSess != nil && len(c.childThreads) > 0 {
+		for childTID, owner := range c.childThreads {
+			if owner == targetSess {
+				delete(c.childThreads, childTID)
+			}
+		}
 	}
 	c.lastActiveAt = time.Now()
 	c.mu.Unlock()
@@ -898,6 +934,7 @@ func (c *codexMuxConn) runIOLoops() {
 		}
 		delete(c.threads, tid)
 	}
+	clear(c.childThreads)
 	c.mu.Unlock()
 
 	errMsg := buildCodexUnexpectedExitMessage(waitErr, readErr, c.stderrTail.String())
@@ -963,6 +1000,9 @@ func (c *codexMuxConn) dispatchInboundFrame(line []byte) {
 
 	c.mu.RLock()
 	sess := c.threads[tid]
+	if sess == nil && tid != "" {
+		sess = c.childThreads[tid]
+	}
 	c.mu.RUnlock()
 
 	// 2. 带有 id 且带 method：服务端反向 ServerRequest（审批 / 问答 / 权限请求）。
@@ -986,15 +1026,21 @@ func (c *codexMuxConn) dispatchInboundFrame(line []byte) {
 			return
 		}
 		if msg.Method == "account/rateLimits/updated" {
-			var target *codexSession
 			c.mu.RLock()
+			candidates := make([]*codexSession, 0, len(c.threads))
 			for _, candidate := range c.threads {
-				if candidate != nil && !candidate.isClosed() {
+				if candidate != nil {
+					candidates = append(candidates, candidate)
+				}
+			}
+			c.mu.RUnlock()
+			var target *codexSession
+			for _, candidate := range candidates {
+				if !candidate.isClosed() {
 					target = candidate
 					break
 				}
 			}
-			c.mu.RUnlock()
 			if target != nil {
 				target.handleServerNotification(msg.Method, msg.Params)
 			}

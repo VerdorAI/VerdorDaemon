@@ -61,6 +61,71 @@ func (t *agySubagentTracker) resetLocked() {
 	t.order = nil
 }
 
+func (t *agySubagentTracker) entriesForToolLocked(toolCallID string) []agySubagentEntry {
+	tcID := strings.TrimSpace(toolCallID)
+	if tcID == "" || len(t.byTool[tcID]) == 0 {
+		return nil
+	}
+	out := make([]agySubagentEntry, 0, len(t.byTool[tcID]))
+	for _, subID := range t.byTool[tcID] {
+		if entry := t.active[subID]; entry != nil {
+			out = append(out, *entry)
+		}
+	}
+	return out
+}
+
+func (t *agySubagentTracker) activeIDsLocked() []string {
+	if len(t.order) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(t.order))
+	for _, subID := range t.order {
+		if t.active[subID] != nil {
+			out = append(out, subID)
+		}
+	}
+	return out
+}
+
+func (t *agySubagentTracker) reactivateEntryLocked(entry agySubagentEntry, nowMs int64) []contracts.CanonicalEvent {
+	subID := strings.TrimSpace(entry.SubagentID)
+	if subID == "" {
+		return nil
+	}
+	if t.active == nil {
+		t.active = make(map[string]*agySubagentEntry)
+		t.byTool = make(map[string][]string)
+	}
+	if existing := t.active[subID]; existing != nil {
+		return nil
+	}
+	cp := entry
+	t.active[subID] = &cp
+	if cp.ParentToolCallID != "" {
+		t.byTool[cp.ParentToolCallID] = appendUniqueString(t.byTool[cp.ParentToolCallID], subID)
+	}
+	t.order = append(t.order, subID)
+	return []contracts.CanonicalEvent{buildAgySubagentEvent(&cp, "running", "", nowMs)}
+}
+
+func extractAgySendMessageRecipient(toolName, toolTitle, inputJSON string) string {
+	norm := normalizeHeuristicToolName(toolName)
+	if norm != "send_message" {
+		if cand := extractTitleToolCandidate(toolTitle); cand != "" {
+			norm = normalizeHeuristicToolName(cand)
+		}
+	}
+	if norm != "send_message" {
+		return ""
+	}
+	obj := decodeJSONObject(inputJSON)
+	if len(obj) == 0 {
+		return ""
+	}
+	return readJSONStringField(obj, "Recipient", "recipient", "conversationId", "conversation_id", "subagentId", "subagent_id")
+}
+
 // onToolStartLocked 在工具启动或入参富化时登记运行中的 Antigravity 子代理。
 // 若底层会话已激活真实 ACP L1 原生子代理或 L2 嵌套归属，则不生成合成条目避免双卡片。
 func (t *agySubagentTracker) onToolStartLocked(

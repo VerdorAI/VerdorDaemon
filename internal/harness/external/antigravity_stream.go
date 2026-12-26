@@ -163,8 +163,11 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 
 	case "notice", "notification":
 		msg := utility.FirstNonBlank(env.Text, env.Result, extractStringFromRaw(env.Content), env.Subtype)
-		if s.agyAdapter != nil && strings.TrimSpace(msg) != "" {
-			s.agyAdapter.OnScheduleNotificationText(msg)
+		if strings.TrimSpace(msg) != "" {
+			if s.agyAdapter != nil {
+				s.agyAdapter.OnScheduleNotificationText(msg)
+			}
+			s.observeAgySubagentNotificationText(msg)
 		}
 
 	case "stream_event":
@@ -182,9 +185,6 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 	case "text", "text_delta":
 		text := utility.FirstNonBlank(env.Text, extractStringFromRaw(env.Delta))
 		if text != "" {
-			if subID == "" && s.agyAdapter != nil {
-				s.agyAdapter.OnScheduleNotificationText(text)
-			}
 			s.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventTextDelta,
 				TextDelta:        text,
@@ -234,6 +234,38 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		s.observeAgySubagentToolStart(toolCallID, toolName, inputJSON, subID, nowMs)
 		if s.agyAdapter != nil {
 			s.agyAdapter.OnToolStart(toolCallID, toolName, inputJSON, subID)
+		}
+
+	case "tool_delta", "tool_progress", "tool_output", "tool_call_update":
+		toolCallID := utility.FirstNonBlank(env.ToolCallID, env.ToolUseID, env.ID)
+		savedName, _ := s.peekToolCallMeta(toolCallID)
+		toolName := utility.FirstNonBlank(env.ToolName, env.Name, savedName)
+		incremental := extractTextDeltaFromRaw(env.Delta)
+		if incremental == "" {
+			incremental = env.Text
+		}
+		outputDelta := incremental
+		if outputDelta == "" {
+			cumulative := utility.FirstNonBlank(
+				extractTextDeltaFromRaw(env.Output),
+				extractTextDeltaFromRaw(env.Content),
+			)
+			if cumulative != "" {
+				outputDelta = s.diffCumulativeToolOutput(toolCallID, cumulative)
+			}
+		}
+		if toolCallID != "" && outputDelta != "" {
+			s.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventToolCallDelta,
+				ToolCallID:      toolCallID,
+				ToolName:        toolName,
+				OutputDelta:     outputDelta,
+				SubagentID:      subID,
+				TimestampUnixMs: nowMs,
+			})
+			if s.agyAdapter != nil {
+				s.agyAdapter.OnToolDelta(toolCallID, toolName, outputDelta, env.IsError)
+			}
 		}
 
 	case "tool_result":
@@ -536,9 +568,6 @@ func (s *antigravityStreamSession) handleDeltaPayload(index int, raw json.RawMes
 
 func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope, subID, parentTCID string, nowMs int64) {
 	if env.Text != "" {
-		if subID == "" && s.agyAdapter != nil {
-			s.agyAdapter.OnScheduleNotificationText(env.Text)
-		}
 		s.emit(contracts.CanonicalEvent{
 			Kind:             contracts.CanonicalEventTextDelta,
 			TextDelta:        env.Text,
@@ -568,9 +597,6 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 		switch blk.Type {
 		case "text":
 			if blk.Text != "" {
-				if subID == "" && s.agyAdapter != nil {
-					s.agyAdapter.OnScheduleNotificationText(blk.Text)
-				}
 				s.emit(contracts.CanonicalEvent{
 					Kind:             contracts.CanonicalEventTextDelta,
 					TextDelta:        blk.Text,
@@ -670,4 +696,43 @@ func extractStringFromRaw(raw json.RawMessage) string {
 		return s
 	}
 	return string(trimmed)
+}
+
+// extractTextDeltaFromRaw 仅从 JSON 字符串、含文本字段的对象或内容块数组中提取可读文本增量，
+// 绝不把空数组 `[]` 或空对象 `{}` 原样转成字面量灌入终端日志流。
+func extractTextDeltaFromRaw(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err == nil {
+		return s
+	}
+	var obj struct {
+		Text    string          `json:"text"`
+		Delta   string          `json:"delta"`
+		Output  string          `json:"output"`
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(trimmed, &obj); err == nil {
+		if text := utility.FirstNonBlank(obj.Text, obj.Delta, obj.Output); text != "" {
+			return text
+		}
+		if len(bytes.TrimSpace(obj.Content)) > 0 {
+			return extractTextDeltaFromRaw(obj.Content)
+		}
+		return ""
+	}
+	var arr []json.RawMessage
+	if err := json.Unmarshal(trimmed, &arr); err == nil {
+		var sb strings.Builder
+		for _, item := range arr {
+			if part := extractTextDeltaFromRaw(item); part != "" {
+				sb.WriteString(part)
+			}
+		}
+		return sb.String()
+	}
+	return ""
 }

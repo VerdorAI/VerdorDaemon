@@ -101,6 +101,7 @@ type acpSession struct {
 	effectiveCWD           string                          // 会话工作目录绝对路径（虚拟项目下固定为 p/<hash>/）
 	staticAddDirs          []string                        // 建会期通过配置或选项显式声明的静态附加目录列表
 	allowedPaths           []string                        // 文件读写沙盒放行根路径集合（含 effectiveCWD、活跃挂载目标与 GitCommonDir）
+	allowedLogRoots        []string                        // 允许后台任务实时日志轮询器安全读取的外部日志根目录白名单
 	externalSessionID      string                          // 代理侧返回的会话 ID（受 mu 保护）
 	caps                   *corev1.HarnessCapabilities     // 协议握手后确认的能力位图
 	supportsClose          bool                            // 代理是否在能力协商中声明支持 session/close
@@ -157,7 +158,9 @@ type acpSession struct {
 	nativeSubagentsActive bool                                        // 一旦收到真实 L1 subagent_update 即置 true，用于压制同会话 L2 虚拟条目防双卡片
 	toolCallToL1Child     map[string]string                           // 父 toolCallId 到已关联 L1 子会话 ID 的映射表（用于 L1/L2 去重）
 	metaSubagents         map[string]struct{}                         // 已宣告过的 L2 虚拟子代理 ID（"meta:<tcID>"）集合
-	agySubagents          *agySubagentTracker                         // Antigravity 工具派生子代理的实时生命周期追踪器（受 mu 保护）
+	agySubagents            *agySubagentTracker                         // Antigravity 工具派生子代理的实时生命周期追踪器（受 mu 保护）
+	agySubagentBridge       *agySubagentTranscriptBridge                // Antigravity 子代理 transcript 实时采集桥（受自身 drainMu/mu 保护，严禁在 s.mu 内阻塞）
+	agySubagentPollInterval time.Duration                               // 可选：测试覆盖子代理 transcript 轮询间隔；<=0 采用默认值 250ms
 	compactions           map[string]*acpCompactionState              // 按 compactionId 追踪中的结构化上下文压缩状态与摘要缓冲
 	availableCommands     []acp.AvailableCommand                      // 代理经 available_commands_update 上报的动态斜杠命令列表
 	managedTerminals      map[string]struct{}                         // 本逻辑会话当前存活的 ACP terminal/* 受管终端 ID 集合
@@ -734,6 +737,9 @@ func (s *acpSession) settleTurnWithOptions(
 	}
 	turn.markPreflightAccepted()
 	turn.settledOnce.Do(func() {
+		// 先于回合结算与终态 SubagentUpdated 同步排空全部活跃 Antigravity 子代理 transcript，
+		// 使最后一批思考/工具/汇报事件继承 turn.id 且严格先于终态送达。
+		s.drainAndDeactivateActiveAgySubagents()
 		// 宿主收到结算即可立即启动下一轮，不能等 runTurn 的 defer 再释放。
 		s.mu.Lock()
 		if s.activeTurn == turn {
@@ -1235,6 +1241,7 @@ func (s *acpSession) Close(ctx context.Context) error {
 		s.mu.Unlock()
 
 		s.closeBGTracker()
+		s.closeAgySubagentBridge()
 		s.releaseManagedTerminals(residualTerminals, verdorSessionID)
 		s.signalClosed()
 		s.cancelAllPendingApprovals()
@@ -1398,6 +1405,7 @@ func (s *acpSession) handleSharedProcessExit(waitErr error, stderrTail string, p
 		}
 	}
 
+	s.closeAgySubagentBridge()
 	s.closeEvents()
 }
 
@@ -1462,6 +1470,7 @@ func (s *acpSession) watchProcess() {
 		}
 	}
 
+	s.closeAgySubagentBridge()
 	s.closeEvents()
 }
 
@@ -1676,11 +1685,12 @@ func (s *acpSession) initBGTracker(promoteAfter time.Duration, clock bgtrack.Clo
 	}
 	sourceEngine := utility.FirstNonBlank(s.providerID, contracts.ProviderIDForHarnessKind(s.kind), "acp")
 	tr := bgtrack.NewTracker(bgtrack.TrackerOptions{
-		SessionID:     s.sessionID,
-		WorkspaceRoot: s.workspaceRoot,
-		SourceEngine:  sourceEngine,
-		PromoteAfter:  promoteAfter,
-		Clock:         clock,
+		SessionID:       s.sessionID,
+		WorkspaceRoot:   s.workspaceRoot,
+		SourceEngine:    sourceEngine,
+		PromoteAfter:    promoteAfter,
+		Clock:           clock,
+		AllowedLogRoots: s.allowedLogRoots,
 		OnTaskUpdated: func(task *corev1.BackgroundTaskSummary) {
 			if task == nil {
 				return
@@ -1735,6 +1745,18 @@ func (s *acpSession) isAntigravitySession() bool {
 		contracts.NormalizeProviderID(s.providerID) == "antigravity"
 }
 
+func (s *acpSession) ensureAgySubagentBridgeLocked() *agySubagentTranscriptBridge {
+	if s.agySubagentBridge == nil && !s.closing && !s.closed {
+		s.agySubagentBridge = newAgySubagentTranscriptBridge(
+			effectiveAgyAllowedLogRoots(s.allowedLogRoots, s.workspaceRoot, s.effectiveCWD),
+			s.ExternalSessionID,
+			s.emit,
+			s.agySubagentPollInterval,
+		)
+	}
+	return s.agySubagentBridge
+}
+
 func (s *acpSession) observeAgySubagentToolStart(
 	tcID, toolName, toolTitle, inputJSON, effectiveSubID, linkedSubID string,
 	isMetaStart, nativeActive bool,
@@ -1752,7 +1774,28 @@ func (s *acpSession) observeAgySubagentToolStart(
 		s.agySubagents = &agySubagentTracker{}
 	}
 	events := s.agySubagents.onToolStartLocked(tcID, toolName, toolTitle, inputJSON, nowMs)
+	registered := s.agySubagents.entriesForToolLocked(tcID)
+	var bridge *agySubagentTranscriptBridge
+	if len(registered) > 0 {
+		bridge = s.ensureAgySubagentBridgeLocked()
+	} else {
+		bridge = s.agySubagentBridge
+	}
 	s.mu.Unlock()
+
+	if bridge != nil && len(registered) > 0 {
+		bridge.RegisterEntries(registered, nowMs)
+	}
+	if recipient := extractAgySendMessageRecipient(toolName, toolTitle, inputJSON); recipient != "" && bridge != nil {
+		if entry, reactivated := bridge.ReactivateByConversationID(recipient); entry != nil && reactivated {
+			s.mu.Lock()
+			if s.agySubagents == nil {
+				s.agySubagents = &agySubagentTracker{}
+			}
+			events = append(events, s.agySubagents.reactivateEntryLocked(*entry, nowMs)...)
+			s.mu.Unlock()
+		}
+	}
 	return events
 }
 
@@ -1766,13 +1809,80 @@ func (s *acpSession) observeAgySubagentToolEnd(
 		return nil
 	}
 	s.mu.Lock()
+	bridge := s.agySubagentBridge
+	hasTracker := s.agySubagents != nil
+	var toolEntries []agySubagentEntry
+	if hasTracker {
+		toolEntries = s.agySubagents.entriesForToolLocked(tcID)
+	}
+	s.mu.Unlock()
+
+	if bridge != nil && len(toolEntries) > 0 && !isError && strings.TrimSpace(output) != "" {
+		bridge.BindFromToolOutput(tcID, output)
+	}
+
+	s.mu.Lock()
 	if s.agySubagents == nil {
 		s.mu.Unlock()
 		return nil
 	}
 	events := s.agySubagents.onToolEndLocked(tcID, toolName, toolTitle, inputJSON, output, isError, nowMs)
+	bridge = s.agySubagentBridge
 	s.mu.Unlock()
+
+	if bridge != nil && len(events) > 0 {
+		var terminalIDs []string
+		for _, ev := range events {
+			if ev.Kind == contracts.CanonicalEventSubagentUpdated && ev.SubagentID != "" &&
+				(ev.SubagentState == "idle" || ev.SubagentState == "cancelled" || ev.SubagentState == "failed") {
+				terminalIDs = appendUniqueString(terminalIDs, ev.SubagentID)
+			}
+		}
+		if len(terminalIDs) > 0 {
+			bridge.DrainAndDeactivate(terminalIDs)
+		}
+	}
 	return events
+}
+
+func (s *acpSession) observeAgySubagentNotificationText(text string) {
+	if !s.isAntigravitySession() || strings.TrimSpace(text) == "" {
+		return
+	}
+	s.mu.Lock()
+	bridge := s.agySubagentBridge
+	s.mu.Unlock()
+	if bridge != nil {
+		bridge.ObserveParentNotificationText(text)
+	}
+}
+
+func (s *acpSession) drainAndDeactivateActiveAgySubagents() {
+	if !s.isAntigravitySession() {
+		return
+	}
+	s.mu.Lock()
+	bridge := s.agySubagentBridge
+	var activeIDs []string
+	if s.agySubagents != nil {
+		activeIDs = s.agySubagents.activeIDsLocked()
+	}
+	s.mu.Unlock()
+	if bridge != nil && len(activeIDs) > 0 {
+		bridge.DrainAndDeactivate(activeIDs)
+	}
+}
+
+func (s *acpSession) closeAgySubagentBridge() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	bridge := s.agySubagentBridge
+	s.mu.Unlock()
+	if bridge != nil {
+		bridge.Close()
+	}
 }
 
 func (s *acpSession) dismissAgySubagentForParentToolCall(tcID string, nowMs int64) []contracts.CanonicalEvent {
@@ -1785,7 +1895,17 @@ func (s *acpSession) dismissAgySubagentForParentToolCall(tcID string, nowMs int6
 		return nil
 	}
 	events := s.agySubagents.dismissForParentToolCallLocked(tcID, nowMs)
+	bridge := s.agySubagentBridge
 	s.mu.Unlock()
+	if bridge != nil && len(events) > 0 {
+		dismissed := make([]string, 0, len(events))
+		for _, ev := range events {
+			if ev.SubagentID != "" {
+				dismissed = append(dismissed, ev.SubagentID)
+			}
+		}
+		bridge.Dismiss(dismissed)
+	}
 	return events
 }
 

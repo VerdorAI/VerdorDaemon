@@ -981,6 +981,7 @@ func (c *acpMuxConnection) openSession(
 		effectiveCWD:           effectiveCWD,
 		staticAddDirs:          mergeAllowedDirs(cfg.StaticAdditionalDirs),
 		allowedPaths:           allowedPaths,
+		allowedLogRoots:        buildACPAllowedLogRoots(cfg, workspaceRoot, effectiveCWD, allowedPaths),
 		caps:                   caps,
 		supportsClose:          c.supportsClose,
 		supportsDelete:         c.supportsDelete,

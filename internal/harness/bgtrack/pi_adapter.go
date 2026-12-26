@@ -167,7 +167,8 @@ func (a *PiAdapter) OnExtensionBgTaskStatus(rawJSON string) {
 		}
 	}
 
-	a.tracker.UpsertImmediate(ImmediateTaskSpec{
+	outFile := firstNonEmpty(payload.OutputFile, payload.OutputFileSnake)
+	spec := ImmediateTaskSpec{
 		Key:            extID,
 		ExternalTaskID: extID,
 		Category:       category,
@@ -181,7 +182,38 @@ func (a *PiAdapter) OnExtensionBgTaskStatus(rawJSON string) {
 		ExitCode:       payload.ExitCode,
 		SourceEngine:   piSourceEngine,
 		SourceTier:     SourceProtocolNative,
-	})
+	}
+
+	// 终态上报时须确保任务槽位处于活跃态并先排空日志与时间线，再广播终态收敛，
+	// 避免 RecordObservedTask 提前关闭 logWriter 并断开实时流导致末段日志丢失。
+	if !IsActiveStatus(status) && (payload.Output != "" || outFile != "") {
+		if existing, ok := a.tracker.GetTask(extID); !ok || existing == nil {
+			activeSpec := spec
+			activeSpec.Status = corev1.TaskStatus_TASK_STATUS_RUNNING
+			if category == corev1.TaskCategory_TASK_CATEGORY_SCHEDULE_OR_TIMER {
+				activeSpec.Status = corev1.TaskStatus_TASK_STATUS_SCHEDULED
+			}
+			activeSpec.ExitCode = nil
+			a.tracker.UpsertImmediate(activeSpec)
+		}
+		if payload.Output != "" {
+			if category == corev1.TaskCategory_TASK_CATEGORY_SCHEDULE_OR_TIMER {
+				a.tracker.AppendTimelineEvent(extID, &corev1.TaskTimelineEvent{
+					Kind:    firstNonEmpty(strings.ToLower(strings.TrimSpace(payload.Status)), "update"),
+					Summary: payload.Output,
+				})
+			} else {
+				a.tracker.AppendDeduplicatedLogSnapshot(extID, payload.Output)
+			}
+		}
+		if outFile != "" {
+			_, _ = a.tracker.TailExternalLogFile(extID, outFile)
+		}
+		a.tracker.UpsertImmediate(spec)
+		return
+	}
+
+	a.tracker.UpsertImmediate(spec)
 
 	if payload.Output != "" {
 		if category == corev1.TaskCategory_TASK_CATEGORY_SCHEDULE_OR_TIMER {
@@ -193,8 +225,12 @@ func (a *PiAdapter) OnExtensionBgTaskStatus(rawJSON string) {
 			a.tracker.AppendDeduplicatedLogSnapshot(extID, payload.Output)
 		}
 	}
-	if outFile := firstNonEmpty(payload.OutputFile, payload.OutputFileSnake); outFile != "" {
-		_, _ = a.tracker.TailExternalLogFile(extID, outFile)
+	if outFile != "" {
+		if IsActiveStatus(status) {
+			_, _ = a.tracker.WatchExternalLogFile(extID, outFile)
+		} else {
+			_, _ = a.tracker.TailExternalLogFile(extID, outFile)
+		}
 	}
 }
 

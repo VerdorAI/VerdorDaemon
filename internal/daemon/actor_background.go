@@ -34,13 +34,15 @@ const (
 )
 
 type bgTaskOp struct {
-	kind      bgTaskOpKind
-	task      *corev1.BackgroundTaskSummary
-	taskID    string
-	chunk     []byte
-	event     *corev1.TaskTimelineEvent
-	reason    string
-	pushFrame bool
+	kind            bgTaskOpKind
+	task            *corev1.BackgroundTaskSummary
+	taskID          string
+	chunk           []byte
+	event           *corev1.TaskTimelineEvent
+	reason          string
+	pushFrame       bool
+	timestampMs     int64
+	sessionWritable bool
 }
 
 type sessionSecretRegistrar interface {
@@ -94,9 +96,9 @@ func (a *SessionActor) ensureBgWorkerStarted() {
 
 // enqueueBgTaskOp 仅在 SessionActor.loop() 内调用，以 100% 非阻塞方式向单消费者队列追加操作，
 // 保证同会话内 Updated / LogChunk / Event / ReconcileSessionHarnessClosed 严格按到达顺序执行。
-func (a *SessionActor) enqueueBgTaskOp(op bgTaskOp) {
+func (a *SessionActor) enqueueBgTaskOp(op bgTaskOp) bool {
 	if a.bgSink == nil {
-		return
+		return false
 	}
 	a.ensureBgWorkerStarted()
 	if op.kind == bgTaskOpLogChunk && len(a.bgTaskCh) >= cap(a.bgTaskCh)-bgTaskReserveLifecycleSlots {
@@ -104,13 +106,14 @@ func (a *SessionActor) enqueueBgTaskOp(op bgTaskOp) {
 			"session_id", a.sessionID,
 			"task_id", op.taskID,
 		)
-		return
+		return false
 	}
 	if op.kind == bgTaskOpUpdated {
 		a.bgPendingUpdates.Add(1)
 	}
 	select {
 	case a.bgTaskCh <- op:
+		return true
 	default:
 		if op.kind == bgTaskOpUpdated {
 			a.bgPendingUpdates.Add(-1)
@@ -120,6 +123,7 @@ func (a *SessionActor) enqueueBgTaskOp(op bgTaskOp) {
 			"op_kind", op.kind,
 			"task_id", op.taskID,
 		)
+		return false
 	}
 }
 
@@ -145,12 +149,43 @@ func (a *SessionActor) processBgTaskOp(op bgTaskOp) {
 		if op.task == nil {
 			return
 		}
-		if _, err := a.bgSink.RecordObservedTask(ctx, op.task); err != nil {
+		recorded, err := a.bgSink.RecordObservedTask(ctx, op.task)
+		if err != nil {
 			slog.Warn("record observed background task failed",
 				"session_id", a.sessionID,
 				"task_id", op.task.GetTaskId(),
 				"error", err,
 			)
+		}
+		if op.pushFrame && a.liveFrameCh != nil && a.subscriberCount.Load() > 0 {
+			outTask := op.task
+			if recorded != nil {
+				if calibrated := calibrateTaskCapabilitiesForSession(recorded, op.sessionWritable); calibrated != nil {
+					outTask = calibrated
+				}
+			}
+			ts := op.timestampMs
+			if ts <= 0 {
+				ts = time.Now().UnixMilli()
+			}
+			frame := &corev1.SessionServerFrame{
+				SessionId:       a.sessionID,
+				Seq:             0,
+				TimestampUnixMs: ts,
+				Event: &corev1.SessionServerFrame_BackgroundTaskUpdated{
+					BackgroundTaskUpdated: outTask,
+				},
+			}
+			select {
+			case a.liveFrameCh <- frame:
+			case <-ctx.Done():
+				slog.Warn("dropping background task updated live frame due to backpressure",
+					"session_id", a.sessionID,
+					"task_id", outTask.GetTaskId(),
+				)
+			case <-a.stopCh:
+			case <-a.doneCh:
+			}
 		}
 
 	case bgTaskOpLogChunk:
@@ -187,7 +222,7 @@ func (a *SessionActor) processBgTaskOp(op bgTaskOp) {
 			)
 			return
 		}
-		if !op.pushFrame || len(reconciled) == 0 {
+		if !op.pushFrame || len(reconciled) == 0 || a.liveFrameCh == nil || a.subscriberCount.Load() <= 0 {
 			return
 		}
 		nowMs := time.Now().UnixMilli()
@@ -206,6 +241,8 @@ func (a *SessionActor) processBgTaskOp(op bgTaskOp) {
 			}
 			select {
 			case a.liveFrameCh <- frame:
+			case <-ctx.Done():
+				return
 			case <-a.stopCh:
 				return
 			case <-a.doneCh:
@@ -370,7 +407,8 @@ func (a *SessionActor) handleObservedBackgroundTaskUpdated(ev contracts.Canonica
 		cloned.StatusReason = "stopped_by_user"
 	}
 
-	calibrated := calibrateTaskCapabilitiesForSession(cloned, a.isSessionWritableForAgentStop())
+	sessionWritable := a.isSessionWritableForAgentStop()
+	calibrated := calibrateTaskCapabilitiesForSession(cloned, sessionWritable)
 	if calibrated == nil {
 		return
 	}
@@ -379,15 +417,22 @@ func (a *SessionActor) handleObservedBackgroundTaskUpdated(ev contracts.Canonica
 
 	if a.bgSink != nil {
 		if sinkCopy, ok := proto.Clone(calibrated).(*corev1.BackgroundTaskSummary); ok && sinkCopy != nil {
-			a.enqueueBgTaskOp(bgTaskOp{
-				kind:   bgTaskOpUpdated,
-				task:   sinkCopy,
-				taskID: sinkCopy.GetTaskId(),
-			})
+			// 先经单消费者完成 RecordObservedTask 注册内存槽与落盘，再向活流推送 seq=0 摘要，
+			// 杜绝客户端收到更新后立刻 WatchBackground 撞上 NOT_FOUND 竞态导致实时日志预览失效。
+			if a.enqueueBgTaskOp(bgTaskOp{
+				kind:            bgTaskOpUpdated,
+				task:            sinkCopy,
+				taskID:          sinkCopy.GetTaskId(),
+				pushFrame:       true,
+				timestampMs:     nowMs,
+				sessionWritable: sessionWritable,
+			}) {
+				return
+			}
 		}
 	}
 
-	// 纯内存直推（seq = 0，严禁写入 SQLite events 表或递增 LatestSeq）。
+	// 无 bgSink 或保序队列满溢兜底时直接纯内存直推（seq = 0，严禁写入 SQLite events 表或递增 LatestSeq）。
 	a.fanoutLiveFrame(&corev1.SessionServerFrame{
 		SessionId:       a.sessionID,
 		Seq:             0,

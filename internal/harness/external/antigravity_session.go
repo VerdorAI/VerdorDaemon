@@ -38,6 +38,7 @@ type antigravityStreamSession struct {
 	sessionID              string                      // 守护进程受管会话 ID
 	workspaceRoot          string                      // 会话工作区根目录绝对路径
 	effectiveCWD           string                      // 子进程运行目录绝对路径
+	allowedLogRoots        []string                    // 允许后台任务实时日志轮询器安全读取的外部日志根目录白名单
 	externalSessionID      string                      // 外部对话 ID（由启动参数或协议帧更新）
 	registeredReposSummary string                      // 温和注入首轮上下文的轻量项目库摘要
 	summaryInjected        bool                        // 标记项目库摘要是否已随首轮提示注入
@@ -58,11 +59,14 @@ type antigravityStreamSession struct {
 	activeTurn        *activeTurnState                 // 当前活跃交互回合；空闲时为 nil
 	lastContextWindow *contracts.ContextWindowSnapshot // 最近单步真实上下文窗口占用快照
 	metaSubagents     map[string]struct{}              // 已宣告过的 stream-json L2 虚拟子代理 ID（"meta:<parentToolUseId>"）集合
-	agySubagents      *agySubagentTracker              // stream-json 模式下 Antigravity 子代理实时生命周期追踪器（受 mu 保护）
+	agySubagents            *agySubagentTracker              // stream-json 模式下 Antigravity 子代理实时生命周期追踪器（受 mu 保护）
+	agySubagentBridge       *agySubagentTranscriptBridge     // stream-json 模式下 Antigravity 子代理 transcript 实时采集桥
+	agySubagentPollInterval time.Duration                    // 可选：测试覆盖子代理 transcript 轮询间隔；<=0 采用默认值 250ms
 	toolArgTracker    *harness.ToolArgStreamTracker    // 工具参数流式追踪器（首字节占位、路径补全与长编辑进度节流）
 	toolStartTimes    map[string]time.Time             // 工具调用真实起始时间表（保留自参数流首个分片开始的耗时）
 	toolCallNames     map[string]string                // 工具调用 ID 到工具名的映射表（供省略 tool_name 的 tool_result 归因）
 	toolCallInputs    map[string]string                // 工具调用 ID 到原始入参 JSON 的映射表（供 manage_subagents/swarm 收尾归因）
+	toolCallOutputs   map[string]string                // 工具调用 ID 最近已见累积输出（用于将 tool_call_update/tool_output 累积帧求差转为增量）
 	closing           bool                             // 标记会话正在执行 Close
 	closed            bool                             // 标记会话已停止并关闭事件发送
 	exited            bool                             // 标记底层子进程已结束运行
@@ -358,6 +362,7 @@ func (s *antigravityStreamSession) Close(ctx context.Context) error {
 		s.mu.Unlock()
 
 		s.closeBGTracker()
+		s.closeAgySubagentBridge()
 		close(s.closedCh)
 
 		if s.stdinW != nil {
@@ -455,6 +460,7 @@ func (s *antigravityStreamSession) watchProcess() {
 	}
 
 	s.closeBGTracker()
+	s.closeAgySubagentBridge()
 
 	s.mu.Lock()
 	s.closed = true
@@ -468,6 +474,7 @@ func (s *antigravityStreamSession) settleTurn(turn *activeTurnState, status core
 		return
 	}
 	turn.settledOnce.Do(func() {
+		s.drainAndDeactivateActiveAgySubagents()
 		s.mu.Lock()
 		ctxWin := s.lastContextWindow.Clone()
 		if s.activeTurn == turn && s.boundary.attempted {
@@ -542,11 +549,12 @@ func (s *antigravityStreamSession) initBGTracker(promoteAfter time.Duration, clo
 		return
 	}
 	tr := bgtrack.NewTracker(bgtrack.TrackerOptions{
-		SessionID:     s.sessionID,
-		WorkspaceRoot: s.workspaceRoot,
-		SourceEngine:  "antigravity",
-		PromoteAfter:  promoteAfter,
-		Clock:         clock,
+		SessionID:       s.sessionID,
+		WorkspaceRoot:   s.workspaceRoot,
+		SourceEngine:    "antigravity",
+		PromoteAfter:    promoteAfter,
+		Clock:           clock,
+		AllowedLogRoots: s.allowedLogRoots,
 		OnTaskUpdated: func(task *corev1.BackgroundTaskSummary) {
 			if task == nil {
 				return
@@ -625,6 +633,42 @@ func (s *antigravityStreamSession) rememberToolCall(toolCallID, toolName, inputJ
 	s.mu.Unlock()
 }
 
+func (s *antigravityStreamSession) peekToolCallMeta(toolCallID string) (string, string) {
+	tcID := strings.TrimSpace(toolCallID)
+	if s == nil || tcID == "" {
+		return "", ""
+	}
+	s.mu.Lock()
+	name := s.toolCallNames[tcID]
+	inputJSON := s.toolCallInputs[tcID]
+	s.mu.Unlock()
+	return name, inputJSON
+}
+
+func (s *antigravityStreamSession) diffCumulativeToolOutput(toolCallID, full string) string {
+	tcID := strings.TrimSpace(toolCallID)
+	if s == nil || tcID == "" || full == "" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.toolCallOutputs == nil {
+		s.toolCallOutputs = make(map[string]string)
+	}
+	prev := s.toolCallOutputs[tcID]
+	if prev != "" {
+		if full == prev {
+			return ""
+		}
+		if strings.HasPrefix(full, prev) {
+			s.toolCallOutputs[tcID] = full
+			return full[len(prev):]
+		}
+	}
+	s.toolCallOutputs[tcID] = full
+	return full
+}
+
 func (s *antigravityStreamSession) consumeToolCallMeta(toolCallID string) (string, string) {
 	tcID := strings.TrimSpace(toolCallID)
 	if s == nil || tcID == "" {
@@ -635,8 +679,21 @@ func (s *antigravityStreamSession) consumeToolCallMeta(toolCallID string) (strin
 	inputJSON := s.toolCallInputs[tcID]
 	delete(s.toolCallNames, tcID)
 	delete(s.toolCallInputs, tcID)
+	delete(s.toolCallOutputs, tcID)
 	s.mu.Unlock()
 	return name, inputJSON
+}
+
+func (s *antigravityStreamSession) ensureAgySubagentBridgeLocked() *agySubagentTranscriptBridge {
+	if s.agySubagentBridge == nil && !s.closing && !s.closed {
+		s.agySubagentBridge = newAgySubagentTranscriptBridge(
+			effectiveAgyAllowedLogRoots(s.allowedLogRoots, s.workspaceRoot, s.effectiveCWD),
+			s.ExternalSessionID,
+			s.emit,
+			s.agySubagentPollInterval,
+		)
+	}
+	return s.agySubagentBridge
 }
 
 func (s *antigravityStreamSession) observeAgySubagentToolStart(tcID, toolName, inputJSON, subID string, nowMs int64) {
@@ -648,7 +705,28 @@ func (s *antigravityStreamSession) observeAgySubagentToolStart(tcID, toolName, i
 		s.agySubagents = &agySubagentTracker{}
 	}
 	events := s.agySubagents.onToolStartLocked(tcID, toolName, "", inputJSON, nowMs)
+	registered := s.agySubagents.entriesForToolLocked(tcID)
+	var bridge *agySubagentTranscriptBridge
+	if len(registered) > 0 {
+		bridge = s.ensureAgySubagentBridgeLocked()
+	} else {
+		bridge = s.agySubagentBridge
+	}
 	s.mu.Unlock()
+
+	if bridge != nil && len(registered) > 0 {
+		bridge.RegisterEntries(registered, nowMs)
+	}
+	if recipient := extractAgySendMessageRecipient(toolName, "", inputJSON); recipient != "" && bridge != nil {
+		if entry, reactivated := bridge.ReactivateByConversationID(recipient); entry != nil && reactivated {
+			s.mu.Lock()
+			if s.agySubagents == nil {
+				s.agySubagents = &agySubagentTracker{}
+			}
+			events = append(events, s.agySubagents.reactivateEntryLocked(*entry, nowMs)...)
+			s.mu.Unlock()
+		}
+	}
 	for _, ev := range events {
 		s.emit(ev)
 	}
@@ -659,13 +737,79 @@ func (s *antigravityStreamSession) observeAgySubagentToolEnd(tcID, toolName, inp
 		return
 	}
 	s.mu.Lock()
+	bridge := s.agySubagentBridge
+	var toolEntries []agySubagentEntry
+	if s.agySubagents != nil {
+		toolEntries = s.agySubagents.entriesForToolLocked(tcID)
+	}
+	s.mu.Unlock()
+
+	if bridge != nil && len(toolEntries) > 0 && !isError && strings.TrimSpace(output) != "" {
+		bridge.BindFromToolOutput(tcID, output)
+	}
+
+	s.mu.Lock()
 	if s.agySubagents == nil {
 		s.mu.Unlock()
 		return
 	}
 	events := s.agySubagents.onToolEndLocked(tcID, toolName, "", inputJSON, output, isError, nowMs)
+	bridge = s.agySubagentBridge
 	s.mu.Unlock()
+
+	if bridge != nil && len(events) > 0 {
+		var terminalIDs []string
+		for _, ev := range events {
+			if ev.Kind == contracts.CanonicalEventSubagentUpdated && ev.SubagentID != "" &&
+				(ev.SubagentState == "idle" || ev.SubagentState == "cancelled" || ev.SubagentState == "failed") {
+				terminalIDs = appendUniqueString(terminalIDs, ev.SubagentID)
+			}
+		}
+		if len(terminalIDs) > 0 {
+			bridge.DrainAndDeactivate(terminalIDs)
+		}
+	}
 	for _, ev := range events {
 		s.emit(ev)
+	}
+}
+
+func (s *antigravityStreamSession) observeAgySubagentNotificationText(text string) {
+	if s == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	s.mu.Lock()
+	bridge := s.agySubagentBridge
+	s.mu.Unlock()
+	if bridge != nil {
+		bridge.ObserveParentNotificationText(text)
+	}
+}
+
+func (s *antigravityStreamSession) drainAndDeactivateActiveAgySubagents() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	bridge := s.agySubagentBridge
+	var activeIDs []string
+	if s.agySubagents != nil {
+		activeIDs = s.agySubagents.activeIDsLocked()
+	}
+	s.mu.Unlock()
+	if bridge != nil && len(activeIDs) > 0 {
+		bridge.DrainAndDeactivate(activeIDs)
+	}
+}
+
+func (s *antigravityStreamSession) closeAgySubagentBridge() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	bridge := s.agySubagentBridge
+	s.mu.Unlock()
+	if bridge != nil {
+		bridge.Close()
 	}
 }

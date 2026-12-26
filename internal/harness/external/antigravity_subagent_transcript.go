@@ -1,0 +1,1502 @@
+package external
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
+)
+
+// ==============================
+// 私有 Antigravity 子代理 Transcript 实时采集桥
+// ==============================
+
+const (
+	defaultAgySubagentPollInterval  = 250 * time.Millisecond
+	maxAgyTranscriptReadChunkBytes  = bgtrack.DefaultSafeTailMaxBytes
+	maxAgyTranscriptDrainChunks     = 64
+	maxAgyTranscriptLineBytes       = 8 << 20 // 单行上限 8 MiB，防止畸形超长行耗尽内存
+	maxAgyTranscriptToolOutputBytes  = 64 << 10
+	maxAgyKnownSubagentEntries       = 64
+	agyParentMatchTimeToleranceMs    = 30_000
+	agySubagentTranscriptRelFull     = "transcript_full.jsonl"
+	agySubagentTranscriptRelCompact  = "transcript.jsonl"
+)
+
+var (
+	agyLogURIPattern              = regexp.MustCompile(`(?i)(?:logAbsoluteUri|log_absolute_uri)\s*[:=]\s*["']?([^"'\s\r\n},]+)["']?`)
+	agyFileURIInlinePattern       = regexp.MustCompile(`file://[^\s"'` + "`" + `<>)\]}]+transcript(?:_full)?\.jsonl`)
+	agySystemMessagePattern       = regexp.MustCompile(`(?s)<SYSTEM_MESSAGE>\s*(\[Message\]\s+.*?)\s*</SYSTEM_MESSAGE>`)
+	agyMessageHeaderPattern       = regexp.MustCompile(`(?s)^\[Message\]\s+[^\r\n]*?\bsender=([^\s\r\n]+)[^\r\n]*?\bcontent=(.*)$`)
+	agyCompactTruncatedSuffixRE   = regexp.MustCompile(`(?:\r?\n)?<truncated \d+ bytes>$`)
+	agyTranscriptLineTooLong      = errors.New("agy transcript line exceeds max buffer")
+)
+
+type agyPendingTranscriptTool struct {
+	toolCallID  string
+	toolName    string
+	startedAtMs int64
+	skipResult  bool
+}
+
+type agyParentPendingSubagentCall struct {
+	kind       agySubagentToolKind
+	role       string
+	prompt     string
+	workerName string
+	stepTsMs   int64
+}
+
+type agyWatchedSubagent struct {
+	subagentID       string
+	parentToolCallID string
+	kind             agySubagentToolKind
+	title            string
+	prompt           string
+	workerName       string
+	conversationID   string
+	transcriptPath   string
+	isCompactFormat  bool
+	startedAtMs      int64
+	active           bool
+	offset           int64
+	lineBuf          []byte
+	skipOversized    bool
+	lastStepIndex    int
+	pendingTools     []agyPendingTranscriptTool
+}
+
+type agySubagentRef struct {
+	conversationID string
+	logURI         string
+}
+
+type agyTranscriptLine struct {
+	StepIndex int                 `json:"step_index"`
+	Source    string              `json:"source"`
+	Type      string              `json:"type"`
+	Status    string              `json:"status"`
+	CreatedAt string              `json:"created_at"`
+	ExitCode  *int                `json:"exit_code"`
+	Thinking  string              `json:"thinking"`
+	Content   string              `json:"content"`
+	ToolCalls []agyTranscriptCall `json:"tool_calls"`
+}
+
+type agyTranscriptCall struct {
+	Name string                     `json:"name"`
+	Args map[string]json.RawMessage `json:"args"`
+}
+
+// agySubagentTranscriptBridge 安全轮询 Antigravity 子代理的 `transcript_full.jsonl` / `transcript.jsonl`，
+// 将子代理内部思考、工具调用、工具输出与跨会话消息实时映射为标准 [contracts.CanonicalEvent]，
+// 补齐 `agy` 未实现原生 ACP `subagent_update` 子流推送时 `SubagentConversationView` 仅剩初始 Prompt 的缺口。
+//
+// 锁序不变量：严格遵守 `drainMu -> mu`，且 `mu` 持有期间严禁执行任何磁盘 I/O 或调用 `emitFn`；
+// 全部磁盘读取均通过 [bgtrack.SafeFileTailer] 在 Go 1.26 `os.OpenRoot` 白名单边界内执行，零符号链接穿透。
+type agySubagentTranscriptBridge struct {
+	tailer         *bgtrack.SafeFileTailer
+	parentConvIDFn func() string
+	emitFn         func(contracts.CanonicalEvent)
+	pollInterval   time.Duration
+
+	drainMu sync.Mutex // 串行化后台轮询与终态同步排空，确保事件严格保序且零重复读
+	mu      sync.Mutex // 保护下方元数据状态表；绝不在持锁期做 I/O 或发事件
+
+	closed     bool
+	pollStopCh chan struct{}
+	pollDoneCh chan struct{}
+
+	entries      map[string]*agyWatchedSubagent
+	order        []string
+	byParentTool map[string][]string
+	convToSubID  map[string]string
+
+	parentPath          string
+	parentIsCompact     bool
+	parentOffset        int64
+	parentLineBuf       []byte
+	parentSkipOversized bool
+	parentLastStep      int
+	parentPendingCalls  []agyParentPendingSubagentCall
+}
+
+func newAgySubagentTranscriptBridge(
+	allowedLogRoots []string,
+	parentConvIDFn func() string,
+	emitFn func(contracts.CanonicalEvent),
+	pollInterval time.Duration,
+) *agySubagentTranscriptBridge {
+	if pollInterval <= 0 {
+		pollInterval = defaultAgySubagentPollInterval
+	}
+	return &agySubagentTranscriptBridge{
+		tailer:         bgtrack.NewSafeFileTailer(allowedLogRoots),
+		parentConvIDFn: parentConvIDFn,
+		emitFn:         emitFn,
+		pollInterval:   pollInterval,
+		entries:        make(map[string]*agyWatchedSubagent),
+		byParentTool:   make(map[string][]string),
+		convToSubID:    make(map[string]string),
+		parentLastStep: -1,
+	}
+}
+
+// RegisterEntries 登记或更新待追踪的 Antigravity 子代理条目，并按需懒启动后台轮询协程。
+func (b *agySubagentTranscriptBridge) RegisterEntries(entries []agySubagentEntry, nowMs int64) {
+	if b == nil || len(entries) == 0 {
+		return
+	}
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	for _, spec := range entries {
+		subID := strings.TrimSpace(spec.SubagentID)
+		if subID == "" {
+			continue
+		}
+		cur := b.entries[subID]
+		if cur == nil {
+			b.evictOldestInactiveLocked()
+			cur = &agyWatchedSubagent{
+				subagentID:       subID,
+				parentToolCallID: strings.TrimSpace(spec.ParentToolCallID),
+				kind:             spec.Kind,
+				title:            strings.TrimSpace(spec.Title),
+				prompt:           strings.TrimSpace(spec.Description),
+				workerName:       strings.TrimSpace(spec.WorkerName),
+				conversationID:   strings.TrimSpace(spec.ConversationID),
+				startedAtMs:      nowMs,
+				active:           true,
+				lastStepIndex:    -1,
+			}
+			b.entries[subID] = cur
+			b.order = append(b.order, subID)
+			if cur.parentToolCallID != "" {
+				b.byParentTool[cur.parentToolCallID] = append(b.byParentTool[cur.parentToolCallID], subID)
+			}
+			if cur.conversationID != "" {
+				b.convToSubID[cur.conversationID] = subID
+			}
+		} else {
+			cur.active = true
+			if cur.parentToolCallID == "" && strings.TrimSpace(spec.ParentToolCallID) != "" {
+				cur.parentToolCallID = strings.TrimSpace(spec.ParentToolCallID)
+				b.byParentTool[cur.parentToolCallID] = appendUniqueString(b.byParentTool[cur.parentToolCallID], subID)
+			}
+			if strings.TrimSpace(spec.Title) != "" {
+				cur.title = strings.TrimSpace(spec.Title)
+			}
+			if strings.TrimSpace(spec.Description) != "" {
+				cur.prompt = strings.TrimSpace(spec.Description)
+			}
+			if strings.TrimSpace(spec.WorkerName) != "" {
+				cur.workerName = strings.TrimSpace(spec.WorkerName)
+			}
+			if strings.TrimSpace(spec.ConversationID) != "" && cur.conversationID == "" {
+				cur.conversationID = strings.TrimSpace(spec.ConversationID)
+				b.convToSubID[cur.conversationID] = subID
+			}
+		}
+	}
+	b.ensurePollerLocked()
+	b.mu.Unlock()
+}
+
+// BindFromToolOutput 从父委派工具的直接返回载荷中提取 `conversationId` / `logAbsoluteUri`，
+// 绑定至归属同 `parentToolCallID` 的子代理条目并触发一次即刻排空。
+func (b *agySubagentTranscriptBridge) BindFromToolOutput(parentToolCallID, output string) {
+	if b == nil {
+		return
+	}
+	tcID := strings.TrimSpace(parentToolCallID)
+	if tcID == "" || strings.TrimSpace(output) == "" {
+		return
+	}
+	refs := extractAllAgySubagentRefs(output)
+	if len(refs) == 0 {
+		return
+	}
+
+	b.drainMu.Lock()
+	defer b.drainMu.Unlock()
+
+	var toDrain []string
+	for _, ref := range refs {
+		if subID := b.bindRefForParentTool(tcID, ref); subID != "" {
+			toDrain = appendUniqueString(toDrain, subID)
+		}
+	}
+	for _, subID := range toDrain {
+		b.drainSingleSubagentHeld(subID)
+	}
+}
+
+// ReactivateByConversationID 当父会话通过 `send_message` 唤醒已落盘的既有子代理时，
+// 重新激活该子代理的实时 transcript 采集，返回用于补发 `running` 状态更新的条目副本。
+func (b *agySubagentTranscriptBridge) ReactivateByConversationID(convID string) (*agySubagentEntry, bool) {
+	if b == nil {
+		return nil, false
+	}
+	cleanConv := strings.TrimSpace(convID)
+	if cleanConv == "" {
+		return nil, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, false
+	}
+	subID := b.convToSubID[cleanConv]
+	if subID == "" {
+		return nil, false
+	}
+	slot := b.entries[subID]
+	if slot == nil {
+		return nil, false
+	}
+	wasActive := slot.active
+	slot.active = true
+	b.ensurePollerLocked()
+	return &agySubagentEntry{
+		SubagentID:       slot.subagentID,
+		ParentToolCallID: slot.parentToolCallID,
+		Kind:             slot.kind,
+		Title:            slot.title,
+		Description:      slot.prompt,
+		Async:            true,
+		WorkerName:       slot.workerName,
+		ConversationID:   slot.conversationID,
+	}, !wasActive
+}
+
+// ObserveParentNotificationText 解析父会话收到的 `<SYSTEM_MESSAGE>` 跨代理通知：
+// 若命中已知子代理 `sender=<convID>`，立刻排空其 transcript；若尚有未解析子代理且该 `convID`
+// 在白名单内存在合法 transcript 文件，则顺势完成绑定并排空。
+func (b *agySubagentTranscriptBridge) ObserveParentNotificationText(text string) {
+	if b == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	senders := extractAllAgySystemMessageSenders(text)
+	if len(senders) == 0 {
+		return
+	}
+	parentID := ""
+	if b.parentConvIDFn != nil {
+		parentID = strings.TrimSpace(b.parentConvIDFn())
+	}
+
+	b.drainMu.Lock()
+	defer b.drainMu.Unlock()
+
+	for _, sender := range senders {
+		if !isSafeAgyConversationID(sender) || (parentID != "" && sender == parentID) {
+			continue
+		}
+		b.mu.Lock()
+		if b.closed {
+			b.mu.Unlock()
+			return
+		}
+		knownSubID := b.convToSubID[sender]
+		hasUnresolved := b.hasUnresolvedActiveLocked()
+		b.mu.Unlock()
+
+		if knownSubID != "" {
+			b.drainSingleSubagentHeld(knownSubID)
+			continue
+		}
+		if !hasUnresolved {
+			continue
+		}
+		if subID := b.bindRefForUnresolved(agySubagentRef{conversationID: sender}, agySubagentToolNone, "", "", ""); subID != "" {
+			b.drainSingleSubagentHeld(subID)
+		}
+	}
+}
+
+// DrainAll 同步执行一轮完整的父 transcript 发现与全部活跃子代理 transcript 增量采集。
+func (b *agySubagentTranscriptBridge) DrainAll() {
+	if b == nil {
+		return
+	}
+	b.drainMu.Lock()
+	defer b.drainMu.Unlock()
+	b.pollOnceHeld()
+}
+
+// DrainAndDeactivate 在子代理进入终态（idle/cancelled/failed）前执行最后一次同步排空，
+// 随后将这些条目标记为非活跃（保留偏移量与 step 游标以便后续 `send_message` 续接）。
+func (b *agySubagentTranscriptBridge) DrainAndDeactivate(subagentIDs []string) {
+	if b == nil || len(subagentIDs) == 0 {
+		return
+	}
+	b.drainMu.Lock()
+	defer b.drainMu.Unlock()
+
+	b.discoverFromParentTranscriptHeld()
+	for _, rawID := range subagentIDs {
+		subID := strings.TrimSpace(rawID)
+		if subID == "" {
+			continue
+		}
+		b.drainSingleSubagentHeld(subID)
+	}
+
+	b.mu.Lock()
+	for _, rawID := range subagentIDs {
+		if slot := b.entries[strings.TrimSpace(rawID)]; slot != nil {
+			slot.active = false
+		}
+	}
+	b.mu.Unlock()
+}
+
+// Dismiss 在原生 ACP L1 子代理接管同一父工具调用时立即移除对应的合成采集条目。
+func (b *agySubagentTranscriptBridge) Dismiss(subagentIDs []string) {
+	if b == nil || len(subagentIDs) == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, rawID := range subagentIDs {
+		b.removeSlotLocked(strings.TrimSpace(rawID))
+	}
+}
+
+// Close 幂等停止后台轮询协程并等待其安全退出，保证会话关闭后零 goroutine 泄漏与零迟发事件。
+func (b *agySubagentTranscriptBridge) Close() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.closed {
+		doneCh := b.pollDoneCh
+		b.mu.Unlock()
+		if doneCh != nil {
+			<-doneCh
+		}
+		return
+	}
+	b.closed = true
+	stopCh := b.pollStopCh
+	doneCh := b.pollDoneCh
+	b.pollStopCh = nil
+	b.mu.Unlock()
+
+	if stopCh != nil {
+		close(stopCh)
+	}
+	if doneCh != nil {
+		<-doneCh
+	}
+}
+
+// ==============================
+// 私有轮询循环与状态锁内辅助
+// ==============================
+
+func (b *agySubagentTranscriptBridge) ensurePollerLocked() {
+	if b.closed || b.pollStopCh != nil {
+		return
+	}
+	if !b.hasActiveSlotsLocked() {
+		return
+	}
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	b.pollStopCh = stopCh
+	b.pollDoneCh = doneCh
+	go b.runPoller(stopCh, doneCh)
+}
+
+func (b *agySubagentTranscriptBridge) hasActiveSlotsLocked() bool {
+	for _, slot := range b.entries {
+		if slot != nil && slot.active {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *agySubagentTranscriptBridge) hasUnresolvedActiveLocked() bool {
+	for _, slot := range b.entries {
+		if slot != nil && slot.active && slot.transcriptPath == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *agySubagentTranscriptBridge) evictOldestInactiveLocked() {
+	if len(b.entries) < maxAgyKnownSubagentEntries {
+		return
+	}
+	for _, id := range b.order {
+		if slot := b.entries[id]; slot != nil && !slot.active {
+			b.removeSlotLocked(id)
+			return
+		}
+	}
+}
+
+func (b *agySubagentTranscriptBridge) removeSlotLocked(subID string) {
+	if subID == "" {
+		return
+	}
+	slot := b.entries[subID]
+	if slot == nil {
+		return
+	}
+	delete(b.entries, subID)
+	if slot.conversationID != "" && b.convToSubID[slot.conversationID] == subID {
+		delete(b.convToSubID, slot.conversationID)
+	}
+	if slot.parentToolCallID != "" {
+		ids := b.byParentTool[slot.parentToolCallID]
+		filtered := ids[:0]
+		for _, id := range ids {
+			if id != subID {
+				filtered = append(filtered, id)
+			}
+		}
+		if len(filtered) == 0 {
+			delete(b.byParentTool, slot.parentToolCallID)
+		} else {
+			b.byParentTool[slot.parentToolCallID] = filtered
+		}
+	}
+	for i, id := range b.order {
+		if id == subID {
+			b.order = append(b.order[:i], b.order[i+1:]...)
+			break
+		}
+	}
+}
+
+func (b *agySubagentTranscriptBridge) runPoller(stopCh <-chan struct{}, doneCh chan struct{}) {
+	defer close(doneCh)
+	ticker := time.NewTicker(b.pollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			b.drainMu.Lock()
+			b.pollOnceHeld()
+			b.drainMu.Unlock()
+
+			b.mu.Lock()
+			if !b.closed && b.pollStopCh == stopCh && !b.hasActiveSlotsLocked() {
+				b.pollStopCh = nil
+				b.pollDoneCh = nil
+				b.mu.Unlock()
+				return
+			}
+			b.mu.Unlock()
+		}
+	}
+}
+
+func (b *agySubagentTranscriptBridge) pollOnceHeld() {
+	b.mu.Lock()
+	if b.closed || !b.hasActiveSlotsLocked() {
+		b.mu.Unlock()
+		return
+	}
+	needDiscovery := b.hasUnresolvedActiveLocked()
+	b.mu.Unlock()
+
+	if needDiscovery {
+		b.discoverFromParentTranscriptHeld()
+	}
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	activeIDs := make([]string, 0, len(b.order))
+	for _, id := range b.order {
+		slot := b.entries[id]
+		if slot != nil && slot.active {
+			activeIDs = append(activeIDs, id)
+		}
+	}
+	b.mu.Unlock()
+
+	for _, id := range activeIDs {
+		b.drainSingleSubagentHeld(id)
+	}
+}
+
+// ==============================
+// 私有父 Transcript 发现与子 Transcript 增量解析
+// ==============================
+
+func (b *agySubagentTranscriptBridge) resolveTranscriptPathForRef(ref agySubagentRef) (path string, isCompact bool) {
+	if uri := strings.TrimSpace(ref.logURI); uri != "" {
+		if candidate := parseAgyFileURIPath(uri); candidate != "" {
+			if strings.EqualFold(filepath.Base(candidate), agySubagentTranscriptRelCompact) {
+				fullCand := filepath.Join(filepath.Dir(candidate), agySubagentTranscriptRelFull)
+				if b.probeReadableTranscript(fullCand) {
+					return fullCand, false
+				}
+			}
+			if b.probeReadableTranscript(candidate) {
+				return candidate, strings.EqualFold(filepath.Base(candidate), agySubagentTranscriptRelCompact)
+			}
+		}
+	}
+	convID := strings.TrimSpace(ref.conversationID)
+	if !isSafeAgyConversationID(convID) {
+		return "", false
+	}
+	for _, root := range b.tailer.AllowedRoots() {
+		fullCand := filepath.Join(root, convID, ".system_generated", "logs", agySubagentTranscriptRelFull)
+		if b.probeReadableTranscript(fullCand) {
+			return fullCand, false
+		}
+		compactCand := filepath.Join(root, convID, ".system_generated", "logs", agySubagentTranscriptRelCompact)
+		if b.probeReadableTranscript(compactCand) {
+			return compactCand, true
+		}
+	}
+	return "", false
+}
+
+func (b *agySubagentTranscriptBridge) probeReadableTranscript(candidate string) bool {
+	if b == nil || b.tailer == nil || strings.TrimSpace(candidate) == "" {
+		return false
+	}
+	_, _, exists, err := b.tailer.ReadDelta(candidate, 0, 1)
+	return err == nil && exists
+}
+
+func (b *agySubagentTranscriptBridge) bindRefForParentTool(tcID string, ref agySubagentRef) string {
+	path, isCompact := b.resolveTranscriptPathForRef(ref)
+	convID := strings.TrimSpace(ref.conversationID)
+	if convID == "" && path != "" {
+		convID = extractConvIDFromTranscriptPath(path)
+	}
+	if path == "" && convID == "" {
+		return ""
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return ""
+	}
+	if convID != "" {
+		if existingID := b.convToSubID[convID]; existingID != "" {
+			if slot := b.entries[existingID]; slot != nil {
+				if slot.transcriptPath == "" && path != "" {
+					slot.transcriptPath = path
+					slot.isCompactFormat = isCompact
+				}
+				return existingID
+			}
+		}
+	}
+	ids := b.byParentTool[tcID]
+	for _, id := range ids {
+		slot := b.entries[id]
+		if slot == nil || (slot.transcriptPath != "" && slot.conversationID != "") {
+			continue
+		}
+		if convID != "" && slot.conversationID == "" {
+			slot.conversationID = convID
+			b.convToSubID[convID] = id
+		}
+		if path != "" && slot.transcriptPath == "" {
+			slot.transcriptPath = path
+			slot.isCompactFormat = isCompact
+		}
+		return id
+	}
+	return ""
+}
+
+func (b *agySubagentTranscriptBridge) bindRefForUnresolved(
+	ref agySubagentRef,
+	kind agySubagentToolKind,
+	role string,
+	prompt string,
+	workerName string,
+) string {
+	path, isCompact := b.resolveTranscriptPathForRef(ref)
+	convID := strings.TrimSpace(ref.conversationID)
+	if convID == "" && path != "" {
+		convID = extractConvIDFromTranscriptPath(path)
+	}
+	if path == "" && convID == "" {
+		return ""
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return ""
+	}
+	if convID != "" {
+		if existingID := b.convToSubID[convID]; existingID != "" {
+			if slot := b.entries[existingID]; slot != nil {
+				if slot.transcriptPath == "" && path != "" {
+					slot.transcriptPath = path
+					slot.isCompactFormat = isCompact
+				}
+				return existingID
+			}
+		}
+	}
+
+	var bestID string
+	bestScore := -1
+	cleanRole := strings.TrimSpace(role)
+	cleanPrompt := strings.TrimSpace(prompt)
+	cleanWorker := strings.TrimSpace(workerName)
+	for _, id := range b.order {
+		slot := b.entries[id]
+		if slot == nil || !slot.active || slot.transcriptPath != "" {
+			continue
+		}
+		if kind != agySubagentToolNone && slot.kind != kind {
+			continue
+		}
+		score := 0
+		if cleanPrompt != "" && slot.prompt != "" && (slot.prompt == cleanPrompt || strings.Contains(slot.prompt, cleanPrompt) || strings.Contains(cleanPrompt, slot.prompt)) {
+			score += 4
+		}
+		if cleanRole != "" && slot.title != "" && strings.EqualFold(slot.title, cleanRole) {
+			score += 2
+		}
+		if cleanWorker != "" && slot.workerName != "" && strings.EqualFold(slot.workerName, cleanWorker) {
+			score += 3
+		}
+		if score > bestScore {
+			bestScore = score
+			bestID = id
+		}
+	}
+	if bestID == "" {
+		return ""
+	}
+	slot := b.entries[bestID]
+	if convID != "" {
+		slot.conversationID = convID
+		b.convToSubID[convID] = bestID
+	}
+	if path != "" {
+		slot.transcriptPath = path
+		slot.isCompactFormat = isCompact
+	}
+	return bestID
+}
+
+func (b *agySubagentTranscriptBridge) discoverFromParentTranscriptHeld() {
+	if b.parentConvIDFn == nil {
+		return
+	}
+	parentConvID := strings.TrimSpace(b.parentConvIDFn())
+	if !isSafeAgyConversationID(parentConvID) {
+		return
+	}
+
+	b.mu.Lock()
+	if b.closed || !b.hasUnresolvedActiveLocked() {
+		b.mu.Unlock()
+		return
+	}
+	parentPath := b.parentPath
+	parentIsCompact := b.parentIsCompact
+	reqOffset := b.parentOffset
+	earliestStartMs := int64(0)
+	for _, slot := range b.entries {
+		if slot != nil && slot.active && slot.transcriptPath == "" {
+			if earliestStartMs == 0 || slot.startedAtMs < earliestStartMs {
+				earliestStartMs = slot.startedAtMs
+			}
+		}
+	}
+	b.mu.Unlock()
+
+	if parentPath == "" {
+		resolvedPath, isCompact := b.resolveTranscriptPathForRef(agySubagentRef{conversationID: parentConvID})
+		if resolvedPath == "" {
+			return
+		}
+		b.mu.Lock()
+		if b.closed {
+			b.mu.Unlock()
+			return
+		}
+		b.parentPath = resolvedPath
+		b.parentIsCompact = isCompact
+		parentPath = resolvedPath
+		parentIsCompact = isCompact
+		reqOffset = b.parentOffset
+		b.mu.Unlock()
+	}
+
+	for chunkIdx := 0; chunkIdx < maxAgyTranscriptDrainChunks; chunkIdx++ {
+		data, nextOffset, exists, err := b.tailer.ReadDelta(parentPath, reqOffset, maxAgyTranscriptReadChunkBytes)
+		if err != nil || !exists || (len(data) == 0 && nextOffset == reqOffset) {
+			return
+		}
+
+		var lines [][]byte
+		b.mu.Lock()
+		if b.closed {
+			b.mu.Unlock()
+			return
+		}
+		if nextOffset < reqOffset {
+			b.parentLineBuf = nil
+			b.parentSkipOversized = false
+		}
+		b.parentOffset = nextOffset
+		lines = splitBufferedJSONLLines(&b.parentLineBuf, &b.parentSkipOversized, data)
+		b.mu.Unlock()
+
+		for _, rawLine := range lines {
+			b.consumeParentTranscriptLineHeld(rawLine, parentIsCompact, earliestStartMs)
+		}
+
+		reqOffset = nextOffset
+		if int64(len(data)) < maxAgyTranscriptReadChunkBytes {
+			return
+		}
+	}
+}
+
+func (b *agySubagentTranscriptBridge) consumeParentTranscriptLineHeld(rawLine []byte, isCompact bool, earliestStartMs int64) {
+	var line agyTranscriptLine
+	if err := json.Unmarshal(rawLine, &line); err != nil {
+		return
+	}
+
+	b.mu.Lock()
+	if b.closed || line.StepIndex <= b.parentLastStep {
+		b.mu.Unlock()
+		return
+	}
+	b.parentLastStep = line.StepIndex
+	b.mu.Unlock()
+
+	stepTsMs := parseAgyTranscriptTimestampMs(line.CreatedAt)
+	switch strings.ToUpper(strings.TrimSpace(line.Type)) {
+	case "PLANNER_RESPONSE":
+		b.mu.Lock()
+		b.parentPendingCalls = nil
+		b.mu.Unlock()
+		if len(line.ToolCalls) == 0 {
+			return
+		}
+		var queued []agyParentPendingSubagentCall
+		for _, tc := range line.ToolCalls {
+			norm := normalizeHeuristicToolName(tc.Name)
+			argsJSON := normalizeAgyTranscriptToolArgs(tc.Args, isCompact)
+			obj := decodeJSONObject(argsJSON)
+			var call agyParentPendingSubagentCall
+			call.stepTsMs = stepTsMs
+			switch norm {
+			case "invoke_subagent":
+				call.kind = agySubagentToolInvoke
+				call.role = readJSONStringField(obj, "Role", "role", "title", "Title", "name", "Name", "TypeName", "type_name")
+				call.prompt = readJSONStringField(obj, "Prompt", "prompt", "Task", "task", "description", "Description")
+			case "browser_subagent":
+				call.kind = agySubagentToolBrowser
+				call.role = readJSONStringField(obj, "TaskName", "task_name", "taskName", "Role", "role")
+				call.prompt = readJSONStringField(obj, "Task", "task", "Prompt", "prompt")
+			case "swarm":
+				if strings.EqualFold(readJSONStringField(obj, "action", "Action"), "add") {
+					call.kind = agySubagentToolSwarm
+					call.workerName = readJSONStringField(obj, "name", "Name")
+					call.prompt = readJSONStringField(obj, "brief", "Brief", "prompt", "Prompt")
+				}
+			}
+			queued = append(queued, call)
+		}
+		b.mu.Lock()
+		b.parentPendingCalls = append(b.parentPendingCalls, queued...)
+		b.mu.Unlock()
+
+	case "GENERIC":
+		var pending agyParentPendingSubagentCall
+		b.mu.Lock()
+		if len(b.parentPendingCalls) > 0 {
+			pending = b.parentPendingCalls[0]
+			b.parentPendingCalls = b.parentPendingCalls[1:]
+		}
+		b.mu.Unlock()
+
+		// 跳过明显早于所有当前待解析子代理启动时刻的历史旧步骤，避免将更早回合的旧子代理误绑到新条目。
+		effectiveTs := stepTsMs
+		if effectiveTs == 0 {
+			effectiveTs = pending.stepTsMs
+		}
+		if earliestStartMs > 0 && effectiveTs > 0 && effectiveTs < earliestStartMs-agyParentMatchTimeToleranceMs {
+			return
+		}
+
+		refs := extractAllAgySubagentRefs(line.Content)
+		if len(refs) == 0 {
+			return
+		}
+		for _, ref := range refs {
+			b.bindRefForUnresolved(ref, pending.kind, pending.role, pending.prompt, pending.workerName)
+		}
+	}
+}
+
+func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string) {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	slot := b.entries[subID]
+	if slot == nil {
+		b.mu.Unlock()
+		return
+	}
+	path := slot.transcriptPath
+	convID := slot.conversationID
+	reqOffset := slot.offset
+	b.mu.Unlock()
+
+	if path == "" && convID != "" {
+		resolvedPath, isCompact := b.resolveTranscriptPathForRef(agySubagentRef{conversationID: convID})
+		if resolvedPath == "" {
+			return
+		}
+		b.mu.Lock()
+		if b.closed {
+			b.mu.Unlock()
+			return
+		}
+		slot = b.entries[subID]
+		if slot == nil {
+			b.mu.Unlock()
+			return
+		}
+		if slot.transcriptPath == "" {
+			slot.transcriptPath = resolvedPath
+			slot.isCompactFormat = isCompact
+		}
+		path = slot.transcriptPath
+		reqOffset = slot.offset
+		b.mu.Unlock()
+	}
+	if path == "" {
+		return
+	}
+
+	parentConvID := ""
+	if b.parentConvIDFn != nil {
+		parentConvID = strings.TrimSpace(b.parentConvIDFn())
+	}
+
+	for chunkIdx := 0; chunkIdx < maxAgyTranscriptDrainChunks; chunkIdx++ {
+		data, nextOffset, exists, err := b.tailer.ReadDelta(path, reqOffset, maxAgyTranscriptReadChunkBytes)
+		if err != nil {
+			if errors.Is(err, bgtrack.ErrUnsafeLogPath) {
+				b.mu.Lock()
+				if cur := b.entries[subID]; cur != nil && cur.transcriptPath == path {
+					cur.transcriptPath = ""
+				}
+				b.mu.Unlock()
+			}
+			return
+		}
+		if !exists || (len(data) == 0 && nextOffset == reqOffset) {
+			return
+		}
+
+		var outEvents []contracts.CanonicalEvent
+		b.mu.Lock()
+		if b.closed {
+			b.mu.Unlock()
+			return
+		}
+		cur := b.entries[subID]
+		if cur == nil || cur.transcriptPath != path || cur.offset != reqOffset {
+			b.mu.Unlock()
+			return
+		}
+		if nextOffset < reqOffset {
+			cur.lineBuf = nil
+			cur.skipOversized = false
+		}
+		cur.offset = nextOffset
+		lines := splitBufferedJSONLLines(&cur.lineBuf, &cur.skipOversized, data)
+		for _, rawLine := range lines {
+			outEvents = append(outEvents, parseChildTranscriptLineLocked(cur, rawLine, parentConvID)...)
+		}
+		b.mu.Unlock()
+
+		if b.emitFn != nil {
+			for _, ev := range outEvents {
+				b.emitFn(ev)
+			}
+		}
+
+		reqOffset = nextOffset
+		if int64(len(data)) < maxAgyTranscriptReadChunkBytes {
+			return
+		}
+	}
+}
+
+func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, parentConvID string) []contracts.CanonicalEvent {
+	var line agyTranscriptLine
+	if err := json.Unmarshal(rawLine, &line); err != nil {
+		return nil
+	}
+	if line.StepIndex <= slot.lastStepIndex {
+		return nil
+	}
+	slot.lastStepIndex = line.StepIndex
+
+	stepTsMs := parseAgyTranscriptTimestampMs(line.CreatedAt)
+	if stepTsMs == 0 {
+		stepTsMs = time.Now().UnixMilli()
+	}
+
+	var events []contracts.CanonicalEvent
+	switch strings.ToUpper(strings.TrimSpace(line.Type)) {
+	case "PLANNER_RESPONSE":
+		slot.pendingTools = nil
+		if thinking := strings.TrimSpace(line.Thinking); thinking != "" {
+			events = append(events, contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventThinkingDelta,
+				ItemID:           fmt.Sprintf("agy-step-%d-think", line.StepIndex),
+				ThinkingDelta:    thinking,
+				SubagentID:       slot.subagentID,
+				ParentToolCallID: slot.parentToolCallID,
+				TimestampUnixMs:  stepTsMs,
+			})
+		}
+
+		for i, tc := range line.ToolCalls {
+			toolName := strings.TrimSpace(tc.Name)
+			if toolName == "" {
+				continue
+			}
+			normName := normalizeHeuristicToolName(toolName)
+			argsJSON := normalizeAgyTranscriptToolArgs(tc.Args, slot.isCompactFormat)
+			if normName == "send_message" {
+				obj := decodeJSONObject(argsJSON)
+				msgBody := readJSONStringField(obj, "Message", "message", "content", "Content", "text", "Text")
+				if msgBody != "" {
+					events = append(events, contracts.CanonicalEvent{
+						Kind:             contracts.CanonicalEventSubagentMessage,
+						ItemID:           fmt.Sprintf("agy-step-%d-msg-%d", line.StepIndex, i),
+						SenderSubagentID: slot.subagentID,
+						TextDelta:        msgBody,
+						IsMessageChunk:   false,
+						TimestampUnixMs:  stepTsMs,
+					})
+				}
+				slot.pendingTools = append(slot.pendingTools, agyPendingTranscriptTool{skipResult: true})
+				continue
+			}
+
+			tcID := fmt.Sprintf("agy-step-%d-tc-%d", line.StepIndex, i)
+			slot.pendingTools = append(slot.pendingTools, agyPendingTranscriptTool{
+				toolCallID:  tcID,
+				toolName:    toolName,
+				startedAtMs: stepTsMs,
+			})
+			events = append(events, contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventToolCallStarted,
+				ToolCallID:       tcID,
+				ToolName:         toolName,
+				InputJSON:        argsJSON,
+				SubagentID:       slot.subagentID,
+				ParentToolCallID: slot.parentToolCallID,
+				RecognitionTier:  "heuristic",
+				TimestampUnixMs:  stepTsMs,
+			})
+		}
+
+		if content := strings.TrimSpace(line.Content); content != "" {
+			events = append(events, contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventTextDelta,
+				ItemID:           fmt.Sprintf("agy-step-%d-text", line.StepIndex),
+				TextDelta:        content,
+				SubagentID:       slot.subagentID,
+				ParentToolCallID: slot.parentToolCallID,
+				TimestampUnixMs:  stepTsMs,
+			})
+		}
+
+	case "GENERIC":
+		var pending agyPendingTranscriptTool
+		hasPending := false
+		if len(slot.pendingTools) > 0 {
+			pending = slot.pendingTools[0]
+			slot.pendingTools = slot.pendingTools[1:]
+			hasPending = true
+		}
+		if hasPending && pending.skipResult {
+			return nil
+		}
+		tcID := pending.toolCallID
+		toolName := pending.toolName
+		if !hasPending || tcID == "" {
+			tcID = fmt.Sprintf("agy-step-%d-generic", line.StepIndex)
+			toolName = "tool"
+		}
+		body, durMs := parseAgyGenericStepContent(line.Content)
+		if durMs <= 0 && hasPending && pending.startedAtMs > 0 && stepTsMs > pending.startedAtMs {
+			durMs = stepTsMs - pending.startedAtMs
+		}
+		isErr := strings.EqualFold(strings.TrimSpace(line.Status), "ERROR") ||
+			(line.ExitCode != nil && *line.ExitCode != 0)
+		events = append(events, contracts.CanonicalEvent{
+			Kind:             contracts.CanonicalEventToolCallCompleted,
+			ToolCallID:       tcID,
+			ToolName:         toolName,
+			Output:           truncateUTF8WithMarker(body, maxAgyTranscriptToolOutputBytes),
+			IsError:          isErr,
+			DurationMs:       durMs,
+			SubagentID:       slot.subagentID,
+			ParentToolCallID: slot.parentToolCallID,
+			TimestampUnixMs:  stepTsMs,
+		})
+
+	case "SYSTEM_MESSAGE":
+		// step_index == 0 为初始委派任务指令，前端 SubagentConversationView 已由父工具 Prompt 展示，避免重复双气泡。
+		if line.StepIndex == 0 {
+			return nil
+		}
+		sender, body, ok := extractAgySystemMessagePayload(line.Content)
+		if !ok || strings.TrimSpace(body) == "" {
+			return nil
+		}
+		// 仅透出具备合法会话 ID 的父会话或同级代理发来的跟进消息，过滤带 `/task-*` 等后缀的内部后台命令/定时通知。
+		if sender == "" || !isSafeAgyConversationID(sender) {
+			return nil
+		}
+		events = append(events, contracts.CanonicalEvent{
+			Kind:                contracts.CanonicalEventSubagentMessage,
+			ItemID:              fmt.Sprintf("agy-step-%d-in", line.StepIndex),
+			RecipientSubagentID: slot.subagentID,
+			TextDelta:           strings.TrimSpace(body),
+			IsMessageChunk:      false,
+			TimestampUnixMs:     stepTsMs,
+		})
+	}
+	return events
+}
+
+// ==============================
+// 私有 JSONL 缓冲拆行、URI 归一化与字段提取辅助
+// ==============================
+
+func splitBufferedJSONLLines(buf *[]byte, skipOversized *bool, chunk []byte) [][]byte {
+	if len(chunk) == 0 {
+		return nil
+	}
+	var lines [][]byte
+	for len(chunk) > 0 {
+		nlIdx := bytes.IndexByte(chunk, '\n')
+		if *skipOversized {
+			if nlIdx < 0 {
+				return lines
+			}
+			chunk = chunk[nlIdx+1:]
+			*skipOversized = false
+			continue
+		}
+		if nlIdx < 0 {
+			if len(*buf)+len(chunk) > maxAgyTranscriptLineBytes {
+				*buf = nil
+				*skipOversized = true
+				return lines
+			}
+			*buf = append(*buf, chunk...)
+			return lines
+		}
+		part := chunk[:nlIdx]
+		chunk = chunk[nlIdx+1:]
+		if len(*buf)+len(part) > maxAgyTranscriptLineBytes {
+			*buf = nil
+			continue
+		}
+		var full []byte
+		if len(*buf) > 0 {
+			full = append(*buf, part...)
+			*buf = nil
+		} else {
+			full = part
+		}
+		trimmed := bytes.TrimSpace(full)
+		if len(trimmed) > 0 {
+			cp := make([]byte, len(trimmed))
+			copy(cp, trimmed)
+			lines = append(lines, cp)
+		}
+	}
+	return lines
+}
+
+func extractAllAgySubagentRefs(raw string) []agySubagentRef {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var out []agySubagentRef
+	seen := make(map[string]struct{})
+	addRef := func(convID, logURI string) {
+		c := strings.TrimSpace(convID)
+		u := strings.TrimSpace(logURI)
+		if c == "" && u == "" {
+			return
+		}
+		key := c + "\x00" + u
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, agySubagentRef{conversationID: c, logURI: u})
+	}
+
+	// 1. 尝试扫描全部嵌入式 JSON 对象（例如 "Created the following subagent:\n{ ... }"），
+	// 跳过前置非子代理 JSON 片段或普通文本，支持单输出含多个子代理对象。
+	for searchFrom := 0; searchFrom < len(trimmed); {
+		relIdx := strings.IndexByte(trimmed[searchFrom:], '{')
+		if relIdx < 0 {
+			break
+		}
+		absIdx := searchFrom + relIdx
+		dec := json.NewDecoder(strings.NewReader(trimmed[absIdx:]))
+		var rawObj map[string]json.RawMessage
+		if err := dec.Decode(&rawObj); err != nil {
+			searchFrom = absIdx + 1
+			continue
+		}
+		c := readJSONStringField(rawObj,
+			"conversationId", "conversation_id",
+			"subagentId", "subagent_id",
+			"agentId", "agent_id",
+			"sessionId", "session_id",
+		)
+		u := readJSONStringField(rawObj, "logAbsoluteUri", "log_absolute_uri", "transcriptUri", "transcript_uri")
+		addRef(c, u)
+		consumed := int(dec.InputOffset())
+		if consumed <= 0 {
+			consumed = 1
+		}
+		searchFrom = absIdx + consumed
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	// 2. 回退文本正则提取 conversationId 与 logAbsoluteUri / file://...transcript.jsonl。
+	convMatches := agySubagentConvIDPattern.FindAllStringSubmatch(trimmed, -1)
+	uriMatches := agyLogURIPattern.FindAllStringSubmatch(trimmed, -1)
+	if len(uriMatches) == 0 {
+		for _, m := range agyFileURIInlinePattern.FindAllString(trimmed, -1) {
+			uriMatches = append(uriMatches, []string{m, m})
+		}
+	}
+	maxLen := len(convMatches)
+	if len(uriMatches) > maxLen {
+		maxLen = len(uriMatches)
+	}
+	for i := 0; i < maxLen; i++ {
+		var c, u string
+		if i < len(convMatches) && len(convMatches[i]) >= 2 {
+			c = convMatches[i][1]
+		}
+		if i < len(uriMatches) && len(uriMatches[i]) >= 2 {
+			u = uriMatches[i][1]
+		}
+		addRef(c, u)
+	}
+	return out
+}
+
+func parseAgyFileURIPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.Trim(s, "`\"'()[]<>")
+	s = strings.TrimRight(s, ".,;:!?)")
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "file://") {
+		rest := s[len("file://"):]
+		if strings.HasPrefix(strings.ToLower(rest), "localhost/") {
+			rest = rest[len("localhost"):]
+		} else if !strings.HasPrefix(rest, "/") {
+			// 拒绝指向非本地主机的 UNC file://host/share 路径，遵循 SafeFileTailer 安全基线。
+			return ""
+		}
+		if unescaped, err := url.PathUnescape(rest); err == nil {
+			rest = unescaped
+		}
+		if runtime.GOOS == "windows" && len(rest) >= 3 && rest[0] == '/' && rest[2] == ':' {
+			rest = rest[1:]
+		}
+		s = rest
+	}
+	if !filepath.IsAbs(s) {
+		return ""
+	}
+	return filepath.Clean(s)
+}
+
+func isSafeAgyConversationID(id string) bool {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" || len(trimmed) > 128 || trimmed == "." || trimmed == ".." {
+		return false
+	}
+	for _, r := range trimmed {
+		isAlpha := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		isDigit := r >= '0' && r <= '9'
+		if !isAlpha && !isDigit && r != '-' && r != '_' && r != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func extractConvIDFromTranscriptPath(p string) string {
+	clean := filepath.ToSlash(filepath.Clean(p))
+	const marker = "/.system_generated/logs/"
+	idx := strings.Index(clean, marker)
+	if idx <= 0 {
+		return ""
+	}
+	parent := clean[:idx]
+	base := filepath.Base(parent)
+	if isSafeAgyConversationID(base) {
+		return base
+	}
+	return ""
+}
+
+func normalizeAgyTranscriptToolArgs(args map[string]json.RawMessage, isCompact bool) string {
+	if len(args) == 0 {
+		return "{}"
+	}
+	// 探测紧凑版 transcript.jsonl 的双重编码风格（字符串值被额外引号包裹，如 "\"/path\"" 或截断的 "\"Prompt...\n<truncated N bytes>"）。
+	compactEncoded := isCompact
+	if !compactEncoded {
+		for _, raw := range args {
+			var s string
+			if err := json.Unmarshal(raw, &s); err == nil {
+				if (len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' && json.Valid([]byte(s))) || isTruncatedCompactDoubleEncodedString(s) {
+					compactEncoded = true
+					break
+				}
+			}
+		}
+	}
+
+	normalized := make(map[string]json.RawMessage, len(args))
+	for k, raw := range args {
+		if !compactEncoded {
+			normalized[k] = raw
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			trimmed := strings.TrimSpace(s)
+			if len(trimmed) > 0 && json.Valid([]byte(trimmed)) {
+				switch trimmed[0] {
+				case '"', '{', '[', 't', 'f', 'n', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+					normalized[k] = json.RawMessage(trimmed)
+					continue
+				}
+			}
+			if recovered, ok := recoverTruncatedCompactDoubleEncodedString(s); ok {
+				normalized[k] = recovered
+				continue
+			}
+		}
+		normalized[k] = raw
+	}
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return "{}"
+	}
+	return string(encoded)
+}
+
+func isTruncatedCompactDoubleEncodedString(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return len(trimmed) > 1 && trimmed[0] == '"' && strings.Contains(trimmed, "<truncated ") && agyCompactTruncatedSuffixRE.MatchString(trimmed)
+}
+
+func recoverTruncatedCompactDoubleEncodedString(s string) (json.RawMessage, bool) {
+	trimmed := strings.TrimSpace(s)
+	if !isTruncatedCompactDoubleEncodedString(trimmed) {
+		return nil, false
+	}
+	loc := agyCompactTruncatedSuffixRE.FindStringIndex(trimmed)
+	if len(loc) != 2 || loc[0] < 1 {
+		return nil, false
+	}
+	prefix := trimmed[1:loc[0]]
+	decoded := unescapeTruncatedJSONStringBody(prefix)
+	marshaled, err := json.Marshal(strings.ToValidUTF8(decoded, ""))
+	if err != nil {
+		return nil, false
+	}
+	return json.RawMessage(marshaled), true
+}
+
+func unescapeTruncatedJSONStringBody(prefix string) string {
+	var unescaped string
+	if err := json.Unmarshal([]byte(`"`+prefix+`"`), &unescaped); err == nil {
+		return unescaped
+	}
+	// 处理截断恰好落在转义序列中间（如末尾悬空 `\` 或未满 4 位的 `\u12`）的边界场景。
+	for trim := 1; trim <= 6 && trim <= len(prefix); trim++ {
+		cand := prefix[:len(prefix)-trim]
+		if err := json.Unmarshal([]byte(`"`+cand+`"`), &unescaped); err == nil {
+			return unescaped
+		}
+	}
+	return prefix
+}
+
+func parseAgyTranscriptTimestampMs(raw string) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return t.UnixMilli()
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return t.UnixMilli()
+	}
+	return 0
+}
+
+func parseAgyGenericStepContent(raw string) (body string, durationMs int64) {
+	text := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	var createdAt, completedAt time.Time
+	idx := 0
+	for idx < len(lines) && idx < 3 {
+		line := strings.TrimSpace(lines[idx])
+		if rest, ok := strings.CutPrefix(line, "Created At:"); ok {
+			if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rest)); err == nil {
+				createdAt = t
+			}
+			idx++
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, "Completed At:"); ok {
+			if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rest)); err == nil {
+				completedAt = t
+			}
+			idx++
+			continue
+		}
+		break
+	}
+	if !createdAt.IsZero() && !completedAt.IsZero() && !completedAt.Before(createdAt) {
+		durationMs = completedAt.Sub(createdAt).Milliseconds()
+	}
+	body = strings.TrimSpace(strings.Join(lines[idx:], "\n"))
+	return body, durationMs
+}
+
+func extractAgySystemMessagePayload(raw string) (sender string, content string, ok bool) {
+	matches := agySystemMessagePattern.FindAllStringSubmatch(raw, -1)
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		inner := strings.TrimSpace(m[1])
+		hm := agyMessageHeaderPattern.FindStringSubmatch(inner)
+		if len(hm) < 3 {
+			continue
+		}
+		return strings.TrimSpace(hm[1]), strings.TrimSpace(hm[2]), true
+	}
+	return "", "", false
+}
+
+func extractAllAgySystemMessageSenders(raw string) []string {
+	matches := agySystemMessagePattern.FindAllStringSubmatch(raw, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	var out []string
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		inner := strings.TrimSpace(m[1])
+		hm := agyMessageHeaderPattern.FindStringSubmatch(inner)
+		if len(hm) < 3 {
+			continue
+		}
+		out = appendUniqueString(out, hm[1])
+	}
+	return out
+}
+
+func truncateUTF8WithMarker(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.TrimRight(s[:cut], "\n") + "\n… (output truncated)"
+}
+
+func appendUniqueString(slice []string, item string) []string {
+	clean := strings.TrimSpace(item)
+	if clean == "" {
+		return slice
+	}
+	for _, existing := range slice {
+		if existing == clean {
+			return slice
+		}
+	}
+	return append(slice, clean)
+}
+
+func effectiveAgyAllowedLogRoots(explicit []string, workspaceRoot, effectiveCWD string) []string {
+	if len(explicit) > 0 {
+		return explicit
+	}
+	var out []string
+	if clean := strings.TrimSpace(utility.FirstNonBlank(workspaceRoot, effectiveCWD)); clean != "" {
+		out = append(out, clean)
+	}
+	return out
+}

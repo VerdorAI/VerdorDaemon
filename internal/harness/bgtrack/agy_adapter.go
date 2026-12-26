@@ -3,6 +3,8 @@ package bgtrack
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -118,6 +120,11 @@ func (a *AgyAdapter) OnToolDelta(toolCallID, toolName, outputDelta string, _ boo
 
 	if !isRunCmd && normalizeToolName(toolName) != "run_command" {
 		return
+	}
+	if logFile := extractAgyLogFilePath(outputDelta); logFile != "" {
+		if _, err := a.tracker.WatchExternalLogFile(tcID, logFile); err == nil {
+			return
+		}
 	}
 	a.tracker.AppendOutput(tcID, []byte(outputDelta))
 }
@@ -248,7 +255,7 @@ func (a *AgyAdapter) OnScheduleFired(taskID, summary, detail string) {
 }
 
 // OnScheduleNotificationText 检查通知或唤醒文本中是否包含已登记活跃定时/延时任务的唤醒标识，
-// 命中时幂等调用 [AgyAdapter.OnScheduleFired] 收敛状态并写入 `"fired"` 时间线事件。
+// 或 Antigravity 后台异步命令的系统完成回执，命中时幂等收敛任务状态并补读尾部日志。
 func (a *AgyAdapter) OnScheduleNotificationText(text string) bool {
 	if a == nil || a.tracker == nil {
 		return false
@@ -257,19 +264,24 @@ func (a *AgyAdapter) OnScheduleNotificationText(text string) bool {
 	if clean == "" {
 		return false
 	}
+	lower := strings.ToLower(clean)
+
+	matched := a.handleExternalCommandCompletionNotification(clean, lower)
+
 	active := a.tracker.activeScheduleSnapshots()
 	if len(active) == 0 {
-		return false
+		return matched
 	}
 
-	lower := strings.ToLower(clean)
-	hasWakeCue := hasScheduleWakeCue(lower, clean)
-	if !hasWakeCue {
-		return false
+	// 收紧唤醒判定：即使文本命中任务 ID，也必须具备强系统唤醒头或 <SYSTEM_MESSAGE> / [Message] 通知上下文，
+	// 彻底阻断普通对话或总结句子提及 timer/task ID 时误触发一次性定时器自杀。
+	strongHeader := hasStrongScheduleWakeHeader(lower, clean)
+	sysEnvelope := hasSystemWakeupEnvelope(lower, clean)
+	if !strongHeader && !sysEnvelope {
+		return matched
 	}
 
 	detail := truncateRunes(collapseWhitespace(clean), maxTaskTitleRunes)
-	matched := false
 	for _, snap := range active {
 		if snap == nil {
 			continue
@@ -281,12 +293,14 @@ func (a *AgyAdapter) OnScheduleNotificationText(text string) bool {
 				break
 			}
 		}
-		if !hit && hasStrongScheduleWakeHeader(lower, clean) {
+		if !hit {
 			if extracted := extractAgyScheduleID(clean); extracted != "" &&
 				(extracted == snap.ExternalTaskId || extracted == snap.TaskId || extracted == snap.ToolCallId) {
 				hit = true
-			} else if prompt := strings.TrimSpace(snap.GetScheduleMeta().GetPromptSummary()); utf8.RuneCountInString(prompt) >= 4 && strings.Contains(clean, prompt) {
-				hit = true
+			} else if strongHeader || hasScheduleSystemSenderContext(lower, clean) {
+				if prompt := strings.TrimSpace(snap.GetScheduleMeta().GetPromptSummary()); utf8.RuneCountInString(prompt) >= 4 && strings.Contains(clean, prompt) {
+					hit = true
+				}
 			}
 		}
 		if hit {
@@ -295,6 +309,162 @@ func (a *AgyAdapter) OnScheduleNotificationText(text string) bool {
 		}
 	}
 	return matched
+}
+
+func (a *AgyAdapter) handleExternalCommandCompletionNotification(clean, lower string) bool {
+	if !hasExternalTaskCompletionCue(lower) {
+		return false
+	}
+	activeCmds := a.tracker.activeExternalCommandSnapshots()
+	if len(activeCmds) == 0 {
+		return false
+	}
+
+	segments := splitExternalNotificationSegments(clean, activeCmds)
+	matched := false
+	finishedKeys := make(map[string]struct{}, len(activeCmds))
+	for _, seg := range segments {
+		segLower := strings.ToLower(seg)
+		if !hasExternalTaskCompletionCue(segLower) {
+			continue
+		}
+		for _, snap := range activeCmds {
+			if snap == nil || !matchesActiveExternalTaskText(seg, snap) {
+				continue
+			}
+			key := firstNonEmpty(snap.ExternalTaskId, snap.TaskId)
+			if key == "" {
+				continue
+			}
+			if _, done := finishedKeys[key]; done {
+				continue
+			}
+			finishedKeys[key] = struct{}{}
+
+			logFile := extractAgyLogFilePath(seg)
+			exitCode := extractExitCode(seg)
+			if logFile != "" {
+				_, _ = a.tracker.TailExternalLogFile(key, logFile)
+			}
+			finalStatus := corev1.TaskStatus_TASK_STATUS_EXITED
+			reason := "completed"
+			if strings.Contains(segLower, "killed") || strings.Contains(segLower, "cancelled") || strings.Contains(segLower, "canceled") {
+				finalStatus = corev1.TaskStatus_TASK_STATUS_CANCELLED
+				reason = "cancelled"
+			} else if exitCode != nil && *exitCode != 0 {
+				reason = "exit_nonzero"
+			} else if strings.Contains(segLower, "failed") && exitCode == nil {
+				finalStatus = corev1.TaskStatus_TASK_STATUS_FAILED
+				reason = "failed"
+			}
+			a.tracker.FinishCommand(key, finalStatus, exitCode, reason, true)
+			matched = true
+		}
+	}
+	return matched
+}
+
+var agySystemMessageBlockRE = regexp.MustCompile(`(?is)<SYSTEM_MESSAGE>\s*\[Message\]\s+.*?</SYSTEM_MESSAGE>`)
+
+func splitExternalNotificationSegments(clean string, activeCmds []*corev1.BackgroundTaskSummary) []string {
+	var baseBlocks []string
+	if matches := agySystemMessageBlockRE.FindAllString(clean, -1); len(matches) > 0 {
+		baseBlocks = matches
+	} else {
+		baseBlocks = []string{clean}
+	}
+
+	var out []string
+	for _, block := range baseBlocks {
+		out = append(out, splitBlockByMatchedTasks(block, activeCmds)...)
+	}
+	return out
+}
+
+func splitBlockByMatchedTasks(block string, activeCmds []*corev1.BackgroundTaskSummary) []string {
+	type hitSpan struct {
+		pos int
+	}
+	var hits []hitSpan
+	for _, snap := range activeCmds {
+		if snap == nil {
+			continue
+		}
+		earliest := -1
+		for _, idCand := range []string{snap.ExternalTaskId, snap.TaskId} {
+			id := strings.TrimSpace(idCand)
+			if id == "" {
+				continue
+			}
+			if idx := strings.Index(block, id); idx >= 0 && (earliest < 0 || idx < earliest) {
+				earliest = idx
+			}
+		}
+		if earliest >= 0 {
+			hits = append(hits, hitSpan{pos: earliest})
+		}
+	}
+	if len(hits) <= 1 {
+		return []string{block}
+	}
+	// 按不同任务 ID 出现位置升序排列并在行首切分局部回执窗口，防止单段合并多条回执时 exitCode / logFile 串账。
+	for i := 0; i < len(hits); i++ {
+		for j := i + 1; j < len(hits); j++ {
+			if hits[j].pos < hits[i].pos {
+				hits[i], hits[j] = hits[j], hits[i]
+			}
+		}
+	}
+	starts := make([]int, 0, len(hits))
+	for i, h := range hits {
+		lineStart := strings.LastIndexByte(block[:h.pos], '\n')
+		if lineStart < 0 {
+			lineStart = 0
+		} else {
+			lineStart++
+		}
+		if i == 0 {
+			lineStart = 0
+		} else if lineStart <= starts[len(starts)-1] {
+			lineStart = h.pos
+		}
+		starts = append(starts, lineStart)
+	}
+	segments := make([]string, 0, len(starts))
+	for i, st := range starts {
+		end := len(block)
+		if i+1 < len(starts) {
+			end = starts[i+1]
+		}
+		if seg := strings.TrimSpace(block[st:end]); seg != "" {
+			segments = append(segments, seg)
+		}
+	}
+	if len(segments) == 0 {
+		return []string{block}
+	}
+	return segments
+}
+
+func hasExternalTaskCompletionCue(lower string) bool {
+	return strings.Contains(lower, "finished with result") ||
+		strings.Contains(lower, "command exited") ||
+		strings.Contains(lower, "process exited") ||
+		strings.Contains(lower, "exited with code") ||
+		strings.Contains(lower, "task completed")
+}
+
+func matchesActiveExternalTaskText(clean string, snap *corev1.BackgroundTaskSummary) bool {
+	if snap == nil {
+		return false
+	}
+	for _, idCand := range []string{snap.ExternalTaskId, snap.TaskId} {
+		id := strings.TrimSpace(idCand)
+		if id != "" && strings.Contains(clean, id) {
+			return true
+		}
+	}
+	return false
 }
 
 // ==============================
@@ -370,21 +540,40 @@ func (a *AgyAdapter) handleRunCommandEnd(tcID string, st *agyToolCallState, outp
 		}
 		a.tracker.PromoteNow(tcID)
 		targetKey := firstNonEmpty(parsed.taskID, tcID)
-		if parsed.initialLog != "" {
-			a.tracker.AppendDeduplicatedLogSnapshot(targetKey, parsed.initialLog)
+		attachedLogFile := false
+		if parsed.logFile != "" {
+			if _, err := a.tracker.WatchExternalLogFile(targetKey, parsed.logFile); err == nil {
+				attachedLogFile = true
+			}
+		}
+		// 仅当未提供日志文件或文件读取被安全守卫拒绝时，才回退到清洗后的工具文本输出，避免 0 字节初创文件误灌入工具信封。
+		if !attachedLogFile && !a.tracker.HasExternalLogSource(targetKey) {
+			if fallback := extractAgyFallbackLogBody(parsed.initialLog); fallback != "" {
+				a.tracker.AppendDeduplicatedLogSnapshot(targetKey, fallback)
+			}
 		}
 		return
 	}
 
-	// 普通同步结束：若已晋升（运行满 10s），先补齐未落入的最终输出快照，再收敛终态；
+	// 普通同步结束：若已晋升（运行满 10s），优先排空外部日志文件或补齐未落入的最终输出快照，再收敛终态；
 	// 若未晋升，直接调用 FinishCommand 停止 10s 定时器并静默销毁，零噪音。
 	if output != "" {
 		if _, promoted := a.tracker.GetTask(tcID); promoted {
-			logBody := parsed.initialLog
-			if logBody == "" {
-				logBody = output
+			drainedLogFile := false
+			if parsed.logFile != "" {
+				if _, err := a.tracker.TailExternalLogFile(tcID, parsed.logFile); err == nil {
+					drainedLogFile = true
+				}
 			}
-			a.tracker.AppendDeduplicatedLogSnapshot(tcID, logBody)
+			if !drainedLogFile && !a.tracker.HasExternalLogSource(tcID) {
+				logBody := parsed.initialLog
+				if logBody == "" {
+					logBody = output
+				}
+				if cleaned := extractAgyFallbackLogBody(logBody); cleaned != "" {
+					a.tracker.AppendDeduplicatedLogSnapshot(tcID, cleaned)
+				}
+			}
 		}
 	}
 
@@ -447,11 +636,26 @@ func (a *AgyAdapter) handleManageTaskEnd(st *agyToolCallState, output string, is
 		if targetID == "" {
 			return
 		}
-		logText := extractManageTaskLogPayload(output)
-		if logText != "" {
-			a.tracker.AppendDeduplicatedLogSnapshot(targetID, logText)
+		termStatus, exitCode, reason, ended := parseAgyTaskTerminalStatus(output)
+		handledByLogFile := false
+		if logFile := extractAgyLogFilePath(output); logFile != "" {
+			var err error
+			if ended {
+				_, err = a.tracker.TailExternalLogFile(targetID, logFile)
+			} else {
+				_, err = a.tracker.WatchExternalLogFile(targetID, logFile)
+			}
+			if err == nil {
+				handledByLogFile = true
+			}
 		}
-		if termStatus, exitCode, reason, ended := parseAgyTaskTerminalStatus(output); ended {
+		// 若任务已由外部日志文件权威供数，即便本次轮询已追平 EOF（tailed == 0）也绝不回退写入含 <truncated> 的状态信封。
+		if !handledByLogFile && !a.tracker.HasExternalLogSource(targetID) {
+			if logText := extractManageTaskLogPayload(output); logText != "" {
+				a.tracker.AppendDeduplicatedLogSnapshot(targetID, logText)
+			}
+		}
+		if ended {
 			a.tracker.FinishCommand(targetID, termStatus, exitCode, reason, true)
 		}
 
@@ -771,6 +975,24 @@ func hasScheduleWakeCue(lower, raw string) bool {
 	return false
 }
 
+func hasSystemWakeupEnvelope(lower, raw string) bool {
+	return strings.Contains(lower, "<system_message>") ||
+		strings.Contains(raw, "[Message]") ||
+		strings.Contains(lower, "[system_message]") ||
+		strings.Contains(lower, "high-priority notification")
+}
+
+func hasScheduleSystemSenderContext(lower, raw string) bool {
+	if !hasSystemWakeupEnvelope(lower, raw) {
+		return false
+	}
+	if hasScheduleWakeCue(lower, raw) {
+		return true
+	}
+	// Antigravity 定时唤醒的 `[Message]` 头通常携带 `sender=<convID>/...` 或 `priority=MESSAGE_PRIORITY_HIGH`。
+	return strings.Contains(lower, "message_priority_high") || strings.Contains(lower, "/timer") || strings.Contains(lower, "/schedule") || strings.Contains(lower, "/cron") || strings.Contains(lower, "/task-")
+}
+
 func hasStrongScheduleWakeHeader(lower, raw string) bool {
 	for _, kw := range []string{
 		"timer fired", "timer elapsed", "timer triggered",
@@ -797,6 +1019,7 @@ func hasStrongScheduleWakeHeader(lower, raw string) bool {
 type parsedAgyRunResult struct {
 	backgrounded bool
 	taskID       string
+	logFile      string
 	exitCode     *int32
 	initialLog   string
 }
@@ -804,6 +1027,7 @@ type parsedAgyRunResult struct {
 var (
 	agyTaskIDPattern     = regexp.MustCompile(`(?i)\b(?:task[\s_-]*id|background[\s_-]*task(?:\s+id)?)\s*[:=]\s*["']?([A-Za-z0-9_./:@-]+)["']?`)
 	agyScheduleIDPattern = regexp.MustCompile(`(?i)\b(?:schedule[\s_-]*id|timer[\s_-]*id|task[\s_-]*id|id)\s*[:=]\s*["']?([A-Za-z0-9_./:@-]+)["']?`)
+	agyLogFilePattern    = regexp.MustCompile(`(?im)^\s*(?:task\s+logs?\s+(?:are|is)\s+available\s+at|log(?:\s+file|\s+path)?|output[\s_-]*file)\s*[:=]\s*([^\r\n]+)`)
 	agyExitCodePattern   = regexp.MustCompile(`(?i)(?:exited?\s+with\s+(?:exit\s+)?(?:code|status)\s*[:=]?\s*(-?\d+)|exit[\s_-]*code\s*[:=]\s*(-?\d+)|return[\s_-]*code\s*[:=]\s*(-?\d+))`)
 	agyStatusFieldRE     = regexp.MustCompile(`(?i)\b(?:status|state)\s*[:=]\s*["']?([a-zA-Z_-]+)["']?`)
 	agyListLineTaskRE    = regexp.MustCompile(`(?m)^\s*(?:[-*•]\s*)?(?:(?:task[\s_-]*id|id)\s*[:=]\s*)?([A-Za-z0-9_.:-]+(?:/[A-Za-z0-9_.:-]+)?)`)
@@ -816,6 +1040,7 @@ func parseAgyRunCommandOutput(output string, isDaemon, isError bool) parsedAgyRu
 	// 1. 优先尝试结构化 JSON 响应解析。
 	if fields := decodeNormalizedJSONMap(clean); len(fields) > 0 {
 		res.taskID = cleanParsedToken(jsonMapString(fields, "taskid", "backgroundtaskid", "id"))
+		res.logFile = parseExternalLogFilePath(jsonMapString(fields, "logfile", "logpath", "outputfile", "logurl", "loguri"))
 		res.initialLog = jsonMapString(fields, "output", "logs", "stdout", "initialoutput")
 		if code, ok := jsonMapOptionalInt32(fields, "exitcode", "returncode"); ok {
 			res.exitCode = &code
@@ -830,8 +1055,9 @@ func parseAgyRunCommandOutput(output string, isDaemon, isError bool) parsedAgyRu
 		return res
 	}
 
-	// 2. 非结构化文本提取 TaskId、退出码与后台运行特征。
+	// 2. 非结构化文本提取 TaskId、实时日志文件路径、退出码与后台运行特征。
 	res.taskID = extractAgyTaskID(clean)
+	res.logFile = extractAgyLogFilePath(clean)
 	res.exitCode = extractExitCode(clean)
 	res.initialLog = output
 
@@ -867,6 +1093,100 @@ func extractAgyTaskID(raw string) string {
 		return cleanParsedToken(m[1])
 	}
 	return ""
+}
+
+func extractAgyLogFilePath(raw string) string {
+	clean := StripANSI(raw)
+	if fields := decodeNormalizedJSONMap(clean); len(fields) > 0 {
+		if p := parseExternalLogFilePath(jsonMapString(fields, "logfile", "logpath", "outputfile", "logurl", "loguri")); p != "" {
+			return p
+		}
+	}
+	if m := agyLogFilePattern.FindStringSubmatch(clean); len(m) >= 2 {
+		return parseExternalLogFilePath(m[1])
+	}
+	return ""
+}
+
+func parseExternalLogFilePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	for trimmed != "" {
+		next := strings.TrimRight(trimmed, ".,;)")
+		next = strings.Trim(next, "<>\"'` \t")
+		if next == trimmed {
+			break
+		}
+		trimmed = next
+	}
+	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "file://") {
+		// 手工解析 authority 与路径，既严格拒绝非本机远端 UNC Host，又避免 url.Parse 将路径中的 `#` 截断为 Fragment。
+		rest := trimmed[len("file://"):]
+		var rawPath string
+		if strings.HasPrefix(rest, "/") {
+			rawPath = rest
+		} else {
+			host, afterSlash, ok := strings.Cut(rest, "/")
+			if !ok {
+				return ""
+			}
+			host = strings.ToLower(strings.TrimSpace(host))
+			if host != "" && host != "localhost" {
+				return ""
+			}
+			rawPath = "/" + afterSlash
+		}
+		unescaped, err := url.PathUnescape(rawPath)
+		if err != nil {
+			return ""
+		}
+		p := unescaped
+		if len(p) >= 3 && p[0] == '/' && isASCIIAlpha(p[1]) && p[2] == ':' {
+			p = p[1:]
+		}
+		if p == "" {
+			return ""
+		}
+		return filepath.Clean(filepath.FromSlash(p))
+	}
+	if filepath.IsAbs(trimmed) || (len(trimmed) >= 3 && isASCIIAlpha(trimmed[0]) && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/')) {
+		return filepath.Clean(trimmed)
+	}
+	return ""
+}
+
+// extractAgyFallbackLogBody 在无可用外部日志文件回退路径下剥离 Antigravity 工具信封头与 LLM 强提示尾，
+// 仅保留真实日志正文；普通纯文本或 JSON 结构化正文原样保留。
+func extractAgyFallbackLogBody(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	body := raw
+	if idx := strings.Index(body, "YOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS:"); idx >= 0 {
+		body = strings.TrimRight(body[:idx], "\r\n ")
+	}
+	isEnvelope := strings.HasPrefix(strings.TrimSpace(body), "Tool is running as a background task") ||
+		(strings.HasPrefix(strings.TrimSpace(body), "Task:") && strings.Contains(body, "\nLog output:"))
+	if isEnvelope {
+		markerIdx := strings.Index(body, "Log output:")
+		if markerIdx < 0 {
+			return ""
+		}
+		body = body[markerIdx+len("Log output:"):]
+		body = strings.TrimPrefix(body, "\r\n")
+		body = strings.TrimPrefix(body, "\n")
+	}
+	if lpIdx := strings.LastIndex(body, "\nLast progress:"); lpIdx >= 0 {
+		body = body[:lpIdx]
+	}
+	return body
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 func extractAgyScheduleID(raw string) string {
@@ -905,7 +1225,7 @@ func extractManageTaskLogPayload(output string) string {
 			return logText
 		}
 	}
-	return output
+	return extractAgyFallbackLogBody(output)
 }
 
 func parseAgyTaskTerminalStatus(output string) (corev1.TaskStatus, *int32, string, bool) {

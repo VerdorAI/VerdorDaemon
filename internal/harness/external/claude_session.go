@@ -1239,16 +1239,27 @@ func (s *claudeSession) handleClaudeSubagentSystemFrame(frame claudeInboundFrame
 	}
 	switch frame.Subtype {
 	case "task_started", "task_progress":
+		summary := strings.TrimSpace(frame.Summary)
 		s.emitter.Emit(contracts.CanonicalEvent{
 			Kind:                contracts.CanonicalEventSubagentUpdated,
 			SubagentID:          subID,
 			ParentToolCallID:    parentTCID,
 			RecognitionTier:     "meta_transcript",
 			SubagentTitle:       strings.TrimSpace(frame.Description),
-			SubagentDescription: strings.TrimSpace(frame.Summary),
+			SubagentDescription: summary,
 			SubagentState:       "running",
 		})
+		if frame.Subtype == "task_progress" && summary != "" {
+			s.emitter.Emit(contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventSubagentMessage,
+				ItemID:           "claude-progress-" + subID,
+				SenderSubagentID: subID,
+				TextDelta:        summary,
+				IsMessageChunk:   false,
+			})
+		}
 	case "task_notification":
+		summary := strings.TrimSpace(frame.Summary)
 		state := "idle"
 		idleReason := "end_turn"
 		switch strings.ToLower(strings.TrimSpace(frame.Status)) {
@@ -1264,13 +1275,22 @@ func (s *claudeSession) handleClaudeSubagentSystemFrame(frame claudeInboundFrame
 			delete(s.asyncSubagents, cleanTaskID)
 			s.stateMu.Unlock()
 		}
+		if summary != "" {
+			s.emitter.Emit(contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventSubagentMessage,
+				ItemID:           "claude-notif-" + subID,
+				SenderSubagentID: subID,
+				TextDelta:        summary,
+				IsMessageChunk:   false,
+			})
+		}
 		s.emitter.Emit(contracts.CanonicalEvent{
 			Kind:                contracts.CanonicalEventSubagentUpdated,
 			SubagentID:          subID,
 			ParentToolCallID:    parentTCID,
 			RecognitionTier:     "meta_transcript",
 			SubagentTitle:       strings.TrimSpace(frame.Description),
-			SubagentDescription: strings.TrimSpace(frame.Summary),
+			SubagentDescription: summary,
 			SubagentState:       state,
 			SubagentIdleReason:  idleReason,
 		})
@@ -1380,6 +1400,8 @@ func (s *claudeSession) handleAssistantFrame(frame claudeInboundFrame) {
 	msgID := strings.TrimSpace(frame.Message.ID)
 	for _, block := range frame.Message.Content {
 		switch block.Type {
+		case "thinking":
+			emit.EmitFinalThinkingIfEmpty(msgID, block.Thinking)
 		case "text":
 			emit.EmitFinalTextIfEmpty(msgID, block.Text)
 		case "tool_use":
@@ -1863,25 +1885,38 @@ func buildClaudeAllowedLogRoots(cfg claudeLaunchConfig) []string {
 		seen[clean] = struct{}{}
 		roots = append(roots, clean)
 	}
+	// 严格收窄至 Claude 配置根下的非凭据日志/任务子目录（projects / tasks / logs / todos），
+	// 绝不放行直接存放 `.credentials.json` / `.claude.json` / `settings.json` 的父级目录。
+	addClaudeLogSubdirs := func(claudeRoot string) {
+		base := strings.TrimSpace(claudeRoot)
+		if base == "" || !filepath.IsAbs(base) {
+			return
+		}
+		for _, sub := range []string{"projects", "tasks", "logs", "todos"} {
+			addRoot(filepath.Join(base, sub))
+		}
+	}
 
 	addRoot(cfg.WorkspaceRoot)
 	addRoot(cfg.EffectiveCWD)
 	for _, d := range cfg.AddDirs {
 		addRoot(d)
 	}
-	if cfg.Account != nil {
-		addRoot(cfg.Account.IsolatedDir)
+	if cfg.Account != nil && strings.TrimSpace(cfg.Account.IsolatedDir) != "" {
+		iso := strings.TrimSpace(cfg.Account.IsolatedDir)
+		addClaudeLogSubdirs(iso)
+		addClaudeLogSubdirs(filepath.Join(iso, ".claude"))
 	}
 	if cfg.IsoProfile != nil {
-		addRoot(cfg.IsoProfile.ProfileDir)
-		addRoot(cfg.IsoProfile.ClaudeConfigDir)
+		addClaudeLogSubdirs(cfg.IsoProfile.ProfileDir)
+		addClaudeLogSubdirs(cfg.IsoProfile.ClaudeConfigDir)
 	}
 	homeDir := strings.TrimSpace(cfg.HomeDir)
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
 	if homeDir != "" {
-		addRoot(filepath.Join(homeDir, ".claude"))
+		addClaudeLogSubdirs(filepath.Join(homeDir, ".claude"))
 	}
 	return roots
 }
