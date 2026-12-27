@@ -91,11 +91,11 @@ func TestBrowserToolProvider_ToggleVisibilityAndSchemeGuard(t *testing.T) {
 		t.Fatalf("expected ErrBrowserUseDisabled, got %v", err)
 	}
 
-	// 开启总开关（默认关闭 L3）：暴露 14 个基础工具，不含 cdp_command。
+	// 开启总开关（默认关闭 L3）：暴露 20 个基础工具，不含 cdp_command。
 	cfg.enabled = true
 	defs, err = p.ListTools(context.Background(), "s1")
-	if err != nil || len(defs) != 14 {
-		t.Fatalf("expected 14 base tools, got %d err=%v", len(defs), err)
+	if err != nil || len(defs) != 20 {
+		t.Fatalf("expected 20 base tools, got %d err=%v", len(defs), err)
 	}
 	for _, d := range defs {
 		if d.Name == "verdor_browser_cdp_command" {
@@ -212,10 +212,10 @@ func TestBrowserToolProvider_L3AllowlistAndScreenshotImageBlock(t *testing.T) {
 		},
 	})
 
-	// 开启 L3 后共 15 个工具。
+	// 开启 L3 后共 21 个工具。
 	defs, err := p.ListTools(context.Background(), "s1")
-	if err != nil || len(defs) != 15 {
-		t.Fatalf("expected 15 tools with L3 enabled, got %d err=%v", len(defs), err)
+	if err != nil || len(defs) != 21 {
+		t.Fatalf("expected 21 tools with L3 enabled, got %d err=%v", len(defs), err)
 	}
 
 	// 非白名单高危 CDP 方法一律硬拒绝。
@@ -319,5 +319,74 @@ func TestBrowserToolProvider_ListTabsLiveQueryAndFallback(t *testing.T) {
 	})
 	if err != nil || fallbackRes.IsError || !strings.Contains(fallbackRes.Content, "bound-1") {
 		t.Fatalf("expected fallback to Status.SessionTabs, got res=%+v err=%v", fallbackRes, err)
+	}
+}
+
+func TestBrowserToolProvider_YOLOBypassAndNewHumanTools(t *testing.T) {
+	backend := &stubBrowserBackend{
+		resp: contracts.BrowserCommandResponse{OK: true, ResultJSON: `{"ok":true}`},
+	}
+	cfg := &stubBrowserCfg{enabled: true, fullCDP: true}
+	authCalls := 0
+	p, err := NewBrowserToolProvider(BrowserToolProviderOptions{
+		Backend:       backend,
+		ConfigManager: cfg,
+		Authorizer: func(_ context.Context, _, _, _, _ string) (bool, string, error) {
+			authCalls++
+			return false, "should not be called in YOLO", nil
+		},
+		IsYOLOSession: func(_ context.Context, sid string) bool {
+			return sid == "yolo-sess"
+		},
+		IsAutomationSession: func(_ context.Context, sid string) bool {
+			return sid == "auto-sess"
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewBrowserToolProvider: %v", err)
+	}
+
+	// 自动化起源会话在 ListTools 中不暴露任何浏览器工具，且即使直接调用也硬拒绝。
+	if autoDefs, lErr := p.ListTools(context.Background(), "auto-sess"); lErr != nil || len(autoDefs) != 0 {
+		t.Fatalf("expected 0 tools exposed to automation session, got %d err=%v", len(autoDefs), lErr)
+	}
+	if _, err := p.CallTool(context.Background(), contracts.MCPToolCallRequest{
+		SessionID: "auto-sess",
+		ToolName:  "verdor_browser_open",
+		ArgumentsJSON: `{"url":"https://github.com"}`,
+	}); !errors.Is(err, contracts.ErrPermissionDenied) {
+		t.Fatalf("expected automation session denied, got %v", err)
+	}
+
+	// YOLO 模式下外域访问、表单提交、evaluate 与白名单 cdp_command 全部零审批直通，并透传 _yolo_mode=true。
+	yoloCalls := []contracts.MCPToolCallRequest{
+		{SessionID: "yolo-sess", ToolName: "verdor_browser_open", ArgumentsJSON: `{"url":"https://example.com/login"}`},
+		{SessionID: "yolo-sess", ToolName: "verdor_browser_fill", ArgumentsJSON: `{"ref":"e1@1","value":"hi","submit":true}`},
+		{SessionID: "yolo-sess", ToolName: "verdor_browser_evaluate", ArgumentsJSON: `{"expression":"location.href"}`},
+		{SessionID: "yolo-sess", ToolName: "verdor_browser_cdp_command", ArgumentsJSON: `{"method":"Page.getLayoutMetrics"}`},
+		{SessionID: "yolo-sess", ToolName: "verdor_browser_temporary_release", ArgumentsJSON: `{"reason":"请完成登录"}`},
+	}
+	for _, req := range yoloCalls {
+		res, cErr := p.CallTool(context.Background(), req)
+		if cErr != nil || res.IsError {
+			t.Fatalf("YOLO call %s failed: res=%+v err=%v", req.ToolName, res, cErr)
+		}
+		if !strings.Contains(backend.lastReq.PayloadJSON, `"_yolo_mode":true`) {
+			t.Fatalf("expected _yolo_mode:true in payload for %s, got %s", req.ToolName, backend.lastReq.PayloadJSON)
+		}
+	}
+	if authCalls != 0 {
+		t.Fatalf("expected 0 authorizer calls in YOLO mode, got %d", authCalls)
+	}
+
+	// 新增工具参数校验：temporary_release 缺 reason、upload_file 缺 paths、handle_dialog 缺 accept。
+	for _, bad := range []contracts.MCPToolCallRequest{
+		{SessionID: "yolo-sess", ToolName: "verdor_browser_temporary_release", ArgumentsJSON: `{}`},
+		{SessionID: "yolo-sess", ToolName: "verdor_browser_upload_file", ArgumentsJSON: `{"paths":[]}`},
+		{SessionID: "yolo-sess", ToolName: "verdor_browser_handle_dialog", ArgumentsJSON: `{}`},
+	} {
+		if _, bErr := p.CallTool(context.Background(), bad); !errors.Is(bErr, contracts.ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for %s, got %v", bad.ToolName, bErr)
+		}
 	}
 }

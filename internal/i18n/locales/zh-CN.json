@@ -205,6 +205,10 @@
     "bamboo_tool": "Bamboo 请求调用工具 {tool}",
     "archive_session": "智能体建议在本轮结束后归档当前对话"
   },
+  "browser": {
+    "temp_release_resumed_prompt": "我已在内置浏览器中完成操作（协助原因：{reason}；当前页面：{page}），请接管浏览器并继续执行任务。",
+    "temp_release_resumed_prompt_no_reason": "我已在内置浏览器中完成操作（当前页面：{page}），请接管浏览器并继续执行任务。"
+  },
   "automation": {
     "default_title": "自动化任务",
     "schedule_deleted": "自动化计划已删除",

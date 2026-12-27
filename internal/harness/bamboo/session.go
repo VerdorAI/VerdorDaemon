@@ -543,6 +543,9 @@ func (s *BambooSession) makePermissionHandler(turnID, permMode string) bambooage
 		if strings.HasPrefix(toolName, artifactToolPrefix) || strings.HasPrefix(toolName, commentToolPrefix) {
 			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "artifact and comment tools are isolated from workspace repository writes"}, nil
 		}
+		if strings.HasPrefix(toolName, browserToolPrefix) {
+			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "browser use permission is enforced by BrowserToolProvider"}, nil
+		}
 		if permMode == "yolo" {
 			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "yolo mode"}, nil
 		}

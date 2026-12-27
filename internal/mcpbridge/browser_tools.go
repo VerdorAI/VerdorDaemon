@@ -55,20 +55,24 @@ type BrowserBindingVerifier func(sessionID, tabID string, expectedEpoch uint64, 
 
 // BrowserToolProviderOptions 配置 [BrowserToolProvider]。
 type BrowserToolProviderOptions struct {
-	Backend        contracts.BrowserBackend
-	ConfigManager  contracts.ConfigManager
-	Authorizer     BrowserToolAuthorizer
-	ResolveBinding BrowserBindingResolver
-	VerifyBinding  BrowserBindingVerifier
+	Backend             contracts.BrowserBackend
+	ConfigManager       contracts.ConfigManager
+	Authorizer          BrowserToolAuthorizer
+	ResolveBinding      BrowserBindingResolver
+	VerifyBinding       BrowserBindingVerifier
+	IsYOLOSession       func(ctx context.Context, sessionID string) bool
+	IsAutomationSession func(ctx context.Context, sessionID string) bool
 }
 
 // BrowserToolProvider 将 [contracts.BrowserBackend] 封装为面向全部 Harness 的统一 MCP 工具集。
 type BrowserToolProvider struct {
-	backend        contracts.BrowserBackend
-	cfgMgr         contracts.ConfigManager
-	authorizer     BrowserToolAuthorizer
-	resolveBinding BrowserBindingResolver
-	verifyBinding  BrowserBindingVerifier
+	backend             contracts.BrowserBackend
+	cfgMgr              contracts.ConfigManager
+	authorizer          BrowserToolAuthorizer
+	resolveBinding      BrowserBindingResolver
+	verifyBinding       BrowserBindingVerifier
+	isYOLOSession       func(ctx context.Context, sessionID string) bool
+	isAutomationSession func(ctx context.Context, sessionID string) bool
 }
 
 var _ contracts.MCPToolProvider = (*BrowserToolProvider)(nil)
@@ -80,18 +84,23 @@ func NewBrowserToolProvider(opts BrowserToolProviderOptions) (*BrowserToolProvid
 		return nil, fmt.Errorf("%w: browser backend is required", contracts.ErrInvalidArgument)
 	}
 	return &BrowserToolProvider{
-		backend:        opts.Backend,
-		cfgMgr:         opts.ConfigManager,
-		authorizer:     opts.Authorizer,
-		resolveBinding: opts.ResolveBinding,
-		verifyBinding:  opts.VerifyBinding,
+		backend:             opts.Backend,
+		cfgMgr:              opts.ConfigManager,
+		authorizer:          opts.Authorizer,
+		resolveBinding:      opts.ResolveBinding,
+		verifyBinding:       opts.VerifyBinding,
+		isYOLOSession:       opts.IsYOLOSession,
+		isAutomationSession: opts.IsAutomationSession,
 	}, nil
 }
 
 // ListTools 按当前宿主配置返回当前会话可见的 Browser Use MCP 工具集合。
-// 当 browser_use_enabled=false 时返回空列表；仅当 enable_full_cdp_access=true 时附加 L3 调试工具。
-func (p *BrowserToolProvider) ListTools(ctx context.Context, _ string) ([]contracts.MCPToolDefinition, error) {
+// 当 browser_use_enabled=false 或目标为自动化起源会话时返回空列表；仅当 enable_full_cdp_access=true 时附加 L3 调试工具。
+func (p *BrowserToolProvider) ListTools(ctx context.Context, sessionID string) ([]contracts.MCPToolDefinition, error) {
 	if p == nil || !p.isBrowserUseEnabled(ctx) {
+		return nil, nil
+	}
+	if sid := strings.TrimSpace(sessionID); sid != "" && p.isAutomationSession != nil && p.isAutomationSession(ctx, sid) {
 		return nil, nil
 	}
 	defs := append([]contracts.MCPToolDefinition(nil), baseBrowserToolDefs...)
@@ -126,6 +135,9 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 	sessionID := strings.TrimSpace(req.SessionID)
 	if sessionID == "" {
 		return errToolResult("authenticated session_id is required"), contracts.ErrInvalidArgument
+	}
+	if p.isAutomationSession != nil && p.isAutomationSession(ctx, sessionID) {
+		return errToolResult("browser tools are disabled in automation sessions"), contracts.ErrPermissionDenied
 	}
 	toolName := strings.TrimSpace(req.ToolName)
 	if !strings.HasPrefix(toolName, BrowserToolPrefix) {
@@ -178,7 +190,9 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 		return contracts.MCPToolCallResult{Content: untrustedWebNoticeHeader + string(b)}, nil
 	}
 
-	// URL 协议硬白名单与外域授权判定。
+	isYOLO := p.isYOLOSession != nil && p.isYOLOSession(ctx, sessionID)
+
+	// URL 协议硬白名单与外域授权判定（YOLO 完全权限模式下校验合法 http/https 后直接免审批直通，design/0090）。
 	needsApproval := false
 	approvalSummary := ""
 	approvedExternalHost := ""
@@ -191,9 +205,11 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 				return errToolResult(uErr.Error()), contracts.ErrInvalidArgument
 			}
 			if !p.isAllowedDomain(ctx, parsed.Hostname()) {
-				needsApproval = true
 				approvedExternalHost = normalizeHostForAllowlist(parsed.Hostname())
-				approvalSummary = fmt.Sprintf("允许智能体在内置浏览器中访问外部域名 %s", parsed.Hostname())
+				if !isYOLO {
+					needsApproval = true
+					approvalSummary = fmt.Sprintf("允许智能体在内置浏览器中访问外部域名 %s", parsed.Hostname())
+				}
 			}
 		} else if action == "open" || strings.TrimSpace(navAction) == "" {
 			return errToolResult("url is required for open/navigate"), contracts.ErrInvalidArgument
@@ -202,7 +218,7 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 
 	switch action {
 	case "fill":
-		if submit, _ := args["submit"].(bool); submit {
+		if submit, _ := args["submit"].(bool); submit && !isYOLO {
 			needsApproval = true
 			approvalSummary = "允许智能体在当前受控网页中提交表单（L2 敏感交互授权）"
 		}
@@ -211,8 +227,10 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 		if strings.TrimSpace(expr) == "" {
 			return errToolResult("expression is required"), contracts.ErrInvalidArgument
 		}
-		needsApproval = true
-		approvalSummary = "允许智能体在当前受控网页中执行页面脚本（高风险授权）"
+		if !isYOLO {
+			needsApproval = true
+			approvalSummary = "允许智能体在当前受控网页中执行页面脚本（高风险授权）"
+		}
 	case "cdp_command":
 		if !p.isFullCDPEnabled(ctx) {
 			return errToolResult("高级浏览器调试能力未开启（enable_full_cdp_access=false）"), contracts.ErrPermissionDenied
@@ -222,8 +240,24 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 		if _, ok := allowedAdvancedCDPMethods[method]; !ok {
 			return errToolResult(fmt.Sprintf("CDP 方法 %q 不在安全白名单内，已拒绝执行", method)), contracts.ErrPermissionDenied
 		}
-		needsApproval = true
-		approvalSummary = fmt.Sprintf("允许智能体在当前受控标签页执行高级调试指令 %s", method)
+		if !isYOLO {
+			needsApproval = true
+			approvalSummary = fmt.Sprintf("允许智能体在当前受控标签页执行高级调试指令 %s", method)
+		}
+	case "temporary_release":
+		reason, _ := args["reason"].(string)
+		if strings.TrimSpace(reason) == "" {
+			return errToolResult("reason is required for temporary_release"), contracts.ErrInvalidArgument
+		}
+	case "upload_file":
+		rawPaths, ok := args["paths"].([]any)
+		if !ok || len(rawPaths) == 0 {
+			return errToolResult("non-empty paths array is required for upload_file"), contracts.ErrInvalidArgument
+		}
+	case "handle_dialog":
+		if _, ok := args["accept"].(bool); !ok {
+			return errToolResult("boolean accept is required for handle_dialog"), contracts.ErrInvalidArgument
+		}
 	}
 
 	// fail-closed 专用浏览器审批器：审批前先冻结绑定快照 (tabID, controlEpoch, host)，审批后强一致性二次复核。
@@ -267,20 +301,19 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 		}
 	}
 
-	// 附带最新信任域名快照与本次已审批外域主机，供桌面端在受控页面内部导航/302 重定向时执行同源外域守卫（P0-4）。
+	// 附带最新信任域名快照、YOLO 权限状态与本次已审批外域主机，供桌面端在受控页面内部导航/302 重定向/新开标签时对齐策略（design/0090）。
+	enriched := make(map[string]any, len(args)+3)
+	for k, v := range args {
+		enriched[k] = v
+	}
+	enriched["_allowed_domains"] = p.effectiveAllowedDomains(ctx)
+	enriched["_yolo_mode"] = isYOLO
+	if approvedExternalHost != "" {
+		enriched["_approved_host"] = approvedExternalHost
+	}
 	payloadJSON := req.ArgumentsJSON
-	if action == "open" || action == "navigate" || action == "click" || action == "fill" || action == "press" {
-		enriched := make(map[string]any, len(args)+2)
-		for k, v := range args {
-			enriched[k] = v
-		}
-		enriched["_allowed_domains"] = p.effectiveAllowedDomains(ctx)
-		if approvedExternalHost != "" {
-			enriched["_approved_host"] = approvedExternalHost
-		}
-		if b, mErr := json.Marshal(enriched); mErr == nil {
-			payloadJSON = string(b)
-		}
+	if b, mErr := json.Marshal(enriched); mErr == nil {
+		payloadJSON = string(b)
 	}
 
 	resp, execErr := p.backend.ExecuteCommand(ctx, contracts.BrowserCommandRequest{
@@ -324,7 +357,7 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 	if len(body) > limit {
 		body = body[:limit] + "\n...[truncated]"
 	}
-	if action == "open" || action == "navigate" || action == "snapshot" || action == "console" || action == "network" || action == "evaluate" || action == "cdp_command" {
+	if action == "open" || action == "navigate" || action == "snapshot" || action == "console" || action == "network" || action == "evaluate" || action == "cdp_command" || action == "handle_dialog" || action == "temporary_release" {
 		body = untrustedWebNoticeHeader + body
 	}
 	return contracts.MCPToolCallResult{Content: body}, nil
@@ -427,13 +460,15 @@ func formatBrowserErrorForModel(err error) string {
 		return "DEVTOOLS_ATTACHED: 用户已打开开发者工具，智能体浏览操作已暂停，需关闭开发者工具并恢复控制后继续。"
 	case errors.Is(err, contracts.ErrBrowserStaleRef):
 		return "STALE_REF: 目标元素句柄所属快照已过期，请先重新调用 verdor_browser_snapshot 获取最新句柄。"
+	case errors.Is(err, contracts.ErrBrowserDialogOpen):
+		return "DIALOG_OPEN: 当前受控页面存在未处理的原生弹窗，请先调用 verdor_browser_handle_dialog 确认或取消弹窗。"
 	default:
 		return err.Error()
 	}
 }
 
 // ==============================
-// 14 项高层语义工具 + 条件 L3 高级调试工具静态定义
+// 20 项高层语义工具 + 条件 L3 高级调试工具静态定义（design/0061 & design/0090）
 // ==============================
 
 var baseBrowserToolDefs = []contracts.MCPToolDefinition{
@@ -457,32 +492,68 @@ var baseBrowserToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:            "verdor_browser_snapshot",
-		Description:     "Capture a compact Accessibility Tree snapshot with epoch-tagged element refs (e.g. e1@3) from any open tab in this session (automatically attaches control if idle). Password inputs are redacted.",
+		Description:     "Capture a compact Accessibility Tree snapshot with epoch-tagged element refs (e.g. e1@3) from any open tab in this session, including scrollable container refs marked with (scrollable). Supports viewport_only and scope_selector. Password inputs are redacted.",
 		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"interactive_only":{"type":"boolean"},"viewport_only":{"type":"boolean"},"scope_selector":{"type":"string"}}}`,
 		Source:          "builtin",
 	},
 	{
 		Name:            "verdor_browser_click",
-		Description:     "Click an element by epoch-tagged ref from verdor_browser_snapshot, or by proportional visual coordinates (ratio_x/ratio_y in [0,1], or image_x/image_y mapped from the latest compressed screenshot).",
-		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"ref":{"type":"string"},"ratio_x":{"type":"number","minimum":0,"maximum":1},"ratio_y":{"type":"number","minimum":0,"maximum":1},"image_x":{"type":"number","minimum":0},"image_y":{"type":"number","minimum":0},"button":{"type":"string","enum":["left","right","middle"]},"double_click":{"type":"boolean"}}}`,
+		Description:     "Click an element by epoch-tagged ref from verdor_browser_snapshot, CSS selector, or proportional visual coordinates (ratio_x/ratio_y in [0,1], or image_x/image_y mapped from the latest compressed screenshot).",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"ref":{"type":"string"},"selector":{"type":"string"},"ratio_x":{"type":"number","minimum":0,"maximum":1},"ratio_y":{"type":"number","minimum":0,"maximum":1},"image_x":{"type":"number","minimum":0},"image_y":{"type":"number","minimum":0},"button":{"type":"string","enum":["left","right","middle"]},"double_click":{"type":"boolean"},"modifiers":{"type":"array","items":{"type":"string"}}}}`,
+		Source:          "builtin",
+	},
+	{
+		Name:            "verdor_browser_hover",
+		Description:     "Move the mouse cursor smoothly over an element (by ref, selector, or ratio_x/ratio_y / image_x/image_y) and hold to reveal hover menus, dropdowns, or tooltips.",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"ref":{"type":"string"},"selector":{"type":"string"},"ratio_x":{"type":"number","minimum":0,"maximum":1},"ratio_y":{"type":"number","minimum":0,"maximum":1},"image_x":{"type":"number","minimum":0},"image_y":{"type":"number","minimum":0},"hold_ms":{"type":"integer","minimum":0,"maximum":5000}}}`,
+		Source:          "builtin",
+	},
+	{
+		Name:            "verdor_browser_drag",
+		Description:     "Press and drag smoothly from a start target (from_ref, from_selector, or from_ratio_x/from_ratio_y) to an end target (to_ref, to_selector, or to_ratio_x/to_ratio_y) for sliders, kanban cards, or split panes.",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"from_ref":{"type":"string"},"from_selector":{"type":"string"},"from_ratio_x":{"type":"number","minimum":0,"maximum":1},"from_ratio_y":{"type":"number","minimum":0,"maximum":1},"from_image_x":{"type":"number","minimum":0},"from_image_y":{"type":"number","minimum":0},"to_ref":{"type":"string"},"to_selector":{"type":"string"},"to_ratio_x":{"type":"number","minimum":0,"maximum":1},"to_ratio_y":{"type":"number","minimum":0,"maximum":1},"to_image_x":{"type":"number","minimum":0},"to_image_y":{"type":"number","minimum":0},"steps":{"type":"integer","minimum":4,"maximum":30}}}`,
 		Source:          "builtin",
 	},
 	{
 		Name:            "verdor_browser_fill",
-		Description:     "Focus an input element by ref and fill text into it.",
+		Description:     "Focus an input or editable element by ref and fill text into it.",
 		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"ref":{"type":"string"},"value":{"type":"string"},"clear_first":{"type":"boolean"},"submit":{"type":"boolean"}},"required":["ref","value"]}`,
 		Source:          "builtin",
 	},
 	{
+		Name:            "verdor_browser_select",
+		Description:     "Select one or more options in a native <select> dropdown by ref or selector using option value(s), visible label(s), or 0-based index, dispatching standard input and change events.",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"ref":{"type":"string"},"selector":{"type":"string"},"value":{"type":"string"},"values":{"type":"array","items":{"type":"string"}},"label":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}},"index":{"type":"integer","minimum":0}}}`,
+		Source:          "builtin",
+	},
+	{
+		Name:            "verdor_browser_upload_file",
+		Description:     "Attach one or more local files directly to an <input type=\"file\"> element (or upload button container) by ref or selector without opening a blocking OS file chooser dialog.",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"ref":{"type":"string"},"selector":{"type":"string"},"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":20}},"required":["paths"]}`,
+		Source:          "builtin",
+	},
+	{
 		Name:            "verdor_browser_press",
-		Description:     "Dispatch a trusted keyboard key press (e.g. Enter, Escape, Tab) to the active page or ref.",
+		Description:     "Dispatch a trusted keyboard key press (e.g. Enter, Escape, Tab, PageDown, ArrowDown) to the active page or ref.",
 		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","items":{"type":"string"}},"ref":{"type":"string"}},"required":["key"]}`,
 		Source:          "builtin",
 	},
 	{
 		Name:            "verdor_browser_scroll",
-		Description:     "Scroll the viewport or a target container by direction and pixel amount.",
-		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"direction":{"type":"string","enum":["up","down","left","right"]},"amount_px":{"type":"integer"},"ref":{"type":"string"}},"required":["direction"]}`,
+		Description:     "Scroll the page viewport or a specific scrollable container (targeted by ref, selector, or ratio_x/ratio_y / image_x/image_y). Supports direction (up/down/left/right) with amount_px, jumping via to ('top'|'bottom'), or scrolling an element into_view, returning actual scroll offsets and boundary flags.",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"direction":{"type":"string","enum":["up","down","left","right"]},"amount_px":{"type":"integer","minimum":10,"maximum":5000},"to":{"type":"string","enum":["top","bottom"]},"into_view":{"type":"boolean"},"ref":{"type":"string"},"selector":{"type":"string"},"ratio_x":{"type":"number","minimum":0,"maximum":1},"ratio_y":{"type":"number","minimum":0,"maximum":1},"image_x":{"type":"number","minimum":0},"image_y":{"type":"number","minimum":0}}}`,
+		Source:          "builtin",
+	},
+	{
+		Name:            "verdor_browser_handle_dialog",
+		Description:     "Accept or dismiss a pending native JavaScript dialog (alert, confirm, or prompt) on the controlled tab, optionally supplying prompt_text for window.prompt().",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"accept":{"type":"boolean"},"prompt_text":{"type":"string"}},"required":["accept"]}`,
+		Source:          "builtin",
+	},
+	{
+		Name:            "verdor_browser_temporary_release",
+		Description:     "Temporarily release AI lock on the browser tab with a clear reason so the user can directly interact with the page (e.g. sign in, enter 2FA/CAPTCHA, or fill credentials) without manually pausing. Waits until the user clicks Resume in the browser (or automatically resumes conversation if the turn already ended).",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"reason":{"type":"string","description":"Short user-facing explanation of what you need the user to do in the browser (e.g. '请完成账号登录与验证码填写')."}},"required":["reason"]}`,
 		Source:          "builtin",
 	},
 	{
@@ -517,7 +588,7 @@ var baseBrowserToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:            "verdor_browser_evaluate",
-		Description:     "Evaluate a JavaScript expression in the target page context (requires explicit user approval).",
+		Description:     "Evaluate a JavaScript expression in the target page context (requires explicit user approval unless session is in YOLO mode).",
 		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"expression":{"type":"string"}},"required":["expression"]}`,
 		Source:          "builtin",
 	},

@@ -24,7 +24,38 @@ var (
 	ErrBrowserDevToolsAttached = errors.New("browser tab is paused because DevTools is attached")
 	// ErrBrowserStaleRef 表示元素句柄 ref 所属快照代次已失效，需重新抓取快照。
 	ErrBrowserStaleRef = errors.New("browser element ref is stale; take a fresh snapshot")
+	// ErrBrowserDialogOpen 表示目标页面存在未处理的原生 JavaScript 弹窗，需先调用 verdor_browser_handle_dialog。
+	ErrBrowserDialogOpen = errors.New("browser page has an open JavaScript dialog; handle it first")
 )
+
+const (
+	// BrowserTempReleasePausePrefix 为智能体调用 verdor_browser_temporary_release 主动临时释放控制权时的 PauseReason 前缀。
+	BrowserTempReleasePausePrefix = "temp_release:"
+	// BrowserTempReleaseCompletedPrefix 为对话回合结束后用户在桌面端点击「完成并继续」上报的一次性恢复完成信号前缀。
+	BrowserTempReleaseCompletedPrefix = "temp_release_completed:"
+)
+
+// ExtractBrowserTempReleaseReason 判断 pauseReason 是否表示智能体主动发起的临时释放等待态，并返回对应的释放原因说明。
+func ExtractBrowserTempReleaseReason(pauseReason string) (string, bool) {
+	if len(pauseReason) < len(BrowserTempReleasePausePrefix) {
+		return "", false
+	}
+	if pauseReason[:len(BrowserTempReleasePausePrefix)] != BrowserTempReleasePausePrefix {
+		return "", false
+	}
+	return pauseReason[len(BrowserTempReleasePausePrefix):], true
+}
+
+// ExtractBrowserTempReleaseCompletedReason 判断 pauseReason 是否携带回合结束后的临时释放完成信号，并返回原始释放原因。
+func ExtractBrowserTempReleaseCompletedReason(pauseReason string) (string, bool) {
+	if len(pauseReason) < len(BrowserTempReleaseCompletedPrefix) {
+		return "", false
+	}
+	if pauseReason[:len(BrowserTempReleaseCompletedPrefix)] != BrowserTempReleaseCompletedPrefix {
+		return "", false
+	}
+	return pauseReason[len(BrowserTempReleaseCompletedPrefix):], true
+}
 
 // BrowserControlState 描述受管内置浏览器标签页的控制归属状态。
 type BrowserControlState string

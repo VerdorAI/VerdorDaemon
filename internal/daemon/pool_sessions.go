@@ -479,6 +479,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			IsolationMode:          isolationMode,
 			MCPBridge:              mcpSpec,
 			ArtifactTools:          p.artifactToolRouter(),
+			BrowserTools:           p.browserToolRouterForSession(ctx, sessionID),
 		})
 		if err != nil {
 			cCtx, cancel := newCleanupCtx()

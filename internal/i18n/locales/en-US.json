@@ -205,6 +205,10 @@
     "bamboo_tool": "Bamboo requests to invoke tool {tool}",
     "archive_session": "Assistant proposes archiving this conversation after the current turn"
   },
+  "browser": {
+    "temp_release_resumed_prompt": "I have finished the requested action in the built-in browser (request reason: {reason}; current page: {page}). Please reclaim control and continue.",
+    "temp_release_resumed_prompt_no_reason": "I have finished the action in the built-in browser (current page: {page}). Please reclaim control and continue."
+  },
   "automation": {
     "default_title": "Automation Task",
     "schedule_deleted": "Automation schedule was deleted",

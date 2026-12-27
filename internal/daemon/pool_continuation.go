@@ -1803,6 +1803,7 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 		IsolationMode:          isolationMode,
 		MCPBridge:              mcpSpec,
 		ArtifactTools:          p.artifactToolRouter(),
+		BrowserTools:           p.browserToolRouterForSession(ctx, srcRec.SessionID),
 	})
 	if err != nil {
 		p.revokeMCPBridgeTokenIfMatch(srcRec.SessionID, mcpSpec)

@@ -445,8 +445,12 @@ func (p *DaemonCorePool) AuthorizeExternalMCPTool(
 	}
 }
 
-// AuthorizeBrowserTool 为高风险 Browser Use 操作（未授权外域导航、L2 脚本求值、L3 高级调试）执行
-// 严格 fail-closed 人工审批（普通模式与 YOLO 模式均不可绕过，design/0061 P0-05/P0-06）。
+// AuthorizeBrowserTool 为高风险 Browser Use 操作（未授权外域导航、L2 脚本求值、L3 高级调试）执行审批闭环。
+//
+// 依据 design/0090：
+//   - 自动化起源的无人值守会话一律拒绝；
+//   - 当会话已处于完全权限（YOLO / bypass）模式时，记录结构化审计日志后直接自动放行；
+//   - 非 YOLO 模式下挂起人工审批，且标记 autoApproveOnYOLO=true，支持用户在等待审批中途切换至 YOLO 模式时即时自动放行。
 func (p *DaemonCorePool) AuthorizeBrowserTool(
 	ctx context.Context,
 	sessionID, toolName, summary, argsJSON string,
@@ -464,6 +468,13 @@ func (p *DaemonCorePool) AuthorizeBrowserTool(
 	}
 	if p.IsAutomationOriginatedSession(ctx, sessionID) {
 		return false, "browser tools are disabled in automation sessions", nil
+	}
+	if p.isSessionYOLOPermissionMode(ctx, sessionID) {
+		slog.Info("browser tool auto-approved in YOLO permission mode",
+			"session_id", sessionID,
+			"tool_name", toolName,
+		)
+		return true, "", nil
 	}
 	if strings.TrimSpace(summary) == "" {
 		summary = i18n.T(i18n.LocaleFromContext(ctx), "approval.browser_action", map[string]string{"tool": toolName})
@@ -499,11 +510,11 @@ func (p *DaemonCorePool) AuthorizeBrowserTool(
 		resultCh:   make(chan externalMCPApprovalResult, 1),
 	}
 
-	// autoApproveInYOLO = false：等待审批期间即使切换 YOLO 也不得跳过高风险浏览器确认。
+	// autoApproveInYOLO = true：等待审批期间若用户将会话切换至完全权限（YOLO）模式，立即自动放行。
 	p.externalApprovals.RegisterWithYOLOPolicy(
 		approvalID,
 		sessionID,
-		false,
+		true,
 		func(_ context.Context, decision contracts.ApprovalDecision) error {
 			if decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW &&
 				decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS {
@@ -580,6 +591,11 @@ type externalMCPApprovalResult struct {
 	allowed bool
 	reason  string
 	err     error
+}
+
+// IsSessionYOLOPermissionMode 线程安全地判定目标会话当前是否处于全自动（YOLO / bypass）权限模式。
+func (p *DaemonCorePool) IsSessionYOLOPermissionMode(ctx context.Context, sessionID string) bool {
+	return p.isSessionYOLOPermissionMode(ctx, sessionID)
 }
 
 // isSessionYOLOPermissionMode 线程安全地判定目标会话当前是否处于全自动（YOLO / bypass）权限模式。

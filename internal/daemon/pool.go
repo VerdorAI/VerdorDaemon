@@ -152,6 +152,7 @@ type DaemonCorePool struct {
 	automationObserver      contracts.AutomationSessionTurnObserver // 可选自动化运行回合终态观测器（受 mu 保护）
 	automationRepo          contracts.AutomationRepository          // 可选自动化仓储（受 mu 保护，用于识别自动化起源会话）
 	artifactTools           contracts.MCPToolRouter                 // 产物与统一评论 13 工具路由器，供内生 Bamboo 注入（受 mu 保护）
+	browserTools            contracts.MCPToolRouter                 // 内置 Browser Use 工具路由器，供内生 Bamboo 注入（受 mu 保护）
 	artifactTurnLockObs     contracts.ArtifactTurnLockObserver      // 产物 Turn 级局部占用锁释放观测器（受 mu 保护）
 	background              *background.BackgroundManager        // 后台 PTY 进程管理器
 	bgSink                  contracts.SessionBackgroundSink      // 后台异步任务与只读日志观测接收器（受 mu 保护）
@@ -605,6 +606,95 @@ func (p *DaemonCorePool) artifactToolRouter() contracts.MCPToolRouter {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.artifactTools
+}
+
+// SetBrowserTools 注入内置 Browser Use 工具路由器，供新开/恢复/续接的非自动化会话桥接至内生 Bamboo（design/0090）。
+func (p *DaemonCorePool) SetBrowserTools(router contracts.MCPToolRouter) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.browserTools = router
+	p.mu.Unlock()
+}
+
+func (p *DaemonCorePool) browserToolRouterForSession(ctx context.Context, sessionID string) contracts.MCPToolRouter {
+	if p == nil {
+		return nil
+	}
+	if p.IsAutomationOriginatedSession(ctx, sessionID) {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.browserTools
+}
+
+// ResumeSessionAfterBrowserTempRelease 在对话回合已结束且用户在内置浏览器点击临时释放「完成并继续」时，
+// 自动向空闲目标会话提交一条续跑回合重新拉起对话（design/0090）。
+func (p *DaemonCorePool) ResumeSessionAfterBrowserTempRelease(
+	ctx context.Context,
+	sessionID, tabID, displayHost, title, reason string,
+) {
+	if p == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probe, err := p.ProbeSessionForAutomation(ctx, sid)
+	if err != nil || probe == nil || !probe.Exists || probe.Archived || probe.ReadOnly || probe.Busy {
+		return
+	}
+	if p.IsAutomationOriginatedSession(ctx, sid) {
+		return
+	}
+
+	pageLabel := strings.TrimSpace(title)
+	host := strings.TrimSpace(displayHost)
+	if pageLabel != "" && host != "" && !strings.Contains(pageLabel, host) {
+		pageLabel = fmt.Sprintf("%s (%s)", pageLabel, host)
+	} else if pageLabel == "" {
+		pageLabel = host
+	}
+	if pageLabel == "" {
+		pageLabel = strings.TrimSpace(tabID)
+	}
+
+	loc := i18n.LocaleFromContext(ctx)
+	trimmedReason := strings.TrimSpace(reason)
+	var prompt string
+	if trimmedReason != "" {
+		prompt = i18n.T(loc, "browser.temp_release_resumed_prompt", map[string]string{
+			"reason": trimmedReason,
+			"page":   pageLabel,
+		})
+	} else {
+		prompt = i18n.T(loc, "browser.temp_release_resumed_prompt_no_reason", map[string]string{
+			"page": pageLabel,
+		})
+	}
+
+	_, submitErr := p.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   sid,
+		ClientCmdId: "browser_temp_resume_" + uuid.NewString(),
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+			SubmitTurn: &corev1.SubmitTurnCommand{
+				Prompt: prompt,
+			},
+		},
+	})
+	if submitErr != nil {
+		slog.Warn("resume session after browser temporary release skipped",
+			"session_id", sid,
+			"tab_id", tabID,
+			"error", submitErr,
+		)
+	}
 }
 
 // SetArtifactTurnLockObserver 注入产物 Turn 级局部占用锁释放观测器，供 SessionActor 全部 7 处回合终结路径回调释放。
@@ -1877,6 +1967,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		IsolationMode:          isolationMode,
 		MCPBridge:              mcpSpec,
 		ArtifactTools:          p.artifactToolRouter(),
+		BrowserTools:           p.browserToolRouterForSession(ctx, rec.SessionID),
 	})
 	if err != nil {
 		p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)

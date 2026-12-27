@@ -20,7 +20,7 @@ internal/mcpbridge/
 ├── tag_tools.go            # TagToolProvider：verdor_manage_session_tags（固定 origin="ai"，防自激循环）
 ├── artifact_tools.go       # ArtifactToolProvider：13 项 verdor_artifact_* / verdor_comment_* 工具（单会话强隔离）
 ├── automation_tools.go     # 7 项自动化计划工具（list/get/create/update/delete/run_automation 与 list_automation_runs）
-├── browser_tools.go        # 14 项语义与调试工具（verdor_browser_*）+ 白名单 verdor_browser_cdp_command
+├── browser_tools.go        # 20 项语义与类人交互工具（verdor_browser_*）+ 白名单 verdor_browser_cdp_command
 ├── computer_tools.go       # 7 项本机受控工具（verdor_computer_status/list_windows/select_window/open_app/observe/act/release）
 ├── repo_rename_tools.go    # verdor_propose_project_rename 跨引擎项目改名提案工具
 └── *_test.go               # 鉴权防伪、单会话产物隔离、外部池克隆、SSE 与各内建工具单元测试

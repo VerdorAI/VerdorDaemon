@@ -794,6 +794,11 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 				r.noticeBus.Publish(payload)
 			}
 		},
+		OnTemporaryReleaseCompleted: func(sessionID, tabID, displayHost, title, reason string) {
+			if r.corePool != nil {
+				r.corePool.ResumeSessionAfterBrowserTempRelease(context.Background(), sessionID, tabID, displayHost, title, reason)
+			}
+		},
 	})
 	computerHub := computer.NewBridgeHub(computer.BridgeHubOptions{
 		ConfigManager: r.deps.Config,
@@ -1808,9 +1813,18 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 			},
 			ResolveBinding: r.browserHub.ResolveBindingForSession,
 			VerifyBinding:  r.browserHub.VerifyBindingSnapshot,
+			IsYOLOSession: func(c context.Context, sessionID string) bool {
+				return r.corePool != nil && r.corePool.IsSessionYOLOPermissionMode(c, sessionID)
+			},
+			IsAutomationSession: func(c context.Context, sessionID string) bool {
+				return r.corePool != nil && r.corePool.IsAutomationOriginatedSession(c, sessionID)
+			},
 		})
 		if bErr != nil {
 			return nil, nil, bErr
+		}
+		if r.corePool != nil {
+			r.corePool.SetBrowserTools(browserProv)
 		}
 		if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
 			Name:     "browser",

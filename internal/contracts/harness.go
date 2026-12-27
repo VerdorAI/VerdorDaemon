@@ -81,6 +81,7 @@ type OpenSessionOptions struct {
 	IsolationMode          string                  // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
 	MCPBridge              *MCPBridgeSpec          // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）
 	ArtifactTools          MCPToolRouter           // 产物与统一评论 13 项内建工具路由器，供内生 Bamboo 直接桥接（未启用时可为 nil）
+	BrowserTools           MCPToolRouter           // 内置 Browser Use 工具路由器，供内生 Bamboo 直接桥接（未启用或自动化会话时可为 nil）
 }
 
 // TurnAttachment 表示随单轮用户输入附带的外部多模态图片、本地文件路径链接或受限暂存文件。

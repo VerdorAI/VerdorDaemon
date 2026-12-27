@@ -25,8 +25,9 @@ const (
 
 // BridgeHubOptions 配置 [ClientBridgeHub] 的窄依赖回调（零反向依赖 internal/daemon）。
 type BridgeHubOptions struct {
-	ConfigManager contracts.ConfigManager
-	PublishNotice func(payload any) // 可选：向 NoticeBus 广播脱敏 BrowserControlStateNotice
+	ConfigManager               contracts.ConfigManager
+	PublishNotice               func(payload any) // 可选：向 NoticeBus 广播脱敏 BrowserControlStateNotice
+	OnTemporaryReleaseCompleted func(sessionID, tabID, displayHost, title, reason string)
 }
 
 type attachedBrowserClient struct {
@@ -85,8 +86,9 @@ type pendingBrowserRequest struct {
 //   - 针对已有 tab_id 的动作严格按 (clientID, connectionGeneration, sessionID, tabID, controlEpoch) 精确路由，绝不跨端回落；
 //   - 当全局开关关闭、调用方 ctx 取消或客户端断线时，立即 fail-fast 并下发 CancelBrowserCommand。
 type ClientBridgeHub struct {
-	cfgMgr        contracts.ConfigManager
-	publishNotice func(any)
+	cfgMgr                 contracts.ConfigManager
+	publishNotice          func(any)
+	onTempReleaseCompleted func(sessionID, tabID, displayHost, title, reason string)
 
 	stateRev atomic.Uint64
 
@@ -106,12 +108,13 @@ func sessionTabMapKey(sessionID, tabID string) string {
 // NewClientBridgeHub 构造 [ClientBridgeHub] 实例。
 func NewClientBridgeHub(opts BridgeHubOptions) *ClientBridgeHub {
 	return &ClientBridgeHub{
-		cfgMgr:        opts.ConfigManager,
-		publishNotice: opts.PublishNotice,
-		clients:       make(map[string]*attachedBrowserClient),
-		tabs:          make(map[string]*boundTabRecord),
-		openTabs:      make(map[string]*boundTabRecord),
-		pending:       make(map[string]*pendingBrowserRequest),
+		cfgMgr:                 opts.ConfigManager,
+		publishNotice:          opts.PublishNotice,
+		onTempReleaseCompleted: opts.OnTemporaryReleaseCompleted,
+		clients:                make(map[string]*attachedBrowserClient),
+		tabs:                   make(map[string]*boundTabRecord),
+		openTabs:               make(map[string]*boundTabRecord),
+		pending:                make(map[string]*pendingBrowserRequest),
 	}
 }
 
@@ -224,11 +227,24 @@ func (h *ClientBridgeHub) ExecuteCommand(ctx context.Context, req contracts.Brow
 		req.ExpectedControlEpoch = expectedEpoch
 	}
 
-	timeout := defaultBrowserCmdTimeout
-	if req.TimeoutMs > 0 {
-		timeout = time.Duration(req.TimeoutMs) * time.Millisecond
+	isUnboundedWait := action == "temporary_release"
+	var (
+		callCtx   context.Context
+		cancel    context.CancelFunc
+		timeoutMs uint32
+	)
+	if isUnboundedWait {
+		// temporary_release 在对话回合未结束期间持续等待用户完成操作，不设 30s 短超时上限。
+		callCtx, cancel = context.WithCancel(ctx)
+		timeoutMs = 0
+	} else {
+		timeout := defaultBrowserCmdTimeout
+		if req.TimeoutMs > 0 {
+			timeout = time.Duration(req.TimeoutMs) * time.Millisecond
+		}
+		callCtx, cancel = context.WithTimeout(ctx, timeout)
+		timeoutMs = uint32(timeout.Milliseconds())
 	}
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	pending := &pendingBrowserRequest{
@@ -242,10 +258,10 @@ func (h *ClientBridgeHub) ExecuteCommand(ctx context.Context, req contracts.Brow
 	var awakenedBinding *contracts.BrowserTabBinding
 	h.mu.Lock()
 	h.pending[req.RequestID] = pending
-	if action != "open" && action != "list_tabs" && action != "close_tab" && strings.TrimSpace(req.TabID) != "" {
+	if action != "open" && action != "list_tabs" && action != "close_tab" && action != "temporary_release" && strings.TrimSpace(req.TabID) != "" {
 		if rec, ok := h.tabs[sessionTabMapKey(sessionID, req.TabID)]; ok &&
 			rec.binding.OwnerSessionID == sessionID &&
-			rec.binding.ControlState == contracts.BrowserControlStateAgentStandby {
+			(rec.binding.ControlState == contracts.BrowserControlStateAgentStandby || isTempReleasedBinding(rec.binding)) {
 			rec.binding.ControlState = contracts.BrowserControlStateAgentControlled
 			rec.binding.PauseReason = ""
 			cp := rec.binding
@@ -270,7 +286,7 @@ func (h *ClientBridgeHub) ExecuteCommand(ctx context.Context, req contracts.Brow
 				TabId:                strings.TrimSpace(req.TabID),
 				Action:               action,
 				PayloadJson:          req.PayloadJSON,
-				TimeoutMs:            uint32(timeout.Milliseconds()),
+				TimeoutMs:            timeoutMs,
 				ExpectedControlEpoch: req.ExpectedControlEpoch,
 			},
 		},
@@ -647,13 +663,13 @@ func (h *ClientBridgeHub) ResolveBindingForSession(sessionID, tabID string) (con
 	if tabID != "" {
 		tabKey := sessionTabMapKey(sessionID, tabID)
 		if rec, ok := h.tabs[tabKey]; ok && rec.binding.OwnerSessionID == sessionID {
-			if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
+			if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman && !isTempReleasedBinding(rec.binding) {
 				return contracts.BrowserTabBinding{}, contracts.ErrBrowserPausedByHuman
 			}
 			if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
 				return contracts.BrowserTabBinding{}, contracts.ErrBrowserDevToolsAttached
 			}
-			if !isAgentOwnedState(rec.binding.ControlState) {
+			if !isAgentOwnedOrTempReleased(rec.binding) {
 				return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
 			}
 			return rec.binding, nil
@@ -672,7 +688,7 @@ func (h *ClientBridgeHub) ResolveBindingForSession(sessionID, tabID string) (con
 		if rec.binding.OwnerSessionID != sessionID {
 			continue
 		}
-		if isAgentOwnedState(rec.binding.ControlState) {
+		if isAgentOwnedOrTempReleased(rec.binding) {
 			if c := h.clients[rec.clientID]; c != nil && c.connectionGeneration == rec.connectionGeneration {
 				matched = append(matched, rec.binding)
 			}
@@ -715,6 +731,12 @@ func (h *ClientBridgeHub) VerifyBindingSnapshot(sessionID, tabID string, expecte
 	tabKey := sessionTabMapKey(sessionID, tabID)
 	rec, ok := h.tabs[tabKey]
 	if ok && rec.binding.OwnerSessionID == sessionID {
+		if isTempReleasedBinding(rec.binding) {
+			if expectedEpoch > 0 && rec.binding.ControlEpoch != expectedEpoch {
+				return contracts.ErrBrowserPausedByHuman
+			}
+			return nil
+		}
 		if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
 			return contracts.ErrBrowserPausedByHuman
 		}
@@ -906,7 +928,15 @@ func (h *ClientBridgeHub) handleClientFrame(client *attachedBrowserClient, frame
 			return
 		}
 		binding := protoToBinding(tb)
-		var shouldEmit bool
+		completedReason, isTempReleaseCompleted := contracts.ExtractBrowserTempReleaseCompletedReason(binding.PauseReason)
+		if isTempReleaseCompleted {
+			binding.PauseReason = ""
+		}
+		var (
+			shouldEmit             bool
+			triggerPostTurnResume  bool
+			onCompletedCallback    func(sessionID, tabID, displayHost, title, reason string)
+		)
 		h.mu.Lock()
 		if h.clients[client.clientID] != client {
 			h.mu.Unlock()
@@ -949,10 +979,26 @@ func (h *ClientBridgeHub) handleClientFrame(client *attachedBrowserClient, frame
 				binding:              binding,
 			}
 			shouldEmit = true
+			if isTempReleaseCompleted && binding.OwnerSessionID != "" && h.onTempReleaseCompleted != nil {
+				hasInflight := false
+				for _, pend := range h.pending {
+					if pend.sessionID == binding.OwnerSessionID && (pend.tabID == "" || pend.tabID == binding.TabID) {
+						hasInflight = true
+						break
+					}
+				}
+				if !hasInflight {
+					triggerPostTurnResume = true
+					onCompletedCallback = h.onTempReleaseCompleted
+				}
+			}
 		}
 		h.mu.Unlock()
 		if shouldEmit {
 			h.emitTabNotice(binding)
+		}
+		if triggerPostTurnResume && onCompletedCallback != nil {
+			go onCompletedCallback(binding.OwnerSessionID, binding.TabID, binding.DisplayHost, binding.Title, completedReason)
 		}
 	case *corev1.BrowserClientFrame_CommandResponse:
 		cr := p.CommandResponse
@@ -987,20 +1033,25 @@ func (h *ClientBridgeHub) resolveTargetClient(sessionID, tabID, action string) (
 	if tabID != "" && action != "list_tabs" {
 		tabKey := sessionTabMapKey(sessionID, tabID)
 		if rec, ok := h.tabs[tabKey]; ok && rec.binding.OwnerSessionID == sessionID {
-			if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
+			if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman && !isTempReleasedBinding(rec.binding) {
 				return nil, "", 0, contracts.ErrBrowserPausedByHuman
 			}
 			if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
 				return nil, "", 0, contracts.ErrBrowserDevToolsAttached
 			}
-			if !isAgentOwnedState(rec.binding.ControlState) {
+			if !isAgentOwnedOrTempReleased(rec.binding) {
 				return nil, "", 0, contracts.ErrBrowserTabNotFound
 			}
 			client := h.clients[rec.clientID]
 			if client == nil || client.connectionGeneration != rec.connectionGeneration {
 				return nil, "", 0, contracts.ErrBrowserClientUnavailable
 			}
-			return client, tabID, rec.binding.ControlEpoch, nil
+			expected := rec.binding.ControlEpoch
+			if isTempReleasedBinding(rec.binding) {
+				// 临时释放态在桌面端自动重附着时会递增 controlEpoch，此处不锁死旧代次以允许桌面端无缝接管。
+				expected = 0
+			}
+			return client, tabID, expected, nil
 		}
 		if rec, ok := h.openTabs[tabKey]; ok && rec.binding.OwnerSessionID == sessionID {
 			client := h.clients[rec.clientID]
@@ -1030,16 +1081,20 @@ func (h *ClientBridgeHub) resolveTargetClient(sessionID, tabID, action string) (
 		}
 		if len(matched) == 1 {
 			rec := matched[0]
-			if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
+			if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman && !isTempReleasedBinding(rec.binding) {
 				return nil, "", 0, contracts.ErrBrowserPausedByHuman
 			}
 			if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
 				return nil, "", 0, contracts.ErrBrowserDevToolsAttached
 			}
-			if !isAgentOwnedState(rec.binding.ControlState) {
+			if !isAgentOwnedOrTempReleased(rec.binding) {
 				return nil, "", 0, contracts.ErrBrowserTabNotFound
 			}
-			return matchedClients[0], rec.binding.TabID, rec.binding.ControlEpoch, nil
+			expected := rec.binding.ControlEpoch
+			if isTempReleasedBinding(rec.binding) {
+				expected = 0
+			}
+			return matchedClients[0], rec.binding.TabID, expected, nil
 		}
 		if len(matched) > 1 {
 			return nil, "", 0, fmt.Errorf("%w: multiple controlled tabs belong to this session; please pass tab_id", contracts.ErrInvalidArgument)
@@ -1174,6 +1229,18 @@ func isAgentOwnedState(st contracts.BrowserControlState) bool {
 		st == contracts.BrowserControlStateAgentStandby
 }
 
+func isTempReleasedBinding(b contracts.BrowserTabBinding) bool {
+	if b.ControlState != contracts.BrowserControlStatePausedByHuman {
+		return false
+	}
+	_, ok := contracts.ExtractBrowserTempReleaseReason(b.PauseReason)
+	return ok
+}
+
+func isAgentOwnedOrTempReleased(b contracts.BrowserTabBinding) bool {
+	return isAgentOwnedState(b.ControlState) || isTempReleasedBinding(b)
+}
+
 func protoStateToBinding(st corev1.BrowserControlState) contracts.BrowserControlState {
 	switch st {
 	case corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_CONTROLLED:
@@ -1214,6 +1281,8 @@ func mapBrowserErrorCode(code, msg string) error {
 		return fmt.Errorf("%w: %s", contracts.ErrPermissionDenied, msg)
 	case "STALE_REF":
 		return fmt.Errorf("%w: %s", contracts.ErrBrowserStaleRef, msg)
+	case "DIALOG_OPEN":
+		return fmt.Errorf("%w: %s", contracts.ErrBrowserDialogOpen, msg)
 	case "TAB_NOT_FOUND":
 		return fmt.Errorf("%w: %s", contracts.ErrBrowserTabNotFound, msg)
 	case "BROWSER_USE_DISABLED":

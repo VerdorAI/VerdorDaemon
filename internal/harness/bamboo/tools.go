@@ -59,6 +59,19 @@ func buildSessionTools(opts contracts.OpenSessionOptions) []bambootool.Tool {
 		}
 	}
 
+	if opts.BrowserTools != nil {
+		if defs, err := opts.BrowserTools.ListTools(context.Background(), opts.SessionID); err == nil {
+			for _, def := range defs {
+				tools = append(tools, &artifactBridgeTool{
+					def:       def,
+					router:    opts.BrowserTools,
+					sessionID: opts.SessionID,
+					readOnly:  isReadOnlyBrowserTool(def.Name),
+				})
+			}
+		}
+	}
+
 	if opts.PluginRuntime != nil && len(opts.PluginTools) > 0 {
 		for _, spec := range opts.PluginTools {
 			tools = append(tools, &pluginBridgeTool{
@@ -520,6 +533,7 @@ func (t *pluginBridgeTool) Execute(ctx context.Context, input json.RawMessage) (
 const (
 	artifactToolPrefix = "verdor_artifact_"
 	commentToolPrefix  = "verdor_comment_"
+	browserToolPrefix  = "verdor_browser_"
 )
 
 // artifactBridgeTool 将 [contracts.MCPToolRouter] 暴露的 13 项产物与评论工具直接桥接为
@@ -544,6 +558,17 @@ func isReadOnlyArtifactTool(name string) bool {
 		"verdor_artifact_list_types",
 		"verdor_artifact_read_type",
 		"verdor_comment_read":
+		return true
+	default:
+		return false
+	}
+}
+
+func isReadOnlyBrowserTool(name string) bool {
+	switch strings.TrimSpace(name) {
+	case "verdor_browser_list_tabs",
+		"verdor_browser_console",
+		"verdor_browser_network":
 		return true
 	default:
 		return false
