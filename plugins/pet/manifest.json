@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "id": "verdor-pet",
+  "displayName": "幽篁灵",
+  "version": "0.1.0",
+  "description": "随工作节奏轻盈回应的桌面状态伴生扩展：支持导入标准 Codex 宠物包（pet.json + spritesheet.webp/png），以无边框全透明挂件实时呈现等待确认、处理中与完成状态，并配有独立装扮与动作预览面板。",
+  "i18n": {
+    "en-US": {
+      "displayName": "Verdor Spirit",
+      "description": "A gentle desktop companion that imports standard Codex pet sprite packs (pet.json + spritesheet.webp/png) and reflects workspace activity in a frameless transparent widget."
+    }
+  },
+  "runtime": {
+    "kind": "builtin",
+    "minHostProtocol": 1
+  },
+  "builtin": {
+    "stage": "beta",
+    "defaultEnabled": false
+  },
+  "abilities": {
+    "provides": [
+      "ui.window@v1",
+      "ui.sdui@v1",
+      "ui.iframe@v1"
+    ],
+    "uses": [
+      "host.window@v1",
+      "host.events@v1",
+      "host.storage@v1",
+      "host.ui_effect@v1"
+    ]
+  },
+  "permissions": [
+    "storage:own",
+    "events:session",
+    "events:turn",
+    "events:approval",
+    "events:subsession",
+    "window:manage",
+    "window:pointer_vector",
+    "ui:navigate"
+  ],
+  "windows": [
+    {
+      "windowKey": "mascot",
+      "preset": "overlay",
+      "title": "幽篁灵",
+      "icon": "Sparkles",
+      "autoOpenOnEnable": false,
+      "uiMode": "html",
+      "entry": "overlay.html",
+      "chromeMode": "frameless",
+      "defaultWidth": 120,
+      "defaultHeight": 130,
+      "minWidth": 48,
+      "minHeight": 48,
+      "maxWidth": 420,
+      "maxHeight": 420,
+      "resizable": false,
+      "alwaysOnTop": true,
+      "transparent": true,
+      "clickThrough": "dynamic_hit_test",
+      "snapToEdge": true,
+      "showOnAllWorkspaces": true,
+      "popover": {
+        "enabled": true,
+        "viewId": "mascot-popover",
+        "maxWidth": 280,
+        "maxHeight": 160
+      },
+      "mobile": {
+        "mode": "declarative",
+        "viewId": "mascot",
+        "liveCapsuleSync": true
+      },
+      "web": {
+        "mode": "declarative",
+        "viewId": "mascot"
+      },
+      "tui": {
+        "mode": "declarative",
+        "viewId": "mascot"
+      }
+    },
+    {
+      "windowKey": "wardrobe",
+      "preset": "panel",
+      "title": "幽篁灵 · 装扮与动作",
+      "icon": "Palette",
+      "autoOpenOnEnable": false,
+      "uiMode": "html",
+      "entry": "wardrobe.html",
+      "chromeMode": "standard",
+      "defaultWidth": 540,
+      "defaultHeight": 620,
+      "minWidth": 320,
+      "minHeight": 280,
+      "resizable": true,
+      "alwaysOnTop": false,
+      "transparent": false,
+      "clickThrough": "none",
+      "mobile": {
+        "mode": "declarative",
+        "viewId": "wardrobe"
+      },
+      "web": {
+        "mode": "declarative",
+        "viewId": "wardrobe"
+      },
+      "tui": {
+        "mode": "declarative",
+        "viewId": "wardrobe"
+      }
+    }
+  ]
+}

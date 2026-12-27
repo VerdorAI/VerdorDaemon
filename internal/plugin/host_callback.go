@@ -160,6 +160,10 @@ type HostCallbackHub struct {
 	logMu                sync.Mutex                                  // 保护结构化插件诊断日志环缓存
 	logs                 []PluginLogEntry                            // 最近插件日志条目缓存（供 L3 诊断视图读取）
 	logSink              func(PluginLogEntry)                        // 可选日志接收回调
+	windowMu             sync.RWMutex                                // 保护独立窗口快照表、后台开窗冷却表与在途开窗配额表
+	windowStates         map[pluginWindowScopeKey][]*pluginv1.PluginOpenWindowSnapshot
+	windowCooldowns      map[string]time.Time                      // 按 (workspaceRoot, pluginID) 记录最近一次非手势新开窗时间
+	windowPendingOpens   map[string]map[string]pendingPluginWindow // 记录已发通知尚未收到客户端状态回执的在途窗口（防并发绕过配额）
 
 	mu         sync.RWMutex                  // 保护令牌表与 UDS 监听生命周期字段的互斥锁
 	tokens     map[string]*PluginSessionAuth // 活跃回调令牌到会话权限上下文的映射
@@ -278,6 +282,12 @@ func (h *HostCallbackHub) Close() error {
 	h.pluginUploadedBlobs = nil
 	h.artifactUploadMu.Unlock()
 
+	h.windowMu.Lock()
+	h.windowStates = nil
+	h.windowCooldowns = nil
+	h.windowPendingOpens = nil
+	h.windowMu.Unlock()
+
 	if srv != nil {
 		srv.Stop()
 	}
@@ -335,6 +345,7 @@ func (h *HostCallbackHub) RevokePluginTokens(workspaceRoot, pluginID string) int
 		}
 	}
 	h.proposalMu.Unlock()
+	h.clearPluginWindowState(ws, pid)
 	return removed
 }
 

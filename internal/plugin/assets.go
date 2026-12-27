@@ -1,8 +1,11 @@
 package plugin
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -17,8 +20,15 @@ import (
 )
 
 // ==============================
-// 导出插件沙盒静态资源读取入口
+// 导出插件沙盒静态资源读取入口与错误哨兵
 // ==============================
+
+var (
+	// ErrPluginAssetTooLarge 表示请求的插件静态资源超出 ReadPluginAssetChunk 单文件 64 MiB 硬上限（design/0091）。
+	ErrPluginAssetTooLarge = errors.New("plugin asset exceeds 64 MiB size limit")
+	// ErrPluginAssetForbidden 表示请求的路径未命中只读外部静态包的精确文件名白名单。
+	ErrPluginAssetForbidden = errors.New("plugin asset path is not in allowed allowlist")
+)
 
 // ReadSandboxedAsset 基于 os.Root 安全读取 `<pluginDir>/ui/<assetPath>` 下的静态文件。
 //
@@ -132,6 +142,166 @@ func ReadSandboxedAssetFS(assetsFS fs.FS, manifestHash, assetPath, ifNoneMatch s
 		Etag:        etag,
 		Content:     data,
 	}, nil
+}
+
+// ReadSandboxedAssetChunk 基于 os.OpenRoot 安全分片读取 `<pluginDir>/ui/<assetPath>` 下的大体积静态资源（design/0091）。
+//
+// 严格拒绝 `..` 路径穿越、反斜杠、空字节、符号链接（含任意中间目录段与目标文件）及非常规文件；
+// 单片 maxBytes 钳制在 [1, MaxPluginAssetChunkBytes]（默认 1 MiB），文件体积上限 [MaxPluginAssetChunkFileBytes]（64 MiB），
+// 超限时返回 [ErrPluginAssetTooLarge]；流式计算全文件 SHA-256 并基于 manifestHash 协商 ETag。
+func ReadSandboxedAssetChunk(
+	pluginDir, manifestHash, assetPath string,
+	offset uint64,
+	maxBytes uint32,
+	ifNoneMatch string,
+) (*corev1.ReadPluginAssetChunkResponse, error) {
+	return ReadSandboxedAssetChunkFromDir(filepath.Join(pluginDir, "ui"), manifestHash, assetPath, nil, offset, maxBytes, ifNoneMatch)
+}
+
+// ReadSandboxedAssetChunkFromDir 基于 os.OpenRoot 从指定 baseDir 安全分片读取静态资源，
+// 当 allowedFiles 非 nil 时强制校验清洗后的相对路径必须精确命中白名单（用于只读外部静态包零拷贝暴露）。
+func ReadSandboxedAssetChunkFromDir(
+	baseDir, manifestHash, assetPath string,
+	allowedFiles map[string]struct{},
+	offset uint64,
+	maxBytes uint32,
+	ifNoneMatch string,
+) (*corev1.ReadPluginAssetChunkResponse, error) {
+	relPath, err := sanitizeAssetRelPath(assetPath)
+	if err != nil {
+		return nil, err
+	}
+	if allowedFiles != nil {
+		if _, ok := allowedFiles[relPath]; !ok {
+			return nil, fmt.Errorf("%w: %q", ErrPluginAssetForbidden, relPath)
+		}
+	}
+
+	etag := formatAssetETag(manifestHash)
+	if etag != "" && matchesETag(ifNoneMatch, etag) {
+		return &corev1.ReadPluginAssetChunkResponse{
+			NotModified: true,
+			Etag:        etag,
+		}, nil
+	}
+
+	root, err := openNoSymlinkAssetRoot(baseDir)
+	if err != nil {
+		return nil, fmt.Errorf("open plugin asset root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	info, err := statRegularNoSymlinkInRoot(root, relPath)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > MaxPluginAssetChunkFileBytes {
+		return nil, fmt.Errorf("%w: %q (%d bytes)", ErrPluginAssetTooLarge, relPath, info.Size())
+	}
+
+	f, err := root.Open(relPath)
+	if err != nil {
+		return nil, fmt.Errorf("open plugin asset %q: %w", relPath, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	fdInfo, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat opened plugin asset %q: %w", relPath, err)
+	}
+	if !fdInfo.Mode().IsRegular() || !os.SameFile(info, fdInfo) {
+		return nil, fmt.Errorf("plugin asset %q changed concurrently during open", relPath)
+	}
+	if fdInfo.Size() > MaxPluginAssetChunkFileBytes {
+		return nil, fmt.Errorf("%w: %q (%d bytes)", ErrPluginAssetTooLarge, relPath, fdInfo.Size())
+	}
+	return readAssetChunkStream(f, relPath, etag, offset, clampAssetChunkBytes(maxBytes))
+}
+
+// ReadSandboxedAssetChunkFS 从嵌入式只读文件系统 assetsFS 安全分片读取 `ui/<assetPath>` 静态资源，
+// 遵循与 [ReadSandboxedAssetChunk] 完全一致的 1 MiB 分片、64 MiB 体积上限、SHA-256 与 ETag 协商契约。
+func ReadSandboxedAssetChunkFS(
+	assetsFS fs.FS,
+	manifestHash, assetPath string,
+	offset uint64,
+	maxBytes uint32,
+	ifNoneMatch string,
+) (*corev1.ReadPluginAssetChunkResponse, error) {
+	if assetsFS == nil {
+		return nil, os.ErrNotExist
+	}
+	relPath, err := sanitizeAssetRelPath(assetPath)
+	if err != nil {
+		return nil, err
+	}
+
+	etag := formatAssetETag(manifestHash)
+	if etag != "" && matchesETag(ifNoneMatch, etag) {
+		return &corev1.ReadPluginAssetChunkResponse{
+			NotModified: true,
+			Etag:        etag,
+		}, nil
+	}
+
+	fullRel := path.Join("ui", relPath)
+	info, err := fs.Stat(assetsFS, fullRel)
+	if err != nil {
+		return nil, fmt.Errorf("stat embedded plugin asset %q: %w", relPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("embedded plugin asset %q is not a regular file", relPath)
+	}
+	if info.Size() > MaxPluginAssetChunkFileBytes {
+		return nil, fmt.Errorf("%w: %q (%d bytes)", ErrPluginAssetTooLarge, relPath, info.Size())
+	}
+
+	f, err := assetsFS.Open(fullRel)
+	if err != nil {
+		return nil, fmt.Errorf("open embedded plugin asset %q: %w", relPath, err)
+	}
+	defer func() { _ = f.Close() }()
+	return readAssetChunkStream(f, relPath, etag, offset, clampAssetChunkBytes(maxBytes))
+}
+
+// ReadSandboxedStaticViewJSON 基于 os.OpenRoot 安全读取 `<pluginDir>/ui/<relViewPath>` 下的声明式视图 JSON 字节（上限 1 MiB）。
+func ReadSandboxedStaticViewJSON(pluginDir, relViewPath string) ([]byte, error) {
+	trimmed := strings.TrimSpace(relViewPath)
+	trimmed = strings.TrimPrefix(strings.TrimPrefix(trimmed, "./"), "ui/")
+	relPath, err := sanitizeAssetRelPath(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	root, err := openNoSymlinkAssetRoot(filepath.Join(pluginDir, "ui"))
+	if err != nil {
+		return nil, fmt.Errorf("open plugin ui root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	info, err := statRegularNoSymlinkInRoot(root, relPath)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > MaxPluginAssetChunkBytes {
+		return nil, fmt.Errorf("static view %q exceeds %d byte limit", relPath, MaxPluginAssetChunkBytes)
+	}
+	f, err := root.Open(relPath)
+	if err != nil {
+		return nil, fmt.Errorf("open static view %q: %w", relPath, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	fdInfo, err := f.Stat()
+	if err != nil || !fdInfo.Mode().IsRegular() || !os.SameFile(info, fdInfo) {
+		return nil, fmt.Errorf("static view %q changed concurrently during open", relPath)
+	}
+	raw, exceeded, err := utility.ReadLimited(f, MaxPluginAssetChunkBytes)
+	if err != nil {
+		return nil, err
+	}
+	if exceeded {
+		return nil, fmt.Errorf("static view %q exceeds %d byte limit", relPath, MaxPluginAssetChunkBytes)
+	}
+	return raw, nil
 }
 
 // maxPluginBundleFileBytes 限制单次只读预览插件包内文本文档的体积上限（256 KiB）。
@@ -384,6 +554,8 @@ func detectAssetContentType(relPath string, data []byte) string {
 		return "image/jpeg"
 	case ".webp":
 		return "image/webp"
+	case ".wasm":
+		return "application/wasm"
 	case ".woff2":
 		return "font/woff2"
 	case ".woff":
@@ -396,4 +568,126 @@ func detectAssetContentType(relPath string, data []byte) string {
 		return http.DetectContentType(data)
 	}
 	return "application/octet-stream"
+}
+
+func clampAssetChunkBytes(maxBytes uint32) uint64 {
+	if maxBytes == 0 || maxBytes > MaxPluginAssetChunkBytes {
+		return MaxPluginAssetChunkBytes
+	}
+	return uint64(maxBytes)
+}
+
+func openNoSymlinkAssetRoot(baseDir string) (*os.Root, error) {
+	clean := strings.TrimSpace(baseDir)
+	if clean == "" {
+		return nil, os.ErrNotExist
+	}
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("symlinks inside plugin asset root are forbidden")
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("plugin asset root %q is not a directory", clean)
+	}
+	return os.OpenRoot(clean)
+}
+
+func statRegularNoSymlinkInRoot(root *os.Root, relPath string) (os.FileInfo, error) {
+	segs := strings.Split(relPath, "/")
+	cur := ""
+	var leafInfo os.FileInfo
+	for i, seg := range segs {
+		if cur == "" {
+			cur = seg
+		} else {
+			cur = cur + "/" + seg
+		}
+		st, err := root.Lstat(cur)
+		if err != nil {
+			return nil, fmt.Errorf("stat plugin asset %q: %w", relPath, err)
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return nil, errors.New("symlinks inside plugin ui/ directory are forbidden")
+		}
+		if i < len(segs)-1 {
+			if !st.IsDir() {
+				return nil, fmt.Errorf("plugin asset parent %q is not a directory", cur)
+			}
+		} else {
+			if !st.Mode().IsRegular() {
+				return nil, fmt.Errorf("plugin asset %q is not a regular file", relPath)
+			}
+			leafInfo = st
+		}
+	}
+	if leafInfo == nil {
+		return nil, fmt.Errorf("invalid plugin asset %q", relPath)
+	}
+	return leafInfo, nil
+}
+
+func readAssetChunkStream(r io.Reader, relPath, etag string, offset, maxChunk uint64) (*corev1.ReadPluginAssetChunkResponse, error) {
+	hasher := sha256.New()
+	var sniffBuf [512]byte
+	sniffLen := 0
+
+	chunkEnd := offset + maxChunk
+	var chunk []byte
+	var total uint64
+
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			part := buf[:n]
+			nextTotal := total + uint64(n)
+			if nextTotal > MaxPluginAssetChunkFileBytes {
+				return nil, fmt.Errorf("%w: %q", ErrPluginAssetTooLarge, relPath)
+			}
+			_, _ = hasher.Write(part)
+
+			if sniffLen < len(sniffBuf) {
+				copied := copy(sniffBuf[sniffLen:], part)
+				sniffLen += copied
+			}
+
+			if nextTotal > offset && total < chunkEnd {
+				startInPart := uint64(0)
+				if offset > total {
+					startInPart = offset - total
+				}
+				endInPart := uint64(n)
+				if nextTotal > chunkEnd {
+					endInPart = chunkEnd - total
+				}
+				if endInPart > startInPart {
+					chunk = append(chunk, part[startInPart:endInPart]...)
+				}
+			}
+			total = nextTotal
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, fmt.Errorf("read plugin asset %q: %w", relPath, err)
+		}
+	}
+
+	if offset > total {
+		return nil, fmt.Errorf("offset %d exceeds plugin asset %q size %d", offset, relPath, total)
+	}
+
+	return &corev1.ReadPluginAssetChunkResponse{
+		NotModified: false,
+		ContentType: detectAssetContentType(relPath, sniffBuf[:sniffLen]),
+		Etag:        etag,
+		FileSha256:  hex.EncodeToString(hasher.Sum(nil)),
+		TotalBytes:  total,
+		Chunk:       chunk,
+		Eof:         offset+uint64(len(chunk)) >= total,
+	}, nil
 }

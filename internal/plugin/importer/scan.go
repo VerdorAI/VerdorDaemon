@@ -220,74 +220,132 @@ func loadClaudeEnabledPlugins(settingsPath string) map[string]bool {
 }
 
 func scanCodexCachedPlugins(locale, home string, includeDisabled bool, installed map[string]installedImportRef) ([]Candidate, []string) {
-	codexRoot := filepath.Join(home, ".codex")
-	cacheDir := filepath.Join(codexRoot, "plugins", "cache")
-	if !isDirExists(cacheDir) {
-		return nil, nil
-	}
-	enabledMap := loadCodexEnabledPlugins(filepath.Join(codexRoot, "config.toml"))
-
-	mktDirs, err := os.ReadDir(cacheDir)
-	if err != nil {
-		return nil, []string{i18n.T(locale, "plugin.importer_warn_codex_read", map[string]string{"error": err.Error()})}
-	}
-
+	codexRoot := resolveCodexHomeForScan(home)
 	var out []Candidate
-	for _, mktEnt := range mktDirs {
-		if !mktEnt.IsDir() || strings.HasPrefix(mktEnt.Name(), ".") {
-			continue
-		}
-		mktName := mktEnt.Name()
-		mktPath := filepath.Join(cacheDir, mktName)
-		plugDirs, pErr := os.ReadDir(mktPath)
-		if pErr != nil {
-			continue
-		}
-		for _, plugEnt := range plugDirs {
-			if !plugEnt.IsDir() || strings.HasPrefix(plugEnt.Name(), ".") {
-				continue
-			}
-			plugName := plugEnt.Name()
-			plugPath := filepath.Join(mktPath, plugName)
-			extKey := plugName + "@" + mktName
-			enabled, hasCfg := enabledMap[extKey]
-			if !includeDisabled && (!hasCfg || !enabled) {
-				continue
-			}
+	var warnings []string
 
-			verDir, verName := pickCodexCacheVersionDir(plugPath)
-			if verDir == "" {
-				continue
-			}
-			pkg, dErr := DetectPackage(verDir, nil)
-			if dErr != nil || pkg == nil {
-				continue
-			}
-			ver := pkg.Version
-			if ver == "" || ver == "0.1.0" {
-				if verName != "" && verName != "latest" {
-					ver = verName
+	cacheDir := filepath.Join(codexRoot, "plugins", "cache")
+	if isDirExists(cacheDir) {
+		enabledMap := loadCodexEnabledPlugins(filepath.Join(codexRoot, "config.toml"))
+		mktDirs, err := os.ReadDir(cacheDir)
+		if err != nil {
+			warnings = append(warnings, i18n.T(locale, "plugin.importer_warn_codex_read", map[string]string{"error": err.Error()}))
+		} else {
+			for _, mktEnt := range mktDirs {
+				if !mktEnt.IsDir() || strings.HasPrefix(mktEnt.Name(), ".") {
+					continue
+				}
+				mktName := mktEnt.Name()
+				mktPath := filepath.Join(cacheDir, mktName)
+				plugDirs, pErr := os.ReadDir(mktPath)
+				if pErr != nil {
+					continue
+				}
+				for _, plugEnt := range plugDirs {
+					if !plugEnt.IsDir() || strings.HasPrefix(plugEnt.Name(), ".") {
+						continue
+					}
+					plugName := plugEnt.Name()
+					plugPath := filepath.Join(mktPath, plugName)
+					extKey := plugName + "@" + mktName
+					enabled, hasCfg := enabledMap[extKey]
+					if !includeDisabled && (!hasCfg || !enabled) {
+						continue
+					}
+
+					verDir, verName := pickCodexCacheVersionDir(plugPath)
+					if verDir == "" {
+						continue
+					}
+					pkg, dErr := DetectPackage(verDir, nil)
+					if dErr != nil || pkg == nil {
+						continue
+					}
+					ver := pkg.Version
+					if ver == "" || ver == "0.1.0" {
+						if verName != "" && verName != "latest" {
+							ver = verName
+						}
+					}
+					instID, status := resolveInstallStatus(installed, corev1.ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_CODEX, extKey, ver, verName)
+					out = append(out, Candidate{
+						Ecosystem:         corev1.ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_CODEX,
+						SourceKind:        corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_CODEX_CACHE,
+						ExternalKey:       extKey,
+						Name:              plugName,
+						DisplayName:       pkg.DisplayName,
+						Version:           ver,
+						Description:       pkg.Description,
+						MarketplaceName:   mktName,
+						SourceLocation:    verDir,
+						SourceRevision:    verName,
+						EnabledInOrigin:   enabled,
+						InstalledPluginID: instID,
+						InstallStatus:     status,
+					})
 				}
 			}
-			instID, status := resolveInstallStatus(installed, corev1.ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_CODEX, extKey, ver, verName)
+		}
+	}
+
+	// 兼容扫描 ${CODEX_HOME:-~/.codex}/{pets,avatars}/* 静态精灵图集目录（design/0091）。
+	seenPetSlugs := make(map[string]struct{})
+	for _, sub := range []string{"pets", "avatars"} {
+		petContainer := filepath.Join(codexRoot, sub)
+		entries, err := os.ReadDir(petContainer)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if strings.HasPrefix(ent.Name(), ".") {
+				continue
+			}
+			petDir := filepath.Join(petContainer, ent.Name())
+			pet, pErr := DetectCodexPetDir(petDir)
+			if pErr != nil || pet == nil {
+				continue
+			}
+			slug := sanitizeSlug(pet.ID)
+			if _, dup := seenPetSlugs[slug]; dup {
+				continue
+			}
+			seenPetSlugs[slug] = struct{}{}
+			extKey := slug + "@codex-" + sub
+			instID, status := resolveInstallStatus(installed, corev1.ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_CODEX, extKey, pet.Version, "")
 			out = append(out, Candidate{
 				Ecosystem:         corev1.ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_CODEX,
 				SourceKind:        corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_CODEX_CACHE,
 				ExternalKey:       extKey,
-				Name:              plugName,
-				DisplayName:       pkg.DisplayName,
-				Version:           ver,
-				Description:       pkg.Description,
-				MarketplaceName:   mktName,
-				SourceLocation:    verDir,
-				SourceRevision:    verName,
-				EnabledInOrigin:   enabled,
+				Name:              slug,
+				DisplayName:       pet.DisplayName,
+				Version:           pet.Version,
+				Description:       pet.Description,
+				MarketplaceName:   "codex-" + sub,
+				SourceLocation:    petDir,
+				EnabledInOrigin:   true,
 				InstalledPluginID: instID,
 				InstallStatus:     status,
 			})
 		}
 	}
-	return out, nil
+	return out, warnings
+}
+
+func resolveCodexHomeForScan(home string) string {
+	defaultDir := filepath.Join(home, ".codex")
+	envCodex := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	if envCodex == "" || !filepath.IsAbs(envCodex) {
+		return defaultDir
+	}
+	cleanEnv := filepath.Clean(envCodex)
+	cleanHome := filepath.Clean(home)
+	if osHome, err := os.UserHomeDir(); err == nil && filepath.Clean(osHome) == cleanHome {
+		return cleanEnv
+	}
+	if rel, err := filepath.Rel(cleanHome, cleanEnv); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return cleanEnv
+	}
+	return defaultDir
 }
 
 func pickCodexCacheVersionDir(pluginCacheRoot string) (dir string, version string) {

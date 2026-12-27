@@ -52,6 +52,7 @@ message NoticeFrame {
     AutomationChangedNotice automation_changed = 34;
     ArtifactChangedNotice artifact_changed = 35;
     DirectEndpointsChangedNotice direct_endpoints_changed = 36;
+    PluginWindowCommandNotice plugin_window_command = 37;
   }
 }
 
@@ -302,4 +303,27 @@ message DirectEndpointsChangedNotice {
   repeated DirectEndpointInfo direct_endpoints = 1;
   string cert_sha256 = 2;
   int64 updated_unix_ms = 3;
+}
+
+// PluginWindowCommandNotice dispatches host.window@v1 open/update/close commands to connected client hosts (design/0091).
+message PluginWindowCommandNotice {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string session_id = 3;
+  string op = 4; // "open" | "update" | "close"
+  string window_key = 5;
+  string preset = 6; // "panel" | "overlay"
+  string blueprint_key = 7;
+  string title = 8;
+  string view_id = 9;
+  string entry = 10;
+  string state_json = 11;
+  uint32 preferred_width = 12;
+  uint32 preferred_height = 13;
+  optional bool always_on_top = 14;
+  optional bool resizable = 15;
+  bool user_initiated = 16;
+  optional bool visible = 17;
+  PluginWindowSummary summary = 18;
+  bool refresh_view = 19;
 }

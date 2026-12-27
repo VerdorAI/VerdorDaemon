@@ -111,6 +111,11 @@ const (
 	ReasonPluginGitRefForbidden      ErrorReason = "PLUGIN_GIT_REF_FORBIDDEN"
 	ReasonPluginRateLimited          ErrorReason = "PLUGIN_RATE_LIMITED"
 	ReasonPluginDataQueryFailed      ErrorReason = "PLUGIN_DATA_QUERY_FAILED"
+	ReasonPluginWindowQuotaExceeded  ErrorReason = "PLUGIN_WINDOW_QUOTA_EXCEEDED"
+	ReasonPluginWindowRateLimited    ErrorReason = "PLUGIN_WINDOW_RATE_LIMITED"
+	ReasonPluginWindowForbidden      ErrorReason = "PLUGIN_WINDOW_FORBIDDEN"
+	ReasonPluginWindowNotFound       ErrorReason = "PLUGIN_WINDOW_NOT_FOUND"
+	ReasonPluginAssetTooLarge        ErrorReason = "PLUGIN_ASSET_TOO_LARGE"
 
 	// Market 扩展市场与远程包下载域（BUG 0168）。
 	ReasonMarketArtifactNotFound        ErrorReason = "MARKET_ARTIFACT_NOT_FOUND"
@@ -276,6 +281,11 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonPluginGitRefForbidden,
 	ReasonPluginRateLimited,
 	ReasonPluginDataQueryFailed,
+	ReasonPluginWindowQuotaExceeded,
+	ReasonPluginWindowRateLimited,
+	ReasonPluginWindowForbidden,
+	ReasonPluginWindowNotFound,
+	ReasonPluginAssetTooLarge,
 	ReasonMarketArtifactNotFound,
 	ReasonMarketArtifactAuthFailed,
 	ReasonMarketArtifactRateLimited,

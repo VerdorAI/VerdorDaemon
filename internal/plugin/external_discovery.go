@@ -20,9 +20,11 @@ import (
 	"sync"
 	"time"
 
+	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
+	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
 
 // ==============================
@@ -260,13 +262,198 @@ func (b *Broker) scanRawExternalPlugins(
 	if home != "" && resolved.ClaudeCode.Enabled && resolved.ClaudeCode.Plugins {
 		out = append(out, scanClaudeExternalPlugins(ctx, home)...)
 	}
-	if home != "" && resolved.Codex.Enabled && resolved.Codex.Plugins {
-		out = append(out, scanCodexExternalPlugins(ctx, home)...)
+	if resolved.Codex.Enabled && resolved.Codex.Plugins {
+		if home != "" {
+			out = append(out, scanCodexExternalPlugins(ctx, home)...)
+		}
+		if codexPetsRoot := b.resolveCodexPetsRootDir(home); codexPetsRoot != "" {
+			out = append(out, scanCodexPetExternalPlugins(ctx, codexPetsRoot)...)
+		}
 	}
 	if len(resolved.CustomDiscoveryDirs) > 0 {
 		out = append(out, scanCustomExternalPlugins(ctx, resolved.CustomDiscoveryDirs)...)
 	}
 	return out
+}
+
+// resolveCodexPetsRootDir 遵循 design/0058 隔离护栏解析 Codex 图集包的只读发现根目录：
+//   - 非生产隔离运行时（VERDOR_HOME != <HomeDir>/.verdor）：严禁越界扫描宿主机真实 ~/.codex/pets/ 或外部 CODEX_HOME，
+//     仅允许扫描隔离根 <RootDir>/.codex（或显式位于 <RootDir> 内的 CODEX_HOME）；
+//   - 生产默认根或测试显式 SetHomeDir：优先使用合法范围内的 CODEX_HOME，否则回退 <home>/.codex。
+func (b *Broker) resolveCodexPetsRootDir(home string) string {
+	b.extMu.RLock()
+	homeOverride := b.homeDirOverride
+	b.extMu.RUnlock()
+
+	envCodex := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	if homeOverride == "" && strings.TrimSpace(b.cfg.HomeDir) == "" && b.cfg.ConfigManager != nil {
+		paths := b.cfg.ConfigManager.Paths()
+		rootDir := strings.TrimSpace(paths.RootDir)
+		hostHome := strings.TrimSpace(paths.HomeDir)
+		if rootDir != "" && hostHome != "" &&
+			filepath.Clean(rootDir) != filepath.Clean(filepath.Join(hostHome, ".verdor")) {
+			if envCodex != "" && filepath.IsAbs(envCodex) && isPathWithinBase(rootDir, envCodex) {
+				return filepath.Clean(envCodex)
+			}
+			return filepath.Join(filepath.Clean(rootDir), ".codex")
+		}
+	}
+
+	if strings.TrimSpace(home) == "" {
+		return ""
+	}
+	cleanHome := filepath.Clean(home)
+	if envCodex != "" && filepath.IsAbs(envCodex) {
+		cleanEnv := filepath.Clean(envCodex)
+		if (homeOverride == "" && strings.TrimSpace(b.cfg.HomeDir) == "") || isPathWithinBase(cleanHome, cleanEnv) {
+			return cleanEnv
+		}
+	}
+	return filepath.Join(cleanHome, ".codex")
+}
+
+func isPathWithinBase(baseDir, target string) bool {
+	rel, err := filepath.Rel(filepath.Clean(baseDir), filepath.Clean(target))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func scanCodexPetExternalPlugins(ctx context.Context, codexRoot string) []*discoveredPlugin {
+	root, err := openRealDirRoot(codexRoot)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+
+	budget := newExternalScanBudget()
+	var out []*discoveredPlugin
+	seenSlugs := make(map[string]struct{})
+
+	for _, subName := range []string{"pets", "avatars"} {
+		if !budget.allowDir(ctx) {
+			break
+		}
+		subRoot, subErr := openSubdirRootNoSymlink(root, subName)
+		if subErr != nil {
+			continue
+		}
+		subAbs := filepath.Join(codexRoot, subName)
+		for _, entryName := range readSortedRootSubdirs(subRoot) {
+			if !budget.allowDir(ctx) {
+				break
+			}
+			petRoot, pErr := openSubdirRootNoSymlink(subRoot, entryName)
+			if pErr != nil {
+				continue
+			}
+			petAbs := filepath.Join(subAbs, entryName)
+			dp := inspectCodexPetExternalRoot(ctx, petRoot, petAbs, contracts.OriginEcosystemCodex, "codex-"+subName)
+			_ = petRoot.Close()
+			if dp == nil {
+				continue
+			}
+			if _, dup := seenSlugs[dp.dedupSlug]; dup {
+				continue
+			}
+			seenSlugs[dp.dedupSlug] = struct{}{}
+			out = append(out, dp)
+		}
+		_ = subRoot.Close()
+	}
+	return out
+}
+
+func inspectCodexPetExternalRoot(
+	ctx context.Context,
+	root *os.Root,
+	absDir string,
+	eco string,
+	sourceGroup string,
+) *discoveredPlugin {
+	if ctx != nil && ctx.Err() != nil {
+		return nil
+	}
+	pet, err := importer.InspectCodexPetRoot(root, absDir)
+	if err != nil || pet == nil {
+		return nil
+	}
+
+	slug := sanitizeExternalPluginSlug(pet.ID)
+	sourceSHA := importer.ComputeCodexPetSourceSHA256(root, pet)
+	if sourceSHA == "" {
+		sourceSHA = computeRootSourceSHA256(root)
+	}
+	viewDoc := importer.SynthesizeCodexPetViewDocument(pet)
+
+	virtualManifest := &Manifest{
+		SchemaVersion: 1,
+		ID:            slug,
+		DisplayName:   pet.DisplayName,
+		Version:       pet.Version,
+		Description:   pet.Description,
+		Runtime:       RuntimeConfig{Kind: "assets"},
+		Abilities: AbilitiesConfig{
+			Provides: []string{pluginsdk.AbilityUIWindow, pluginsdk.AbilityUISDUI},
+		},
+		Windows: []PluginWindowBlueprint{{
+			WindowKey:        "mascot",
+			Preset:           pluginsdk.WindowPresetOverlay,
+			Title:            pet.DisplayName,
+			AutoOpenOnEnable: false,
+			UIMode:           "declarative",
+			ViewID:           "mascot",
+			ChromeMode:       pluginsdk.WindowChromeFrameless,
+			DefaultWidth:     112,
+			DefaultHeight:    121,
+			MinWidth:         MinOverlayWindowSize,
+			MinHeight:        MinOverlayWindowSize,
+			MaxWidth:         MaxOverlayWindowSize,
+			MaxHeight:        MaxOverlayWindowSize,
+			Resizable:        boolPtrCopy(false),
+			AlwaysOnTop:      boolPtrCopy(true),
+			Transparent:      boolPtrCopy(true),
+			ClickThrough:     pluginsdk.WindowClickThroughDynamic,
+			SnapToEdge:       true,
+			Mobile:           &WindowPlatformFallbackConfig{Mode: "declarative", ViewID: "mascot", LiveCapsuleSync: true},
+			Web:              &WindowPlatformFallbackConfig{Mode: "declarative", ViewID: "mascot"},
+			Tui:              &WindowPlatformFallbackConfig{Mode: "declarative", ViewID: "mascot"},
+		}},
+	}
+	if ValidateManifest(virtualManifest, false) != nil {
+		return nil
+	}
+
+	originKey := "plugin:" + eco + ":" + slug
+	extKey := slug
+	if sourceGroup != "" {
+		extKey = slug + "@" + sourceGroup
+	}
+	return &discoveredPlugin{
+		manifest:          virtualManifest,
+		manifestHash:      sourceSHA,
+		dir:               absDir,
+		source:            "global",
+		originEcosystem:   eco,
+		readonlyExternal:  true,
+		originKey:         originKey,
+		sourceSHA256:      sourceSHA,
+		externalRiskClass: externalRiskSafe,
+		externalKey:       extKey,
+		dedupSlug:         slug,
+		bundleComponents: []importer.BundleComponent{{
+			Kind:        "window",
+			Name:        "mascot",
+			Description: pet.Description,
+			RelPath:     pet.SpritesheetFile,
+			SupportMode: "native",
+		}},
+		readmeRelPath:     detectRootReadmeRel(root),
+		assetRootRel:      ".",
+		allowedAssetFiles: map[string]struct{}{pet.SpritesheetFile: {}},
+		synthesizedViews: map[string]*pluginv1.ViewDocument{
+			"mascot": viewDoc,
+			"main":   viewDoc,
+		},
+	}
 }
 
 // evaluateExternalDiscoveryState 结合全局设置、风险分级、目录指纹与 SQLite 覆写表计算只读外部插件的生效审批与信任状态。
@@ -527,13 +714,20 @@ func scanCustomExternalPlugins(ctx context.Context, customDirs []string) []*disc
 		}
 		budget := newExternalScanBudget()
 
-		// 深度 0：自定义目录本身包含显式插件清单。
+		// 深度 0：自定义目录本身包含显式插件清单或 Codex 精灵图集包（pet.json + spritesheet.{webp,png}）。
 		if hasExplicitExternalPluginManifest(root) {
 			if dp := inspectExternalPluginRoot(ctx, root, cleanDir, contracts.OriginEcosystemCustom, "", ""); dp != nil {
 				out = append(out, dp)
 			}
 			_ = root.Close()
 			continue
+		}
+		if rootHasRegularFile(root, "pet.json") {
+			if dp := inspectCodexPetExternalRoot(ctx, root, cleanDir, contracts.OriginEcosystemCustom, "custom-pets"); dp != nil {
+				out = append(out, dp)
+				_ = root.Close()
+				continue
+			}
 		}
 
 		// 深度 1..2：扫描子目录（跳过纯 skills/ 容器避免把自定义技能根目录误判为插件）。
@@ -766,6 +960,9 @@ func inspectExternalPluginRoot(
 	}
 
 	if !hasManifest && len(skillComponents) == 0 && len(cmdComponents) == 0 && len(agentComponents) == 0 && len(mcpConfigs) == 0 && !hasNativeHooks {
+		if rootHasRegularFile(root, "pet.json") {
+			return inspectCodexPetExternalRoot(ctx, root, absDir, eco, "")
+		}
 		return nil
 	}
 
@@ -1384,6 +1581,9 @@ func hasExplicitExternalPluginManifest(root *os.Root) bool {
 
 func isExternalPluginRoot(root *os.Root) bool {
 	if hasExplicitExternalPluginManifest(root) {
+		return true
+	}
+	if rootHasRegularFile(root, "pet.json") {
 		return true
 	}
 	if rootHasRegularFile(root, ".mcp.json") || rootHasRegularFile(root, "hooks/hooks.json") {

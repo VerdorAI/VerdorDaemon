@@ -44,6 +44,9 @@ func (c *HostClient) Artifact() *ArtifactClient { return &ArtifactClient{host: c
 // Auth 返回 `host.auth@v1` 脱敏账号元信息与 0600 隔离凭据原子落盘领域客户端。
 func (c *HostClient) Auth() *AuthClient { return &AuthClient{host: c} }
 
+// Window 返回 `host.window@v1` 独立自由面板与悬浮挂件窗口动态生命周期领域客户端。
+func (c *HostClient) Window() *WindowClient { return &WindowClient{host: c} }
+
 // ==============================
 // StorageClient（host.storage@v1）
 // ==============================
@@ -528,6 +531,47 @@ func (a *AuthClient) ClearAccount(ctx context.Context, secretKey string) (*plugi
 		return nil, err
 	}
 	return a.host.client.ClearAuthAccount(a.host.withToken(ctx), &pluginv1.ClearAuthAccountRequest{SecretKey: secretKey})
+}
+
+// ==============================
+// WindowClient（host.window@v1）
+// ==============================
+
+// WindowClient 封装 `host.window@v1` 独立窗口与自由悬浮表面动态控制回调（全 Unary）。
+type WindowClient struct {
+	host *HostClient
+}
+
+// Open 请求宿主创建或聚焦激活指定 window_key 对应的独立新界面面板或透明悬浮窗。
+func (w *WindowClient) Open(ctx context.Context, req *pluginv1.OpenPluginWindowRequest) (*pluginv1.OpenPluginWindowResponse, error) {
+	if err := w.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return w.host.client.OpenPluginWindow(w.host.withToken(ctx), req)
+}
+
+// Update 动态更新已打开的本插件独立窗口标题、尺寸、置顶态、显隐或紧凑摘要。
+func (w *WindowClient) Update(ctx context.Context, req *pluginv1.UpdatePluginWindowRequest) (*pluginv1.UpdatePluginWindowResponse, error) {
+	if err := w.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return w.host.client.UpdatePluginWindow(w.host.withToken(ctx), req)
+}
+
+// Close 关闭指定 window_key 对应的本插件独立窗口。
+func (w *WindowClient) Close(ctx context.Context, windowKey string) (*pluginv1.ClosePluginWindowResponse, error) {
+	if err := w.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return w.host.client.ClosePluginWindow(w.host.withToken(ctx), &pluginv1.ClosePluginWindowRequest{WindowKey: windowKey})
+}
+
+// List 查询当前客户端上已打开且严格归属本插件的独立窗口脱敏快照列表。
+func (w *WindowClient) List(ctx context.Context) (*pluginv1.ListPluginWindowsResponse, error) {
+	if err := w.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return w.host.client.ListPluginWindows(w.host.withToken(ctx), &pluginv1.ListPluginWindowsRequest{})
 }
 
 // ==============================

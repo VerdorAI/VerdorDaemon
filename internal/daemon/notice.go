@@ -149,6 +149,8 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_ArtifactChanged{ArtifactChanged: p}
 	case *corev1.DirectEndpointsChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_DirectEndpointsChanged{DirectEndpointsChanged: p}
+	case *corev1.PluginWindowCommandNotice:
+		frame.Payload = &corev1.NoticeFrame_PluginWindowCommand{PluginWindowCommand: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:
@@ -347,6 +349,13 @@ func (b *NoticeBus) PublishPluginViewPatched(n *corev1.PluginViewPatchedNotice) 
 
 // PublishPluginActionApproval 广播插件宿主受控写操作审批单创建或决议通知；b 或 n 为 nil 时忽略。
 func (b *NoticeBus) PublishPluginActionApproval(n *corev1.PluginActionApprovalNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
+}
+
+// PublishPluginWindowCommand 广播插件通过 host.window@v1 发起的独立窗口与悬浮表面调度指令（design/0091）；b 或 n 为 nil 时忽略。
+func (b *NoticeBus) PublishPluginWindowCommand(n *corev1.PluginWindowCommandNotice) {
 	if b != nil && n != nil {
 		b.Publish(n)
 	}

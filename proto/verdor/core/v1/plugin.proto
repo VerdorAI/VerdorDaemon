@@ -138,6 +138,14 @@ service PluginService {
   // SetExternalCapabilityDecision records user approval (hash-pinned) or Verdor-side disablement
   // for a read-only externally discovered capability without modifying host files (design/0087).
   rpc SetExternalCapabilityDecision(SetExternalCapabilityDecisionRequest) returns (SetExternalCapabilityDecisionResponse);
+
+  // ReadPluginAssetChunk streams static assets under a plugin's sandboxed ui/ root (or read-only
+  // external allowlist) in <= 1 MiB unary chunks up to 64 MiB with SHA-256 and ETag negotiation (design/0091).
+  rpc ReadPluginAssetChunk(ReadPluginAssetChunkRequest) returns (ReadPluginAssetChunkResponse);
+
+  // ReportPluginWindowState reports redacted metadata of open plugin-owned independent windows
+  // from a client host back to VerdorDaemon for host.window@v1 ListPluginWindows (design/0091).
+  rpc ReportPluginWindowState(ReportPluginWindowStateRequest) returns (ReportPluginWindowStateResponse);
 }
 
 message PreviewLinkRequest {
@@ -372,6 +380,7 @@ message PluginInfo {
   string release_stage = 39; // built-in only: "stable" | "beta"; empty for non-builtin
   bool default_enabled = 40; // built-in only: manifest defaultEnabled; false for non-builtin
   PluginEnabledMode enabled_mode = 41; // built-in only: DEFAULT | EXPLICIT; UNSPECIFIED for non-builtin
+  repeated PluginWindowBlueprintInfo windows = 42; // ui.window@v1 independent window/overlay blueprints (design/0091)
 }
 
 message ListPluginsRequest {
@@ -465,6 +474,7 @@ message PluginViewDocument {
   string chrome_mode = 9; // "default" | "edge"
   uint32 stale_after_ms = 10;
   bool revalidating_hint = 11;
+  PluginWindowSummary window_summary = 12; // compact redacted summary for overlays & mobile live capsules (design/0091)
 }
 
 message PluginViewPatch {
@@ -1265,4 +1275,101 @@ message SetExternalCapabilityDecisionResponse {
   bool approved = 3;
   bool enabled = 4;
   uint64 decision_rev = 5;
+}
+
+// -----------------------------------------------------------------------------
+// Independent Plugin Windows, Overlays & Chunked Static Assets (design/0091)
+// -----------------------------------------------------------------------------
+
+message PluginWindowPopoverInfo {
+  bool enabled = 1;
+  string view_id = 2;
+  uint32 max_width = 3;
+  uint32 max_height = 4;
+}
+
+message PluginWindowPlatformInfo {
+  string mode = 1; // "declarative" | "in_workbench" | "badge" | "hidden"
+  string view_id = 2;
+  string static_view_path = 3;
+  bool live_capsule_sync = 4;
+}
+
+message PluginWindowBlueprintInfo {
+  string window_key = 1;
+  string preset = 2; // "panel" | "overlay"
+  string title = 3;
+  string icon = 4;
+  bool auto_open_on_enable = 5;
+  bool allow_pop_out_from_tab = 6;
+  string ui_mode = 7; // "declarative" | "html"
+  string entry = 8;
+  string view_id = 9;
+  string static_view_path = 10;
+  string chrome_mode = 11; // "standard" | "frameless"
+  uint32 default_width = 12;
+  uint32 default_height = 13;
+  uint32 min_width = 14;
+  uint32 min_height = 15;
+  uint32 max_width = 16;
+  uint32 max_height = 17;
+  bool resizable = 18;
+  bool always_on_top = 19;
+  bool transparent = 20;
+  string click_through = 21; // "none" | "regions" | "dynamic_hit_test"
+  bool snap_to_edge = 22;
+  bool show_on_all_workspaces = 23;
+  PluginWindowPopoverInfo popover = 24;
+  PluginWindowPlatformInfo mobile = 25;
+  PluginWindowPlatformInfo web = 26;
+  PluginWindowPlatformInfo tui = 27;
+}
+
+message PluginWindowSummary {
+  string tone = 1; // "default" | "primary" | "muted" | "amber" | "done" | "destructive"
+  string title = 2;
+  string subtitle = 3;
+  uint32 badge_count = 4;
+  string target_session_id = 5;
+}
+
+message PluginOpenWindowInstance {
+  string window_key = 1;
+  string preset = 2; // "panel" | "overlay"
+  string title = 3;
+  bool visible = 4;
+  bool focused = 5;
+  bool always_on_top = 6;
+  uint32 logical_width = 7;
+  uint32 logical_height = 8;
+}
+
+message ReadPluginAssetChunkRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string asset_path = 3;
+  uint64 offset = 4;
+  uint32 max_bytes = 5; // <= 1048576 (1 MiB)
+  string if_none_match = 6;
+}
+
+message ReadPluginAssetChunkResponse {
+  bool not_modified = 1;
+  string content_type = 2;
+  string etag = 3;
+  string file_sha256 = 4;
+  uint64 total_bytes = 5;
+  bytes chunk = 6;
+  bool eof = 7;
+}
+
+message ReportPluginWindowStateRequest {
+  string client_id = 1;
+  string plugin_id = 2;
+  string workspace_root = 3;
+  repeated PluginOpenWindowInstance windows = 4;
+}
+
+message ReportPluginWindowStateResponse {
+  bool ok = 1;
 }

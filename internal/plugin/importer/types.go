@@ -146,6 +146,7 @@ type Inspection struct {
 	agentFiles      []preservedAgentFile
 	rawMcpServers   []parsedMcpServer
 	hasHooks        bool
+	codexPet        *CodexPetInfo
 }
 
 // CompatEntryWithStatus 携带状态枚举的兼容明细。

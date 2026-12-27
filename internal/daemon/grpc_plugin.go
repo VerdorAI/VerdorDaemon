@@ -58,6 +58,12 @@ type PluginMarketplaceAdminServer interface {
 	SetExternalCapabilityDecision(ctx context.Context, req *corev1.SetExternalCapabilityDecisionRequest) (*corev1.SetExternalCapabilityDecisionResponse, error)
 }
 
+// PluginWindowServer 抽象大体积插件静态资源分片读取与客户端独立窗口状态上报 RPC（design/0091）。
+type PluginWindowServer interface {
+	ReadPluginAssetChunk(ctx context.Context, req *corev1.ReadPluginAssetChunkRequest) (*corev1.ReadPluginAssetChunkResponse, error)
+	ReportPluginWindowState(ctx context.Context, req *corev1.ReportPluginWindowStateRequest) (*corev1.ReportPluginWindowStateResponse, error)
+}
+
 // PluginMarketServer 抽象插件多源市场引擎向 [PluginServer] 暴露的 8 个市场 RPC（design/0037）。
 type PluginMarketServer interface {
 	// ListMarketSources 返回已配置的市场源列表及运行态同步摘要。
@@ -496,6 +502,22 @@ func (s *PluginServer) SetExternalCapabilityDecision(ctx context.Context, req *c
 		return ms.SetExternalCapabilityDecision(ctx, req)
 	}
 	return nil, status.Error(codes.Unimplemented, "external capability decision service unavailable")
+}
+
+// ReadPluginAssetChunk 在沙盒内按 <= 1 MiB 分片流式读取上限 64 MiB 的插件静态资源（design/0091）。
+func (s *PluginServer) ReadPluginAssetChunk(ctx context.Context, req *corev1.ReadPluginAssetChunkRequest) (*corev1.ReadPluginAssetChunkResponse, error) {
+	if ws, ok := s.runtime.(PluginWindowServer); ok && ws != nil {
+		return ws.ReadPluginAssetChunk(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin asset chunk service unavailable")
+}
+
+// ReportPluginWindowState 接收客户端宿主上报的本机已打开插件独立窗口脱敏快照（design/0091）。
+func (s *PluginServer) ReportPluginWindowState(ctx context.Context, req *corev1.ReportPluginWindowStateRequest) (*corev1.ReportPluginWindowStateResponse, error) {
+	if ws, ok := s.runtime.(PluginWindowServer); ok && ws != nil {
+		return ws.ReportPluginWindowState(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin window state service unavailable")
 }
 
 func classifyPluginFailureFallback(pluginID, errMsg string) (string, map[string]string) {

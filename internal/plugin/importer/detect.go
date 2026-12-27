@@ -36,6 +36,7 @@ type DetectedPackage struct {
 	HasUserConfig   bool
 	HasWorkflows    bool
 	IconRelPath     string
+	CodexPet        *CodexPetInfo
 }
 
 // MarketplaceCatalog 表示解析后的 Claude 或 Codex 市场目录清单。
@@ -227,15 +228,25 @@ func DetectPackage(rootDir string, fallback *MarketplaceEntry) (*DetectedPackage
 			pkg.Ecosystem = corev1.ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_CLAUDE_CODE
 		}
 	} else {
-		hasMcp := isRegularFileNoSymlink(filepath.Join(absRoot, ".mcp.json"))
-		hasSkills := isDirExists(filepath.Join(absRoot, "skills"))
-		hasCommands := isDirExists(filepath.Join(absRoot, "commands"))
-		if !hasMcp && !hasSkills && !hasCommands && fallback == nil {
-			return nil, errors.New("未探测到 .codex-plugin/plugin.json、.claude-plugin/plugin.json、plugin.json、.mcp.json 或 skills/ 目录")
-		}
-		pkg.Ecosystem = corev1.ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_MANIFESTLESS
-		if fallback != nil {
-			pkg.HasLspInline = fallback.HasLsp
+		if pet, petErr := DetectCodexPetDir(absRoot); petErr == nil && pet != nil {
+			pkg.Ecosystem = corev1.ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_CODEX
+			pkg.ManifestPath = filepath.Join(absRoot, "pet.json")
+			pkg.Name = pet.ID
+			pkg.DisplayName = pet.DisplayName
+			pkg.Version = pet.Version
+			pkg.Description = pet.Description
+			pkg.CodexPet = pet
+		} else {
+			hasMcp := isRegularFileNoSymlink(filepath.Join(absRoot, ".mcp.json"))
+			hasSkills := isDirExists(filepath.Join(absRoot, "skills"))
+			hasCommands := isDirExists(filepath.Join(absRoot, "commands"))
+			if !hasMcp && !hasSkills && !hasCommands && fallback == nil {
+				return nil, errors.New("未探测到 .codex-plugin/plugin.json、.claude-plugin/plugin.json、plugin.json、pet.json、.mcp.json 或 skills/ 目录")
+			}
+			pkg.Ecosystem = corev1.ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_MANIFESTLESS
+			if fallback != nil {
+				pkg.HasLspInline = fallback.HasLsp
+			}
 		}
 	}
 

@@ -127,8 +127,8 @@ func newGitHubConformanceHTTPTestServer(t *testing.T) (*httptest.Server, *http.C
 }
 
 // TestOpenPluginAPIConformance 串联真实 plugin.Broker、HostCallbackHub、httptest GitHub 桩、
-// 内置 verdor-github v2（覆盖 18 项开放 Ability）与测试探针（覆盖剩余 8 项），端到端核验 spec/0005
-// 登记的全部 26 项开放 Ability 与 56 个 HostCallbackService 全 Unary RPC（永久无 EraseArtifact）。
+// 内置 verdor-github v2、内置标杆 verdor-pet（覆盖 ui.window@v1 + host.window@v1）与测试探针，
+// 端到端核验 spec/0005 与 design/0091 登记的全部 28 项开放 Ability 与 60 个 HostCallbackService 全 Unary RPC（永久无 EraseArtifact）。
 func TestOpenPluginAPIConformance(t *testing.T) {
 	ctx := context.Background()
 	domains := &stubConformanceDomains{}
@@ -136,14 +136,14 @@ func TestOpenPluginAPIConformance(t *testing.T) {
 	notices := &spyNoticePublisher{}
 	dataDir := t.TempDir()
 
-	if got := len(plugin.KnownOpenAbilities); got != 26 {
-		t.Fatalf("expected 26 KnownOpenAbilities per spec/0005, got %d", got)
+	if got := len(plugin.KnownOpenAbilities); got != 28 {
+		t.Fatalf("expected 28 KnownOpenAbilities per spec/0005 & design/0091, got %d", got)
 	}
-	if got := len(plugin.HostSupportedAbilities); got != 26 {
-		t.Fatalf("expected 26 HostSupportedAbilities per spec/0005, got %d", got)
+	if got := len(plugin.HostSupportedAbilities); got != 28 {
+		t.Fatalf("expected 28 HostSupportedAbilities per spec/0005 & design/0091, got %d", got)
 	}
-	if got := len(pluginv1.HostCallbackService_ServiceDesc.Methods); got != 56 {
-		t.Fatalf("expected 56 open HostCallbackService RPCs (all Unary), got %d", got)
+	if got := len(pluginv1.HostCallbackService_ServiceDesc.Methods); got != 60 {
+		t.Fatalf("expected 60 open HostCallbackService RPCs (all Unary), got %d", got)
 	}
 	if got := len(pluginv1.HostCallbackService_ServiceDesc.Streams); got != 0 {
 		t.Fatalf("HostCallbackService must remain strictly Unary (0 streams), got %d", got)
@@ -211,7 +211,10 @@ func TestOpenPluginAPIConformance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListPlugins failed: %v", err)
 	}
-	var ghInfo *corev1.PluginInfo
+	var (
+		ghInfo  *corev1.PluginInfo
+		petInfo *corev1.PluginInfo
+	)
 	for _, p := range listAll.GetPlugins() {
 		for _, ab := range p.GetAbilitiesProvides() {
 			covered[ab] = true
@@ -219,8 +222,11 @@ func TestOpenPluginAPIConformance(t *testing.T) {
 		for _, ab := range p.GetAbilitiesUses() {
 			covered[ab] = true
 		}
-		if p.GetPluginId() == "verdor-github" {
+		switch p.GetPluginId() {
+		case "verdor-github":
 			ghInfo = p
+		case "verdor-pet":
+			petInfo = p
 		}
 	}
 	for ab := range plugin.KnownOpenAbilities {
@@ -334,7 +340,10 @@ func TestOpenPluginAPIConformance(t *testing.T) {
 		t.Fatalf("SuggestPluginCommitMessage failed: %+v err=%v", cmResp, err)
 	}
 
-	// 3. 验证探针剩余 8 项开放 Ability、产物类型回调、refs/verdor/* 拦截、跨作用域隔离与关闭即时撤权。
+	// 3. 验证内置标杆插件 verdor-pet 的双形态独立窗口蓝图、分片资产读取与 host.window@v1 全部 4 个 RPC。
+	runPetConformanceAssertions(t, ctx, broker, petInfo, notices)
+
+	// 4. 验证探针剩余开放 Ability、产物类型回调、refs/verdor/* 拦截、跨作用域隔离与关闭即时撤权。
 	runConformanceProbeAssertions(t, ctx, broker, ghInfo)
 	_ = contracts.ReasonPluginGitRefForbidden
 	_ = pluginsdk.ProtocolVersion

@@ -131,6 +131,12 @@ service HostCallbackService {
   rpc GetGitCommitDetail(GetGitCommitDetailRequest) returns (GetGitCommitDetailResponse);
   rpc GetGitCommitFileDiff(GetGitCommitFileDiffRequest) returns (GetGitCommitFileDiffResponse);
   rpc CompareGitRefs(CompareGitRefsRequest) returns (CompareGitRefsResponse);
+
+  // Wave 6 (design/0091): host.window@v1 strictly Unary independent window & overlay controls.
+  rpc OpenPluginWindow(OpenPluginWindowRequest) returns (OpenPluginWindowResponse);
+  rpc UpdatePluginWindow(UpdatePluginWindowRequest) returns (UpdatePluginWindowResponse);
+  rpc ClosePluginWindow(ClosePluginWindowRequest) returns (ClosePluginWindowResponse);
+  rpc ListPluginWindows(ListPluginWindowsRequest) returns (ListPluginWindowsResponse);
 }
 
 message HandshakeRequest {
@@ -218,6 +224,7 @@ message ViewDocument {
   string chrome_mode = 9;
   uint32 stale_after_ms = 10;
   bool revalidating_hint = 11;
+  PluginWindowSummary window_summary = 12;
 }
 
 message ViewPatch {
@@ -535,4 +542,81 @@ message SendSessionPromptResponse {
   bool ok = 1;
   string turn_id = 2;
   string error_message = 3;
+}
+
+// -----------------------------------------------------------------------------
+// host.window@v1 (design/0091): independent panel & overlay window management
+// -----------------------------------------------------------------------------
+
+message PluginWindowSummary {
+  string tone = 1; // "default" | "primary" | "muted" | "amber" | "done" | "destructive"
+  string title = 2;
+  string subtitle = 3;
+  uint32 badge_count = 4;
+  string target_session_id = 5;
+}
+
+message PluginOpenWindowSnapshot {
+  string window_key = 1;
+  string preset = 2; // "panel" | "overlay"
+  string title = 3;
+  bool visible = 4;
+  bool focused = 5;
+  bool always_on_top = 6;
+  uint32 logical_width = 7;
+  uint32 logical_height = 8;
+}
+
+message OpenPluginWindowRequest {
+  string window_key = 1;
+  string blueprint_key = 2;
+  string preset = 3; // "panel" | "overlay"
+  string title = 4;
+  string view_id = 5;
+  string entry = 6;
+  string initial_state_json = 7;
+  uint32 preferred_width = 8;
+  uint32 preferred_height = 9;
+  optional bool always_on_top = 10;
+  optional bool resizable = 11;
+  string session_id = 12;
+  bool user_initiated = 13;
+}
+
+message OpenPluginWindowResponse {
+  bool ok = 1;
+  string window_key = 2;
+  PluginErrorInfo error = 3;
+}
+
+message UpdatePluginWindowRequest {
+  string window_key = 1;
+  optional string title = 2;
+  optional uint32 width = 3;
+  optional uint32 height = 4;
+  optional bool always_on_top = 5;
+  optional bool visible = 6;
+  PluginWindowSummary summary = 7;
+  bool refresh_view = 8;
+}
+
+message UpdatePluginWindowResponse {
+  bool ok = 1;
+  PluginErrorInfo error = 2;
+}
+
+message ClosePluginWindowRequest {
+  string window_key = 1;
+}
+
+message ClosePluginWindowResponse {
+  bool ok = 1;
+  PluginErrorInfo error = 2;
+}
+
+message ListPluginWindowsRequest {}
+
+message ListPluginWindowsResponse {
+  repeated PluginOpenWindowSnapshot windows = 1;
+  PluginErrorInfo error = 2;
 }

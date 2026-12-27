@@ -12,7 +12,7 @@ import (
 // 进程内零网络宿主回调直通适配器
 // ==============================
 
-// 编译期守卫：严禁匿名嵌入 HostCallbackServiceClient，强制确保 56 个开放 RPC 零漏接。
+// 编译期守卫：严禁匿名嵌入 HostCallbackServiceClient，强制确保 60 个开放 RPC 零漏接。
 var _ pluginv1.HostCallbackServiceClient = (*inProcessHostCallbackClient)(nil)
 
 // inProcessHostCallbackClient 将进程内官方内置插件的 HostCallbackService 请求
@@ -255,4 +255,20 @@ func (c *inProcessHostCallbackClient) GetGitCommitFileDiff(ctx context.Context, 
 
 func (c *inProcessHostCallbackClient) CompareGitRefs(ctx context.Context, in *pluginv1.CompareGitRefsRequest, _ ...grpc.CallOption) (*pluginv1.CompareGitRefsResponse, error) {
 	return c.hub.CompareGitRefsForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) OpenPluginWindow(ctx context.Context, in *pluginv1.OpenPluginWindowRequest, _ ...grpc.CallOption) (*pluginv1.OpenPluginWindowResponse, error) {
+	return c.hub.OpenPluginWindowForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) UpdatePluginWindow(ctx context.Context, in *pluginv1.UpdatePluginWindowRequest, _ ...grpc.CallOption) (*pluginv1.UpdatePluginWindowResponse, error) {
+	return c.hub.UpdatePluginWindowForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) ClosePluginWindow(ctx context.Context, in *pluginv1.ClosePluginWindowRequest, _ ...grpc.CallOption) (*pluginv1.ClosePluginWindowResponse, error) {
+	return c.hub.ClosePluginWindowForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) ListPluginWindows(ctx context.Context, in *pluginv1.ListPluginWindowsRequest, _ ...grpc.CallOption) (*pluginv1.ListPluginWindowsResponse, error) {
+	return c.hub.ListPluginWindowsForAuth(ctx, c.auth, in)
 }

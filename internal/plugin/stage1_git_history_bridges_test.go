@@ -149,8 +149,8 @@ func TestHostGitHistoryPermissionsScopeAndRefGuards(t *testing.T) {
 
 func TestWasmWave5HostBridgesAndOptionalQueryDataExports(t *testing.T) {
 	ctx := context.Background()
-	if got := len(pluginv1.HostCallbackService_ServiceDesc.Methods); got != 56 {
-		t.Fatalf("expected 56 open Unary HostCallbackService RPCs, got %d", got)
+	if got := len(pluginv1.HostCallbackService_ServiceDesc.Methods); got != 60 {
+		t.Fatalf("expected 60 open Unary HostCallbackService RPCs, got %d", got)
 	}
 
 	hub := NewHostCallbackHub(nil, nil)

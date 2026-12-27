@@ -1,0 +1,742 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="color-scheme" content="normal" />
+  <title>幽篁灵</title>
+  <style>
+    :root {
+      color-scheme: normal;
+      background: transparent;
+    }
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent !important;
+      background-color: transparent !important;
+      color-scheme: normal;
+    }
+    #stage {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: transparent;
+      image-rendering: pixelated;
+      cursor: grab;
+      touch-action: none;
+    }
+    #stage.dragging { cursor: grabbing; }
+  </style>
+</head>
+<body>
+  <canvas id="stage" width="192" height="208" aria-label="幽篁灵"></canvas>
+  <script>
+    (() => {
+      const CHANNEL = 'verdor-plugin-v1';
+      const SYNC_CHANNEL = 'verdor-pet-sync';
+      const DB_NAME = 'verdor-pet-db';
+      const DB_VERSION = 1;
+      const STORE_PETS = 'pets';
+      const STORE_META = 'meta';
+
+      const CELL_W = 192;
+      const CELL_H = 208;
+      const BASE_WIN_W = 120;
+      const BASE_WIN_H = 130;
+      const HIT_COLS = 48;
+      const HIT_ROWS = 52; // 48*52 = 2496 bits = 312 Bytes (<= 512 B)
+
+      // 1:1 对齐真实 Codex v1/v2 图集 0~8 行协议（research/0002 §3–5）
+      const STATE_TRACK_MAP = {
+        waiting: 'waiting',
+        failed: 'failed',
+        review: 'review',
+        running: 'running',
+        idle: 'idle-slow',
+      };
+      const TRACKS = {
+        idle: { row: 0, frames: 6, durations: [280, 110, 110, 140, 140, 320], scale: 1 },
+        'idle-slow': { row: 0, frames: 6, durations: [280, 110, 110, 140, 140, 320], scale: 6 },
+        'running-right': { row: 1, frames: 8, durations: [120, 120, 120, 120, 120, 120, 120, 220] },
+        'running-left': { row: 2, frames: 8, durations: [120, 120, 120, 120, 120, 120, 120, 220] },
+        waving: { row: 3, frames: 4, durations: [140, 140, 140, 280], maxCycles: 3, fallback: 'idle-slow' },
+        jumping: { row: 4, frames: 5, durations: [140, 140, 140, 140, 280], maxCycles: 3, fallback: 'idle-slow' },
+        failed: { row: 5, frames: 8, durations: [140, 140, 140, 140, 140, 140, 140, 240], maxCycles: 3, fallback: 'idle-slow' },
+        waiting: { row: 6, frames: 6, durations: [150, 150, 150, 150, 150, 260], maxCycles: 3, fallback: 'idle-slow' },
+        running: { row: 7, frames: 6, durations: [120, 120, 120, 120, 120, 220], maxCycles: 3, fallback: 'idle-slow' },
+        review: { row: 8, frames: 6, durations: [150, 150, 150, 150, 150, 280], maxCycles: 3, fallback: 'idle-slow' },
+      };
+
+      const canvas = document.getElementById('stage');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const hitCanvas = document.createElement('canvas');
+      hitCanvas.width = HIT_COLS;
+      hitCanvas.height = HIT_ROWS;
+      const hitCtx = hitCanvas.getContext('2d', { willReadFrequently: true });
+
+      let spriteImg = null;
+      let spriteObjectUrl = null;
+      let spriteReady = false;
+      let spriteVersion = 2;
+      let hasPlayedInitialWave = false;
+      let activePetName = '幽篁灵';
+      let activityState = 'idle';
+      let rhythmMode = 'settle';
+      let scalePref = 1;
+      let gazeEnabled = true;
+      let pointerVectorGranted = false;
+      let currentTrack = 'idle-slow';
+      let frameIndex = 0;
+      let cycleCount = 0;
+      let dragOverride = null;
+      let pointerLookSector = -1;
+      let reducedMotion = false;
+      let powerState = 'ac';
+      let timerId = null;
+      let lastHitBase64 = '';
+      let lastOpaqueSent = null;
+      let downPoint = null;
+      let isDragging = false;
+      let lastDragHeartbeatMs = 0;
+      let lastStateEtag = '';
+      let lastJumpSeq = 0;
+      let latestSummary = {
+        tone: 'muted',
+        title: '安静陪伴中',
+        subtitle: '当前没有待办事项，随时待命',
+        badgeCount: 0,
+        targetSessionId: '',
+        activeItems: [],
+      };
+      let reqCounter = 0;
+      const pendingRequests = new Map();
+
+      function postHost(type, payload, id) {
+        const msg = { channel: CHANNEL, type, payload };
+        if (id) msg.id = id;
+        window.parent.postMessage(msg, '*');
+      }
+
+      function nextId(prefix) {
+        reqCounter += 1;
+        return `${prefix}-${reqCounter}`;
+      }
+
+      function requestHost(type, payload, prefix) {
+        const id = nextId(prefix || 'req');
+        return new Promise((resolve) => {
+          const timeout = setTimeout(() => {
+            pendingRequests.delete(id);
+            resolve(null);
+          }, 5000);
+          pendingRequests.set(id, (resp) => {
+            clearTimeout(timeout);
+            resolve(resp);
+          });
+          postHost(type, payload, id);
+        });
+      }
+
+      function syncPointerVectorSubscription() {
+        const shouldSubscribe = Boolean(pointerVectorGranted && gazeEnabled && spriteVersion >= 2);
+        postHost('window:subscribePointerVector', { enabled: shouldSubscribe });
+        if (!shouldSubscribe) {
+          pointerLookSector = -1;
+        }
+      }
+
+      function applyScaleIfChanged(nextScale) {
+        const clamped = Math.max(0.75, Math.min(1.5, Number(nextScale) || 1));
+        scalePref = clamped;
+        const targetW = Math.round(BASE_WIN_W * clamped);
+        const targetH = Math.round(BASE_WIN_H * clamped);
+        if (Math.abs(window.innerWidth - targetW) > 2 || Math.abs(window.innerHeight - targetH) > 2) {
+          postHost('window:update', { width: targetW, height: targetH });
+        }
+      }
+
+      function openPetDB() {
+        return new Promise((resolve, reject) => {
+          const req = indexedDB.open(DB_NAME, DB_VERSION);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE_PETS)) {
+              db.createObjectStore(STORE_PETS, { keyPath: 'id' });
+            }
+            if (!db.objectStoreNames.contains(STORE_META)) {
+              db.createObjectStore(STORE_META, { keyPath: 'key' });
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function loadActivePetFromDB() {
+        try {
+          const db = await openPetDB();
+          const tx = db.transaction([STORE_PETS, STORE_META], 'readonly');
+          const prefsReq = tx.objectStore(STORE_META).get('prefs');
+          const allReq = tx.objectStore(STORE_PETS).getAll();
+          const [prefs, pets] = await Promise.all([
+            new Promise((res) => { prefsReq.onsuccess = () => res(prefsReq.result || null); prefsReq.onerror = () => res(null); }),
+            new Promise((res) => { allReq.onsuccess = () => res(allReq.result || []); allReq.onerror = () => res([]); }),
+          ]);
+          db.close();
+
+          if (prefs) {
+            if (prefs.rhythmMode) {
+              rhythmMode = prefs.rhythmMode === 'lively' ? 'lively' : 'settle';
+            }
+            if (typeof prefs.gazeEnabled === 'boolean') {
+              gazeEnabled = prefs.gazeEnabled;
+            }
+            if (typeof prefs.scale === 'number' && prefs.scale > 0) {
+              applyScaleIfChanged(prefs.scale);
+            }
+          }
+          if (!pets || pets.length === 0) {
+            clearSpriteSource();
+            syncPointerVectorSubscription();
+            renderCurrentFrame();
+            return;
+          }
+          const activeId = prefs && prefs.activeId ? prefs.activeId : pets[0].id;
+          const chosen = pets.find((item) => item.id === activeId) || pets[0];
+          if (!chosen || !chosen.blob) {
+            clearSpriteSource();
+            syncPointerVectorSubscription();
+            renderCurrentFrame();
+            return;
+          }
+          activePetName = chosen.name || chosen.id || 'Codex 宠物';
+          loadSpriteBlob(chosen.blob, chosen.spriteVersion || 2);
+        } catch {
+          clearSpriteSource();
+          renderCurrentFrame();
+        }
+      }
+
+      function clearSpriteSource() {
+        if (spriteObjectUrl) {
+          URL.revokeObjectURL(spriteObjectUrl);
+          spriteObjectUrl = null;
+        }
+        spriteImg = null;
+        spriteReady = false;
+      }
+
+      function loadSpriteBlob(blob, ver) {
+        const nextUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          if (spriteObjectUrl) URL.revokeObjectURL(spriteObjectUrl);
+          spriteObjectUrl = nextUrl;
+          spriteImg = img;
+          spriteVersion = img.naturalHeight >= 2288 ? 2 : (ver || 1);
+          spriteReady = true;
+          syncPointerVectorSubscription();
+          // 首次唤醒播放 Codex 原版挥手动作 3 轮后自动沉降为 ×6 慢速静息
+          if (!hasPlayedInitialWave && activityState === 'idle') {
+            hasPlayedInitialWave = true;
+            setTrack('waving', true);
+          } else {
+            setTrack(resolveBaseTrack(), false);
+          }
+          renderCurrentFrame();
+          scheduleNextTick();
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(nextUrl);
+          clearSpriteSource();
+          renderCurrentFrame();
+        };
+        img.src = nextUrl;
+      }
+
+      function setTrack(trackName, resetCycles) {
+        if (!TRACKS[trackName]) trackName = 'idle-slow';
+        if (currentTrack !== trackName || resetCycles) {
+          currentTrack = trackName;
+          frameIndex = 0;
+          if (resetCycles) cycleCount = 0;
+        }
+      }
+
+      function resolveBaseTrack() {
+        return STATE_TRACK_MAP[activityState] || 'idle-slow';
+      }
+
+      function emitHitTest(opaque) {
+        const next = isDragging ? true : Boolean(opaque);
+        if (lastOpaqueSent === next) return;
+        lastOpaqueSent = next;
+        postHost('window:setHitTestResult', { opaque: next });
+      }
+
+      function computeAndPushHitBitmap() {
+        hitCtx.clearRect(0, 0, HIT_COLS, HIT_ROWS);
+        hitCtx.drawImage(canvas, 0, 0, HIT_COLS, HIT_ROWS);
+        const pixels = hitCtx.getImageData(0, 0, HIT_COLS, HIT_ROWS).data;
+        const totalBits = HIT_COLS * HIT_ROWS;
+        const bytes = new Uint8Array(Math.ceil(totalBits / 8));
+        for (let i = 0; i < totalBits; i += 1) {
+          if (pixels[i * 4 + 3] > 12) {
+            bytes[i >> 3] |= (1 << (i & 7));
+          }
+        }
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 1) {
+          bin += String.fromCharCode(bytes[i]);
+        }
+        const b64 = btoa(bin);
+        if (b64 !== lastHitBase64) {
+          lastHitBase64 = b64;
+          postHost('window:setHitBitmap', { cols: HIT_COLS, rows: HIT_ROWS, bitmaskBase64: b64 });
+        }
+      }
+
+      function drawEmptyPrompt() {
+        ctx.clearRect(0, 0, CELL_W, CELL_H);
+        const x = 18, y = 70, w = 156, h = 68, r = 18;
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, r);
+        ctx.fillStyle = 'rgba(28, 27, 25, 0.78)';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+        ctx.stroke();
+        ctx.fillStyle = '#f7f6f3';
+        ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('导入 Codex 宠物', CELL_W / 2, y + 26);
+        ctx.fillStyle = 'rgba(247, 246, 243, 0.72)';
+        ctx.font = '400 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+        ctx.fillText('点击设置 · 按住可拖', CELL_W / 2, y + 48);
+        ctx.restore();
+      }
+
+      function renderCurrentFrame() {
+        if (!spriteReady || !spriteImg) {
+          drawEmptyPrompt();
+          computeAndPushHitBitmap();
+          return;
+        }
+        ctx.clearRect(0, 0, CELL_W, CELL_H);
+        let row = 0;
+        let col = 0;
+        const canLook =
+          !dragOverride &&
+          gazeEnabled &&
+          pointerLookSector >= 0 &&
+          spriteVersion >= 2 &&
+          (currentTrack === 'idle' || currentTrack === 'idle-slow');
+        if (canLook) {
+          row = pointerLookSector < 8 ? 9 : 10;
+          col = pointerLookSector % 8;
+        } else {
+          const activeTrack = dragOverride || currentTrack;
+          const spec = TRACKS[activeTrack] || TRACKS['idle-slow'];
+          row = spec.row;
+          col = reducedMotion ? 0 : (frameIndex % spec.frames);
+        }
+        ctx.drawImage(spriteImg, col * CELL_W, row * CELL_H, CELL_W, CELL_H, 0, 0, CELL_W, CELL_H);
+        computeAndPushHitBitmap();
+      }
+
+      function stopClock() {
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+      }
+
+      function scheduleNextTick() {
+        stopClock();
+        if (!spriteReady || reducedMotion || powerState === 'locked' || powerState === 'hidden') {
+          frameIndex = 0;
+          renderCurrentFrame();
+          return;
+        }
+        const activeTrack = dragOverride || currentTrack;
+        const spec = TRACKS[activeTrack] || TRACKS['idle-slow'];
+        const safeFrame = frameIndex % spec.frames;
+        const baseMs = spec.durations[safeFrame] || spec.durations[0] || 140;
+        let stepMs = baseMs * (spec.scale || 1);
+        if (powerState === 'battery') stepMs = Math.round(stepMs * 1.4);
+
+        timerId = setTimeout(() => {
+          frameIndex += 1;
+          if (frameIndex >= spec.frames) {
+            frameIndex = 0;
+            cycleCount += 1;
+            if (!dragOverride && spec.maxCycles && cycleCount >= spec.maxCycles && spec.fallback) {
+              // waving / jumping 始终在播满 3 轮后回退；其余 AI 状态在 settle 模式下 3 轮后沉降 ×6 慢速静息
+              if (activeTrack === 'waving' || activeTrack === 'jumping' || rhythmMode === 'settle') {
+                currentTrack = activeTrack === 'waving' || activeTrack === 'jumping'
+                  ? resolveBaseTrack()
+                  : spec.fallback;
+                cycleCount = 0;
+              }
+            }
+          }
+          renderCurrentFrame();
+          scheduleNextTick();
+        }, stepMs);
+      }
+
+      function isCanvasPixelOpaque(clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return true;
+        const cx = Math.floor(((clientX - rect.left) / rect.width) * CELL_W);
+        const cy = Math.floor(((clientY - rect.top) / rect.height) * CELL_H);
+        if (cx < 0 || cy < 0 || cx >= CELL_W || cy >= CELL_H) return false;
+        const x0 = Math.max(0, cx - 2);
+        const y0 = Math.max(0, cy - 2);
+        const w = Math.min(CELL_W - x0, 5);
+        const h = Math.min(CELL_H - y0, 5);
+        const data = ctx.getImageData(x0, y0, w, h).data;
+        for (let i = 3; i < data.length; i += 4) {
+          if (data[i] > 12) return true;
+        }
+        return false;
+      }
+
+      async function syncBackendState(force) {
+        const resp = await requestHost(
+          'queryData',
+          { dataKey: 'state', knownEtag: force ? '' : lastStateEtag },
+          'state',
+        );
+        if (!resp || !resp.ok || !resp.result) return;
+        const qr = resp.result;
+        if (qr.notModified) return;
+        if (qr.etag) lastStateEtag = qr.etag;
+        if (!qr.payloadJson) return;
+        try {
+          const parsed = JSON.parse(qr.payloadJson);
+          if (parsed.prefs) {
+            if (parsed.prefs.rhythmMode) {
+              rhythmMode = parsed.prefs.rhythmMode === 'lively' ? 'lively' : 'settle';
+            }
+          }
+          if (parsed.activity) {
+            const act = parsed.activity;
+            const prevState = activityState;
+            activityState = act.state || 'idle';
+            latestSummary = {
+              tone: act.tone || 'muted',
+              title: act.title || '安静陪伴中',
+              subtitle: act.subtitle || '当前没有待办事项，随时待命',
+              badgeCount: Number(act.badgeCount || 0),
+              targetSessionId: act.targetSessionId || '',
+              activeItems: Array.isArray(act.activeItems) ? act.activeItems : [],
+            };
+            if (activityState !== prevState && !dragOverride) {
+              if (activityState !== 'idle') pointerLookSector = -1;
+              setTrack(resolveBaseTrack(), true);
+              renderCurrentFrame();
+              scheduleNextTick();
+            }
+          }
+          if (typeof parsed.jumpSeq === 'number' && parsed.jumpSeq > lastJumpSeq) {
+            const hadPrev = lastJumpSeq > 0;
+            lastJumpSeq = parsed.jumpSeq;
+            if (hadPrev && spriteReady) {
+              pointerLookSector = -1;
+              setTrack('jumping', true);
+              renderCurrentFrame();
+              scheduleNextTick();
+            }
+          }
+        } catch {
+          // 忽略异常 JSON
+        }
+      }
+
+      function openWardrobeWindow() {
+        postHost(
+          'window:open',
+          {
+            windowKey: 'wardrobe',
+            blueprintKey: 'wardrobe',
+            preset: 'panel',
+            entry: 'wardrobe.html',
+          },
+          nextId('win'),
+        );
+      }
+
+      function openActivityPopover() {
+        if (!spriteReady) {
+          openWardrobeWindow();
+          return;
+        }
+        const children = [
+          { id: 'pop-badge', kind: 'badge', label: latestSummary.title || '安静陪伴中', tone: latestSummary.tone || 'muted' },
+          { id: 'pop-sub', kind: 'text', text: latestSummary.subtitle || '当前没有待办事项，随时待命', tone: 'muted' },
+        ];
+        if (Array.isArray(latestSummary.activeItems) && latestSummary.activeItems.length > 0) {
+          latestSummary.activeItems.slice(0, 3).forEach((item, idx) => {
+            children.push({
+              id: `pop-item-${idx}`,
+              kind: 'badge',
+              label: item.title || item.sessionId || '活跃会话',
+              tone: item.tone || 'muted',
+            });
+          });
+        }
+        const footerActions = [];
+        if (
+          latestSummary.targetSessionId &&
+          (activityState === 'review' || activityState === 'failed')
+        ) {
+          footerActions.push({
+            id: 'pop-ack',
+            kind: 'button',
+            label: '标记已读',
+            tone: 'default',
+            actionId: 'acknowledge_session',
+            actionPayloadJson: JSON.stringify({ sessionId: latestSummary.targetSessionId }),
+          });
+        }
+        footerActions.push({
+          id: 'pop-open-wardrobe',
+          kind: 'button',
+          label: '打开装扮与导入面板',
+          tone: 'primary',
+          actionId: 'open_wardrobe',
+          actionKind: 'open_window',
+          actionPayloadJson: JSON.stringify({
+            windowKey: 'wardrobe',
+            blueprintKey: 'wardrobe',
+            preset: 'panel',
+            entry: 'wardrobe.html',
+          }),
+        });
+        const doc = {
+          viewId: 'mascot-popover',
+          title: activePetName,
+          subtitle: latestSummary.title || '安静陪伴中',
+          root: { id: 'pop-root', kind: 'stack', children },
+          footerActions,
+        };
+        postHost('window:openPopover', { document: doc, preferredPlacement: 'auto' });
+      }
+
+      function finishDragInteraction(shouldOpenPopoverIfClick) {
+        if (!downPoint && !isDragging) return;
+        const wasDragging = isDragging;
+        const pid = downPoint ? downPoint.pointerId : null;
+        downPoint = null;
+        isDragging = false;
+        dragOverride = null;
+        canvas.classList.remove('dragging');
+        if (pid !== null) {
+          try { canvas.releasePointerCapture(pid); } catch {}
+        }
+        if (wasDragging) {
+          postHost('window:endDrag', {});
+          renderCurrentFrame();
+          scheduleNextTick();
+        } else if (shouldOpenPopoverIfClick) {
+          openActivityPopover();
+        }
+      }
+
+      canvas.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) {
+          if (isDragging || downPoint) finishDragInteraction(false);
+          return;
+        }
+        if (isDragging || downPoint) {
+          finishDragInteraction(false);
+        }
+        if (!isCanvasPixelOpaque(e.clientX, e.clientY)) return;
+        downPoint = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+        isDragging = false;
+        emitHitTest(true);
+        try { canvas.setPointerCapture(e.pointerId); } catch {}
+      });
+
+      canvas.addEventListener('pointermove', (e) => {
+        // 物理按键硬门控：只要左键已松开（(buttons & 1) === 0），立即中止残留拖拽/按压，绝不粘在鼠标上！
+        if ((downPoint || isDragging) && (e.buttons & 1) === 0) {
+          finishDragInteraction(false);
+          emitHitTest(isCanvasPixelOpaque(e.clientX, e.clientY));
+          return;
+        }
+        if (isDragging) {
+          const now = Date.now();
+          if (now - lastDragHeartbeatMs >= 80) {
+            lastDragHeartbeatMs = now;
+            postHost('window:dragHeartbeat', {});
+          }
+          return;
+        }
+        if (downPoint) {
+          const dx = e.clientX - downPoint.x;
+          const dy = e.clientY - downPoint.y;
+          if (Math.hypot(dx, dy) >= 3) {
+            isDragging = true;
+            lastDragHeartbeatMs = Date.now();
+            pointerLookSector = -1;
+            canvas.classList.add('dragging');
+            emitHitTest(true);
+            postHost('window:beginDrag', { pointerId: downPoint.pointerId });
+          }
+          return;
+        }
+        emitHitTest(isCanvasPixelOpaque(e.clientX, e.clientY));
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if ((downPoint || isDragging) && (e.buttons & 1) === 0) {
+          finishDragInteraction(false);
+        }
+      }, true);
+
+      canvas.addEventListener('dblclick', (e) => {
+        if (!spriteReady || isDragging) return;
+        if (!isCanvasPixelOpaque(e.clientX, e.clientY)) return;
+        pointerLookSector = -1;
+        setTrack('jumping', true);
+        renderCurrentFrame();
+        scheduleNextTick();
+      });
+
+      canvas.addEventListener('pointerup', () => finishDragInteraction(true));
+      canvas.addEventListener('pointercancel', () => finishDragInteraction(false));
+      canvas.addEventListener('lostpointercapture', () => finishDragInteraction(false));
+      canvas.addEventListener('contextmenu', () => finishDragInteraction(false));
+      window.addEventListener('pointerup', () => finishDragInteraction(false), true);
+      window.addEventListener('mouseup', () => finishDragInteraction(false), true);
+      window.addEventListener('blur', () => finishDragInteraction(false));
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') finishDragInteraction(false);
+      });
+
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel(SYNC_CHANNEL);
+        bc.onmessage = (ev) => {
+          const msg = ev.data || {};
+          if (msg.type === 'refresh') {
+            void loadActivePetFromDB();
+          } else if (msg.type === 'jump' && spriteReady) {
+            pointerLookSector = -1;
+            setTrack('jumping', true);
+            renderCurrentFrame();
+            scheduleNextTick();
+          }
+        };
+      }
+
+      window.addEventListener('message', (event) => {
+        const msg = event.data;
+        if (!msg || msg.channel !== CHANNEL) return;
+        const p = msg.payload || {};
+        if (msg.type === 'host:response' && msg.id && pendingRequests.has(msg.id)) {
+          const fn = pendingRequests.get(msg.id);
+          pendingRequests.delete(msg.id);
+          fn(p);
+          return;
+        }
+        switch (msg.type) {
+          case 'host:windowContext': {
+            reducedMotion = Boolean(p.reducedMotion || p.motionMode === 'off');
+            powerState = p.powerState || 'ac';
+            pointerVectorGranted = Boolean(p.capabilities && p.capabilities.pointerVectorGranted);
+            if (p.summary && typeof p.summary === 'object') {
+              latestSummary = { ...latestSummary, ...p.summary };
+            }
+            if (p.initialState && p.initialState.activityState) {
+              activityState = p.initialState.activityState;
+              setTrack(resolveBaseTrack(), true);
+            }
+            syncPointerVectorSubscription();
+            postHost('window:setContextMenuItems', {
+              items: [
+                { actionId: 'open_wardrobe', label: '导入 / 切换 Codex 宠物' },
+                { actionId: 'jump', label: '互动跳跃' },
+              ],
+            });
+            void syncBackendState(false);
+            scheduleNextTick();
+            break;
+          }
+          case 'host:windowRefresh': {
+            if (p.summary && typeof p.summary === 'object') {
+              latestSummary = { ...latestSummary, ...p.summary };
+            }
+            void syncBackendState(true);
+            break;
+          }
+          case 'host:windowDragState': {
+            if (p.phase === 'end') {
+              dragOverride = null;
+              isDragging = false;
+              downPoint = null;
+              canvas.classList.remove('dragging');
+            } else if (Math.abs(p.dx || 0) >= 4) {
+              dragOverride = p.dx < 0 ? 'running-left' : 'running-right';
+            }
+            renderCurrentFrame();
+            scheduleNextTick();
+            break;
+          }
+          case 'host:windowPointerVector': {
+            // 仅在开启环视且光标位于宠物近身感知圈内（normalizedDistance < 1）且非死区时轻柔环视，远离或静止自动回正呼吸
+            if (!gazeEnabled || p.inDeadzone || typeof p.angleDeg !== 'number' || Number(p.normalizedDistance) >= 1) {
+              if (pointerLookSector !== -1) {
+                pointerLookSector = -1;
+                renderCurrentFrame();
+              }
+            } else {
+              const norm = ((p.angleDeg % 360) + 360) % 360;
+              const nextSector = Math.floor(((norm + 11.25) % 360) / 22.5) % 16;
+              if (nextSector !== pointerLookSector) {
+                pointerLookSector = nextSector;
+                renderCurrentFrame();
+              }
+            }
+            break;
+          }
+          case 'host:windowMenuAction': {
+            if (p.actionId === 'open_wardrobe') {
+              openWardrobeWindow();
+            } else if (p.actionId === 'jump' && spriteReady) {
+              pointerLookSector = -1;
+              setTrack('jumping', true);
+              renderCurrentFrame();
+              scheduleNextTick();
+            }
+            break;
+          }
+          case 'host:activityState': {
+            if (p.state) {
+              activityState = p.state;
+              if (activityState !== 'idle') pointerLookSector = -1;
+              setTrack(resolveBaseTrack(), true);
+            }
+            if (p.summary) latestSummary = { ...latestSummary, ...p.summary };
+            if (p.rhythmMode) rhythmMode = p.rhythmMode;
+            renderCurrentFrame();
+            scheduleNextTick();
+            break;
+          }
+        }
+      });
+
+      void loadActivePetFromDB();
+      postHost('ready', {}, nextId('ready'));
+    })();
+  </script>
+</body>
+</html>

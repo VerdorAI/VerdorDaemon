@@ -4,7 +4,7 @@
 
 ## 概述
 
-随 `VerdorDaemon` 单二进制内置交付的官方插件仓与开放插件 API 合规测试集：所有内置插件严格遵守与第三方外部插件完全一致的公开契约边界（零 `internal/*` 与零 `os/exec` 导入，由 AST 测试强制拦截），由内嵌 `manifest.json` 的 `builtin: { stage, defaultEnabled }` 单一真源声明发布阶段与默认启用态（缺省保守为 `false`，用户未手动操作则随版本自动切换，`design/0088`）；首置官方插件 `verdor-github` v2 工作台（当前 `beta` 默认关闭，基于纯 Go `go-gh/v2/pkg/api` + `hostHTTPTransport` 零特权直通）以及覆盖全部 26 项开放 Ability 与 56 项宿主回调 RPC 的全量合规套件。
+随 `VerdorDaemon` 单二进制内置交付的官方插件仓与开放插件 API 合规测试集：所有内置插件严格遵守与第三方外部插件完全一致的公开契约边界（零 `internal/*` 与零 `os/exec` 导入，由 AST 测试强制拦截），由内嵌 `manifest.json` 的 `builtin: { stage, defaultEnabled }` 单一真源声明发布阶段与默认启用态（缺省保守为 `false`，用户未手动操作则随版本自动切换，`design/0088`）；内置官方插件含 `verdor-github` v2 工作台（`beta` 默认关闭，基于纯 Go `go-gh/v2/pkg/api` + `hostHTTPTransport` 零特权直通）与双形态独立窗口标杆插件 `verdor-pet`（`beta` 默认关闭，含 `mascot` 透明悬浮 + `wardrobe` 独立装扮面板 + 移动端声明式回退，`design/0091`），以及覆盖全部 28 项开放 Ability 与 60 项宿主回调 RPC 的全量合规套件。
 
 ## 目录结构
 
@@ -13,10 +13,10 @@ plugins/
 ├── doc.go                                # 包级契约：公开依赖白名单、零 internal/* 与默认关闭红线
 ├── registry.go                           # BuiltinSpec 与 BuiltinSpecs() 聚合注册表（由 internal/app 装配）
 ├── import_boundary_test.go               # AST 静态守卫：严禁本目录及全部子包导入 internal/* 或 os/exec
-├── open_api_conformance_test.go          # 26 项开放 Ability 与 56 项 HostCallbackService RPC 全量合规测试
-├── conformance_probe_test.go / conformance_stubs_test.go / conformance_artifact_stub_test.go
-│                                         # 合规测试探针与宿主双运行时桩实现
-└── github/                               # 官方内置插件 verdor-github（v2 工作台，默认关闭）
+├── open_api_conformance_test.go          # 28 项开放 Ability 与 60 项 HostCallbackService RPC 全量合规测试
+├── conformance_probe_test.go / conformance_stubs_test.go / conformance_artifact_stub_test.go / conformance_pet_test.go
+│                                         # 合规测试探针、宿主双运行时桩实现与 verdor-pet 端到端回归
+├── github/                               # 官方内置插件 verdor-github（v2 工作台，默认关闭）
     ├── doc.go / README.md / manifest.json # 插件元数据、能力清单与权限声明
     ├── assets.go / locales/              # embed.FS 资产与 zh-CN / en-US 双语词典
     ├── plugin.go                         # NewPlugin / Server / OnActivate / OnDeactivate 生命周期入口
@@ -27,6 +27,12 @@ plugins/
     ├── links.go / board_tracker.go / interactive.go / i18n.go
     │                                     # link.card@v1 卡片直开、board.status@v1 双向追踪、斜杠/@引用/提交建议与本地化
     └── *_test.go                         # 视图、工具、鉴权、GraphQL 聚合与回归单测
+└── pet/                                  # 官方内置标杆插件 verdor-pet（双形态 ui.window@v1 + host.window@v1，默认关闭）
+    ├── doc.go / README.md / manifest.json # 元数据、mascot(overlay) + wardrobe(panel) 双窗口蓝图与权限声明
+    ├── assets.go / locales/ / i18n.go    # embed.FS 静态资产与 zh-CN / en-US 双语词典
+    ├── plugin.go / state.go / view.go    # 生命周期、5 态事件归约/TTL/私有分块外观存取与桌面+移动端三视图
+    ├── ui/                               # spritesheet.png（1536×2288 幽篁灵 v2 图集）、overlay.html、wardrobe.html
+    └── plugin_test.go                    # Mock HostCallbackServiceClient 全链路单测
 ```
 
 ## 导航指南
@@ -34,7 +40,8 @@ plugins/
 | 任务 | 位置 | 说明 |
 | --- | --- | --- |
 | 新增官方内置插件并接入守护进程 | `registry.go` | 在插件 `manifest.json` 声明 `builtin: { stage, defaultEnabled }`，并于 `registry.go` 追加 `BuiltinSpec` 经 `internal/app` 注册至 `Broker` |
-| 验证公开边界与 26 Ability / 56 RPC 合规性 | `import_boundary_test.go` / `open_api_conformance_test.go` | 变更开放插件协议或内置插件后必跑 |
+| 验证公开边界与 28 Ability / 60 RPC 合规性 | `import_boundary_test.go` / `open_api_conformance_test.go` | 变更开放插件协议或内置插件后必跑 |
+| 修改 `verdor-pet` 伴侣状态机、装扮面板或内置图集 | `pet/{plugin,state,view}.go` / `pet/ui/` | 走 `ui.window@v1` + `host.window@v1` + `host.storage@v1` 公开契约，零私有特权 |
 | 修改 `verdor-github` API 客户端、代理或 ETag 缓存 | `github/client.go` / `github/repo_resolver.go` | 所有 HTTP 流量经 `hostHTTPTransport` 走宿主 `host.http@v1` 代理 |
 | 修改 `verdor-github` 登录闭环（Device Flow / PAT） | `github/auth_device.go` | 经 `host.auth@v1` 落盘 0600 隔离凭据与脱敏账号态 |
 | 修改 `verdor-github` AI 工具或审批边界 | `github/tools.go` | 10 只读 + 4 写工具（写工具强制 `RequiresApproval = true`） |

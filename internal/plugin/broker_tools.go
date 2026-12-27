@@ -20,6 +20,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // ==============================
@@ -643,9 +645,94 @@ func (b *Broker) dispatchGetView(ctx context.Context, dp *discoveredPlugin, req 
 			return nil, err
 		}
 		return &resp, nil
+	case "assets":
+		return b.resolveStaticAssetView(dp, req)
 	default:
 		return nil, fmt.Errorf("runtime %q does not support GetView", dp.manifest.Runtime.Kind)
 	}
+}
+
+// resolveStaticAssetView 为 runtime.kind == "assets" 的纯静态插件解析声明式 ViewDocument（design/0091）：
+// 优先返回只读发现期内存合成的 synthesizedViews[viewID]，否则基于 os.OpenRoot 读取蓝图声明的 staticViewPath JSON。
+func (b *Broker) resolveStaticAssetView(dp *discoveredPlugin, req *pluginv1.GetViewRequest) (*pluginv1.GetViewResponse, error) {
+	if dp == nil || dp.manifest == nil {
+		return nil, status.Error(codes.NotFound, "static asset plugin unavailable")
+	}
+	viewID := strings.TrimSpace(req.GetViewId())
+	if viewID == "" {
+		for i := range dp.manifest.Windows {
+			if vid := strings.TrimSpace(dp.manifest.Windows[i].ViewID); vid != "" {
+				viewID = vid
+				break
+			}
+		}
+	}
+	if viewID == "" {
+		viewID = "main"
+	}
+
+	if len(dp.synthesizedViews) > 0 {
+		doc := dp.synthesizedViews[viewID]
+		if doc == nil && viewID == "main" {
+			doc = dp.synthesizedViews["mascot"]
+		}
+		if doc == nil && len(dp.synthesizedViews) == 1 {
+			for _, only := range dp.synthesizedViews {
+				doc = only
+			}
+		}
+		if doc != nil {
+			cloned := proto.Clone(doc).(*pluginv1.ViewDocument)
+			if cloned.ViewId == "" {
+				cloned.ViewId = viewID
+			}
+			if cloned.DataRev == 0 {
+				cloned.DataRev = 1
+			}
+			return &pluginv1.GetViewResponse{Document: cloned}, nil
+		}
+	}
+
+	staticRel := resolveStaticViewPathForManifest(dp.manifest, viewID)
+	if staticRel == "" {
+		return nil, status.Errorf(codes.NotFound, "static assets plugin %q has no view %q", dp.manifest.ID, viewID)
+	}
+	if strings.TrimSpace(dp.dir) == "" {
+		return nil, status.Errorf(codes.NotFound, "static assets plugin %q directory unavailable", dp.manifest.ID)
+	}
+	raw, err := ReadSandboxedStaticViewJSON(dp.dir, staticRel)
+	if err != nil {
+		return nil, fmt.Errorf("read static view %q: %w", staticRel, err)
+	}
+	doc := &pluginv1.ViewDocument{}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(raw, doc); err != nil {
+		return nil, fmt.Errorf("parse static view %q: %w", staticRel, err)
+	}
+	if strings.TrimSpace(doc.GetViewId()) == "" {
+		doc.ViewId = viewID
+	}
+	if doc.GetDataRev() == 0 {
+		doc.DataRev = 1
+	}
+	return &pluginv1.GetViewResponse{Document: doc}, nil
+}
+
+func resolveStaticViewPathForManifest(m *Manifest, viewID string) string {
+	if m == nil {
+		return ""
+	}
+	for i := range m.Windows {
+		bp := &m.Windows[i]
+		if bp.StaticViewPath != "" && (bp.ViewID == viewID || bp.WindowKey == viewID || viewID == "main") {
+			return bp.StaticViewPath
+		}
+		for _, plat := range []*WindowPlatformFallbackConfig{bp.Mobile, bp.Web, bp.Tui} {
+			if plat != nil && plat.StaticViewPath != "" && (plat.ViewID == viewID || viewID == "main") {
+				return plat.StaticViewPath
+			}
+		}
+	}
+	return ""
 }
 
 func (b *Broker) dispatchInvokeAction(ctx context.Context, dp *discoveredPlugin, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {

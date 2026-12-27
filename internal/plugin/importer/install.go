@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
+	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // ==============================
@@ -31,17 +33,50 @@ type InstallOptions struct {
 }
 
 type generatedManifestJSON struct {
-	SchemaVersion int                      `json:"schemaVersion"`
-	ID            string                   `json:"id"`
-	DisplayName   string                   `json:"displayName"`
-	Version       string                   `json:"version"`
-	Description   string                   `json:"description,omitempty"`
-	Icon          string                   `json:"icon,omitempty"`
-	Runtime       generatedRuntimeJSON     `json:"runtime"`
-	SkillDirs     []string                 `json:"skillDirs,omitempty"`
-	McpServers    []generatedMcpServerJSON `json:"mcpServers,omitempty"`
-	Abilities     map[string][]string      `json:"abilities"`
-	Permissions   []string                 `json:"permissions,omitempty"`
+	SchemaVersion int                            `json:"schemaVersion"`
+	ID            string                         `json:"id"`
+	DisplayName   string                         `json:"displayName"`
+	Version       string                         `json:"version"`
+	Description   string                         `json:"description,omitempty"`
+	Icon          string                         `json:"icon,omitempty"`
+	Runtime       generatedRuntimeJSON           `json:"runtime"`
+	SkillDirs     []string                       `json:"skillDirs,omitempty"`
+	McpServers    []generatedMcpServerJSON       `json:"mcpServers,omitempty"`
+	Abilities     map[string][]string            `json:"abilities"`
+	Permissions   []string                       `json:"permissions,omitempty"`
+	Windows       []generatedWindowBlueprintJSON `json:"windows,omitempty"`
+}
+
+type generatedWindowPlatformJSON struct {
+	Mode            string `json:"mode,omitempty"`
+	ViewID          string `json:"viewId,omitempty"`
+	StaticViewPath  string `json:"staticViewPath,omitempty"`
+	LiveCapsuleSync bool   `json:"liveCapsuleSync,omitempty"`
+}
+
+type generatedWindowBlueprintJSON struct {
+	WindowKey        string                       `json:"windowKey"`
+	Preset           string                       `json:"preset"`
+	Title            string                       `json:"title,omitempty"`
+	AutoOpenOnEnable bool                         `json:"autoOpenOnEnable"`
+	UIMode           string                       `json:"uiMode,omitempty"`
+	ViewID           string                       `json:"viewId,omitempty"`
+	StaticViewPath   string                       `json:"staticViewPath,omitempty"`
+	ChromeMode       string                       `json:"chromeMode,omitempty"`
+	DefaultWidth     uint32                       `json:"defaultWidth,omitempty"`
+	DefaultHeight    uint32                       `json:"defaultHeight,omitempty"`
+	MinWidth         uint32                       `json:"minWidth,omitempty"`
+	MinHeight        uint32                       `json:"minHeight,omitempty"`
+	MaxWidth         uint32                       `json:"maxWidth,omitempty"`
+	MaxHeight        uint32                       `json:"maxHeight,omitempty"`
+	Resizable        *bool                        `json:"resizable,omitempty"`
+	AlwaysOnTop      *bool                        `json:"alwaysOnTop,omitempty"`
+	Transparent      *bool                        `json:"transparent,omitempty"`
+	ClickThrough     string                       `json:"clickThrough,omitempty"`
+	SnapToEdge       bool                         `json:"snapToEdge,omitempty"`
+	Mobile           *generatedWindowPlatformJSON `json:"mobile,omitempty"`
+	Web              *generatedWindowPlatformJSON `json:"web,omitempty"`
+	Tui              *generatedWindowPlatformJSON `json:"tui,omitempty"`
 }
 
 type generatedRuntimeJSON struct {
@@ -158,7 +193,63 @@ func MaterializeAndInstall(opts InstallOptions) (finalDir string, err error) {
 		}
 	}
 
-	// 7. 生成 manifest.json 与 .verdor-import.json。
+	// 7. 生成 manifest.json、可选标准 ui/ 静态视图产物与 .verdor-import.json。
+	abilities := map[string][]string{}
+	var windows []generatedWindowBlueprintJSON
+	if ins.codexPet != nil {
+		uiDir := filepath.Join(stagingDir, "ui")
+		if mkErr := os.MkdirAll(uiDir, 0o700); mkErr != nil {
+			return "", fmt.Errorf("create ui dir for codex pet: %w", mkErr)
+		}
+		srcSprite, sErr := resolveSafeSubfile(ins.resolvedDir, ins.codexPet.SpritesheetFile)
+		if sErr != nil {
+			return "", fmt.Errorf("resolve codex spritesheet: %w", sErr)
+		}
+		dstSprite := filepath.Join(uiDir, ins.codexPet.SpritesheetFile)
+		if cpErr := copySingleFile(srcSprite, dstSprite, 0o600); cpErr != nil {
+			return "", fmt.Errorf("copy codex spritesheet into ui/: %w", cpErr)
+		}
+		viewDoc := SynthesizeCodexPetViewDocument(ins.codexPet)
+		viewBytes, mErr := (protojson.MarshalOptions{Indent: "  "}).Marshal(viewDoc)
+		if mErr != nil {
+			return "", fmt.Errorf("marshal synthesized codex pet view: %w", mErr)
+		}
+		viewBytes = append(viewBytes, '\n')
+		const staticViewFile = "mascot.view.json"
+		if wErr := os.WriteFile(filepath.Join(uiDir, staticViewFile), viewBytes, 0o600); wErr != nil {
+			return "", fmt.Errorf("write static view json: %w", wErr)
+		}
+
+		abilities["provides"] = []string{pluginsdk.AbilityUIWindow, pluginsdk.AbilityUISDUI}
+		resizableFalse := false
+		alwaysOnTopTrue := true
+		transparentTrue := true
+		windows = []generatedWindowBlueprintJSON{{
+			WindowKey:        "mascot",
+			Preset:           pluginsdk.WindowPresetOverlay,
+			Title:            utility.FirstNonBlank(ins.DisplayName, pluginID),
+			AutoOpenOnEnable: false,
+			UIMode:           "declarative",
+			ViewID:           "mascot",
+			StaticViewPath:   staticViewFile,
+			ChromeMode:       pluginsdk.WindowChromeFrameless,
+			DefaultWidth:     112,
+			DefaultHeight:    121,
+			MinWidth:         48,
+			MinHeight:        48,
+			MaxWidth:         420,
+			MaxHeight:        420,
+			Resizable:        &resizableFalse,
+			AlwaysOnTop:      &alwaysOnTopTrue,
+			Transparent:      &transparentTrue,
+			ClickThrough:     pluginsdk.WindowClickThroughDynamic,
+			SnapToEdge:       true,
+			Mobile:           &generatedWindowPlatformJSON{Mode: "declarative", ViewID: "mascot", StaticViewPath: staticViewFile, LiveCapsuleSync: true},
+			Web:              &generatedWindowPlatformJSON{Mode: "declarative", ViewID: "mascot", StaticViewPath: staticViewFile},
+			Tui:              &generatedWindowPlatformJSON{Mode: "declarative", ViewID: "mascot", StaticViewPath: staticViewFile},
+		}}
+	}
+
 	manifestObj := generatedManifestJSON{
 		SchemaVersion: 1,
 		ID:            pluginID,
@@ -169,8 +260,9 @@ func MaterializeAndInstall(opts InstallOptions) (finalDir string, err error) {
 		Runtime:       generatedRuntimeJSON{Kind: "assets"},
 		SkillDirs:     skillDirs,
 		McpServers:    mcpList,
-		Abilities:     map[string][]string{},
+		Abilities:     abilities,
 		Permissions:   perms,
+		Windows:       windows,
 	}
 	mBytes, err := json.MarshalIndent(manifestObj, "", "  ")
 	if err != nil {

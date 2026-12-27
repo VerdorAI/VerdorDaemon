@@ -65,6 +65,21 @@ const (
 
 	// 一等通用插件账号与认证中心开放 Ability（spec/0005 §4.4 · design/0078 v2）。
 	AbilityHostAuth = "host.auth@v1" // 插件管理脱敏账号元信息并原子写入 0600 隔离凭据库的能力（uses）
+
+	// 独立窗口与自由悬浮表面开放 Ability（spec/0005 §4.5 · design/0091）。
+	AbilityUIWindow   = "ui.window@v1"   // 插件声明独立可拖拽自由面板（panel）或无边框透明悬浮窗（overlay）蓝图的能力标识（provides）
+	AbilityHostWindow = "host.window@v1" // 插件动态打开、更新、关闭与列举本插件独立窗口的宿主回调能力标识（uses）
+)
+
+// 独立窗口预设与模式常量（对齐 design/0091）。
+const (
+	WindowPresetPanel         = "panel"            // 独立可缩放可聚焦新界面面板窗口
+	WindowPresetOverlay       = "overlay"          // 无边框全透明紧凑悬浮挂件窗口
+	WindowChromeStandard      = "standard"         // 宿主渲染 36px 身份顶栏模式
+	WindowChromeFrameless     = "frameless"        // 无框画布配右上角不可遮挡安全胶囊模式
+	WindowClickThroughNone    = "none"             // 常规鼠标命中，不做穿透
+	WindowClickThroughRegions = "regions"          // 静态交互矩形区域外透明穿透
+	WindowClickThroughDynamic = "dynamic_hit_test" // 动态位图或实时点测像素级穿透
 )
 
 // ==============================

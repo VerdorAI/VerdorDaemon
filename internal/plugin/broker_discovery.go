@@ -50,6 +50,9 @@ type discoveredPlugin struct {
 	dedupSlug              string                             // 归一化插件短名，用于跨生态同名覆盖去重
 	bundleComponents       []importer.BundleComponent         // 只读外部插件在有界扫描期提取的组件清单
 	readmeRelPath          string                             // 只读外部插件的 README 相对路径
+	assetRootRel           string                             // 只读外部静态包的资产根目录相对路径（默认 "."，标准插件使用 "ui"）
+	allowedAssetFiles      map[string]struct{}                // 只读外部静态包的精确相对文件名白名单（防泄露目录内其他文件）
+	synthesizedViews       map[string]*pluginv1.ViewDocument  // 只读发现期在内存中合成的声明式 SDUI 视图缓存（零写盘原目录）
 }
 
 func (b *Broker) pluginsSettings(ctx context.Context) (enabled bool, disabledIDs []string) {
@@ -632,6 +635,9 @@ func (b *Broker) toPluginInfo(ctx context.Context, dp *discoveredPlugin, plugins
 
 	if rs := pluginRightSideToCore(m, locale); rs != nil {
 		info.RightSide = rs
+	}
+	if wins := pluginWindowsToCore(m, locale); len(wins) > 0 {
+		info.Windows = wins
 	}
 
 	for _, t := range m.Tools {

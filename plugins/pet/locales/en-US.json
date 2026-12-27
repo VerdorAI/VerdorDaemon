@@ -1,0 +1,51 @@
+{
+  "name": "Verdor Spirit",
+  "wardrobe_title": "Verdor Spirit · Appearance & Motion",
+  "wardrobe_subtitle": "Switch companions, import custom sprite sheets, and tune scale and pacing",
+  "builtin_appearance_name": "Verdor Spirit (Default)",
+  "builtin_appearance_desc": "Ink-bamboo companion with full 11-row animations and 16-direction gaze",
+  "state": {
+    "waiting_title": "Needs your confirmation",
+    "waiting_subtitle": "{count} pending action(s) waiting for your decision",
+    "failed_title": "Recent run hit an issue",
+    "failed_subtitle": "Open the conversation to inspect and continue",
+    "review_title": "Task completed",
+    "review_subtitle": "Fresh results are ready for your review",
+    "running_title": "Working smoothly",
+    "running_subtitle": "{count} active conversation(s) in progress",
+    "idle_title": "Resting quietly",
+    "idle_subtitle": "All clear and ready whenever you are"
+  },
+  "popover": {
+    "title": "Workspace Pulse",
+    "empty": "Everything is calm with nothing awaiting your attention.",
+    "focus_session": "Open Conversation",
+    "mark_read": "Mark Read",
+    "open_wardrobe": "Open Appearance Studio"
+  },
+  "wardrobe": {
+    "section_appearances": "Imported Codex Pets",
+    "empty_appearances": "No pets imported yet. Select a local Codex pet folder (such as ~/.codex/pets/) or drop a sprite sheet in Desktop settings.",
+    "section_prefs": "Size & Pacing",
+    "section_preview": "Quick Interaction",
+    "in_use": "Active",
+    "use_this": "Use Appearance",
+    "delete_this": "Remove",
+    "scale_small": "Compact (85%)",
+    "scale_medium": "Standard (100%)",
+    "scale_large": "Large (125%)",
+    "rhythm_settle": "Settle gently after 3 cycles",
+    "rhythm_lively": "Stay continuously lively",
+    "trigger_jump": "Play Cheerful Hop",
+    "custom_badge": "Codex Pack",
+    "builtin_badge": "Built-in"
+  },
+  "errors": {
+    "invalid_name": "Please enter a name for this appearance",
+    "invalid_image": "Only standard 1536×1872 (v1) or 1536×2288 (v2) PNG / WebP sprite sheets are supported",
+    "image_too_large": "Sprite sheet exceeds inline storage budget; import directly via Appearance Studio",
+    "too_many_appearances": "Up to 16 appearances can be saved; remove an unused one first",
+    "appearance_not_found": "Appearance not found",
+    "cannot_delete_builtin": "This appearance cannot be removed"
+  }
+}

@@ -1,0 +1,861 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>幽篁灵 · Codex 宠物装扮与设置</title>
+  <style>
+    :root {
+      --background: #f7f6f3;
+      --card: #fdfdfb;
+      --foreground: #1c1b19;
+      --muted-foreground: #5f5d58;
+      --border: #e3e1db;
+      --primary: #23211e;
+      --primary-foreground: #f7f6f3;
+      --accent: #e4e2dc;
+      --destructive: #a3303f;
+      --verdor-radius-md: 8px;
+      --verdor-radius-lg: 12px;
+    }
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    input { user-select: text; -webkit-user-select: text; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      background: var(--background);
+      color: var(--foreground);
+      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+    }
+    main {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--verdor-radius-lg);
+      padding: 14px 16px;
+    }
+    .hero {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .stage-box {
+      width: 124px;
+      height: 134px;
+      border-radius: var(--verdor-radius-md);
+      background: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      position: relative;
+      overflow: hidden;
+    }
+    .stage-box canvas, .app-card canvas {
+      image-rendering: pixelated;
+    }
+    .stage-box canvas { width: 110px; height: 119px; }
+    .stage-empty {
+      font-size: 11px;
+      color: var(--muted-foreground);
+      text-align: center;
+      padding: 10px;
+    }
+    .hero-body { flex: 1; min-width: 220px; }
+    h1 { font-size: 15px; margin: 0 0 4px; font-weight: 600; }
+    h2 { font-size: 12.5px; margin: 0 0 10px; font-weight: 600; color: var(--muted-foreground); }
+    p { margin: 0; color: var(--muted-foreground); font-size: 12.5px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    button, .file-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+      border-radius: var(--verdor-radius-md);
+      padding: 6px 11px;
+      font: 500 12px/1.2 inherit;
+      cursor: pointer;
+      transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out;
+    }
+    button:hover, .file-btn:hover { border-color: var(--primary); }
+    button.active, button.primary, .file-btn.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-foreground);
+    }
+    button.danger { color: var(--destructive); }
+    button.danger:hover { border-color: var(--destructive); }
+    .hidden-input { display: none; }
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+      gap: 10px;
+    }
+    .app-card {
+      border: 1px solid var(--border);
+      border-radius: var(--verdor-radius-md);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      background: var(--card);
+      position: relative;
+      transition: border-color 140ms ease-out, background-color 140ms ease-out;
+    }
+    .app-card.active { border-color: var(--primary); background: var(--accent); }
+    .app-card canvas { width: 88px; height: 95px; }
+    .app-name { font-weight: 600; font-size: 12.5px; text-align: center; }
+    .app-meta { font-size: 11px; color: var(--muted-foreground); text-align: center; }
+    .app-del {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      padding: 2px 6px;
+      font-size: 11px;
+    }
+    .dropzone {
+      border: 1.5px dashed var(--border);
+      border-radius: var(--verdor-radius-md);
+      padding: 16px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      align-items: center;
+      transition: border-color 140ms ease-out, background-color 140ms ease-out;
+    }
+    .dropzone.dragover { border-color: var(--primary); background: var(--accent); }
+    .hint-path {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--accent);
+      color: var(--foreground);
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .notice { font-size: 12px; color: var(--muted-foreground); min-height: 18px; }
+    .empty-box {
+      padding: 18px 12px;
+      text-align: center;
+      color: var(--muted-foreground);
+      font-size: 12.5px;
+    }
+  </style>
+</head>
+<body>
+  <main id="app-main">
+    <section class="card hero">
+      <div class="stage-box" id="stage-box">
+        <canvas id="hero-canvas" width="192" height="208" style="display:none"></canvas>
+        <div id="stage-empty" class="stage-empty">尚未导入<br />Codex 宠物</div>
+      </div>
+      <div class="hero-body">
+        <h1 id="hero-title">幽篁灵 · Codex 宠物伴生</h1>
+        <p id="hero-desc">不内置任何预设图，直接导入你喜爱的 Codex 宠物目录（如 ~/.codex/pets/cute-rem）即可在桌面全透明悬浮陪伴与自由拖拽。</p>
+        <div class="pills">
+          <button id="btn-open-mascot" class="primary">显示桌面悬浮宠物</button>
+          <button id="btn-close-mascot">隐藏桌面悬浮</button>
+          <button id="btn-jump">互动跳跃</button>
+        </div>
+        <div class="pills" id="track-pills"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>导入 Codex 宠物包（支持 2MB+ 原版 WebP / PNG 图集）</h2>
+      <div class="dropzone" id="dropzone">
+        <p>选择本机 Codex 宠物目录（例如 <span class="hint-path">~/.codex/pets/</span> 或单个宠物子目录，自动解析 <span class="hint-path">pet.json</span> 与图集），或直接拖入图集文件。</p>
+        <div class="row">
+          <label class="file-btn primary" for="dir-input">选择 Codex 宠物目录</label>
+          <input id="dir-input" class="hidden-input" type="file" webkitdirectory multiple />
+          <label class="file-btn" for="file-input">选择单个图集（PNG / WebP）</label>
+          <input id="file-input" class="hidden-input" type="file" accept="image/webp,image/png" multiple />
+        </div>
+        <div class="notice" id="upload-status"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>已导入的 Codex 宠物</h2>
+      <div class="gallery" id="gallery"></div>
+    </section>
+
+    <section class="card">
+      <h2>缩放、节奏与视线互动</h2>
+      <div class="pills" id="scale-pills">
+        <button data-scale="0.85">精致 85%</button>
+        <button data-scale="1" class="active">标准 100%</button>
+        <button data-scale="1.25">醒目 125%</button>
+      </div>
+      <div class="pills" id="rhythm-pills">
+        <button data-rhythm="settle" class="active">3 轮后转轻缓静息（Codex 原版）</button>
+        <button data-rhythm="lively">保持持续活跃</button>
+      </div>
+      <div class="pills" id="gaze-pills">
+        <button data-gaze="true" class="active">近身 16 向环视开启</button>
+        <button data-gaze="false">关闭环视（专注呼吸动画）</button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const CHANNEL = 'verdor-plugin-v1';
+      const SYNC_CHANNEL = 'verdor-pet-sync';
+      const DB_NAME = 'verdor-pet-db';
+      const DB_VERSION = 1;
+      const STORE_PETS = 'pets';
+      const STORE_META = 'meta';
+      const CELL_W = 192;
+      const CELL_H = 208;
+
+      // 1:1 对齐真实 Codex v1/v2 0~8 行协议（含精确有效帧数与逐帧毫秒时长）
+      const TRACK_LIST = [
+        { id: 'idle', label: '静息', row: 0, frames: 6, durations: [280, 110, 110, 140, 140, 320] },
+        { id: 'running-right', label: '右跑', row: 1, frames: 8, durations: [120, 120, 120, 120, 120, 120, 120, 220] },
+        { id: 'running-left', label: '左跑', row: 2, frames: 8, durations: [120, 120, 120, 120, 120, 120, 120, 220] },
+        { id: 'waving', label: '挥手', row: 3, frames: 4, durations: [140, 140, 140, 280] },
+        { id: 'jumping', label: '跳跃', row: 4, frames: 5, durations: [140, 140, 140, 140, 280] },
+        { id: 'failed', label: '受阻', row: 5, frames: 8, durations: [140, 140, 140, 140, 140, 140, 140, 240] },
+        { id: 'waiting', label: '待确认', row: 6, frames: 6, durations: [150, 150, 150, 150, 150, 260] },
+        { id: 'running', label: '运行中', row: 7, frames: 6, durations: [120, 120, 120, 120, 120, 220] },
+        { id: 'review', label: '待查阅', row: 8, frames: 6, durations: [150, 150, 150, 150, 150, 280] },
+      ];
+      const IDLE_TRACK = TRACK_LIST[0];
+      const JUMP_TRACK = TRACK_LIST[4];
+
+      const appMainEl = document.getElementById('app-main');
+      const heroCanvas = document.getElementById('hero-canvas');
+      const heroCtx = heroCanvas.getContext('2d');
+      const stageEmptyEl = document.getElementById('stage-empty');
+      const heroTitleEl = document.getElementById('hero-title');
+      const heroDescEl = document.getElementById('hero-desc');
+      const trackPillsEl = document.getElementById('track-pills');
+      const galleryEl = document.getElementById('gallery');
+      const dropzoneEl = document.getElementById('dropzone');
+      const dirInputEl = document.getElementById('dir-input');
+      const fileInputEl = document.getElementById('file-input');
+      const statusEl = document.getElementById('upload-status');
+      const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(SYNC_CHANNEL) : null;
+
+      let activeId = '';
+      let scalePref = 1;
+      let rhythmPref = 'settle';
+      let gazePref = true;
+      let currentTrack = TRACK_LIST[0];
+      let heroFrameIdx = 0;
+      let cardFrameIdx = 0;
+      let reducedMotion = false;
+      let heroTimerId = null;
+      let cardTimerId = null;
+      let lastReportedHeight = 0;
+      let pets = [];
+      const loadedImages = new Map();
+      const objectUrls = new Map();
+      const cardControllers = new Map();
+      let reqSeq = 0;
+
+      function postHost(type, payload) {
+        reqSeq += 1;
+        window.parent.postMessage({ channel: CHANNEL, id: `wardrobe-${reqSeq}`, type, payload }, '*');
+      }
+
+      function reportContentHeight() {
+        const h = Math.ceil((appMainEl ? appMainEl.scrollHeight : document.body.scrollHeight) || 0);
+        if (h > 0 && Math.abs(h - lastReportedHeight) >= 4) {
+          lastReportedHeight = h;
+          postHost('window:reportContentHeight', { height: h });
+        }
+      }
+
+      function applyTokens(tokens) {
+        if (!tokens || typeof tokens !== 'object') return;
+        const root = document.documentElement;
+        for (const [k, v] of Object.entries(tokens)) {
+          if (k.startsWith('--') && typeof v === 'string') {
+            root.style.setProperty(k, v);
+          }
+        }
+      }
+
+      function openPetDB() {
+        return new Promise((resolve, reject) => {
+          const req = indexedDB.open(DB_NAME, DB_VERSION);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE_PETS)) {
+              db.createObjectStore(STORE_PETS, { keyPath: 'id' });
+            }
+            if (!db.objectStoreNames.contains(STORE_META)) {
+              db.createObjectStore(STORE_META, { keyPath: 'key' });
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function savePrefsToDB() {
+        const db = await openPetDB();
+        const tx = db.transaction(STORE_META, 'readwrite');
+        tx.objectStore(STORE_META).put({
+          key: 'prefs',
+          activeId,
+          scale: scalePref,
+          rhythmMode: rhythmPref,
+          gazeEnabled: gazePref,
+        });
+        await new Promise((res) => { tx.oncomplete = res; tx.onerror = res; });
+        db.close();
+        if (bc) bc.postMessage({ type: 'refresh' });
+      }
+
+      async function savePetToDB(entry) {
+        const db = await openPetDB();
+        const tx = db.transaction([STORE_PETS, STORE_META], 'readwrite');
+        tx.objectStore(STORE_PETS).put(entry);
+        tx.objectStore(STORE_META).put({
+          key: 'prefs',
+          activeId: entry.id,
+          scale: scalePref,
+          rhythmMode: rhythmPref,
+          gazeEnabled: gazePref,
+        });
+        await new Promise((res) => { tx.oncomplete = res; tx.onerror = res; });
+        db.close();
+        if (bc) bc.postMessage({ type: 'refresh' });
+      }
+
+      async function deletePetFromDB(id) {
+        const db = await openPetDB();
+        const tx = db.transaction(STORE_PETS, 'readwrite');
+        tx.objectStore(STORE_PETS).delete(id);
+        await new Promise((res) => { tx.oncomplete = res; tx.onerror = res; });
+        db.close();
+      }
+
+      async function loadAllFromDB() {
+        try {
+          const db = await openPetDB();
+          const tx = db.transaction([STORE_PETS, STORE_META], 'readonly');
+          const petsReq = tx.objectStore(STORE_PETS).getAll();
+          const prefsReq = tx.objectStore(STORE_META).get('prefs');
+          const [allPets, prefs] = await Promise.all([
+            new Promise((res) => { petsReq.onsuccess = () => res(petsReq.result || []); petsReq.onerror = () => res([]); }),
+            new Promise((res) => { prefsReq.onsuccess = () => res(prefsReq.result || null); prefsReq.onerror = () => res(null); }),
+          ]);
+          db.close();
+          pets = allPets.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+          if (prefs) {
+            scalePref = prefs.scale || 1;
+            rhythmPref = prefs.rhythmMode === 'lively' ? 'lively' : 'settle';
+            gazePref = typeof prefs.gazeEnabled === 'boolean' ? prefs.gazeEnabled : true;
+            activeId = prefs.activeId || (pets[0] ? pets[0].id : '');
+          } else {
+            activeId = pets[0] ? pets[0].id : '';
+          }
+          if (activeId && !pets.some((p) => p.id === activeId)) {
+            activeId = pets[0] ? pets[0].id : '';
+          }
+        } catch {
+          pets = [];
+          activeId = '';
+        }
+        syncPrefButtons();
+        renderHeroMeta();
+        renderGallery();
+        renderHeroFrame();
+        renderCardFrames();
+        scheduleClocks();
+        reportContentHeight();
+      }
+
+      function ensureImage(pet) {
+        if (!pet || !pet.blob) return null;
+        if (loadedImages.has(pet.id)) return loadedImages.get(pet.id);
+        const url = URL.createObjectURL(pet.blob);
+        objectUrls.set(pet.id, url);
+        const img = new Image();
+        img.onload = () => {
+          renderHeroFrame();
+          renderCardFrames();
+        };
+        img.src = url;
+        loadedImages.set(pet.id, img);
+        return img;
+      }
+
+      function revokeImage(id) {
+        const url = objectUrls.get(id);
+        if (url) URL.revokeObjectURL(url);
+        objectUrls.delete(id);
+        loadedImages.delete(id);
+      }
+
+      function syncPrefButtons() {
+        document.querySelectorAll('#scale-pills button').forEach((b) => {
+          b.classList.toggle('active', Number(b.dataset.scale) === Number(scalePref));
+        });
+        document.querySelectorAll('#rhythm-pills button').forEach((b) => {
+          b.classList.toggle('active', b.dataset.rhythm === rhythmPref);
+        });
+        document.querySelectorAll('#gaze-pills button').forEach((b) => {
+          b.classList.toggle('active', (b.dataset.gaze === 'true') === gazePref);
+        });
+      }
+
+      function renderHeroMeta() {
+        const cur = pets.find((p) => p.id === activeId) || null;
+        if (!cur) {
+          heroCanvas.style.display = 'none';
+          stageEmptyEl.style.display = 'block';
+          heroTitleEl.textContent = '幽篁灵 · Codex 宠物伴生';
+          heroDescEl.textContent = '尚未导入宠物：点击下方选择本机 ~/.codex/pets/ 目录或拖入标准 1536×1872 / 1536×2288 图集即可开启全透明桌面陪伴。';
+          return;
+        }
+        heroCanvas.style.display = 'block';
+        stageEmptyEl.style.display = 'none';
+        heroTitleEl.textContent = `${cur.name}（Codex v${cur.spriteVersion || 2}）`;
+        heroDescEl.textContent = cur.description || '悬停下方卡片可试看原版跳跃动作，点击按钮可切换各个动作预览。';
+      }
+
+      function renderTrackPills() {
+        trackPillsEl.innerHTML = '';
+        for (const tr of TRACK_LIST) {
+          const btn = document.createElement('button');
+          btn.textContent = tr.label;
+          if (tr.id === currentTrack.id) btn.classList.add('active');
+          btn.addEventListener('click', () => {
+            currentTrack = tr;
+            heroFrameIdx = 0;
+            renderTrackPills();
+            renderHeroFrame();
+            scheduleClocks();
+          });
+          trackPillsEl.appendChild(btn);
+        }
+      }
+
+      function renderGallery() {
+        galleryEl.innerHTML = '';
+        cardControllers.clear();
+        if (pets.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'empty-box';
+          empty.style.gridColumn = '1 / -1';
+          empty.textContent = '还没有导入任何 Codex 宠物，试试选择 ~/.codex/pets/ 文件夹吧。';
+          galleryEl.appendChild(empty);
+          return;
+        }
+        for (const pet of pets) {
+          const card = document.createElement('div');
+          card.className = 'app-card' + (pet.id === activeId ? ' active' : '');
+          const delBtn = document.createElement('button');
+          delBtn.className = 'app-del danger';
+          delBtn.textContent = '移除';
+          delBtn.addEventListener('click', async (ev) => {
+            ev.stopPropagation();
+            await deletePetFromDB(pet.id);
+            revokeImage(pet.id);
+            pets = pets.filter((item) => item.id !== pet.id);
+            if (activeId === pet.id) {
+              activeId = pets[0] ? pets[0].id : '';
+            }
+            await savePrefsToDB();
+            postHost('callBackend', { actionId: 'delete_custom_appearance', payload: { appearanceId: pet.id } });
+            renderHeroMeta();
+            renderGallery();
+            renderHeroFrame();
+            renderCardFrames();
+            reportContentHeight();
+          });
+
+          const cv = document.createElement('canvas');
+          cv.width = CELL_W;
+          cv.height = CELL_H;
+          const label = document.createElement('div');
+          label.className = 'app-name';
+          label.textContent = pet.name;
+          const meta = document.createElement('div');
+          meta.className = 'app-meta';
+          meta.textContent = `Codex v${pet.spriteVersion || 2} · ${pet.width}×${pet.height}`;
+          card.appendChild(delBtn);
+          card.appendChild(cv);
+          card.appendChild(label);
+          card.appendChild(meta);
+
+          const ctrl = { cv, ctx: cv.getContext('2d'), pet, hovered: false };
+          cardControllers.set(pet.id, ctrl);
+          ensureImage(pet);
+
+          card.addEventListener('mouseenter', () => { ctrl.hovered = true; renderCardFrames(); });
+          card.addEventListener('mouseleave', () => { ctrl.hovered = false; renderCardFrames(); });
+          card.addEventListener('click', async () => {
+            activeId = pet.id;
+            await savePrefsToDB();
+            postHost('callBackend', { actionId: 'select_appearance', payload: { appearanceId: pet.id } });
+            renderHeroMeta();
+            renderGallery();
+            renderHeroFrame();
+            renderCardFrames();
+          });
+          galleryEl.appendChild(card);
+        }
+      }
+
+      function renderHeroFrame() {
+        const activePet = pets.find((p) => p.id === activeId);
+        if (!activePet) return;
+        const heroImg = ensureImage(activePet);
+        if (!heroImg || !heroImg.complete || heroImg.naturalWidth === 0) return;
+        heroCtx.clearRect(0, 0, CELL_W, CELL_H);
+        const col = reducedMotion ? 0 : (heroFrameIdx % currentTrack.frames);
+        heroCtx.drawImage(heroImg, col * CELL_W, currentTrack.row * CELL_H, CELL_W, CELL_H, 0, 0, CELL_W, CELL_H);
+      }
+
+      function renderCardFrames() {
+        for (const ctrl of cardControllers.values()) {
+          const img = ensureImage(ctrl.pet);
+          if (!img || !img.complete || img.naturalWidth === 0) continue;
+          ctrl.ctx.clearRect(0, 0, CELL_W, CELL_H);
+          // 悬停预览 Codex 原版跳跃（Row 4, 5 帧），静息预览 Row 0（6 帧）
+          const tr = ctrl.hovered ? JUMP_TRACK : IDLE_TRACK;
+          const col = reducedMotion ? 0 : (cardFrameIdx % tr.frames);
+          ctrl.ctx.drawImage(img, col * CELL_W, tr.row * CELL_H, CELL_W, CELL_H, 0, 0, CELL_W, CELL_H);
+        }
+      }
+
+      function stopClocks() {
+        if (heroTimerId !== null) {
+          clearTimeout(heroTimerId);
+          heroTimerId = null;
+        }
+        if (cardTimerId !== null) {
+          clearTimeout(cardTimerId);
+          cardTimerId = null;
+        }
+      }
+
+      function scheduleHeroTick() {
+        if (heroTimerId !== null) clearTimeout(heroTimerId);
+        if (document.hidden || reducedMotion || pets.length === 0) return;
+        const dur = currentTrack.durations[heroFrameIdx % currentTrack.frames] || 140;
+        heroTimerId = setTimeout(() => {
+          heroFrameIdx = (heroFrameIdx + 1) % currentTrack.frames;
+          renderHeroFrame();
+          scheduleHeroTick();
+        }, dur);
+      }
+
+      function scheduleCardTick() {
+        if (cardTimerId !== null) clearTimeout(cardTimerId);
+        if (document.hidden || reducedMotion || pets.length === 0) return;
+        cardTimerId = setTimeout(() => {
+          cardFrameIdx = (cardFrameIdx + 1) % 30;
+          renderCardFrames();
+          scheduleCardTick();
+        }, 160);
+      }
+
+      function scheduleClocks() {
+        stopClocks();
+        if (document.hidden || reducedMotion) {
+          heroFrameIdx = 0;
+          cardFrameIdx = 0;
+          renderHeroFrame();
+          renderCardFrames();
+          return;
+        }
+        scheduleHeroTick();
+        scheduleCardTick();
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        scheduleClocks();
+      });
+
+      function probeImageBlob(blob) {
+        return new Promise((resolve, reject) => {
+          const url = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            URL.revokeObjectURL(url);
+            resolve({ width: img.naturalWidth, height: img.naturalHeight });
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(url);
+            reject(new Error('无法解码图像文件'));
+          };
+          img.src = url;
+        });
+      }
+
+      async function importSingleSprite(spriteFile, metaJson) {
+        const dims = await probeImageBlob(spriteFile);
+        const isV1 = dims.width === 1536 && dims.height === 1872;
+        const isV2 = dims.width === 1536 && dims.height === 2288;
+        if (!isV1 && !isV2) {
+          throw new Error(`${spriteFile.name} 尺寸为 ${dims.width}×${dims.height}，需为标准 1536×1872（v1）或 1536×2288（v2）`);
+        }
+        const spriteVersion = isV2 ? 2 : 1;
+        const imageFormat = (spriteFile.type === 'image/png' || spriteFile.name.toLowerCase().endsWith('.png')) ? 'png' : 'webp';
+        const fallbackName = spriteFile.name.replace(/\.[^.]+$/, '') || 'Codex 宠物';
+        const id = (metaJson && (metaJson.id || metaJson.slug))
+          ? String(metaJson.id || metaJson.slug).trim().toLowerCase().replace(/[^a-z0-9-_]+/g, '-')
+          : `codex-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        const name = (metaJson && (metaJson.displayName || metaJson.name))
+          ? String(metaJson.displayName || metaJson.name).trim()
+          : fallbackName;
+        const description = metaJson && metaJson.description ? String(metaJson.description).trim() : '';
+
+        const entry = {
+          id,
+          name,
+          description,
+          spriteVersion,
+          imageFormat,
+          width: dims.width,
+          height: dims.height,
+          blob: spriteFile,
+          updatedAt: Date.now(),
+        };
+        revokeImage(id);
+        await savePetToDB(entry);
+        activeId = id;
+        postHost('callBackend', {
+          actionId: 'register_appearance',
+          payload: {
+            id,
+            name,
+            description,
+            imageFormat,
+            imageWidth: dims.width,
+            imageHeight: dims.height,
+          },
+        });
+        return entry;
+      }
+
+      async function importFileList(files) {
+        if (!files || files.length === 0) return;
+        statusEl.textContent = '正在校验并导入 Codex 宠物…';
+        const groups = new Map();
+        for (const f of files) {
+          const rel = (f.webkitRelativePath || f.name || '').replace(/\\/g, '/');
+          const lastSlash = rel.lastIndexOf('/');
+          const dirKey = lastSlash >= 0 ? rel.slice(0, lastSlash) : '__root__';
+          if (!groups.has(dirKey)) groups.set(dirKey, []);
+          groups.get(dirKey).push(f);
+        }
+
+        const imported = [];
+        const errors = [];
+        for (const [dirKey, groupFiles] of groups.entries()) {
+          let metaJson = null;
+          const petJsonFile = groupFiles.find((f) => f.name.toLowerCase() === 'pet.json');
+          if (petJsonFile) {
+            try {
+              metaJson = JSON.parse(await petJsonFile.text());
+            } catch {}
+          }
+          const preferredName = metaJson && (metaJson.spritesheetPath || metaJson.spritesheet)
+            ? String(metaJson.spritesheetPath || metaJson.spritesheet).toLowerCase()
+            : '';
+          const imageFiles = groupFiles.filter((f) => /\.(webp|png)$/i.test(f.name));
+          if (imageFiles.length === 0) continue;
+
+          if (petJsonFile) {
+            const matched = imageFiles.find((f) => f.name.toLowerCase() === preferredName)
+              || imageFiles.find((f) => f.name.toLowerCase() === 'spritesheet.webp')
+              || imageFiles.find((f) => f.name.toLowerCase() === 'spritesheet.png')
+              || imageFiles[0];
+            try {
+              imported.push(await importSingleSprite(matched, metaJson));
+            } catch (err) {
+              errors.push(err instanceof Error ? err.message : String(err));
+            }
+          } else {
+            for (const imgFile of imageFiles) {
+              try {
+                const fallbackMeta = dirKey !== '__root__' ? { name: dirKey.split('/').pop() } : null;
+                imported.push(await importSingleSprite(imgFile, fallbackMeta));
+              } catch (err) {
+                errors.push(err instanceof Error ? err.message : String(err));
+              }
+            }
+          }
+        }
+
+        await loadAllFromDB();
+        if (imported.length > 0) {
+          const names = imported.map((p) => p.name).join('、');
+          statusEl.textContent = `已导入 ${imported.length} 只 Codex 宠物：${names}`;
+        } else if (errors.length > 0) {
+          statusEl.textContent = errors[0];
+        } else {
+          statusEl.textContent = '未在所选内容中找到有效的 Codex 宠物图集（PNG / WebP）。';
+        }
+        reportContentHeight();
+      }
+
+      async function collectDroppedFiles(dataTransfer) {
+        const collected = [];
+        const items = Array.from(dataTransfer.items || []);
+        const walkEntry = async (entry, prefix) => {
+          if (!entry) return;
+          if (entry.isFile) {
+            await new Promise((resolve) => {
+              entry.file((file) => {
+                try {
+                  Object.defineProperty(file, 'webkitRelativePath', { value: prefix + file.name });
+                } catch {}
+                collected.push(file);
+                resolve();
+              }, () => resolve());
+            });
+          } else if (entry.isDirectory) {
+            const reader = entry.createReader();
+            const readBatch = () => new Promise((resolve) => reader.readEntries(resolve, () => resolve([])));
+            let batch = await readBatch();
+            while (batch.length > 0) {
+              for (const child of batch) {
+                await walkEntry(child, prefix + entry.name + '/');
+              }
+              batch = await readBatch();
+            }
+          }
+        };
+
+        let usedEntries = false;
+        for (const item of items) {
+          if (typeof item.webkitGetAsEntry === 'function') {
+            const entry = item.webkitGetAsEntry();
+            if (entry) {
+              usedEntries = true;
+              await walkEntry(entry, '');
+            }
+          }
+        }
+        if (usedEntries && collected.length > 0) return collected;
+        return Array.from(dataTransfer.files || []);
+      }
+
+      dirInputEl.addEventListener('change', () => {
+        void importFileList(Array.from(dirInputEl.files || []));
+        dirInputEl.value = '';
+      });
+      fileInputEl.addEventListener('change', () => {
+        void importFileList(Array.from(fileInputEl.files || []));
+        fileInputEl.value = '';
+      });
+
+      dropzoneEl.addEventListener('dragover', (e) => { e.preventDefault(); dropzoneEl.classList.add('dragover'); });
+      dropzoneEl.addEventListener('dragleave', () => dropzoneEl.classList.remove('dragover'));
+      dropzoneEl.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        dropzoneEl.classList.remove('dragover');
+        if (!e.dataTransfer) return;
+        const files = await collectDroppedFiles(e.dataTransfer);
+        await importFileList(files);
+      });
+
+      document.getElementById('btn-open-mascot').addEventListener('click', () => {
+        postHost('window:open', {
+          windowKey: 'mascot',
+          blueprintKey: 'mascot',
+          preset: 'overlay',
+          entry: 'overlay.html',
+          width: Math.round(120 * scalePref),
+          height: Math.round(130 * scalePref),
+        });
+      });
+      document.getElementById('btn-close-mascot').addEventListener('click', () => {
+        postHost('window:close', { windowKey: 'mascot' });
+      });
+      document.getElementById('btn-jump').addEventListener('click', () => {
+        if (bc) bc.postMessage({ type: 'jump' });
+        postHost('callBackend', { actionId: 'trigger_jump', payload: {} });
+      });
+
+      document.getElementById('scale-pills').addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-scale]');
+        if (!btn) return;
+        scalePref = Number(btn.dataset.scale);
+        syncPrefButtons();
+        await savePrefsToDB();
+        postHost('callBackend', { actionId: 'update_prefs', payload: { scale: scalePref } });
+        postHost('window:update', {
+          windowKey: 'mascot',
+          width: Math.round(120 * scalePref),
+          height: Math.round(130 * scalePref),
+        });
+      });
+
+      document.getElementById('rhythm-pills').addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-rhythm]');
+        if (!btn) return;
+        rhythmPref = btn.dataset.rhythm;
+        syncPrefButtons();
+        await savePrefsToDB();
+        postHost('callBackend', { actionId: 'update_prefs', payload: { rhythmMode: rhythmPref } });
+      });
+
+      document.getElementById('gaze-pills').addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-gaze]');
+        if (!btn) return;
+        gazePref = btn.dataset.gaze === 'true';
+        syncPrefButtons();
+        await savePrefsToDB();
+      });
+
+      if (bc) {
+        bc.onmessage = (ev) => {
+          const msg = ev.data || {};
+          if (msg.type === 'refresh') {
+            void loadAllFromDB();
+          }
+        };
+      }
+
+      if (typeof ResizeObserver !== 'undefined' && appMainEl) {
+        const ro = new ResizeObserver(() => reportContentHeight());
+        ro.observe(appMainEl);
+      }
+
+      window.addEventListener('message', (event) => {
+        const msg = event.data;
+        if (!msg || msg.channel !== CHANNEL) return;
+        if ((msg.type === 'host:windowContext' || msg.type === 'host:theme') && msg.payload) {
+          if ('reducedMotion' in msg.payload || 'motionMode' in msg.payload) {
+            reducedMotion = Boolean(msg.payload.reducedMotion || msg.payload.motionMode === 'off');
+            scheduleClocks();
+          }
+          applyTokens(msg.payload.tokens);
+          reportContentHeight();
+        }
+      });
+
+      renderTrackPills();
+      void loadAllFromDB();
+      postHost('ready', {});
+    })();
+  </script>
+</body>
+</html>

@@ -1,7 +1,8 @@
 // Package plugin 实现 VerdorDaemon 的多运行时插件宿主、清单与权限治理、
 // HostCallbackService 权限代理以及面向 AI 工具、UI 视图和链接卡片的能力调度中心。
 //
-// 本包依据 spec/0005、spec/0010、design/0014、design/0015 与 design/0028 统一编排四类插件运行形态
+// 本包依据 spec/0005、spec/0010、design/0014、design/0015、design/0028、design/0078、design/0087、
+// design/0088 与 design/0091 统一编排四类插件运行形态
 // （外部 go-grpc-plugins 子进程、进程内 tetratelabs/wazero WASM 沙盒、现有 MCP 服务器适配与免代码纯资产包 `assets`）
 // 及内部保留的 `verdor-*` 官方内置通道，向上实现 [contracts.PluginToolRuntime] 与
 // [preview.PluginLinkCardResolver]，并向 internal/daemon 提供插件生命周期、外部生态导入与界面 RPC。
@@ -62,8 +63,8 @@
 // 除非 allowReserved 为 true（仅限内置注册通道），否则禁止使用 `verdor-`、`core-`、
 // `builtin-` 与 `system-` 官方保留前缀（[IsReservedPluginID]）。
 //
-// [KnownOpenAbilities] 与 [HostSupportedAbilities] 定义 spec/0005 与 design/0078 登记的 26 项开放能力及其
-// `provides`/`uses` 方向；[ClampSheetWidthRatio] 将右侧面板展开比例限制在
+// [KnownOpenAbilities] 与 [HostSupportedAbilities] 定义 spec/0005、design/0078 与 design/0091 登记的 28 项开放能力及其
+// `provides`/`uses` 方向（含独立窗口 `ui.window@v1` 与 `host.window@v1`）；[ClampSheetWidthRatio] 将右侧面板展开比例限制在
 // [[MinSheetWidthRatio], [MaxSheetWidthRatio]]（0.45–0.80，默认 [DefaultSheetWidthRatio] 0.75）。
 //
 // 信任边界严格区分三类来源：
@@ -84,8 +85,9 @@
 //     `<dataDir>/secrets.json` 与 `settings.json` 读取非符号链接常规文件，绝不接触守护进程 auth.json；
 //   - [HostCallbackHub.EmitUiEffectForAuth] 与 [HostCallbackHub.SendSessionPromptForAuth]：
 //     按需检验 `host.ui_effect@v1`、`ui:open_tab`、Sheet 启用策略与 `host.session@v1` / `session:send`；
-//   - [ReadSandboxedAsset]：使用 os.Root 将静态资源读取严格限定在 `<pluginDir>/ui/` 内，
-//     拦截 `..`、反斜杠、NUL 字节、符号链接及超过 [MaxPluginAssetBytes]（5 MiB）的文件，并协商 ETag；
+//   - [ReadSandboxedAsset] 与 [ReadSandboxedAssetChunk]：使用 os.Root 将静态资源读取严格限定在 `<pluginDir>/ui/`
+//     （或只读外部静态包精确白名单）内，拦截 `..`、反斜杠、NUL 字节、符号链接及超过 [MaxPluginAssetBytes]（5 MiB）/
+//     [MaxPluginAssetChunkFileBytes]（64 MiB）的文件，并协商 ETag 与全文件 SHA-256；
 //   - [SanitizeAnsiFrame]：剥离备用屏幕缓冲、全屏清屏、RIS 重置、OSC 与 DCS/APC 危险转义序列，
 //     并将单帧长度限制在 [MaxTuiFrameBytes]（256 KiB）以内。
 //

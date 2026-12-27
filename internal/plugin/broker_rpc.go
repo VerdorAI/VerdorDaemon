@@ -635,6 +635,99 @@ func (b *Broker) ReadPluginAsset(ctx context.Context, req *corev1.ReadPluginAsse
 	return resp, nil
 }
 
+// ReadPluginAssetChunk 在安全沙盒内按 <= 1 MiB 分片流式读取上限 64 MiB 的插件静态资源（design/0091）。
+//
+// 放行声明了 `ui.iframe@v1`、`ui.window@v1` 或 `ui.sdui@v1` 的已信任启用插件；
+// 标准插件经 os.OpenRoot 锁定 `<pluginDir>/ui/`，内置插件兼容嵌入式 `assetsFS`，
+// 只读外部静态包按 `assetRootRel` + `allowedAssetFiles` 精确文件名白名单放行。
+func (b *Broker) ReadPluginAssetChunk(ctx context.Context, req *corev1.ReadPluginAssetChunkRequest) (*corev1.ReadPluginAssetChunkResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "plugin_id is required")
+	}
+	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
+	if err != nil {
+		return nil, err
+	}
+	if err := b.requireExecutableCtx(ctx, dp); err != nil {
+		return nil, err
+	}
+	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityUIIframe) &&
+		!dp.manifest.HasProvidedAbility(pluginsdk.AbilityUIWindow) &&
+		!dp.manifest.HasProvidedAbility(pluginsdk.AbilityUISDUI) {
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPermissionDenied,
+			contracts.ReasonPluginPermissionDenied,
+			fmt.Sprintf("plugin %q does not declare ui.iframe@v1, ui.window@v1, or ui.sdui@v1", dp.manifest.ID),
+			map[string]string{
+				"plugin_name": pluginDisplayName(dp, dp.manifest.ID),
+				"plugin_id":   dp.manifest.ID,
+				"permission":  pluginsdk.AbilityUIWindow,
+			},
+		))
+	}
+
+	var resp *corev1.ReadPluginAssetChunkResponse
+	switch {
+	case dp.assetsFS != nil:
+		resp, err = ReadSandboxedAssetChunkFS(dp.assetsFS, dp.manifestHash, req.GetAssetPath(), req.GetOffset(), req.GetMaxBytes(), req.GetIfNoneMatch())
+	case len(dp.allowedAssetFiles) > 0:
+		baseDir := dp.dir
+		if relRoot := strings.TrimSpace(dp.assetRootRel); relRoot != "" && relRoot != "." {
+			if !isSafeManifestRelPath(relRoot) {
+				return nil, status.Errorf(codes.InvalidArgument, "invalid asset root %q", dp.assetRootRel)
+			}
+			baseDir = filepath.Join(dp.dir, relRoot)
+		}
+		resp, err = ReadSandboxedAssetChunkFromDir(baseDir, dp.manifestHash, req.GetAssetPath(), dp.allowedAssetFiles, req.GetOffset(), req.GetMaxBytes(), req.GetIfNoneMatch())
+	default:
+		resp, err = ReadSandboxedAssetChunk(dp.dir, dp.manifestHash, req.GetAssetPath(), req.GetOffset(), req.GetMaxBytes(), req.GetIfNoneMatch())
+	}
+
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrPluginAssetTooLarge):
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonPluginAssetTooLarge,
+				err.Error(),
+				map[string]string{
+					"plugin_name": pluginDisplayName(dp, dp.manifest.ID),
+					"plugin_id":   dp.manifest.ID,
+					"asset_path":  strings.TrimSpace(req.GetAssetPath()),
+				},
+			))
+		case errors.Is(err, ErrPluginAssetForbidden):
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrPermissionDenied,
+				contracts.ReasonPluginPermissionDenied,
+				err.Error(),
+				map[string]string{
+					"plugin_name": pluginDisplayName(dp, dp.manifest.ID),
+					"plugin_id":   dp.manifest.ID,
+					"asset_path":  strings.TrimSpace(req.GetAssetPath()),
+				},
+			))
+		case errors.Is(err, os.ErrNotExist):
+			return nil, status.Errorf(codes.NotFound, "%v", err)
+		default:
+			return nil, status.Errorf(codes.InvalidArgument, "%v", err)
+		}
+	}
+	return resp, nil
+}
+
+// ReportPluginWindowState 接收客户端宿主上报的本机已打开插件独立窗口脱敏快照，
+// 按 `(client_id, workspace_root, plugin_id)` 隔离写入回调中心内存快照表（design/0091）。
+func (b *Broker) ReportPluginWindowState(_ context.Context, req *corev1.ReportPluginWindowStateRequest) (*corev1.ReportPluginWindowStateResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "plugin_id is required")
+	}
+	if b.callback != nil {
+		b.callback.ReportPluginWindowState(req.GetClientId(), req.GetWorkspaceRoot(), req.GetPluginId(), req.GetWindows())
+	}
+	return &corev1.ReportPluginWindowStateResponse{Ok: true}, nil
+}
+
 // ReadPluginBundleFile 安全只读预览已安装或内置插件包内的文档文件（README.md、skills/*/SKILL.md、commands/*.md 等）。
 func (b *Broker) ReadPluginBundleFile(ctx context.Context, req *corev1.ReadPluginBundleFileRequest) (*corev1.ReadPluginBundleFileResponse, error) {
 	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {

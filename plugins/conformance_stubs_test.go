@@ -10,7 +10,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin"
 )
 
-// stubConformanceDomains 为 26 项开放 Ability 与 56 个宿主回调 RPC 合规测试提供脱敏领域后端（含 PluginGitHistoryReader）。
+// stubConformanceDomains 为 28 项开放 Ability 与 60 个宿主回调 RPC 合规测试提供脱敏领域后端（含 PluginGitHistoryReader）。
 type stubConformanceDomains struct{}
 
 var _ plugin.PluginGitHistoryReader = (*stubConformanceDomains)(nil)
@@ -179,6 +179,7 @@ type spyNoticePublisher struct {
 	mu          sync.Mutex
 	uiEffects   []*corev1.PluginUiEffectNotice
 	stateEvents []*corev1.PluginStateChangedNotice
+	windowCmds  []*corev1.PluginWindowCommandNotice
 }
 
 func (s *spyNoticePublisher) PublishPluginStateChanged(n *corev1.PluginStateChangedNotice) {
@@ -192,3 +193,16 @@ func (s *spyNoticePublisher) PublishPluginUiEffect(n *corev1.PluginUiEffectNotic
 	s.mu.Unlock()
 }
 func (s *spyNoticePublisher) PublishPluginViewPatched(*corev1.PluginViewPatchedNotice) {}
+func (s *spyNoticePublisher) PublishPluginWindowCommand(n *corev1.PluginWindowCommandNotice) {
+	s.mu.Lock()
+	s.windowCmds = append(s.windowCmds, n)
+	s.mu.Unlock()
+}
+
+func (s *spyNoticePublisher) snapshotWindowCommands() []*corev1.PluginWindowCommandNotice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*corev1.PluginWindowCommandNotice, len(s.windowCmds))
+	copy(out, s.windowCmds)
+	return out
+}

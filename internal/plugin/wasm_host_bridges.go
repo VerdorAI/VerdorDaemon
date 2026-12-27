@@ -470,3 +470,43 @@ func (w *WasmRuntime) registerWave5WasmHostBridges(builder wazero.HostModuleBuil
 		},
 	)
 }
+
+func (w *WasmRuntime) registerWave6WasmHostBridges(builder wazero.HostModuleBuilder) {
+	// host.window@v1（独立窗口与自由悬浮表面动态控制，4 项全 Unary 无阻塞回调，design/0091）。
+	registerWasmHostBridge(w, builder, "host_open_plugin_window",
+		func() *pluginv1.OpenPluginWindowRequest { return &pluginv1.OpenPluginWindowRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.OpenPluginWindowResponse {
+			return &pluginv1.OpenPluginWindowResponse{Ok: false, Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.OpenPluginWindowRequest) (*pluginv1.OpenPluginWindowResponse, error) {
+			return w.callback.OpenPluginWindowForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_update_plugin_window",
+		func() *pluginv1.UpdatePluginWindowRequest { return &pluginv1.UpdatePluginWindowRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.UpdatePluginWindowResponse {
+			return &pluginv1.UpdatePluginWindowResponse{Ok: false, Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.UpdatePluginWindowRequest) (*pluginv1.UpdatePluginWindowResponse, error) {
+			return w.callback.UpdatePluginWindowForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_close_plugin_window",
+		func() *pluginv1.ClosePluginWindowRequest { return &pluginv1.ClosePluginWindowRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.ClosePluginWindowResponse {
+			return &pluginv1.ClosePluginWindowResponse{Ok: false, Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ClosePluginWindowRequest) (*pluginv1.ClosePluginWindowResponse, error) {
+			return w.callback.ClosePluginWindowForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_list_plugin_windows",
+		func() *pluginv1.ListPluginWindowsRequest { return &pluginv1.ListPluginWindowsRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.ListPluginWindowsResponse {
+			return &pluginv1.ListPluginWindowsResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ListPluginWindowsRequest) (*pluginv1.ListPluginWindowsResponse, error) {
+			return w.callback.ListPluginWindowsForAuth(ctx, auth, req)
+		},
+	)
+}

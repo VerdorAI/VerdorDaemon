@@ -989,6 +989,10 @@ const (
 	HostCallbackService_GetGitCommitDetail_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/GetGitCommitDetail"
 	HostCallbackService_GetGitCommitFileDiff_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/GetGitCommitFileDiff"
 	HostCallbackService_CompareGitRefs_FullMethodName                = "/verdor.plugin.v1.HostCallbackService/CompareGitRefs"
+	HostCallbackService_OpenPluginWindow_FullMethodName              = "/verdor.plugin.v1.HostCallbackService/OpenPluginWindow"
+	HostCallbackService_UpdatePluginWindow_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/UpdatePluginWindow"
+	HostCallbackService_ClosePluginWindow_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/ClosePluginWindow"
+	HostCallbackService_ListPluginWindows_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/ListPluginWindows"
 )
 
 // HostCallbackServiceClient is the client API for HostCallbackService service.
@@ -1067,6 +1071,11 @@ type HostCallbackServiceClient interface {
 	GetGitCommitDetail(ctx context.Context, in *GetGitCommitDetailRequest, opts ...grpc.CallOption) (*GetGitCommitDetailResponse, error)
 	GetGitCommitFileDiff(ctx context.Context, in *GetGitCommitFileDiffRequest, opts ...grpc.CallOption) (*GetGitCommitFileDiffResponse, error)
 	CompareGitRefs(ctx context.Context, in *CompareGitRefsRequest, opts ...grpc.CallOption) (*CompareGitRefsResponse, error)
+	// Wave 6 (design/0091): host.window@v1 strictly Unary independent window & overlay controls.
+	OpenPluginWindow(ctx context.Context, in *OpenPluginWindowRequest, opts ...grpc.CallOption) (*OpenPluginWindowResponse, error)
+	UpdatePluginWindow(ctx context.Context, in *UpdatePluginWindowRequest, opts ...grpc.CallOption) (*UpdatePluginWindowResponse, error)
+	ClosePluginWindow(ctx context.Context, in *ClosePluginWindowRequest, opts ...grpc.CallOption) (*ClosePluginWindowResponse, error)
+	ListPluginWindows(ctx context.Context, in *ListPluginWindowsRequest, opts ...grpc.CallOption) (*ListPluginWindowsResponse, error)
 }
 
 type hostCallbackServiceClient struct {
@@ -1637,6 +1646,46 @@ func (c *hostCallbackServiceClient) CompareGitRefs(ctx context.Context, in *Comp
 	return out, nil
 }
 
+func (c *hostCallbackServiceClient) OpenPluginWindow(ctx context.Context, in *OpenPluginWindowRequest, opts ...grpc.CallOption) (*OpenPluginWindowResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OpenPluginWindowResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_OpenPluginWindow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) UpdatePluginWindow(ctx context.Context, in *UpdatePluginWindowRequest, opts ...grpc.CallOption) (*UpdatePluginWindowResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdatePluginWindowResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_UpdatePluginWindow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ClosePluginWindow(ctx context.Context, in *ClosePluginWindowRequest, opts ...grpc.CallOption) (*ClosePluginWindowResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ClosePluginWindowResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ClosePluginWindow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListPluginWindows(ctx context.Context, in *ListPluginWindowsRequest, opts ...grpc.CallOption) (*ListPluginWindowsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListPluginWindowsResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListPluginWindows_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // HostCallbackServiceServer is the server API for HostCallbackService service.
 // All implementations must embed UnimplementedHostCallbackServiceServer
 // for forward compatibility.
@@ -1713,6 +1762,11 @@ type HostCallbackServiceServer interface {
 	GetGitCommitDetail(context.Context, *GetGitCommitDetailRequest) (*GetGitCommitDetailResponse, error)
 	GetGitCommitFileDiff(context.Context, *GetGitCommitFileDiffRequest) (*GetGitCommitFileDiffResponse, error)
 	CompareGitRefs(context.Context, *CompareGitRefsRequest) (*CompareGitRefsResponse, error)
+	// Wave 6 (design/0091): host.window@v1 strictly Unary independent window & overlay controls.
+	OpenPluginWindow(context.Context, *OpenPluginWindowRequest) (*OpenPluginWindowResponse, error)
+	UpdatePluginWindow(context.Context, *UpdatePluginWindowRequest) (*UpdatePluginWindowResponse, error)
+	ClosePluginWindow(context.Context, *ClosePluginWindowRequest) (*ClosePluginWindowResponse, error)
+	ListPluginWindows(context.Context, *ListPluginWindowsRequest) (*ListPluginWindowsResponse, error)
 	mustEmbedUnimplementedHostCallbackServiceServer()
 }
 
@@ -1890,6 +1944,18 @@ func (UnimplementedHostCallbackServiceServer) GetGitCommitFileDiff(context.Conte
 }
 func (UnimplementedHostCallbackServiceServer) CompareGitRefs(context.Context, *CompareGitRefsRequest) (*CompareGitRefsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CompareGitRefs not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) OpenPluginWindow(context.Context, *OpenPluginWindowRequest) (*OpenPluginWindowResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method OpenPluginWindow not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) UpdatePluginWindow(context.Context, *UpdatePluginWindowRequest) (*UpdatePluginWindowResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdatePluginWindow not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ClosePluginWindow(context.Context, *ClosePluginWindowRequest) (*ClosePluginWindowResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ClosePluginWindow not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListPluginWindows(context.Context, *ListPluginWindowsRequest) (*ListPluginWindowsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListPluginWindows not implemented")
 }
 func (UnimplementedHostCallbackServiceServer) mustEmbedUnimplementedHostCallbackServiceServer() {}
 func (UnimplementedHostCallbackServiceServer) testEmbeddedByValue()                             {}
@@ -2920,6 +2986,78 @@ func _HostCallbackService_CompareGitRefs_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _HostCallbackService_OpenPluginWindow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OpenPluginWindowRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).OpenPluginWindow(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_OpenPluginWindow_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).OpenPluginWindow(ctx, req.(*OpenPluginWindowRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_UpdatePluginWindow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdatePluginWindowRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).UpdatePluginWindow(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_UpdatePluginWindow_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).UpdatePluginWindow(ctx, req.(*UpdatePluginWindowRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ClosePluginWindow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ClosePluginWindowRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ClosePluginWindow(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ClosePluginWindow_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ClosePluginWindow(ctx, req.(*ClosePluginWindowRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListPluginWindows_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListPluginWindowsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListPluginWindows(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListPluginWindows_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListPluginWindows(ctx, req.(*ListPluginWindowsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // HostCallbackService_ServiceDesc is the grpc.ServiceDesc for HostCallbackService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -3150,6 +3288,22 @@ var HostCallbackService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CompareGitRefs",
 			Handler:    _HostCallbackService_CompareGitRefs_Handler,
+		},
+		{
+			MethodName: "OpenPluginWindow",
+			Handler:    _HostCallbackService_OpenPluginWindow_Handler,
+		},
+		{
+			MethodName: "UpdatePluginWindow",
+			Handler:    _HostCallbackService_UpdatePluginWindow_Handler,
+		},
+		{
+			MethodName: "ClosePluginWindow",
+			Handler:    _HostCallbackService_ClosePluginWindow_Handler,
+		},
+		{
+			MethodName: "ListPluginWindows",
+			Handler:    _HostCallbackService_ListPluginWindows_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

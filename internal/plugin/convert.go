@@ -87,6 +87,118 @@ func pluginRightSideToCore(m *Manifest, locale string) *corev1.PluginRightSideIn
 	return info
 }
 
+func pluginWindowsToCore(m *Manifest, locale string) []*corev1.PluginWindowBlueprintInfo {
+	if m == nil || len(m.Windows) == 0 || !m.HasProvidedAbility(pluginsdk.AbilityUIWindow) {
+		return nil
+	}
+	out := make([]*corev1.PluginWindowBlueprintInfo, 0, len(m.Windows))
+	for i := range m.Windows {
+		bp := &m.Windows[i]
+		title := strings.TrimSpace(bp.Title)
+		if title == "" {
+			title = m.LocalizedDisplayName(locale)
+		}
+		uiMode := strings.TrimSpace(bp.UIMode)
+		if uiMode == "" {
+			uiMode = "declarative"
+		}
+		item := &corev1.PluginWindowBlueprintInfo{
+			WindowKey:           bp.WindowKey,
+			Preset:              bp.Preset,
+			Title:               title,
+			Icon:                bp.Icon,
+			AutoOpenOnEnable:    bp.AutoOpenOnEnable,
+			AllowPopOutFromTab:  bp.AllowPopOutFromTab,
+			UiMode:              uiMode,
+			Entry:               bp.Entry,
+			ViewId:              bp.ViewID,
+			StaticViewPath:      bp.StaticViewPath,
+			ChromeMode:          bp.ChromeMode,
+			DefaultWidth:        bp.DefaultWidth,
+			DefaultHeight:       bp.DefaultHeight,
+			MinWidth:            bp.MinWidth,
+			MinHeight:           bp.MinHeight,
+			MaxWidth:            bp.MaxWidth,
+			MaxHeight:           bp.MaxHeight,
+			Resizable:           bp.EffectiveResizable(),
+			AlwaysOnTop:         bp.EffectiveAlwaysOnTop(),
+			Transparent:         bp.EffectiveTransparent(),
+			ClickThrough:        bp.ClickThrough,
+			SnapToEdge:          bp.SnapToEdge,
+			ShowOnAllWorkspaces: bp.ShowOnAllWorkspaces,
+		}
+		if bp.Popover != nil {
+			item.Popover = &corev1.PluginWindowPopoverInfo{
+				Enabled:   bp.Popover.Enabled,
+				ViewId:    bp.Popover.ViewID,
+				MaxWidth:  bp.Popover.MaxWidth,
+				MaxHeight: bp.Popover.MaxHeight,
+			}
+		}
+		if bp.Mobile != nil {
+			item.Mobile = windowPlatformToCore(bp.Mobile)
+		}
+		if bp.Web != nil {
+			item.Web = windowPlatformToCore(bp.Web)
+		}
+		if bp.Tui != nil {
+			item.Tui = windowPlatformToCore(bp.Tui)
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func windowPlatformToCore(cfg *WindowPlatformFallbackConfig) *corev1.PluginWindowPlatformInfo {
+	if cfg == nil {
+		return nil
+	}
+	return &corev1.PluginWindowPlatformInfo{
+		Mode:            cfg.Mode,
+		ViewId:          cfg.ViewID,
+		StaticViewPath:  cfg.StaticViewPath,
+		LiveCapsuleSync: cfg.LiveCapsuleSync,
+	}
+}
+
+func pluginWindowSummaryToCore(s *pluginv1.PluginWindowSummary) *corev1.PluginWindowSummary {
+	if s == nil {
+		return nil
+	}
+	return &corev1.PluginWindowSummary{
+		Tone:            normalizeWindowSummaryTone(s.GetTone()),
+		Title:           truncateWindowSummaryText(s.GetTitle(), 40),
+		Subtitle:        truncateWindowSummaryText(s.GetSubtitle(), 80),
+		BadgeCount:      s.GetBadgeCount(),
+		TargetSessionId: strings.TrimSpace(s.GetTargetSessionId()),
+	}
+}
+
+func coreWindowSummaryToPlugin(s *corev1.PluginWindowSummary) *pluginv1.PluginWindowSummary {
+	if s == nil {
+		return nil
+	}
+	return &pluginv1.PluginWindowSummary{
+		Tone:            normalizeWindowSummaryTone(s.GetTone()),
+		Title:           truncateWindowSummaryText(s.GetTitle(), 40),
+		Subtitle:        truncateWindowSummaryText(s.GetSubtitle(), 80),
+		BadgeCount:      s.GetBadgeCount(),
+		TargetSessionId: strings.TrimSpace(s.GetTargetSessionId()),
+	}
+}
+
+func truncateWindowSummaryText(raw string, maxRunes int) string {
+	trimmed := strings.TrimSpace(raw)
+	if maxRunes <= 0 {
+		return trimmed
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= maxRunes {
+		return trimmed
+	}
+	return string(runes[:maxRunes])
+}
+
 func pluginLinkRulesToCore(rules []LinkRuleConfig) []*corev1.PluginLinkRuleInfo {
 	if len(rules) == 0 {
 		return nil
@@ -183,6 +295,7 @@ func pluginViewDocToCore(doc *pluginv1.ViewDocument) *corev1.PluginViewDocument 
 		ChromeMode:       normalizeDocumentChromeMode(doc.GetChromeMode()),
 		StaleAfterMs:     doc.GetStaleAfterMs(),
 		RevalidatingHint: doc.GetRevalidatingHint(),
+		WindowSummary:    pluginWindowSummaryToCore(doc.GetWindowSummary()),
 	}
 	if len(doc.GetFooterActions()) > 0 {
 		out.FooterActions = make([]*corev1.PluginViewNode, 0, len(doc.GetFooterActions()))
@@ -208,6 +321,7 @@ func coreViewDocToPlugin(doc *corev1.PluginViewDocument) *pluginv1.ViewDocument 
 		ChromeMode:       normalizeDocumentChromeMode(doc.GetChromeMode()),
 		StaleAfterMs:     doc.GetStaleAfterMs(),
 		RevalidatingHint: doc.GetRevalidatingHint(),
+		WindowSummary:    coreWindowSummaryToPlugin(doc.GetWindowSummary()),
 	}
 	if len(doc.GetFooterActions()) > 0 {
 		out.FooterActions = make([]*pluginv1.ViewNode, 0, len(doc.GetFooterActions()))
@@ -450,6 +564,17 @@ func normalizeBoardTrackSource(raw string) string {
 func normalizeSemanticTone(tone string) string {
 	switch strings.ToLower(strings.TrimSpace(tone)) {
 	case "primary", "muted", "destructive", "amber", "default":
+		return strings.ToLower(strings.TrimSpace(tone))
+	default:
+		return "default"
+	}
+}
+
+// normalizeWindowSummaryTone 规范化 PluginWindowSummary.Tone，显式放行 "done" 语义色调（design/0091），
+// 避免被通用 normalizeSemanticTone 误降级为 "default"。
+func normalizeWindowSummaryTone(tone string) string {
+	switch strings.ToLower(strings.TrimSpace(tone)) {
+	case "primary", "muted", "destructive", "amber", "done", "default":
 		return strings.ToLower(strings.TrimSpace(tone))
 	default:
 		return "default"

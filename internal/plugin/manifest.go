@@ -23,18 +23,36 @@ import (
 // 导出插件安全阈值与开放能力目录
 // ==============================
 
-// 插件界面面板比例限制与静态资源、TUI 帧尺寸上限常量。
+// 插件界面面板比例限制、独立窗口尺寸护栏与静态资源、TUI 帧尺寸上限常量。
 const (
-	MinSheetWidthRatio         = 0.45            // 插件右侧 Sheet 面板允许的最小宽度占比下限
-	MaxSheetWidthRatio         = 0.80            // 插件右侧 Sheet 面板允许的最大宽度占比上限
-	DefaultSheetWidthRatio     = 0.75            // 未指定或非法比例时使用的默认右侧 Sheet 宽度占比（3/4 视口）
-	MaxPluginAssetBytes        = 5 * 1024 * 1024 // 通过 verdor-plugin:// 提供静态资源读取的单文件上限（5 MiB）
-	MaxTuiFrameBytes           = 256 * 1024      // 单次 RenderTui 帧允许的最大 ANSI/UTF-8 字节长度（256 KiB）
-	MaxRegisteredViews         = 16              // 单个插件 rightSide.views 允许静态声明的最大视图蓝图数量（design/0078 v2）
-	MaxOptimisticTemplateBytes = 256             // 乐观展开标题/副标题及链接视图模板允许的最大 UTF-8 字节数（design/0078 v2）
+	MinSheetWidthRatio           = 0.45             // 插件右侧 Sheet 面板允许的最小宽度占比下限
+	MaxSheetWidthRatio           = 0.80             // 插件右侧 Sheet 面板允许的最大宽度占比上限
+	DefaultSheetWidthRatio       = 0.75             // 未指定或非法比例时使用的默认右侧 Sheet 宽度占比（3/4 视口）
+	MaxPluginAssetBytes          = 5 * 1024 * 1024  // 通过 ReadPluginAsset 提供单次静态资源读取的单文件上限（5 MiB）
+	MaxPluginAssetChunkFileBytes = 64 * 1024 * 1024 // 通过 ReadPluginAssetChunk 提供大体积静态资源分片读取的单文件硬上限（64 MiB，design/0091）
+	MaxPluginAssetChunkBytes     = 1024 * 1024      // ReadPluginAssetChunk 单片最大读取字节数（1 MiB，design/0091）
+	MaxTuiFrameBytes             = 256 * 1024       // 单次 RenderTui 帧允许的最大 ANSI/UTF-8 字节长度（256 KiB）
+	MaxRegisteredViews           = 16               // 单个插件 rightSide.views 允许静态声明的最大视图蓝图数量（design/0078 v2）
+	MaxOptimisticTemplateBytes   = 256              // 乐观展开标题/副标题及链接视图模板允许的最大 UTF-8 字节数（design/0078 v2）
+	MaxPluginWindowBlueprints    = 8                // 单个插件 manifest.windows 允许静态声明的最大独立窗口蓝图数量（design/0091）
+
+	MinPanelWindowWidth        uint32 = 280 // panel 独立面板允许的最小逻辑宽度（CSS px）
+	MinPanelWindowHeight       uint32 = 240 // panel 独立面板允许的最小逻辑高度（CSS px）
+	DefaultPanelWindowWidth    uint32 = 520 // panel 独立面板缺省逻辑宽度（CSS px）
+	DefaultPanelWindowHeight   uint32 = 640 // panel 独立面板缺省逻辑高度（CSS px）
+	MinOverlayWindowSize       uint32 = 48  // overlay 透明悬浮窗允许的最小边长（CSS px）
+	MaxOverlayWindowSize       uint32 = 420 // overlay 透明悬浮窗允许的最大边长（CSS px）
+	DefaultOverlayWindowWidth  uint32 = 120 // overlay 透明悬浮窗缺省逻辑宽度（CSS px）
+	DefaultOverlayWindowHeight uint32 = 130 // overlay 透明悬浮窗缺省逻辑高度（CSS px）
+	MinWindowPopoverWidth      uint32 = 160 // overlay 附属无头弹出卡允许的最小宽度（CSS px）
+	MaxWindowPopoverWidth      uint32 = 320 // overlay 附属无头弹出卡允许的最大宽度（CSS px）
+	DefaultWindowPopoverWidth  uint32 = 280 // overlay 附属无头弹出卡缺省宽度（CSS px）
+	MinWindowPopoverHeight     uint32 = 80  // overlay 附属无头弹出卡允许的最小高度（CSS px）
+	MaxWindowPopoverHeight     uint32 = 240 // overlay 附属无头弹出卡允许的最大高度（CSS px）
+	DefaultWindowPopoverHeight uint32 = 160 // overlay 附属无头弹出卡缺省高度（CSS px）
 )
 
-// KnownOpenAbilities 枚举 spec/0005 登记的全部 26 项开放能力标识符（首批 11 项 + 第二批域级聚合 12 项 + 产物子系统 2 项 + 插件认证中心 1 项）及其合法声明方向（provides 或 uses）。
+// KnownOpenAbilities 枚举 spec/0005 登记的全部 28 项开放能力标识符（首批 11 项 + 第二批域级聚合 12 项 + 产物子系统 2 项 + 插件认证中心 1 项 + 独立窗口与自由悬浮表面 2 项）及其合法声明方向（provides 或 uses）。
 var KnownOpenAbilities = map[string]string{
 	// 首批 11 项基础 Ability。
 	pluginsdk.AbilityAITools:      "provides",
@@ -69,9 +87,13 @@ var KnownOpenAbilities = map[string]string{
 
 	// 一等通用插件账号与认证中心开放 Ability（spec/0005 §4.4 · design/0078 v2）。
 	pluginsdk.AbilityHostAuth: "uses",
+
+	// 独立窗口与自由悬浮表面 2 项对称开放 Ability（spec/0005 §4.5 · design/0091）。
+	pluginsdk.AbilityUIWindow:   "provides",
+	pluginsdk.AbilityHostWindow: "uses",
 }
 
-// HostSupportedAbilities 列出当前 VerdorDaemon 版本支持并向插件握手返回的全部宿主能力清单。
+// HostSupportedAbilities 列出当前 VerdorDaemon 版本支持并向插件握手返回的全部 28 项宿主能力清单。
 // 各波次新 Ability 可在此统一灰度开关或按波次独立回滚。
 var HostSupportedAbilities = []string{
 	pluginsdk.AbilityAITools,
@@ -100,6 +122,8 @@ var HostSupportedAbilities = []string{
 	pluginsdk.AbilityArtifactType,
 	pluginsdk.AbilityHostArtifact,
 	pluginsdk.AbilityHostAuth,
+	pluginsdk.AbilityUIWindow,
+	pluginsdk.AbilityHostWindow,
 }
 
 // AllowedArtifactPermissions 枚举 host.artifact@v1 允许声明的细粒度产物权限白名单（spec/0005 §4.3 · design/0071）。
@@ -108,6 +132,14 @@ var AllowedArtifactPermissions = map[string]struct{}{
 	"artifact:read":    {},
 	"artifact:write":   {},
 	"artifact:comment": {},
+}
+
+// AllowedWindowPermissions 枚举独立窗口与自由悬浮表面允许声明的 window:* 权限白名单（spec/0005 §4.5 · design/0091）。
+// 其中 window:manage 与 window:pointer_vector 为 Default-Deny 敏感权限，window:wasm_eval 为非敏感沙箱标记。
+var AllowedWindowPermissions = map[string]struct{}{
+	"window:manage":         {},
+	"window:pointer_vector": {},
+	"window:wasm_eval":      {},
 }
 
 // AllowedEventDomains 枚举 host.events@v1 允许显式订阅的 11 个真实业务事件域（全部具备宿主生产者，严禁 events:* 通配符）。
@@ -126,8 +158,9 @@ var AllowedEventDomains = map[string]struct{}{
 	"events:approval":   {},
 }
 
-// IsSensitivePermission 报告 perm 是否属于 spec/0005 §6.1、design/0014 §7.1 与 design/0078 v2 规定的敏感业务权限。
-// 所有敏感权限（含 artifact:*、auth:account、git:history、ui:navigate）对全局插件与工作区插件统一实行 Default-Deny，必须由用户显式授权。
+// IsSensitivePermission 报告 perm 是否属于 spec/0005 §6.1、design/0014 §7.1、design/0078 v2 与 design/0091 规定的敏感业务权限。
+// 所有敏感权限（含 artifact:*、auth:account、git:history、ui:navigate、window:manage 与 window:pointer_vector）
+// 对全局插件与工作区插件统一实行 Default-Deny，必须由用户显式授权；window:wasm_eval 为非敏感沙箱标记。
 func IsSensitivePermission(perm string) bool {
 	p := strings.ToLower(strings.TrimSpace(perm))
 	switch {
@@ -144,7 +177,9 @@ func IsSensitivePermission(perm string) bool {
 		strings.HasPrefix(p, "events:"),
 		strings.HasPrefix(p, "artifact:"),
 		strings.HasPrefix(p, "auth:"),
-		p == "ui:navigate":
+		p == "ui:navigate",
+		p == "window:manage",
+		p == "window:pointer_vector":
 		return true
 	default:
 		return false
@@ -237,6 +272,7 @@ type Manifest struct {
 	Permissions   []string                `json:"permissions,omitempty"`   // 申请的细粒度宿主权限列表（如 network:host、secret:key）
 	Links         []LinkRuleConfig        `json:"links,omitempty"`         // 声明用于 link.card@v1 匹配的 URL 规则列表
 	RightSide     *RightSideConfig        `json:"rightSide,omitempty"`     // 可选的右侧栏页签与视图宿主配置
+	Windows       []PluginWindowBlueprint `json:"windows,omitempty"`       // 可选的 ui.window@v1 独立窗口与自由悬浮挂件蓝图列表（上限 8 项，design/0091）
 	Tools         []ToolConfig            `json:"tools,omitempty"`         // 声明暴露给模型调用的静态 AI 工具描述列表
 	ArtifactTypes []ArtifactTypeManifest  `json:"artifactTypes,omitempty"` // 声明由 artifact.type@v1 注册的自定义产物类型包列表（统一 camelCase）
 }
@@ -433,6 +469,103 @@ type RightSideConfig struct {
 	Views          []ManifestRegisteredView `json:"views,omitempty"`          // 握手期下发的静态视图蓝图列表（上限 16 项，design/0078 v2）
 	MobileFallback string                   `json:"mobileFallback,omitempty"` // 移动端不可渲染时的回退提示
 	TuiFallback    string                   `json:"tuiFallback,omitempty"`    // TUI 环境不可渲染时的回退提示
+}
+
+// WindowPopoverConfig 声明 overlay 形态关联的宿主独立无头弹出卡约束（design/0091）。
+type WindowPopoverConfig struct {
+	Enabled   bool   `json:"enabled"`             // 是否允许呼出附属无头 SDUI 弹出卡
+	ViewID    string `json:"viewId,omitempty"`    // declarative 模式下点击默认请求的弹出卡 view_id
+	MaxWidth  uint32 `json:"maxWidth,omitempty"`  // 钳制于 [160, 320]，默认 280
+	MaxHeight uint32 `json:"maxHeight,omitempty"` // 钳制于 [80, 240]，默认 160
+}
+
+// WindowPlatformFallbackConfig 声明移动端 / Web / TUI 端的窗口映射策略（design/0091）。
+type WindowPlatformFallbackConfig struct {
+	Mode            string `json:"mode,omitempty"`            // "declarative" | "in_workbench" | "badge" | "hidden"
+	ViewID          string `json:"viewId,omitempty"`          // 对应端请求的 SDUI view_id
+	StaticViewPath  string `json:"staticViewPath,omitempty"`  // assets 静态插件可选的相对 ui/ JSON 路径
+	LiveCapsuleSync bool   `json:"liveCapsuleSync,omitempty"` // overlay 退后台时是否同步 window_summary 至系统实况胶囊
+}
+
+// PluginWindowBlueprint 声明 ui.window@v1 插件的单个独立窗口（panel）或无边框透明悬浮挂件（overlay）蓝图（design/0091）。
+type PluginWindowBlueprint struct {
+	WindowKey           string                        `json:"windowKey"`                     // 蓝图标识（匹配 ^[a-z][a-z0-9_-]{0,47}$）
+	Preset              string                        `json:"preset"`                        // 窗口形态："panel" | "overlay"
+	Title               string                        `json:"title,omitempty"`               // 窗口标题
+	Icon                string                        `json:"icon,omitempty"`                // Lucide 图标名或相对图标路径
+	AutoOpenOnEnable    bool                          `json:"autoOpenOnEnable,omitempty"`    // 插件启用时是否默认打开此窗口（单插件至多 1 个为 true）
+	AllowPopOutFromTab  bool                          `json:"allowPopOutFromTab,omitempty"`  // panel 专属：是否在 Right Side 页签顶栏显示「拆出为独立窗口」按钮
+	UIMode              string                        `json:"uiMode,omitempty"`              // "declarative"（默认）| "html"
+	Entry               string                        `json:"entry,omitempty"`               // html 模式下相对 ui/ 的入口路径
+	ViewID              string                        `json:"viewId,omitempty"`              // declarative 模式下的 SDUI view_id
+	StaticViewPath      string                        `json:"staticViewPath,omitempty"`      // assets 静态插件的相对 ui/ JSON 视图路径
+	ChromeMode          string                        `json:"chromeMode,omitempty"`          // panel 专属："standard"（默认）| "frameless"
+	DefaultWidth        uint32                        `json:"defaultWidth,omitempty"`        // panel 默认 520；overlay 默认 120（[48, 420]）
+	DefaultHeight       uint32                        `json:"defaultHeight,omitempty"`       // panel 默认 640；overlay 默认 130（[48, 420]）
+	MinWidth            uint32                        `json:"minWidth,omitempty"`            // panel >= 280；overlay >= 48
+	MinHeight           uint32                        `json:"minHeight,omitempty"`           // panel >= 240；overlay >= 48
+	MaxWidth            uint32                        `json:"maxWidth,omitempty"`            // overlay <= 420；panel 0 表示跟随 85% workArea
+	MaxHeight           uint32                        `json:"maxHeight,omitempty"`           // overlay <= 420；panel 0 表示跟随 85% workArea
+	Resizable           *bool                         `json:"resizable,omitempty"`           // panel 默认 true；overlay 默认 false
+	AlwaysOnTop         *bool                         `json:"alwaysOnTop,omitempty"`         // panel 默认 false；overlay 默认 true
+	Transparent         *bool                         `json:"transparent,omitempty"`         // overlay 默认 true；panel 默认 false
+	ClickThrough        string                        `json:"clickThrough,omitempty"`        // overlay 专属："none" | "regions" | "dynamic_hit_test"
+	SnapToEdge          bool                          `json:"snapToEdge,omitempty"`          // overlay 松手靠近屏边是否自动吸附
+	ShowOnAllWorkspaces bool                          `json:"showOnAllWorkspaces,omitempty"` // 跨虚拟桌面空间可见
+	Popover             *WindowPopoverConfig          `json:"popover,omitempty"`             // overlay 可选附属无头弹出卡配置
+	Mobile              *WindowPlatformFallbackConfig `json:"mobile,omitempty"`              // VerdorMobile 呈现配置（严禁 html）
+	Web                 *WindowPlatformFallbackConfig `json:"web,omitempty"`                 // VerdorWeb 呈现配置
+	Tui                 *WindowPlatformFallbackConfig `json:"tui,omitempty"`                 // VerdorCLI 呈现配置
+}
+
+// EffectiveResizable 返回归一化后的窗口可缩放标记（panel 默认 true，overlay 默认 false）。
+func (bp *PluginWindowBlueprint) EffectiveResizable() bool {
+	if bp == nil {
+		return false
+	}
+	if bp.Resizable != nil {
+		return *bp.Resizable
+	}
+	return bp.Preset == pluginsdk.WindowPresetPanel
+}
+
+// EffectiveAlwaysOnTop 返回归一化后的窗口置顶标记（overlay 默认 true，panel 默认 false）。
+func (bp *PluginWindowBlueprint) EffectiveAlwaysOnTop() bool {
+	if bp == nil {
+		return false
+	}
+	if bp.AlwaysOnTop != nil {
+		return *bp.AlwaysOnTop
+	}
+	return bp.Preset == pluginsdk.WindowPresetOverlay
+}
+
+// EffectiveTransparent 返回归一化后的窗口全透明标记（overlay 默认 true，panel 默认 false）。
+func (bp *PluginWindowBlueprint) EffectiveTransparent() bool {
+	if bp == nil {
+		return false
+	}
+	if bp.Transparent != nil {
+		return *bp.Transparent
+	}
+	return bp.Preset == pluginsdk.WindowPresetOverlay
+}
+
+// FindWindowBlueprint 在 manifest.Windows 中按 windowKey 查找已登记的静态窗口蓝图；未命中返回 nil。
+func (m *Manifest) FindWindowBlueprint(windowKey string) *PluginWindowBlueprint {
+	if m == nil {
+		return nil
+	}
+	key := strings.TrimSpace(windowKey)
+	if key == "" {
+		return nil
+	}
+	for i := range m.Windows {
+		if m.Windows[i].WindowKey == key {
+			return &m.Windows[i]
+		}
+	}
+	return nil
 }
 
 // ToolConfig 声明由插件暴露给 AI 模型调用的单个静态工具契约。
@@ -735,6 +868,14 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 		}
 	}
 
+	// spec/0005 §4.5 · design/0091：mcp 禁声明 ui.window@v1；mcp / assets 禁声明 host.window@v1。
+	if m.Runtime.Kind == "mcp" && m.HasProvidedAbility(pluginsdk.AbilityUIWindow) {
+		return fmt.Errorf("ability %q is forbidden for runtime.kind=%q", pluginsdk.AbilityUIWindow, m.Runtime.Kind)
+	}
+	if (m.Runtime.Kind == "mcp" || m.Runtime.Kind == "assets") && m.HasUsedAbility(pluginsdk.AbilityHostWindow) {
+		return fmt.Errorf("ability %q is forbidden for runtime.kind=%q (only grpc, wasm, or builtin allowed)", pluginsdk.AbilityHostWindow, m.Runtime.Kind)
+	}
+
 	if m.HasProvidedAbility(pluginsdk.AbilityArtifactType) && len(m.ArtifactTypes) == 0 {
 		return fmt.Errorf("ability %q requires at least one entry in artifactTypes", pluginsdk.AbilityArtifactType)
 	}
@@ -813,6 +954,11 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 				return fmt.Errorf("unsupported artifact permission %q (allowed: artifact:read, artifact:write, artifact:comment)", perm)
 			}
 		}
+		if strings.HasPrefix(lowerPerm, "window:") {
+			if _, ok := AllowedWindowPermissions[trimmed]; !ok {
+				return fmt.Errorf("unsupported window permission %q (allowed: window:manage, window:pointer_vector, window:wasm_eval)", perm)
+			}
+		}
 	}
 
 	for i := range m.Links {
@@ -869,6 +1015,10 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 			}
 			m.RightSide.Sheet.DefaultWidthRatio = ClampSheetWidthRatio(m.RightSide.Sheet.DefaultWidthRatio)
 		}
+	}
+
+	if err := validateWindowBlueprints(m); err != nil {
+		return err
 	}
 
 	for _, tool := range m.Tools {
@@ -1032,8 +1182,274 @@ var (
 	abilityRegex          = regexp.MustCompile(`^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*@v[1-9][0-9]*$`) // 开放能力标识符格式正则
 	toolNameRegex         = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)                         // 插件工具名称格式正则
 	artifactTypeNameRegex = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,47}$`)                         // 自定义产物类型标识格式正则
+	windowKeyRegex        = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)                         // 独立窗口蓝图/实例键名格式正则（design/0091）
 	reservedPrefixes      = []string{"verdor-", "core-", "builtin-", "system-"}                   // 仅允许内置插件通道使用的保留前缀
 )
+
+func boolPtrCopy(v bool) *bool { return &v }
+
+func isSafeManifestRelPath(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "/") ||
+		strings.Contains(trimmed, `\`) || strings.ContainsRune(trimmed, '\x00') ||
+		strings.Contains(trimmed, "://") {
+		return false
+	}
+	if len(trimmed) >= 2 && trimmed[1] == ':' && ((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) {
+		return false
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(trimmed), "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func validateWindowBlueprints(m *Manifest) error {
+	if m.HasProvidedAbility(pluginsdk.AbilityUIWindow) && len(m.Windows) == 0 {
+		return fmt.Errorf("ability %q requires at least one entry in windows", pluginsdk.AbilityUIWindow)
+	}
+	if len(m.Windows) > MaxPluginWindowBlueprints {
+		return fmt.Errorf("windows has %d entries (max %d)", len(m.Windows), MaxPluginWindowBlueprints)
+	}
+	if len(m.Windows) == 0 {
+		return nil
+	}
+
+	seenKeys := make(map[string]struct{}, len(m.Windows))
+	autoOpenCount := 0
+	for i := range m.Windows {
+		bp := &m.Windows[i]
+		key := strings.TrimSpace(bp.WindowKey)
+		if !windowKeyRegex.MatchString(key) {
+			return fmt.Errorf("invalid windows[%d].windowKey %q (must match %s)", i, bp.WindowKey, windowKeyRegex.String())
+		}
+		if _, dup := seenKeys[key]; dup {
+			return fmt.Errorf("duplicate windows windowKey %q", key)
+		}
+		seenKeys[key] = struct{}{}
+		bp.WindowKey = key
+
+		preset := strings.ToLower(strings.TrimSpace(bp.Preset))
+		if preset != pluginsdk.WindowPresetPanel && preset != pluginsdk.WindowPresetOverlay {
+			return fmt.Errorf("invalid windows[%d].preset %q (expected panel or overlay)", i, bp.Preset)
+		}
+		bp.Preset = preset
+
+		if bp.AutoOpenOnEnable {
+			autoOpenCount++
+		}
+
+		bp.Title = strings.TrimSpace(bp.Title)
+		bp.Icon = strings.TrimSpace(bp.Icon)
+		if bp.Icon != "" && !isSafeManifestRelPath(bp.Icon) {
+			return fmt.Errorf("windows[%d].icon %q must be a safe icon name or relative path", i, bp.Icon)
+		}
+
+		uiMode := strings.ToLower(strings.TrimSpace(bp.UIMode))
+		if uiMode == "" {
+			uiMode = "declarative"
+		}
+		if uiMode != "declarative" && uiMode != "html" {
+			return fmt.Errorf("invalid windows[%d].uiMode %q (expected declarative or html)", i, bp.UIMode)
+		}
+		if uiMode == "html" && !m.HasProvidedAbility(pluginsdk.AbilityUIIframe) {
+			return fmt.Errorf("windows[%d] with uiMode=\"html\" requires ability %q", i, pluginsdk.AbilityUIIframe)
+		}
+		if uiMode == "declarative" && m.Runtime.Kind != "assets" && !m.HasProvidedAbility(pluginsdk.AbilityUISDUI) {
+			return fmt.Errorf("windows[%d] with uiMode=\"declarative\" requires ability %q", i, pluginsdk.AbilityUISDUI)
+		}
+		bp.UIMode = uiMode
+
+		bp.Entry = strings.TrimSpace(bp.Entry)
+		if bp.Entry != "" && !isSafeManifestRelPath(bp.Entry) {
+			return fmt.Errorf("windows[%d].entry %q must be a safe relative path", i, bp.Entry)
+		}
+		bp.ViewID = strings.TrimSpace(bp.ViewID)
+		bp.StaticViewPath = strings.TrimSpace(bp.StaticViewPath)
+		if bp.StaticViewPath != "" && !isSafeManifestRelPath(bp.StaticViewPath) {
+			return fmt.Errorf("windows[%d].staticViewPath %q must be a safe relative path", i, bp.StaticViewPath)
+		}
+
+		chromeMode := strings.ToLower(strings.TrimSpace(bp.ChromeMode))
+		if chromeMode == "" {
+			if preset == pluginsdk.WindowPresetOverlay {
+				chromeMode = pluginsdk.WindowChromeFrameless
+			} else {
+				chromeMode = pluginsdk.WindowChromeStandard
+			}
+		} else if chromeMode != pluginsdk.WindowChromeStandard && chromeMode != pluginsdk.WindowChromeFrameless {
+			return fmt.Errorf("invalid windows[%d].chromeMode %q (expected standard or frameless)", i, bp.ChromeMode)
+		}
+		bp.ChromeMode = chromeMode
+
+		clickThrough := strings.ToLower(strings.TrimSpace(bp.ClickThrough))
+		if clickThrough == "" {
+			clickThrough = pluginsdk.WindowClickThroughNone
+		} else if clickThrough != pluginsdk.WindowClickThroughNone &&
+			clickThrough != pluginsdk.WindowClickThroughRegions &&
+			clickThrough != pluginsdk.WindowClickThroughDynamic {
+			return fmt.Errorf("invalid windows[%d].clickThrough %q (expected none, regions, or dynamic_hit_test)", i, bp.ClickThrough)
+		}
+		bp.ClickThrough = clickThrough
+
+		if preset == pluginsdk.WindowPresetPanel {
+			if bp.MinWidth == 0 {
+				bp.MinWidth = MinPanelWindowWidth
+			} else if bp.MinWidth < MinPanelWindowWidth {
+				return fmt.Errorf("windows[%d] (panel).minWidth %d must be >= %d", i, bp.MinWidth, MinPanelWindowWidth)
+			}
+			if bp.MinHeight == 0 {
+				bp.MinHeight = MinPanelWindowHeight
+			} else if bp.MinHeight < MinPanelWindowHeight {
+				return fmt.Errorf("windows[%d] (panel).minHeight %d must be >= %d", i, bp.MinHeight, MinPanelWindowHeight)
+			}
+			if bp.MaxWidth > 0 && bp.MaxWidth < bp.MinWidth {
+				return fmt.Errorf("windows[%d] (panel).maxWidth %d must be >= minWidth %d", i, bp.MaxWidth, bp.MinWidth)
+			}
+			if bp.MaxHeight > 0 && bp.MaxHeight < bp.MinHeight {
+				return fmt.Errorf("windows[%d] (panel).maxHeight %d must be >= minHeight %d", i, bp.MaxHeight, bp.MinHeight)
+			}
+			if bp.DefaultWidth == 0 {
+				w := max(DefaultPanelWindowWidth, bp.MinWidth)
+				if bp.MaxWidth > 0 && w > bp.MaxWidth {
+					w = bp.MaxWidth
+				}
+				bp.DefaultWidth = w
+			} else if bp.DefaultWidth < bp.MinWidth || (bp.MaxWidth > 0 && bp.DefaultWidth > bp.MaxWidth) {
+				return fmt.Errorf("windows[%d] (panel).defaultWidth %d out of range [%d, %d]", i, bp.DefaultWidth, bp.MinWidth, bp.MaxWidth)
+			}
+			if bp.DefaultHeight == 0 {
+				h := max(DefaultPanelWindowHeight, bp.MinHeight)
+				if bp.MaxHeight > 0 && h > bp.MaxHeight {
+					h = bp.MaxHeight
+				}
+				bp.DefaultHeight = h
+			} else if bp.DefaultHeight < bp.MinHeight || (bp.MaxHeight > 0 && bp.DefaultHeight > bp.MaxHeight) {
+				return fmt.Errorf("windows[%d] (panel).defaultHeight %d out of range [%d, %d]", i, bp.DefaultHeight, bp.MinHeight, bp.MaxHeight)
+			}
+			if bp.Resizable == nil {
+				bp.Resizable = boolPtrCopy(true)
+			}
+			if bp.AlwaysOnTop == nil {
+				bp.AlwaysOnTop = boolPtrCopy(false)
+			}
+			if bp.Transparent == nil {
+				bp.Transparent = boolPtrCopy(false)
+			}
+		} else {
+			// overlay 严苛限幅 [48, 420]，默认 120x130，resizable 默认 false，transparent/alwaysOnTop 默认 true。
+			for _, dim := range []struct {
+				name string
+				val  uint32
+			}{
+				{"minWidth", bp.MinWidth},
+				{"minHeight", bp.MinHeight},
+				{"maxWidth", bp.MaxWidth},
+				{"maxHeight", bp.MaxHeight},
+				{"defaultWidth", bp.DefaultWidth},
+				{"defaultHeight", bp.DefaultHeight},
+			} {
+				if dim.val != 0 && (dim.val < MinOverlayWindowSize || dim.val > MaxOverlayWindowSize) {
+					return fmt.Errorf("windows[%d] (overlay).%s %d must be within [%d, %d]",
+						i, dim.name, dim.val, MinOverlayWindowSize, MaxOverlayWindowSize)
+				}
+			}
+			if bp.MinWidth == 0 {
+				bp.MinWidth = MinOverlayWindowSize
+			}
+			if bp.MinHeight == 0 {
+				bp.MinHeight = MinOverlayWindowSize
+			}
+			if bp.MaxWidth == 0 {
+				bp.MaxWidth = MaxOverlayWindowSize
+			}
+			if bp.MaxHeight == 0 {
+				bp.MaxHeight = MaxOverlayWindowSize
+			}
+			if bp.MinWidth > bp.MaxWidth {
+				return fmt.Errorf("windows[%d] (overlay).minWidth %d exceeds maxWidth %d", i, bp.MinWidth, bp.MaxWidth)
+			}
+			if bp.MinHeight > bp.MaxHeight {
+				return fmt.Errorf("windows[%d] (overlay).minHeight %d exceeds maxHeight %d", i, bp.MinHeight, bp.MaxHeight)
+			}
+			if bp.DefaultWidth == 0 {
+				bp.DefaultWidth = clampUint32Range(DefaultOverlayWindowWidth, bp.MinWidth, bp.MaxWidth)
+			} else if bp.DefaultWidth < bp.MinWidth || bp.DefaultWidth > bp.MaxWidth {
+				return fmt.Errorf("windows[%d] (overlay).defaultWidth %d out of range [%d, %d]", i, bp.DefaultWidth, bp.MinWidth, bp.MaxWidth)
+			}
+			if bp.DefaultHeight == 0 {
+				bp.DefaultHeight = clampUint32Range(DefaultOverlayWindowHeight, bp.MinHeight, bp.MaxHeight)
+			} else if bp.DefaultHeight < bp.MinHeight || bp.DefaultHeight > bp.MaxHeight {
+				return fmt.Errorf("windows[%d] (overlay).defaultHeight %d out of range [%d, %d]", i, bp.DefaultHeight, bp.MinHeight, bp.MaxHeight)
+			}
+			if bp.Resizable == nil {
+				bp.Resizable = boolPtrCopy(false)
+			}
+			if bp.AlwaysOnTop == nil {
+				bp.AlwaysOnTop = boolPtrCopy(true)
+			}
+			if bp.Transparent == nil {
+				bp.Transparent = boolPtrCopy(true)
+			}
+		}
+
+		if bp.Popover != nil {
+			bp.Popover.ViewID = strings.TrimSpace(bp.Popover.ViewID)
+			if bp.Popover.MaxWidth == 0 {
+				bp.Popover.MaxWidth = DefaultWindowPopoverWidth
+			} else {
+				bp.Popover.MaxWidth = clampUint32Range(bp.Popover.MaxWidth, MinWindowPopoverWidth, MaxWindowPopoverWidth)
+			}
+			if bp.Popover.MaxHeight == 0 {
+				bp.Popover.MaxHeight = DefaultWindowPopoverHeight
+			} else {
+				bp.Popover.MaxHeight = clampUint32Range(bp.Popover.MaxHeight, MinWindowPopoverHeight, MaxWindowPopoverHeight)
+			}
+		}
+
+		for _, plat := range []struct {
+			name string
+			cfg  *WindowPlatformFallbackConfig
+		}{
+			{"mobile", bp.Mobile},
+			{"web", bp.Web},
+			{"tui", bp.Tui},
+		} {
+			if plat.cfg == nil {
+				continue
+			}
+			pmode := strings.ToLower(strings.TrimSpace(plat.cfg.Mode))
+			switch pmode {
+			case "", "declarative", "in_workbench", "badge", "hidden":
+				plat.cfg.Mode = pmode
+			default:
+				return fmt.Errorf("invalid windows[%d].%s.mode %q (expected declarative, in_workbench, badge, or hidden)", i, plat.name, plat.cfg.Mode)
+			}
+			plat.cfg.ViewID = strings.TrimSpace(plat.cfg.ViewID)
+			plat.cfg.StaticViewPath = strings.TrimSpace(plat.cfg.StaticViewPath)
+			if plat.cfg.StaticViewPath != "" && !isSafeManifestRelPath(plat.cfg.StaticViewPath) {
+				return fmt.Errorf("windows[%d].%s.staticViewPath %q must be a safe relative path", i, plat.name, plat.cfg.StaticViewPath)
+			}
+		}
+	}
+
+	if autoOpenCount > 1 {
+		return fmt.Errorf("windows allows at most 1 blueprint with autoOpenOnEnable=true (got %d)", autoOpenCount)
+	}
+	return nil
+}
+
+func clampUint32Range(v, minVal, maxVal uint32) uint32 {
+	if v < minVal {
+		return minVal
+	}
+	if maxVal > 0 && v > maxVal {
+		return maxVal
+	}
+	return v
+}
 
 func splitPathSegments(p string) []string {
 	trimmed := strings.Trim(p, "/")

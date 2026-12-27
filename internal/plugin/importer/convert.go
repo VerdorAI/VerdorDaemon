@@ -128,6 +128,25 @@ func InspectResolvedSourceLocalized(
 		ins.ReadmeMarkdown = readmeBody
 	}
 
+	// 1.5 Codex 静态精灵图集包（design/0091）：转换为标准 ui.window@v1 + ui.sdui@v1 声明式资产包。
+	if pkg.CodexPet != nil {
+		ins.codexPet = pkg.CodexPet
+		ins.BundleComponents = append(ins.BundleComponents, BundleComponent{
+			Kind:        "window",
+			Name:        "mascot",
+			Description: pkg.CodexPet.Description,
+			RelPath:     "ui/" + pkg.CodexPet.SpritesheetFile,
+			SupportMode: "native",
+		})
+		ins.Compatibility = append(ins.Compatibility, CompatEntryWithStatus{
+			AssetKind: "window",
+			Name:      "mascot",
+			Target:    "ui/" + pkg.CodexPet.SpritesheetFile,
+			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SUPPORTED,
+			Note:      fmt.Sprintf("Codex sprite v%d (%dx%d)", pkg.CodexPet.SpriteVersion, pkg.CodexPet.ImageWidth, pkg.CodexPet.ImageHeight),
+		})
+	}
+
 	// 2. Skills 扫描（保留插件原始相对技能目录与组件描述）
 	seenSkills := make(map[string]struct{})
 	seenSkillDirs := make(map[string]struct{})

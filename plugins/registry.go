@@ -7,6 +7,7 @@ import (
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	ghplugin "github.com/VerdorAI/VerdorDaemon/plugins/github"
+	petplugin "github.com/VerdorAI/VerdorDaemon/plugins/pet"
 )
 
 // ==============================
@@ -28,6 +29,7 @@ type BuiltinSpec struct {
 // BuiltinSpecs 按确定性顺序返回全部随 VerdorDaemon 内置交付的官方插件规格列表。
 func BuiltinSpecs() []BuiltinSpec {
 	gh := ghplugin.NewPlugin()
+	pet := petplugin.NewPlugin()
 	return []BuiltinSpec{
 		{
 			ID:           ghplugin.PluginID,
@@ -36,6 +38,14 @@ func BuiltinSpecs() []BuiltinSpec {
 			Server:       gh.Server(),
 			OnActivate:   gh.OnActivate,
 			OnDeactivate: gh.OnDeactivate,
+		},
+		{
+			ID:           petplugin.PluginID,
+			ManifestRaw:  petplugin.ManifestRaw(),
+			AssetsFS:     petplugin.AssetsFS(),
+			Server:       pet.Server(),
+			OnActivate:   pet.OnActivate,
+			OnDeactivate: pet.OnDeactivate,
 		},
 	}
 }
