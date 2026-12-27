@@ -29,6 +29,47 @@ func TestFillSubagentMetadata(t *testing.T) {
 	}
 }
 
+func TestFillSubagentMetadataModelAuthority(t *testing.T) {
+	if got := NormalizeSubagentModel(" inherit "); got != "" {
+		t.Fatalf("expected inherit placeholder filtered, got %q", got)
+	}
+	if got := NormalizeSubagentModel("<synthetic>"); got != "" {
+		t.Fatalf("expected synthetic placeholder filtered, got %q", got)
+	}
+
+	// 1. 入参短别名被真实运行时模型升级
+	prevAlias := &corev1.ExternalSubagentSnapshot{
+		SubagentId:    "agy-subagent:tc-1",
+		ModelId:       "pro",
+		ModelProvider: "google",
+	}
+	runtimeUpdate := &corev1.ExternalSubagentSnapshot{
+		SubagentId: "agy-subagent:tc-1",
+		ModelId:    "gemini-4-carbon-high",
+	}
+	FillSubagentMetadata(runtimeUpdate, prevAlias)
+	if runtimeUpdate.ModelId != "gemini-4-carbon-high" || runtimeUpdate.ModelProvider != "google" {
+		t.Fatalf("expected alias upgraded to runtime model preserving provider, got %+v", runtimeUpdate)
+	}
+
+	// 2. 终态携带空模型或短别名/展示名均不得反向降级已捕获的规范运行时模型
+	terminalEmpty := &corev1.ExternalSubagentSnapshot{SubagentId: "agy-subagent:tc-1", State: "idle"}
+	FillSubagentMetadata(terminalEmpty, runtimeUpdate)
+	if terminalEmpty.ModelId != "gemini-4-carbon-high" {
+		t.Fatalf("expected empty terminal model to preserve runtime model, got %q", terminalEmpty.ModelId)
+	}
+
+	terminalAlias := &corev1.ExternalSubagentSnapshot{
+		SubagentId: "agy-subagent:tc-1",
+		ModelId:    "Gemini Carbon (High)",
+		State:      "idle",
+	}
+	FillSubagentMetadata(terminalAlias, runtimeUpdate)
+	if terminalAlias.ModelId != "gemini-4-carbon-high" {
+		t.Fatalf("expected display label not to downgrade canonical runtime model, got %q", terminalAlias.ModelId)
+	}
+}
+
 func TestCloneSlashCommands(t *testing.T) {
 	if CloneSlashCommands(nil) != nil {
 		t.Fatal("empty actor snapshot should be nil")

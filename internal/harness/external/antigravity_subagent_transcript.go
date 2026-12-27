@@ -16,6 +16,7 @@ import (
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
+	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -75,6 +76,7 @@ type agyWatchedSubagent struct {
 	lineBuf          []byte
 	skipOversized    bool
 	lastStepIndex    int
+	observedModel    string
 	pendingTools     []agyPendingTranscriptTool
 }
 
@@ -89,6 +91,7 @@ type agyTranscriptLine struct {
 	Type      string              `json:"type"`
 	Status    string              `json:"status"`
 	CreatedAt string              `json:"created_at"`
+	Model     string              `json:"model"`
 	ExitCode  *int                `json:"exit_code"`
 	Thinking  string              `json:"thinking"`
 	Content   string              `json:"content"`
@@ -987,6 +990,20 @@ func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, pa
 	switch strings.ToUpper(strings.TrimSpace(line.Type)) {
 	case "PLANNER_RESPONSE":
 		slot.pendingTools = nil
+		if cleanModel := runtimesnapshot.NormalizeSubagentModel(line.Model); cleanModel != "" && cleanModel != slot.observedModel {
+			slot.observedModel = cleanModel
+			events = append(events, contracts.CanonicalEvent{
+				Kind:                contracts.CanonicalEventSubagentUpdated,
+				SubagentID:          slot.subagentID,
+				ParentToolCallID:    slot.parentToolCallID,
+				RecognitionTier:     "heuristic",
+				SubagentTitle:       slot.title,
+				SubagentDescription: slot.prompt,
+				SubagentModel:       cleanModel,
+				SubagentState:       "running",
+				TimestampUnixMs:     stepTsMs,
+			})
+		}
 		if thinking := strings.TrimSpace(line.Thinking); thinking != "" {
 			events = append(events, contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventThinkingDelta,

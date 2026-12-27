@@ -58,7 +58,8 @@ type antigravityStreamSession struct {
 	boundary          streamBoundary
 	activeTurn        *activeTurnState                 // 当前活跃交互回合；空闲时为 nil
 	lastContextWindow *contracts.ContextWindowSnapshot // 最近单步真实上下文窗口占用快照
-	metaSubagents     map[string]struct{}              // 已宣告过的 stream-json L2 虚拟子代理 ID（"meta:<parentToolUseId>"）集合
+	metaSubagents           map[string]struct{}              // 已宣告过的 stream-json L2 虚拟子代理 ID（"meta:<parentToolUseId>"）集合
+	metaSubagentModels      map[string]string                // stream-json L2 虚拟子代理最近一次已上报的权威模型（用于按 subID 去重）
 	agySubagents            *agySubagentTracker              // stream-json 模式下 Antigravity 子代理实时生命周期追踪器（受 mu 保护）
 	agySubagentBridge       *agySubagentTranscriptBridge     // stream-json 模式下 Antigravity 子代理 transcript 实时采集桥
 	agySubagentPollInterval time.Duration                    // 可选：测试覆盖子代理 transcript 轮询间隔；<=0 采用默认值 250ms

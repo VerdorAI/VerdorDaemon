@@ -762,6 +762,8 @@ message ExternalSubagentSnapshot {
   bool can_cancel = 8;
   string cwd = 9;
   int64 updated_unix_ms = 10;
+  string model_id = 11;
+  string model_provider = 12;
 }
 
 message SubagentUpdatedEvent {

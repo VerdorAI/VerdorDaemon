@@ -21,6 +21,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
+	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
@@ -90,6 +91,7 @@ type claudeSession struct {
 	toolStartTimes    map[string]time.Time
 	toolArgTracker    *harness.ToolArgStreamTracker
 	asyncSubagents    map[string]string // 后台异步子代理 agentId/task_id -> 规范 SubagentID（"claude-task:<toolUseID>"）
+	subagentModels    map[string]string // 子代理规范 SubagentID -> 最近已上报的权威模型标识（防重复广播与短别名降级）
 	pendingApprovals  map[string]claudePendingApproval
 	redoStack         []contracts.RollbackRedoToken
 	procDoneCh        chan struct{}
@@ -112,6 +114,7 @@ func newClaudeSession(sup *supervisor.ProcessSupervisor, cfg claudeLaunchConfig)
 		toolStartTimes:    make(map[string]time.Time),
 		toolArgTracker:    harness.NewToolArgStreamTracker(harness.ToolArgStreamTrackerOptions{}),
 		asyncSubagents:    make(map[string]string),
+		subagentModels:    make(map[string]string),
 		pendingApprovals:  make(map[string]claudePendingApproval),
 	}
 	if s.externalSessionID != "" {
@@ -1240,6 +1243,7 @@ func (s *claudeSession) handleClaudeSubagentSystemFrame(frame claudeInboundFrame
 	switch frame.Subtype {
 	case "task_started", "task_progress":
 		summary := strings.TrimSpace(frame.Summary)
+		subModel, _ := s.recordSubagentModelIfChanged(subID, frame.Model)
 		s.emitter.Emit(contracts.CanonicalEvent{
 			Kind:                contracts.CanonicalEventSubagentUpdated,
 			SubagentID:          subID,
@@ -1247,6 +1251,7 @@ func (s *claudeSession) handleClaudeSubagentSystemFrame(frame claudeInboundFrame
 			RecognitionTier:     "meta_transcript",
 			SubagentTitle:       strings.TrimSpace(frame.Description),
 			SubagentDescription: summary,
+			SubagentModel:       subModel,
 			SubagentState:       "running",
 		})
 		if frame.Subtype == "task_progress" && summary != "" {
@@ -1317,6 +1322,21 @@ func (s *claudeSession) handleStreamEventFrame(frame claudeInboundFrame) {
 	streamKey := fmt.Sprintf("%s:%d", parentTU, frame.Event.Index)
 
 	switch frame.Event.Type {
+	case "message_start":
+		if parentTU != "" && frame.Event.Message != nil {
+			if model, changed := s.recordSubagentModelIfChanged(subID, frame.Event.Message.Model); changed {
+				s.emitter.Emit(contracts.CanonicalEvent{
+					Kind:             contracts.CanonicalEventSubagentUpdated,
+					SubagentID:       subID,
+					ParentToolCallID: parentTU,
+					RecognitionTier:  "meta_transcript",
+					SubagentModel:    model,
+					SubagentState:    "running",
+				})
+			}
+		}
+		return
+
 	case "content_block_start":
 		blk := frame.Event.ContentBlock
 		if blk == nil || blk.Type != "tool_use" || strings.TrimSpace(blk.ID) == "" {
@@ -1396,6 +1416,19 @@ func (s *claudeSession) handleAssistantFrame(frame claudeInboundFrame) {
 	if frame.Message == nil {
 		return
 	}
+	if parentTU != "" {
+		subID := "claude-task:" + parentTU
+		if model, changed := s.recordSubagentModelIfChanged(subID, frame.Message.Model); changed {
+			s.emitter.Emit(contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventSubagentUpdated,
+				SubagentID:       subID,
+				ParentToolCallID: parentTU,
+				RecognitionTier:  "meta_transcript",
+				SubagentModel:    model,
+				SubagentState:    "running",
+			})
+		}
+	}
 	emit := s.scopedEmitterForParentTool(parentTU)
 	msgID := strings.TrimSpace(frame.Message.ID)
 	for _, block := range frame.Message.Content {
@@ -1431,12 +1464,15 @@ func (s *claudeSession) handleAssistantFrame(frame claudeInboundFrame) {
 
 			if parentTU == "" && isClaudeSubagentSpawnerTool(block.Name) {
 				subID := "claude-task:" + block.ID
+				requestedModel := extractClaudeSubagentModel(block.Input)
+				subModel, _ := s.recordSubagentModelIfChanged(subID, requestedModel)
 				s.emitter.Emit(contracts.CanonicalEvent{
 					Kind:             contracts.CanonicalEventSubagentUpdated,
 					SubagentID:       subID,
 					ParentToolCallID: block.ID,
 					RecognitionTier:  "meta_transcript",
 					SubagentTitle:    extractClaudeSubagentTitle(block.Input, block.Name),
+					SubagentModel:    subModel,
 					SubagentState:    "running",
 				})
 			}
@@ -1456,6 +1492,19 @@ func (s *claudeSession) handleUserFrame(frame claudeInboundFrame) {
 	}
 	if frame.Message == nil {
 		return
+	}
+	if parentTU != "" {
+		subID := "claude-task:" + parentTU
+		if model, changed := s.recordSubagentModelIfChanged(subID, frame.Message.Model); changed {
+			s.emitter.Emit(contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventSubagentUpdated,
+				SubagentID:       subID,
+				ParentToolCallID: parentTU,
+				RecognitionTier:  "meta_transcript",
+				SubagentModel:    model,
+				SubagentState:    "running",
+			})
+		}
 	}
 	emit := s.scopedEmitterForParentTool(parentTU)
 	for _, block := range frame.Message.Content {
@@ -1743,6 +1792,36 @@ func isClaudeSubagentSpawnerTool(name string) bool {
 	default:
 		return false
 	}
+}
+
+func (s *claudeSession) recordSubagentModelIfChanged(subID, rawModel string) (string, bool) {
+	cleanID := strings.TrimSpace(subID)
+	normalized := runtimesnapshot.NormalizeSubagentModel(rawModel)
+	if cleanID == "" || normalized == "" {
+		return "", false
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.subagentModels == nil {
+		s.subagentModels = make(map[string]string)
+	}
+	prev := s.subagentModels[cleanID]
+	selected := runtimesnapshot.SelectAuthoritativeSubagentModel(prev, normalized)
+	if selected == "" || selected == prev {
+		return "", false
+	}
+	s.subagentModels[cleanID] = selected
+	return selected, true
+}
+
+func extractClaudeSubagentModel(raw json.RawMessage) string {
+	obj := decodeJSONObject(string(raw))
+	if len(obj) == 0 {
+		return ""
+	}
+	return runtimesnapshot.NormalizeSubagentModel(
+		readJSONStringField(obj, "model", "Model", "model_id", "modelId"),
+	)
 }
 
 func extractClaudeSubagentTitle(raw json.RawMessage, fallback string) string {

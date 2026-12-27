@@ -1061,6 +1061,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			CanCancel:        ev.SubagentCanCancel,
 			Cwd:              subCWD,
 			UpdatedUnixMs:    nowMs,
+			ModelId:          runtimesnapshot.NormalizeSubagentModel(ev.SubagentModel),
+			ModelProvider:    strings.TrimSpace(ev.SubagentModelProvider),
 		}
 		runtimesnapshot.FillSubagentMetadata(snap, prevSnap)
 		a.externalSubagents[subID] = proto.Clone(snap).(*corev1.ExternalSubagentSnapshot)

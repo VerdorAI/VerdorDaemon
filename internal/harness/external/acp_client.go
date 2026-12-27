@@ -15,6 +15,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
+	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -100,6 +101,7 @@ func emitSubagentBindingAnnouncement(sess *acpSession, binding *acpSubagentBindi
 		RecognitionTier:     "acp_native",
 		SubagentTitle:       binding.Title,
 		SubagentDescription: binding.Description,
+		SubagentModel:       binding.Model,
 		SubagentState:       binding.State,
 		SubagentIdleReason:  binding.IdleReason,
 		SubagentCanCancel:   binding.CanCancel,
@@ -118,7 +120,7 @@ func replayEarlySubagentUpdates(sess *acpSession, binding *acpSubagentBinding, u
 	}
 }
 
-func (s *acpSession) ensureMetaSubagentAnnounced(virtualID, parentTCID, title string, nowMs int64) {
+func (s *acpSession) ensureMetaSubagentAnnounced(virtualID, parentTCID, title, model string, nowMs int64) {
 	if virtualID == "" {
 		return
 	}
@@ -143,10 +145,21 @@ func (s *acpSession) ensureMetaSubagentAnnounced(virtualID, parentTCID, title st
 		ParentToolCallID:  parentTCID,
 		RecognitionTier:   "meta_transcript",
 		SubagentTitle:     title,
+		SubagentModel:     runtimesnapshot.NormalizeSubagentModel(model),
 		SubagentState:     "running",
 		SubagentCanCancel: false,
 		TimestampUnixMs:   nowMs,
 	})
+}
+
+func extractSubagentModelFromInputJSON(inputJSON string) string {
+	obj := decodeJSONObject(inputJSON)
+	if len(obj) == 0 {
+		return ""
+	}
+	return runtimesnapshot.NormalizeSubagentModel(
+		readJSONStringField(obj, "model", "Model", "model_id", "modelId"),
+	)
 }
 
 func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params acp.SessionNotification) error {
@@ -187,7 +200,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 					effectiveSubID, parentTCID, _, shouldAnnounce = resolveParentToolSubagentLocked(sess, cc)
 					sess.mu.Unlock()
 					if shouldAnnounce {
-						sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", nowMs)
+						sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", "", nowMs)
 					}
 				}
 			}
@@ -217,7 +230,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 					effectiveSubID, parentTCID, _, shouldAnnounce = resolveParentToolSubagentLocked(sess, cc)
 					sess.mu.Unlock()
 					if shouldAnnounce {
-						sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", nowMs)
+						sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", "", nowMs)
 					}
 				}
 			}
@@ -312,10 +325,10 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		}
 
 		if shouldAnnounceParentMeta {
-			sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", nowMs)
+			sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", "", nowMs)
 		}
 		if isMetaStart {
-			sess.ensureMetaSubagentAnnounced(linkedSubID, tcID, tc.Title, nowMs)
+			sess.ensureMetaSubagentAnnounced(linkedSubID, tcID, tc.Title, extractSubagentModelFromInputJSON(inputJSON), nowMs)
 		}
 
 		sess.emit(contracts.CanonicalEvent{
@@ -544,14 +557,13 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				TimestampUnixMs:   nowMs,
 			})
 		}
+		effectiveInput := utility.FirstNonBlank(enrichedInput, prevInput)
 		if shouldAnnounceParentMeta {
-			sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", nowMs)
+			sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", "", nowMs)
 		}
 		if isMetaStart {
-			sess.ensureMetaSubagentAnnounced(linkedSubID, tcID, toolName, nowMs)
+			sess.ensureMetaSubagentAnnounced(linkedSubID, tcID, toolName, extractSubagentModelFromInputJSON(effectiveInput), nowMs)
 		}
-
-		effectiveInput := utility.FirstNonBlank(enrichedInput, prevInput)
 		if enrichedInput != "" || nameEnriched || (linkedSubID != "" && recTier == "acp_native") || promotedHeuristic {
 			sess.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventToolCallStarted,
@@ -869,6 +881,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		})
 
 	case u.CurrentModeUpdate != nil:
+		if routedSubID != "" {
+			return nil
+		}
 		if opts, changed := sess.applyCurrentModeUpdate(string(u.CurrentModeUpdate.CurrentModeId)); changed {
 			sess.emit(contracts.CanonicalEvent{
 				Kind:            contracts.CanonicalEventConfigOptionsUpdated,
@@ -878,6 +893,20 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		}
 
 	case u.ConfigOptionUpdate != nil:
+		if routedSubID != "" {
+			// 子会话配置更新严禁污染父会话 configOptions；若携带模型配置项则提取并同步至子代理绑定。
+			subOpts := convertACPConfigOptions(u.ConfigOptionUpdate.ConfigOptions, false)
+			for _, opt := range subOpts {
+				if opt == nil || !contracts.IsModelOption(opt, opt.GetId()) {
+					continue
+				}
+				if updated, changed := sess.updateSubagentModel(acp.SessionId(routedSubID), opt.GetCurrentValue()); changed && updated != nil {
+					emitSubagentBindingAnnouncement(sess, updated, nowMs)
+				}
+				break
+			}
+			return nil
+		}
 		opts := sess.setConfigOptions(u.ConfigOptionUpdate.ConfigOptions)
 		sess.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventConfigOptionsUpdated,

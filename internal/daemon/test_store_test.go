@@ -12,6 +12,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 )
@@ -393,24 +394,9 @@ func (s *memStore) loadRuntimeSnapshotsLocked(sessionID string, hasActiveTurn bo
 				continue
 			}
 			if prev := subagentMap[sid]; prev != nil {
-				if sub.ParentSubagentId == "" {
-					sub.ParentSubagentId = prev.ParentSubagentId
-				}
-				if sub.ParentToolCallId == "" {
-					sub.ParentToolCallId = prev.ParentToolCallId
-				}
-				if sub.RecognitionTier == "" {
-					sub.RecognitionTier = prev.RecognitionTier
-				}
-				if sub.Title == "" {
-					sub.Title = prev.Title
-				}
-				if sub.Description == "" {
-					sub.Description = prev.Description
-				}
-				if sub.Cwd == "" {
-					sub.Cwd = prev.Cwd
-				}
+				runtimesnapshot.FillSubagentMetadata(sub, prev)
+			} else {
+				runtimesnapshot.FillSubagentMetadata(sub, nil)
 			}
 			if _, exists := subagentMap[sid]; !exists {
 				subagentOrder = append(subagentOrder, sid)

@@ -14,6 +14,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 )
 
 // ==============================
@@ -32,6 +33,7 @@ type acpSubagentBinding struct {
 	ParentToolCallID string        // 顶层或上级会话中通过 SessionReference 关联该子代理的工具调用 ID
 	Title            string        // 父会话视角赋予子代理的展示标题
 	Description      string        // 子代理职责或当前任务说明
+	Model            string        // 子代理实际使用或声明的模型标识（已过滤占位词）
 	State            string        // 归一化前台状态（"running" | "idle" | "requires_action" | "unknown" | "" | "_*"）
 	IdleReason       string        // 子代理处于 idle 状态时的细分结束原因
 	CanCancel        bool          // 代理是否通过 capabilities.cancel 显式授权客户端单独取消该子代理
@@ -132,7 +134,40 @@ func applySubagentUpdatePatch(
 		next.AddDirs = mergeAllowedDirs(dirs)
 	}
 
+	if meta, ok := upd.Meta.Value(); ok && len(meta) > 0 {
+		if observed := extractACPSubagentModelFromMeta(meta); observed != "" {
+			next.Model = runtimesnapshot.SelectAuthoritativeSubagentModel(next.Model, observed)
+		}
+	}
+
 	return &next
+}
+
+func extractACPSubagentModelFromMeta(meta acp.Meta) string {
+	if len(meta) == 0 {
+		return ""
+	}
+	for _, key := range []string{"model", "modelId", "model_id"} {
+		var val string
+		if err := meta.Get(key, &val); err == nil {
+			if normalized := runtimesnapshot.NormalizeSubagentModel(val); normalized != "" {
+				return normalized
+			}
+		}
+	}
+	var cc struct {
+		Model   string `json:"model"`
+		ModelID string `json:"modelId"`
+	}
+	if err := meta.Get("claudeCode", &cc); err == nil {
+		if normalized := runtimesnapshot.NormalizeSubagentModel(cc.Model); normalized != "" {
+			return normalized
+		}
+		if normalized := runtimesnapshot.NormalizeSubagentModel(cc.ModelID); normalized != "" {
+			return normalized
+		}
+	}
+	return ""
 }
 
 // ==============================

@@ -199,6 +199,8 @@ type CanonicalEvent struct {
 	SubagentIdleReason         string                        // 子代理进入 idle 状态时的细分结束原因（end_turn / cancelled / error 等）
 	SubagentCanCancel          bool                          // 客户端是否被授权独立取消该子代理
 	SubagentCWD                string                        // 子代理有效工作目录（经父沙箱交集裁剪后）
+	SubagentModel              string                        // 子代理实际使用或显式请求的模型标识（已剔除 inherit/default 等占位词）
+	SubagentModelProvider      string                        // 子代理所用模型的供应方标识（可选）
 	SenderSubagentID           string                        // 跨会话消息发送方标识（"" 表示顶层父会话）
 	RecipientSubagentID        string                        // 跨会话消息接收方标识（"" 表示顶层父会话）
 	IsMessageChunk             bool                          // true 表示按 ItemID 追加分片，false 表示整条消息 upsert

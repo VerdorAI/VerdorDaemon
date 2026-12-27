@@ -10,6 +10,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -580,6 +581,7 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 		return
 	}
 	var msg struct {
+		Model   string `json:"model,omitempty"`
 		Content []struct {
 			Type     string          `json:"type"`
 			Text     string          `json:"text,omitempty"`
@@ -592,6 +594,31 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 	}
 	if err := json.Unmarshal(env.Message, &msg); err != nil {
 		return
+	}
+	if subID != "" {
+		if observed := runtimesnapshot.NormalizeSubagentModel(msg.Model); observed != "" {
+			s.mu.Lock()
+			if s.metaSubagentModels == nil {
+				s.metaSubagentModels = make(map[string]string)
+			}
+			selected := runtimesnapshot.SelectAuthoritativeSubagentModel(s.metaSubagentModels[subID], observed)
+			changed := selected != "" && selected != s.metaSubagentModels[subID]
+			if changed {
+				s.metaSubagentModels[subID] = selected
+			}
+			s.mu.Unlock()
+			if changed {
+				s.emit(contracts.CanonicalEvent{
+					Kind:             contracts.CanonicalEventSubagentUpdated,
+					SubagentID:       subID,
+					ParentToolCallID: parentTCID,
+					RecognitionTier:  "meta_transcript",
+					SubagentState:    "running",
+					SubagentModel:    selected,
+					TimestampUnixMs:  nowMs,
+				})
+			}
+		}
 	}
 	for _, blk := range msg.Content {
 		switch blk.Type {

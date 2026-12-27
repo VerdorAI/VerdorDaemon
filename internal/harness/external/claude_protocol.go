@@ -113,6 +113,7 @@ type claudeCompactMetadata struct {
 type claudeStreamEventPayload struct {
 	Type         string                   `json:"type"`
 	Index        int                      `json:"index,omitempty"`
+	Message      *claudeMessagePayload    `json:"message,omitempty"`
 	ContentBlock *claudeStreamContentInfo `json:"content_block,omitempty"`
 	Delta        *claudeStreamDeltaInfo   `json:"delta,omitempty"`
 }

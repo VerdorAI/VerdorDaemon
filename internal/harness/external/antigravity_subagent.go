@@ -9,6 +9,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -38,6 +39,7 @@ type agySubagentEntry struct {
 	Kind             agySubagentToolKind
 	Title            string
 	Description      string
+	Model            string
 	Async            bool
 	WorkerName       string
 	ConversationID   string
@@ -166,6 +168,10 @@ func (t *agySubagentTracker) onToolStartLocked(
 				}
 				if spec.Description != "" && spec.Description != entry.Description {
 					entry.Description = spec.Description
+					changed = true
+				}
+				if spec.Model != "" && spec.Model != entry.Model {
+					entry.Model = spec.Model
 					changed = true
 				}
 				if spec.WorkerName != "" && entry.WorkerName == "" {
@@ -430,6 +436,11 @@ func (t *agySubagentTracker) removeLocked(subagentID string) *agySubagentEntry {
 }
 
 func buildAgySubagentEvent(entry *agySubagentEntry, state, idleReason string, nowMs int64) contracts.CanonicalEvent {
+	// 仅运行态携带入参请求模型，终态留空由 FillSubagentMetadata 保留 transcript 捕获的权威真实模型，避免反向降级。
+	subModel := ""
+	if state == "running" {
+		subModel = runtimesnapshot.NormalizeSubagentModel(entry.Model)
+	}
 	return contracts.CanonicalEvent{
 		Kind:                contracts.CanonicalEventSubagentUpdated,
 		SubagentID:          entry.SubagentID,
@@ -437,6 +448,7 @@ func buildAgySubagentEvent(entry *agySubagentEntry, state, idleReason string, no
 		RecognitionTier:     "heuristic",
 		SubagentTitle:       entry.Title,
 		SubagentDescription: entry.Description,
+		SubagentModel:       subModel,
 		SubagentState:       state,
 		SubagentIdleReason:  idleReason,
 		SubagentCanCancel:   false,
@@ -470,6 +482,9 @@ func parseAgySubagentStartSpecs(
 	}
 
 	obj := decodeJSONObject(inputJSON)
+	requestedModel := runtimesnapshot.NormalizeSubagentModel(
+		readJSONStringField(obj, "Model", "model", "model_id", "modelId"),
+	)
 	switch norm {
 	case "invoke_subagent":
 		title := readJSONStringField(obj, "Role", "role", "title", "Title", "name", "Name", "TypeName", "type_name", "subagent_type")
@@ -481,6 +496,7 @@ func parseAgySubagentStartSpecs(
 				Kind:             agySubagentToolInvoke,
 				Title:            title,
 				Description:      desc,
+				Model:            requestedModel,
 				Async:            true,
 			},
 		}
@@ -495,6 +511,7 @@ func parseAgySubagentStartSpecs(
 				Kind:             agySubagentToolBrowser,
 				Title:            title,
 				Description:      desc,
+				Model:            requestedModel,
 				Async:            false,
 			},
 		}
@@ -534,6 +551,7 @@ func parseAgySubagentStartSpecs(
 					Kind:             agySubagentToolSwarm,
 					Title:            workerName,
 					Description:      desc,
+					Model:            requestedModel,
 					Async:            true,
 					WorkerName:       workerName,
 				},
@@ -556,6 +574,7 @@ func parseAgySubagentStartSpecs(
 				Kind:             agySubagentToolSwarm,
 				Title:            workerName,
 				Description:      desc,
+				Model:            requestedModel,
 				Async:            true,
 				WorkerName:       workerName,
 			})

@@ -17,6 +17,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
+	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -1176,6 +1177,30 @@ func (s *acpSession) registerOrUpdateSubagent(parentSubID string, upd *acp.Sessi
 		earlyUpdates = append(earlyUpdates, muxEarly...)
 	}
 	return snapshot, earlyUpdates
+}
+
+// updateSubagentModel 更新指定 L1 子代理的权威模型元数据；仅当模型发生有效升级或变更时返回 true。
+func (s *acpSession) updateSubagentModel(childID acp.SessionId, rawModel string) (*acpSubagentBinding, bool) {
+	if s == nil || childID == "" {
+		return nil, false
+	}
+	normalized := runtimesnapshot.NormalizeSubagentModel(rawModel)
+	if normalized == "" {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	binding := s.subagents[childID]
+	if binding == nil {
+		return nil, false
+	}
+	nextModel := runtimesnapshot.SelectAuthoritativeSubagentModel(binding.Model, normalized)
+	if nextModel == "" || nextModel == binding.Model {
+		return nil, false
+	}
+	binding.Model = nextModel
+	binding.UpdatedAt = time.Now()
+	return cloneSubagentBinding(binding), true
 }
 
 func (s *acpSession) hasPendingElicitation(id acp.ElicitationId) bool {

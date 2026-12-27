@@ -17,6 +17,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
+	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -946,6 +947,39 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 			}
 		}
 
+	case "thread/started":
+		var p codexThreadEnvelope
+		if json.Unmarshal(rawParams, &p) == nil {
+			childTID := strings.TrimSpace(p.Thread.ID)
+			if childTID != "" {
+				s.stateMu.Lock()
+				parentTID := strings.TrimSpace(s.threadID)
+				subID := ""
+				if childTID != parentTID {
+					subID = s.collabThreadToSubID[childTID]
+				}
+				nativeCfg := s.nativeConfig
+				s.stateMu.Unlock()
+				if subID != "" {
+					modelID := runtimesnapshot.NormalizeSubagentModel(utility.FirstNonBlank(p.Thread.Model, p.Model))
+					modelProvider := strings.TrimSpace(utility.FirstNonBlank(p.Thread.ModelProvider, p.ModelProvider))
+					if modelID != "" && modelProvider == "" && nativeCfg != nil {
+						modelProvider = strings.TrimSpace(nativeCfg.ResolveModelProvider(modelID))
+					}
+					if modelID != "" {
+						s.emitter.Emit(contracts.CanonicalEvent{
+							Kind:                  contracts.CanonicalEventSubagentUpdated,
+							SubagentID:            subID,
+							RecognitionTier:       "acp_native",
+							SubagentModel:         modelID,
+							SubagentModelProvider: modelProvider,
+							SubagentState:         "running",
+						})
+					}
+				}
+			}
+		}
+
 	case "item/started":
 		var p codexItemNotification
 		if json.Unmarshal(rawParams, &p) == nil {
@@ -1090,14 +1124,17 @@ func (s *codexSession) handleItemStartedForThread(threadID string, item codexIte
 		s.collabSubagentIDs[item.ID] = subID
 		s.registerCollabThreadsLocked(subID, item.ReceiverThreads, item.AgentsStates, item.AgentThreadID)
 		s.stateMu.Unlock()
+		modelID, modelProvider := s.extractCodexSubagentModel(item)
 		s.emitter.Emit(contracts.CanonicalEvent{
-			Kind:                contracts.CanonicalEventSubagentUpdated,
-			SubagentID:          subID,
-			ParentToolCallID:    item.ID,
-			RecognitionTier:     "acp_native",
-			SubagentTitle:       utility.FirstNonBlank(item.Tool, "Codex Subagent"),
-			SubagentDescription: strings.TrimSpace(item.Prompt),
-			SubagentState:       "running",
+			Kind:                  contracts.CanonicalEventSubagentUpdated,
+			SubagentID:            subID,
+			ParentToolCallID:      item.ID,
+			RecognitionTier:       "acp_native",
+			SubagentTitle:         utility.FirstNonBlank(item.Tool, "Codex Subagent"),
+			SubagentDescription:   strings.TrimSpace(item.Prompt),
+			SubagentModel:         modelID,
+			SubagentModelProvider: modelProvider,
+			SubagentState:         "running",
 		})
 	case "subAgentActivity":
 		subID := "codex-thread:" + utility.FirstNonBlank(item.AgentThreadID, item.ID)
@@ -1109,12 +1146,15 @@ func (s *codexSession) handleItemStartedForThread(threadID string, item codexIte
 		}
 		s.registerCollabThreadsLocked(subID, nil, nil, item.AgentThreadID)
 		s.stateMu.Unlock()
+		modelID, modelProvider := s.extractCodexSubagentModel(item)
 		s.emitter.Emit(contracts.CanonicalEvent{
-			Kind:            contracts.CanonicalEventSubagentUpdated,
-			SubagentID:      subID,
-			RecognitionTier: "acp_native",
-			SubagentTitle:   utility.FirstNonBlank(item.AgentPath, item.Kind, "Subagent"),
-			SubagentState:   "running",
+			Kind:                  contracts.CanonicalEventSubagentUpdated,
+			SubagentID:            subID,
+			RecognitionTier:       "acp_native",
+			SubagentTitle:         utility.FirstNonBlank(item.AgentPath, item.Kind, "Subagent"),
+			SubagentModel:         modelID,
+			SubagentModelProvider: modelProvider,
+			SubagentState:         "running",
 		})
 		if detail := utility.FirstNonBlank(strings.TrimSpace(item.Text), strings.TrimSpace(item.Prompt)); detail != "" {
 			s.emitter.Emit(contracts.CanonicalEvent{
@@ -1217,13 +1257,16 @@ func (s *codexSession) handleItemCompletedForThread(threadID string, item codexI
 			}
 		}
 		subState, idleReason := resolveCodexCollabCompletedState(item)
+		modelID, modelProvider := s.extractCodexSubagentModel(item)
 		s.emitter.Emit(contracts.CanonicalEvent{
-			Kind:               contracts.CanonicalEventSubagentUpdated,
-			SubagentID:         collabSubID,
-			ParentToolCallID:   item.ID,
-			RecognitionTier:    "acp_native",
-			SubagentState:      subState,
-			SubagentIdleReason: idleReason,
+			Kind:                  contracts.CanonicalEventSubagentUpdated,
+			SubagentID:            collabSubID,
+			ParentToolCallID:      item.ID,
+			RecognitionTier:       "acp_native",
+			SubagentModel:         modelID,
+			SubagentModelProvider: modelProvider,
+			SubagentState:         subState,
+			SubagentIdleReason:    idleReason,
 		})
 	case "contextCompaction":
 		if subID == "" {
@@ -1237,6 +1280,27 @@ func (s *codexSession) handleItemCompletedForThread(threadID string, item codexI
 			})
 		}
 	}
+}
+
+func (s *codexSession) extractCodexSubagentModel(item codexItemEntry) (string, string) {
+	rawModel := strings.TrimSpace(item.Model)
+	if rawModel == "" && len(item.Arguments) > 0 {
+		if obj := decodeJSONObject(string(item.Arguments)); len(obj) > 0 {
+			rawModel = readJSONStringField(obj, "model", "Model", "model_id", "modelId")
+		}
+	}
+	modelID := runtimesnapshot.NormalizeSubagentModel(rawModel)
+	if modelID == "" {
+		return "", ""
+	}
+	s.stateMu.Lock()
+	nativeCfg := s.nativeConfig
+	s.stateMu.Unlock()
+	provider := ""
+	if nativeCfg != nil {
+		provider = strings.TrimSpace(nativeCfg.ResolveModelProvider(modelID))
+	}
+	return modelID, provider
 }
 
 func resolveCodexCollabCompletedState(item codexItemEntry) (state string, idleReason string) {
