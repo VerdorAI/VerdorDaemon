@@ -22,8 +22,8 @@ github.com/bamboo-services/bamboo-base-go/plugins/grpc/v2 v2.0.0-rc.3 h1:r+npYtm
 github.com/bamboo-services/bamboo-base-go/plugins/grpc/v2 v2.0.0-rc.3/go.mod h1:Pquo+mX2hPetrl0yDuPieGqSUBIm26ecswhxN2BMAT0=
 github.com/bamboo-services/bamboo-base-go/plugins/scheduler/v2 v2.0.0-rc.3 h1:66PRgcZ+u9Amk2r91SdT1PtxzpLNjTv6af8YqbsvZqE=
 github.com/bamboo-services/bamboo-base-go/plugins/scheduler/v2 v2.0.0-rc.3/go.mod h1:qOZovdKAoi56btIHeRe0K/Yw/xamdqJN2taPPKwzmno=
-github.com/bamboo-services/bamboo-messages v1.2.1 h1:nTllYJUCEMU2kcm/h2y9cup2A+U+aPUH/cn9FSO8Bbc=
-github.com/bamboo-services/bamboo-messages v1.2.1/go.mod h1:+oZt7XR7UZDf5lE2Ybhs5SGyG6kaiOqOmcPW3fBhOD4=
+github.com/bamboo-services/bamboo-messages v1.2.2 h1:YfEYU/4IN99a7+VbX5hE6HYe+iZFMr7NIQYl+Gz0K3I=
+github.com/bamboo-services/bamboo-messages v1.2.2/go.mod h1:+oZt7XR7UZDf5lE2Ybhs5SGyG6kaiOqOmcPW3fBhOD4=
 github.com/bluekeyes/go-gitdiff v0.9.0 h1:w+O6lkRBOqfGcwF0Lf6FFHQrhmxM0hCJW5+rbilGuSs=
 github.com/bluekeyes/go-gitdiff v0.9.0/go.mod h1:WWAk1Mc6EgWarCrPFO+xeYlujPu98VuLW3Tu+B/85AE=
 github.com/charmbracelet/x/conpty v0.2.0 h1:eKtA2hm34qNfgJCDp/M6Dc0gLy7e07YEK4qAdNGOvVY=
