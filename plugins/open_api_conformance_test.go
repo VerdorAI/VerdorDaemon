@@ -195,13 +195,12 @@ func TestOpenPluginAPIConformance(t *testing.T) {
 			covered[ab] = true
 		}
 		if err := broker.RegisterBuiltin(plugin.BuiltinPluginEntry{
-			Manifest:        &m,
-			ManifestRaw:     spec.ManifestRaw,
-			AssetsFS:        spec.AssetsFS,
-			Server:          spec.Server,
-			DefaultDisabled: !spec.DefaultEnabled,
-			OnActivate:      spec.OnActivate,
-			OnDeactivate:    spec.OnDeactivate,
+			Manifest:     &m,
+			ManifestRaw:  spec.ManifestRaw,
+			AssetsFS:     spec.AssetsFS,
+			Server:       spec.Server,
+			OnActivate:   spec.OnActivate,
+			OnDeactivate: spec.OnDeactivate,
 		}); err != nil {
 			t.Fatalf("register %s: %v", spec.ID, err)
 		}

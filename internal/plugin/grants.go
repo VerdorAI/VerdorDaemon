@@ -15,15 +15,16 @@ import (
 // 导出插件信任评估与授权管理器
 // ==============================
 
-// TrustEvaluation 汇总单个插件经评估后的信任状态、启用标志、授权修订号与已授权限集合。
+// TrustEvaluation 汇总单个插件经评估后的信任状态、启用标志、启停归属模式、授权修订号与已授权限集合。
 type TrustEvaluation struct {
 	Trusted                     bool     // 标识该插件在当前作用域是否已被信任
 	Enabled                     bool     // 标识该插件当前是否允许被调度执行
+	EnabledMode                 string   // 仅内置插件有效："default"（跟随版本默认）或 "explicit"（用户手动覆写）
 	HashMismatch                bool     // 标识工作区插件清单或入口文件哈希发生变更导致失信
 	GrantRevision               uint64   // 当前生效的授权修订号，供运行时即时撤权校验
-	GrantedPermissions          []string // 与清单声明取交集后的实际已授予权限列表
+	GrantedPermissions          []string // 与清单声明取交集（及升级无损合并）后的实际已授予权限列表
 	PendingSensitivePermissions []string // 清单中声明但尚未获用户显式授权的敏感业务权限列表
-	RequiresPermissionReview    bool     // 标识存在未授权或升级新增的敏感权限需用户确认
+	RequiresPermissionReview    bool     // 标识存在未授权且未被历史拒绝的新增敏感权限需用户确认
 	Reason                      string   // 未信任或被禁用时的可读原因说明
 }
 
@@ -83,8 +84,11 @@ func (g *GrantManager) Get(ctx context.Context, workspaceRoot, pluginID string) 
 		if err != nil {
 			return nil, err
 		}
-		if rec != nil && rec.GrantRevision == 0 {
-			rec.GrantRevision = 1
+		if rec != nil {
+			if rec.GrantRevision == 0 {
+				rec.GrantRevision = 1
+			}
+			rec.EnabledMode = contracts.NormalizePluginEnabledMode(rec.EnabledMode)
 		}
 		return rec, nil
 	}
@@ -95,7 +99,9 @@ func (g *GrantManager) Get(ctx context.Context, workspaceRoot, pluginID string) 
 		return nil, contracts.ErrNotFound
 	}
 	cp := *rec
+	cp.EnabledMode = contracts.NormalizePluginEnabledMode(rec.EnabledMode)
 	cp.GrantedPermissions = append([]string(nil), rec.GrantedPermissions...)
+	cp.DeniedPermissions = append([]string(nil), rec.DeniedPermissions...)
 	return &cp, nil
 }
 
@@ -111,7 +117,9 @@ func (g *GrantManager) Upsert(ctx context.Context, rec *contracts.PluginGrantRec
 	cp.WorkspaceRoot = strings.TrimSpace(cp.WorkspaceRoot)
 	cp.PluginID = strings.TrimSpace(cp.PluginID)
 	cp.ManifestHash = strings.TrimSpace(cp.ManifestHash)
+	cp.EnabledMode = contracts.NormalizePluginEnabledMode(rec.EnabledMode)
 	cp.GrantedPermissions = append([]string(nil), rec.GrantedPermissions...)
+	cp.DeniedPermissions = append([]string(nil), rec.DeniedPermissions...)
 	if cp.UpdatedUnixMs <= 0 {
 		cp.UpdatedUnixMs = now
 	}
@@ -221,19 +229,28 @@ func (g *GrantManager) EvaluateWithOptions(
 		grantScope = strings.TrimSpace(workspaceRoot)
 	}
 
-	if slices.Contains(globallyDisabled, manifest.ID) {
-		return TrustEvaluation{
-			Trusted:       source != "workspace",
-			Enabled:       false,
-			GrantRevision: g.CurrentRevision(ctx, grantScope, manifest.ID),
-			Reason:        "disabled by settings.json",
-		}
-	}
-
 	grant, err := g.Get(ctx, grantScope, manifest.ID)
 	hasGrant := err == nil && grant != nil
 	if err != nil && !errors.Is(err, contracts.ErrNotFound) {
 		return TrustEvaluation{Trusted: false, Enabled: false, Reason: err.Error()}
+	}
+
+	if slices.Contains(globallyDisabled, manifest.ID) {
+		enabledMode := ""
+		if source == "builtin" {
+			if hasGrant {
+				enabledMode = contracts.NormalizePluginEnabledMode(grant.EnabledMode)
+			} else {
+				enabledMode = contracts.PluginEnabledModeDefault
+			}
+		}
+		return TrustEvaluation{
+			Trusted:       source != "workspace",
+			Enabled:       false,
+			EnabledMode:   enabledMode,
+			GrantRevision: g.CurrentRevision(ctx, grantScope, manifest.ID),
+			Reason:        "disabled by settings.json",
+		}
 	}
 
 	if source == "workspace" {
@@ -288,25 +305,52 @@ func (g *GrantManager) EvaluateWithOptions(
 		}
 	}
 
-	// 内置官方通道（verdor-*）：无显式 grant 记录时始终可信，启用态由 defaultEnabled 决定，
-	// 并预设清单声明权限（未启用前由 requireExecutable 拦截，用户一键拨开开关即完整可用）。
+	// 内置官方通道（verdor-*，design/0088）：
+	// 无显式记录时按 enabled_mode="default" 跟随 manifest.BuiltinDefaultEnabled()，并预设全量清单权限；
+	// 有记录时严格区分 enabled_mode="default"（随版本自动切换）与 "explicit"（永久尊重用户设置），
+	// 跨版本升级时自动补齐未被显式拒绝的非敏感基础权限，仅对真正新增且未拒绝的敏感权限提示复核。
 	if source == "builtin" {
 		if hasGrant {
+			mode := contracts.NormalizePluginEnabledMode(grant.EnabledMode)
 			if !grant.Trusted {
 				return TrustEvaluation{
 					Trusted:       false,
 					Enabled:       false,
+					EnabledMode:   mode,
 					GrantRevision: grant.GrantRevision,
 					Reason:        "plugin trust revoked by user",
 				}
 			}
+			effectiveEnabled := grant.Enabled
+			if mode == contracts.PluginEnabledModeDefault {
+				effectiveEnabled = defaultEnabled
+			}
+			upgraded := grant.ManifestHash == "" || grant.ManifestHash != currentHash
 			granted := filterDeclaredPermissions(manifest.Permissions, grant.GrantedPermissions)
+			if upgraded {
+				for _, perm := range manifest.Permissions {
+					if !IsSensitivePermission(perm) &&
+						!slices.Contains(granted, perm) &&
+						!slices.Contains(grant.DeniedPermissions, perm) {
+						granted = append(granted, perm)
+					}
+				}
+			}
+			pending := missingSensitivePermissions(manifest.Permissions, granted)
+			needsReview := upgraded && hasUnreviewedSensitivePermission(pending, grant.DeniedPermissions)
+			reason := ""
+			if !effectiveEnabled && mode == contracts.PluginEnabledModeDefault {
+				reason = "built-in plugin is disabled by default; enable it in Market to activate"
+			}
 			return TrustEvaluation{
 				Trusted:                     true,
-				Enabled:                     grant.Enabled,
+				Enabled:                     effectiveEnabled,
+				EnabledMode:                 mode,
 				GrantRevision:               grant.GrantRevision,
 				GrantedPermissions:          granted,
-				PendingSensitivePermissions: missingSensitivePermissions(manifest.Permissions, granted),
+				PendingSensitivePermissions: pending,
+				RequiresPermissionReview:    needsReview,
+				Reason:                      reason,
 			}
 		}
 		reason := ""
@@ -316,6 +360,7 @@ func (g *GrantManager) EvaluateWithOptions(
 		return TrustEvaluation{
 			Trusted:            true,
 			Enabled:            defaultEnabled,
+			EnabledMode:        contracts.PluginEnabledModeDefault,
 			GrantRevision:      maxUint64(g.CurrentRevision(ctx, "", manifest.ID), 1),
 			GrantedPermissions: append([]string(nil), manifest.Permissions...),
 			Reason:             reason,
@@ -337,7 +382,8 @@ func (g *GrantManager) EvaluateWithOptions(
 		}
 		granted := filterDeclaredPermissions(manifest.Permissions, grant.GrantedPermissions)
 		pending := missingSensitivePermissions(manifest.Permissions, granted)
-		needsReview := len(pending) > 0 && (grant.ManifestHash == "" || grant.ManifestHash != currentHash)
+		upgraded := grant.ManifestHash == "" || grant.ManifestHash != currentHash
+		needsReview := upgraded && hasUnreviewedSensitivePermission(pending, grant.DeniedPermissions)
 		return TrustEvaluation{
 			Trusted:                     true,
 			Enabled:                     grant.Enabled,
@@ -393,6 +439,30 @@ func missingSensitivePermissions(declared, granted []string) []string {
 		}
 	}
 	return pending
+}
+
+// computeDeniedPermissions 返回清单声明中未被授予的权限差集（declared \ granted），用于跨版本升级去重与非敏感权限无损合并。
+func computeDeniedPermissions(declared, granted []string) []string {
+	if len(declared) == 0 {
+		return nil
+	}
+	var denied []string
+	for _, perm := range declared {
+		if !slices.Contains(granted, perm) && !slices.Contains(denied, perm) {
+			denied = append(denied, perm)
+		}
+	}
+	return denied
+}
+
+// hasUnreviewedSensitivePermission 判断待确认敏感权限中是否存在尚未被用户显式拒绝过的新增权限。
+func hasUnreviewedSensitivePermission(pending, denied []string) bool {
+	for _, perm := range pending {
+		if !slices.Contains(denied, perm) {
+			return true
+		}
+	}
+	return false
 }
 
 func maxUint64(a, b uint64) uint64 {

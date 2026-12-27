@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -29,16 +30,16 @@ var (
 // ==============================
 
 // BuiltinPluginEntry 注册直接运行在守护进程内部的官方内置 `verdor-*` 插件。
-// 外部插件目录严禁使用保留前缀，仅能通过 [Broker.RegisterBuiltin] 通道注册。
+// 外部插件目录严禁使用保留前缀，仅能通过 [Broker.RegisterBuiltin] 通道注册；
+// 发布阶段与默认启用态统一以 Manifest.Builtin（来自 manifest.json）为单一真源（design/0088）。
 type BuiltinPluginEntry struct {
-	Manifest        *Manifest                                                 // 内置插件清单（校验时允许官方保留前缀与 runtime.kind="builtin"）
-	ManifestRaw     []byte                                                    // 可选：嵌入式 manifest.json 原始字节（用于计算稳定 SHA-256 哈希）
-	Server          pluginv1.VerdorPluginServiceServer                        // 进程内实现的插件服务实例
-	UIDir           string                                                    // 可选的磁盘 ui/ 资源目录路径（用于 ui.iframe@v1）
-	AssetsFS        fs.FS                                                     // 可选的单二进制嵌入式只读资产文件系统（优先于 UIDir）
-	DefaultDisabled bool                                                      // 为 true 时在无显式 grant 记录下默认处于关闭态，待用户主动开启
-	OnActivate      func(ctx context.Context, host *pluginsdk.HostClient) error // 可选：内置插件启用或权限刷新后触发的激活钩子
-	OnDeactivate    func(ctx context.Context) error                           // 可选：内置插件停用、撤权或 Daemon 退出时触发的清理钩子
+	Manifest     *Manifest                                                 // 内置插件清单（校验时允许官方保留前缀与 runtime.kind="builtin"）
+	ManifestRaw  []byte                                                    // 可选：嵌入式 manifest.json 原始字节（为空时自动 JSON 序列化 Manifest 回填）
+	Server       pluginv1.VerdorPluginServiceServer                        // 进程内实现的插件服务实例
+	UIDir        string                                                    // 可选的磁盘 ui/ 资源目录路径（用于 ui.iframe@v1）
+	AssetsFS     fs.FS                                                     // 可选的单二进制嵌入式只读资产文件系统（优先于 UIDir）
+	OnActivate   func(ctx context.Context, host *pluginsdk.HostClient) error // 可选：内置插件启用或权限刷新后触发的激活钩子
+	OnDeactivate func(ctx context.Context) error                           // 可选：内置插件停用、撤权或 Daemon 退出时触发的清理钩子
 }
 
 // BrokerConfig 配置中央插件经纪人 [Broker] 的依赖组件、扫描目录与底层运行时参数。
@@ -75,10 +76,11 @@ type Broker struct {
 	wasmRT      *WasmRuntime                // 执行零信任 WASM 插件的进程内沙盒运行时
 	mcpAdapt    *McpAdapter                 // 映射并调度受管 MCP 服务器的适配器
 
-	mu             sync.RWMutex                   // 保护内置插件注册表 builtins 与激活集 activeBuiltins 的读写锁
-	builtins       map[string]*BuiltinPluginEntry // 按 pluginID 索引的官方内置插件表
-	activeBuiltins map[string]bool                // 已触发 OnActivate 的内置插件 ID 集合
-	secretsMu      sync.Mutex                     // 串行化 SetPluginSecrets 读改写临界区，防止并发丢失更新
+	mu                 sync.RWMutex                   // 保护内置插件注册表 builtins 与激活集 activeBuiltins 的读写锁
+	builtinLifecycleMu sync.Mutex                     // 串行化内置插件 OnActivate/OnDeactivate 生命周期收敛（绝不持 b.mu 调用钩子）
+	builtins           map[string]*BuiltinPluginEntry // 按 pluginID 索引的官方内置插件表
+	activeBuiltins     map[string]bool                // 已触发 OnActivate 的内置插件 ID 集合
+	secretsMu          sync.Mutex                     // 串行化 SetPluginSecrets 读改写临界区，防止并发丢失更新
 
 	marketMu  sync.Mutex      // 保护懒初始化的多源市场引擎 marketSvc
 	marketSvc *market.Service // 多源扩展市场引擎实例（按需初始化）
@@ -336,7 +338,7 @@ func (b *Broker) withBuiltinHost(ctx context.Context, auth *PluginSessionAuth) c
 	return pluginsdk.WithCallHostClient(ctx, hc)
 }
 
-func (b *Broker) activateBuiltin(ctx context.Context, dp *discoveredPlugin) {
+func (b *Broker) activateBuiltinLocked(ctx context.Context, dp *discoveredPlugin) {
 	if dp == nil || dp.builtinEntry == nil || dp.builtinEntry.OnActivate == nil {
 		return
 	}
@@ -350,7 +352,7 @@ func (b *Broker) activateBuiltin(ctx context.Context, dp *discoveredPlugin) {
 	}
 }
 
-func (b *Broker) deactivateBuiltin(ctx context.Context, pluginID string) {
+func (b *Broker) deactivateBuiltinLocked(ctx context.Context, pluginID string) {
 	b.mu.Lock()
 	entry := b.builtins[pluginID]
 	wasActive := b.activeBuiltins[pluginID]
@@ -361,21 +363,60 @@ func (b *Broker) deactivateBuiltin(ctx context.Context, pluginID string) {
 	}
 }
 
-// ActivateEnabledBuiltins 在守护进程完成所有内置插件注册后，为当前处于信任且启用态的内置插件触发 OnActivate 钩子。
-func (b *Broker) ActivateEnabledBuiltins(ctx context.Context) {
-	pluginsEnabled, all := b.discover(ctx, "")
-	if !pluginsEnabled {
+// reactivateBuiltin 在串行生命周期锁下先停用目标内置插件旧内存态，再按最新授权与全局开关门禁按需重新激活。
+func (b *Broker) reactivateBuiltin(ctx context.Context, dp *discoveredPlugin, pluginsEnabled bool) {
+	if dp == nil || dp.manifest == nil || dp.source != "builtin" {
 		return
 	}
+	b.builtinLifecycleMu.Lock()
+	defer b.builtinLifecycleMu.Unlock()
+	b.deactivateBuiltinLocked(ctx, dp.manifest.ID)
+	if pluginsEnabled && b.requireExecutable(dp) == nil {
+		b.activateBuiltinLocked(ctx, dp)
+	}
+}
+
+// SyncBuiltinLifecycles 按当前最新全局总开关（plugins.enabled）、disabled_plugins 与授权评估结果，
+// 幂等收敛所有已注册内置插件的 OnActivate / OnDeactivate 生命周期（design/0088）。
+func (b *Broker) SyncBuiltinLifecycles(ctx context.Context) {
+	b.builtinLifecycleMu.Lock()
+	defer b.builtinLifecycleMu.Unlock()
+
+	pluginsEnabled, all := b.discover(ctx, "")
+	if !pluginsEnabled {
+		b.mu.RLock()
+		activeIDs := make([]string, 0, len(b.activeBuiltins))
+		for id := range b.activeBuiltins {
+			activeIDs = append(activeIDs, id)
+		}
+		b.mu.RUnlock()
+		for _, id := range activeIDs {
+			b.deactivateBuiltinLocked(ctx, id)
+		}
+		return
+	}
+
 	for _, dp := range all {
 		if dp == nil || dp.source != "builtin" || dp.builtinEntry == nil {
 			continue
 		}
-		if b.requireExecutable(dp) != nil {
-			continue
+		b.mu.RLock()
+		isActive := b.activeBuiltins[dp.manifest.ID]
+		b.mu.RUnlock()
+
+		executable := b.requireExecutable(dp) == nil
+		switch {
+		case executable && !isActive:
+			b.activateBuiltinLocked(ctx, dp)
+		case !executable && isActive:
+			b.deactivateBuiltinLocked(ctx, dp.manifest.ID)
 		}
-		b.activateBuiltin(ctx, dp)
 	}
+}
+
+// ActivateEnabledBuiltins 在守护进程完成所有内置插件注册后，为当前处于信任且启用态的内置插件触发 OnActivate 钩子。
+func (b *Broker) ActivateEnabledBuiltins(ctx context.Context) {
+	b.SyncBuiltinLifecycles(ctx)
 }
 
 func (b *Broker) dispatchPluginEvent(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.OnEventRequest) (*pluginv1.OnEventResponse, error) {
@@ -422,6 +463,7 @@ func (b *Broker) dispatchPluginEvent(ctx context.Context, auth *PluginSessionAut
 }
 
 // RegisterBuiltin 注册官方内部插件（允许使用 `verdor-*` 等保留前缀），在清单校验通过后加入内置通道。
+// 当未显式传入 ManifestRaw 时自动 JSON 序列化 entry.Manifest 回填，确保清单哈希精确覆盖 Builtin 声明与权限变更。
 func (b *Broker) RegisterBuiltin(entry BuiltinPluginEntry) error {
 	if entry.Manifest == nil || entry.Server == nil {
 		return errors.New("builtin plugin requires manifest and server")
@@ -429,8 +471,16 @@ func (b *Broker) RegisterBuiltin(entry BuiltinPluginEntry) error {
 	if err := ValidateManifest(entry.Manifest, true); err != nil {
 		return err
 	}
+	cp := entry
+	if len(cp.ManifestRaw) == 0 {
+		if raw, err := json.Marshal(cp.Manifest); err == nil {
+			cp.ManifestRaw = raw
+		}
+	} else {
+		cp.ManifestRaw = append([]byte(nil), entry.ManifestRaw...)
+	}
 	b.mu.Lock()
-	b.builtins[entry.Manifest.ID] = &entry
+	b.builtins[cp.Manifest.ID] = &cp
 	b.mu.Unlock()
 	return nil
 }
@@ -440,15 +490,17 @@ func (b *Broker) RegisterBuiltin(entry BuiltinPluginEntry) error {
 func (b *Broker) Close() error {
 	var errs []error
 
-	b.mu.Lock()
+	b.builtinLifecycleMu.Lock()
+	b.mu.RLock()
 	activeIDs := make([]string, 0, len(b.activeBuiltins))
 	for id := range b.activeBuiltins {
 		activeIDs = append(activeIDs, id)
 	}
-	b.mu.Unlock()
+	b.mu.RUnlock()
 	for _, id := range activeIDs {
-		b.deactivateBuiltin(context.Background(), id)
+		b.deactivateBuiltinLocked(context.Background(), id)
 	}
+	b.builtinLifecycleMu.Unlock()
 
 	if b.eventRouter != nil {
 		if err := b.eventRouter.Close(); err != nil {

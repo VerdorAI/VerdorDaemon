@@ -93,6 +93,7 @@ func TestBroker_PropagatesLocaleToPluginRequestsAndMetadata(t *testing.T) {
 		DisplayName:   "Locale Probe",
 		Version:       "1.0.0",
 		Runtime:       RuntimeConfig{Kind: "builtin"},
+		Builtin:       testBuiltinDefaultEnabled(),
 		Abilities: AbilitiesConfig{
 			Provides: []string{
 				pluginsdk.AbilityUISDUI,
@@ -223,7 +224,17 @@ func TestBroker_ListPluginsAndSlashCommandsManifestProjectionBilingual(t *testin
 		t.Fatalf("expected Chinese tool description under zh-CN, got %+v", ghZh.GetTools())
 	}
 
-	// 验证 ListPluginSlashCommands 随请求语言返回中英文斜杠命令描述与提示。
+	// 验证 ListPluginSlashCommands 随请求语言返回中英文斜杠命令描述与提示（需先启用默认关闭的 verdor-github）。
+	if _, err := broker.SetPluginTrust(context.Background(), &corev1.SetPluginTrustRequest{
+		PluginId:           ghplugin.PluginID,
+		ManifestHash:       ghZh.GetManifestHash(),
+		Trusted:            true,
+		Enabled:            true,
+		GrantedPermissions: ghZh.GetPermissions(),
+		EnabledOverrideOp:  corev1.PluginEnabledOverrideOp_PLUGIN_ENABLED_OVERRIDE_OP_SET_EXPLICIT,
+	}); err != nil {
+		t.Fatalf("SetPluginTrust(verdor-github): %v", err)
+	}
 	slashEn, err := broker.ListPluginSlashCommands(ctxEn, &corev1.ListPluginSlashCommandsRequest{})
 	if err != nil || len(slashEn.GetCommands()) == 0 {
 		t.Fatalf("ListPluginSlashCommands(en-US) failed: resp=%+v err=%v", slashEn, err)

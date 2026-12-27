@@ -109,8 +109,94 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 	if target.source == "workspace" {
 		grantScope = target.workspaceRoot
 	}
-	// Phase 0 安全红线：彻底废止空 GrantedPermissions 静默全授语义，仅授予用户显式批准且在清单中声明的权限。
-	grantedPerms := filterDeclaredPermissions(target.manifest.Permissions, req.GetGrantedPermissions())
+	prevGrant, prevErr := b.grants.Get(ctx, grantScope, target.manifest.ID)
+	hasPrev := prevErr == nil && prevGrant != nil
+	if prevErr != nil && !errors.Is(prevErr, contracts.ErrNotFound) {
+		return nil, status.Errorf(codes.Internal, "load existing plugin grant: %v", prevErr)
+	}
+
+	// 按 design/0088 §数据与接口 4 权威裁决矩阵解析 enabled_override_op、权限集合与拒绝集。
+	var (
+		grantedPerms []string
+		deniedPerms  []string
+		enabledMode  string
+		nextEnabled  bool
+	)
+	op := req.GetEnabledOverrideOp()
+	switch op {
+	case corev1.PluginEnabledOverrideOp_PLUGIN_ENABLED_OVERRIDE_OP_UNSPECIFIED,
+		corev1.PluginEnabledOverrideOp_PLUGIN_ENABLED_OVERRIDE_OP_SET_EXPLICIT:
+		enabledMode = contracts.PluginEnabledModeExplicit
+		nextEnabled = req.GetTrusted() && req.GetEnabled()
+		if req.GetTrusted() {
+			grantedPerms = filterDeclaredPermissions(target.manifest.Permissions, req.GetGrantedPermissions())
+			deniedPerms = computeDeniedPermissions(target.manifest.Permissions, grantedPerms)
+		}
+	case corev1.PluginEnabledOverrideOp_PLUGIN_ENABLED_OVERRIDE_OP_PRESERVE:
+		if !req.GetTrusted() {
+			enabledMode = contracts.PluginEnabledModeExplicit
+			nextEnabled = false
+		} else {
+			grantedPerms = filterDeclaredPermissions(target.manifest.Permissions, req.GetGrantedPermissions())
+			deniedPerms = computeDeniedPermissions(target.manifest.Permissions, grantedPerms)
+			switch target.source {
+			case "builtin":
+				if !hasPrev || contracts.NormalizePluginEnabledMode(prevGrant.EnabledMode) == contracts.PluginEnabledModeDefault {
+					enabledMode = contracts.PluginEnabledModeDefault
+					nextEnabled = target.manifest.BuiltinDefaultEnabled()
+				} else {
+					enabledMode = contracts.PluginEnabledModeExplicit
+					nextEnabled = prevGrant.Trusted && prevGrant.Enabled
+				}
+			case "global":
+				enabledMode = contracts.PluginEnabledModeExplicit
+				if !hasPrev {
+					nextEnabled = true
+				} else {
+					nextEnabled = prevGrant.Trusted && prevGrant.Enabled
+				}
+			case "workspace":
+				enabledMode = contracts.PluginEnabledModeExplicit
+				if !hasPrev || !prevGrant.Trusted {
+					nextEnabled = req.GetEnabled()
+				} else {
+					nextEnabled = prevGrant.Enabled
+				}
+			default:
+				enabledMode = contracts.PluginEnabledModeExplicit
+				nextEnabled = req.GetEnabled()
+			}
+		}
+	case corev1.PluginEnabledOverrideOp_PLUGIN_ENABLED_OVERRIDE_OP_FOLLOW_DEFAULT:
+		if target.source != "builtin" || !req.GetTrusted() {
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonInvalidArgument,
+				"FOLLOW_DEFAULT is only supported for trusted built-in plugins",
+				map[string]string{"plugin_id": target.manifest.ID},
+			))
+		}
+		enabledMode = contracts.PluginEnabledModeDefault
+		nextEnabled = target.manifest.BuiltinDefaultEnabled()
+		if len(req.GetGrantedPermissions()) > 0 {
+			grantedPerms = filterDeclaredPermissions(target.manifest.Permissions, req.GetGrantedPermissions())
+			deniedPerms = computeDeniedPermissions(target.manifest.Permissions, grantedPerms)
+		} else if hasPrev && prevGrant.Trusted {
+			grantedPerms = filterDeclaredPermissions(target.manifest.Permissions, prevGrant.GrantedPermissions)
+			deniedPerms = append([]string(nil), prevGrant.DeniedPermissions...)
+		} else {
+			// 无旧记录或曾被撤信恢复默认时，回填内置出厂全量声明权限，杜绝零权限空壳。
+			grantedPerms = append([]string(nil), target.manifest.Permissions...)
+			deniedPerms = nil
+		}
+	default:
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			fmt.Sprintf("unsupported enabled_override_op %d", op),
+			map[string]string{"plugin_id": target.manifest.ID},
+		))
+	}
 
 	now := time.Now().UnixMilli()
 	rec := &contracts.PluginGrantRecord{
@@ -118,8 +204,10 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 		PluginID:           target.manifest.ID,
 		ManifestHash:       target.manifestHash,
 		GrantedPermissions: grantedPerms,
+		DeniedPermissions:  deniedPerms,
 		Trusted:            req.GetTrusted(),
-		Enabled:            req.GetTrusted() && req.GetEnabled(),
+		Enabled:            nextEnabled,
+		EnabledMode:        enabledMode,
 		UpdatedUnixMs:      now,
 	}
 	if rec.Trusted {
@@ -129,10 +217,26 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 		return nil, status.Errorf(codes.Internal, "save plugin trust: %v", err)
 	}
 
+	// 落盘后统一重新经 GrantManager 评估（含 disabled_plugins 硬禁用检查），废止手拼 TrustEvaluation。
+	pluginsEnabled, disabledIDs := b.pluginsSettings(ctx)
+	defaultEnabled := false
 	if target.source == "builtin" {
-		// 无论停用还是权限变更重激活，先执行 deactivateBuiltin 清理内置插件内存态，再按需重新激活。
-		b.deactivateBuiltin(ctx, target.manifest.ID)
-	} else if !rec.Trusted || !rec.Enabled {
+		defaultEnabled = target.manifest.BuiltinDefaultEnabled()
+	}
+	target.trust = b.grants.EvaluateWithOptions(
+		ctx,
+		target.source,
+		target.workspaceRoot,
+		target.manifest,
+		target.manifestHash,
+		disabledIDs,
+		defaultEnabled,
+	)
+
+	if target.source == "builtin" {
+		// 无论停用、恢复默认还是权限变更重激活，在独立生命周期锁下先停用再按门禁按需激活。
+		b.reactivateBuiltin(ctx, target, pluginsEnabled)
+	} else if !pluginsEnabled || !target.trust.Trusted || !target.trust.Enabled {
 		b.grpcSup.StopPlugin(target.workspaceRoot, target.manifest.ID)
 	} else {
 		// 授权变更后停止旧子进程以便下次调用使用新 GrantRevision 与新权限集合重新握手签发令牌。
@@ -143,20 +247,6 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 		}
 	}
 
-	// 使用新落盘的授权记录原地刷新插件视图信息；用户刚刚针对当前 manifestHash 提交了显式决策，
-	// 因此已信任插件不再重复触发待审阅横幅（未授予的敏感权限仍保留在 PendingSensitivePermissions 供随时按需开启）。
-	pendingSensitive := missingSensitivePermissions(target.manifest.Permissions, rec.GrantedPermissions)
-	target.trust = TrustEvaluation{
-		Trusted:                     rec.Trusted,
-		Enabled:                     rec.Enabled,
-		GrantRevision:               rec.GrantRevision,
-		GrantedPermissions:          rec.GrantedPermissions,
-		PendingSensitivePermissions: pendingSensitive,
-		RequiresPermissionReview:    !rec.Trusted && len(pendingSensitive) > 0,
-	}
-	if target.source == "builtin" && rec.Trusted && rec.Enabled {
-		b.activateBuiltin(ctx, target)
-	}
 	info := b.toPluginInfo(ctx, target, pluginsEnabled)
 
 	if b.cfg.Notices != nil {

@@ -206,7 +206,21 @@ func FilterSensitivePermissions(perms []string) []string {
 // 导出清单结构与能力配置类型
 // ==============================
 
-// Manifest 描述插件根目录 manifest.json 的静态声明结构（对应 design/0014 与 design/0028）。
+const (
+	// BuiltinStageStable 表示官方内置插件已处于正式发布阶段（design/0088）。
+	BuiltinStageStable = "stable"
+	// BuiltinStageBeta 表示官方内置插件处于公测/测试阶段（design/0088）。
+	BuiltinStageBeta = "beta"
+)
+
+// BuiltinManifestConfig 声明官方内置插件（runtime.kind == "builtin"）的发布阶段与默认启用态（design/0088）。
+// 仅允许经官方保留通道注册且 runtime.kind == "builtin" 的插件声明；外部/工作区插件声明将被校验拒绝。
+type BuiltinManifestConfig struct {
+	Stage          string `json:"stage,omitempty"`          // "stable"（缺省）| "beta"
+	DefaultEnabled *bool  `json:"defaultEnabled,omitempty"` // nil 时保守归一化为 false
+}
+
+// Manifest 描述插件根目录 manifest.json 的静态声明结构（对应 design/0014、design/0028 与 design/0088）。
 type Manifest struct {
 	SchemaVersion int                     `json:"schemaVersion"`           // 清单格式版本号（当前仅支持 1）
 	ID            string                  `json:"id"`                      // 全局唯一插件标识符（需匹配 ^[a-z][a-z0-9-]{1,47}$）
@@ -216,6 +230,7 @@ type Manifest struct {
 	I18n          map[string]ManifestI18n `json:"i18n,omitempty"`          // 可选：按 BCP-47 locale 覆盖插件简介、标题与工具描述
 	Icon          string                  `json:"icon,omitempty"`          // 可选：相对插件根目录的图标资源路径（如 assets/logo.png）
 	Runtime       RuntimeConfig           `json:"runtime"`                 // 运行时启动与通信模式配置
+	Builtin       *BuiltinManifestConfig  `json:"builtin,omitempty"`       // 仅官方内置插件允许声明的发布阶段与默认启用态（design/0088）
 	SkillDirs     []string                `json:"skillDirs,omitempty"`     // 可选：相对插件根目录的只读 Skill 扫描路径列表（空时默认 ["skills"]）
 	McpServers    []PluginMcpServerConfig `json:"mcpServers,omitempty"`    // 可选：随本插件启停的受管 MCP 服务器列表
 	Abilities     AbilitiesConfig         `json:"abilities"`               // 声明提供与使用的开放能力列表
@@ -224,6 +239,28 @@ type Manifest struct {
 	RightSide     *RightSideConfig        `json:"rightSide,omitempty"`     // 可选的右侧栏页签与视图宿主配置
 	Tools         []ToolConfig            `json:"tools,omitempty"`         // 声明暴露给模型调用的静态 AI 工具描述列表
 	ArtifactTypes []ArtifactTypeManifest  `json:"artifactTypes,omitempty"` // 声明由 artifact.type@v1 注册的自定义产物类型包列表（统一 camelCase）
+}
+
+// BuiltinStage 返回归一化后的内置插件发布阶段（未声明时返回 "stable"）。
+func (m *Manifest) BuiltinStage() string {
+	if m == nil || m.Builtin == nil {
+		return BuiltinStageStable
+	}
+	switch strings.ToLower(strings.TrimSpace(m.Builtin.Stage)) {
+	case BuiltinStageBeta:
+		return BuiltinStageBeta
+	default:
+		return BuiltinStageStable
+	}
+}
+
+// BuiltinDefaultEnabled 返回内置插件在用户未显式覆写时的默认启用状态；
+// 若清单未声明 builtin 块或省略 defaultEnabled 字段，则保守返回 false（fail-closed，design/0088）。
+func (m *Manifest) BuiltinDefaultEnabled() bool {
+	if m == nil || m.Builtin == nil || m.Builtin.DefaultEnabled == nil {
+		return false
+	}
+	return *m.Builtin.DefaultEnabled
 }
 
 // ArtifactTypeManifest 声明由 `artifact.type@v1` 插件提供的自定义产物类型包静态元数据（design/0071 · spec/0005 §4.3）。
@@ -610,6 +647,21 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 		}
 	default:
 		return fmt.Errorf("unsupported runtime.kind %q (expected grpc, wasm, mcp, assets, or builtin)", m.Runtime.Kind)
+	}
+
+	if m.Builtin != nil {
+		if !allowReserved || m.Runtime.Kind != "builtin" {
+			return errors.New("builtin manifest block is reserved exclusively for official built-in plugins with runtime.kind=\"builtin\"")
+		}
+		stage := strings.ToLower(strings.TrimSpace(m.Builtin.Stage))
+		switch stage {
+		case "", BuiltinStageStable:
+			m.Builtin.Stage = BuiltinStageStable
+		case BuiltinStageBeta:
+			m.Builtin.Stage = BuiltinStageBeta
+		default:
+			return fmt.Errorf("invalid builtin.stage %q (expected stable or beta)", m.Builtin.Stage)
+		}
 	}
 
 	if icon := strings.TrimSpace(m.Icon); icon != "" {

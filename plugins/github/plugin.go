@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
@@ -19,9 +20,22 @@ import (
 const (
 	// PluginID 为官方内置 GitHub 插件的全局唯一保留标识符（design/0078）。
 	PluginID = "verdor-github"
-	// PluginVersion 为当前内置 GitHub 插件的语义版本号（v0.2.0 对应 spec/0005 与 design/0078 v2）。
-	PluginVersion = "0.2.0"
 )
+
+// PluginVersion 为当前内置 GitHub 插件的语义版本号，由内嵌 manifest.json 单一真源解析（design/0088）。
+var PluginVersion = loadEmbeddedPluginVersion()
+
+func loadEmbeddedPluginVersion() string {
+	var meta struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(embeddedManifestRaw, &meta); err == nil {
+		if v := strings.TrimSpace(meta.Version); v != "" {
+			return v
+		}
+	}
+	return "0.2.0"
+}
 
 // Plugin 实现官方内置 GitHub 插件的全部公开 Provider 接口（含 [pluginsdk.DataQueryProvider] 与 [pluginsdk.BoardStatusTracker]），
 // 所有外部网络、认证账号、密钥、存储、Git、项目与事件交互均通过按次注入的 [pluginsdk.HostClient] 完成。

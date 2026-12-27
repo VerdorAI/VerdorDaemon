@@ -248,9 +248,11 @@ func (p *conformanceProbe) ExportArtifact(ctx context.Context, host *pluginsdk.H
 func registerConformanceProbe(t *testing.T, broker *plugin.Broker) *conformanceProbe {
 	t.Helper()
 	probe := &conformanceProbe{}
+	defaultOn := true
 	m := &plugin.Manifest{
 		SchemaVersion: 1, ID: "verdor-conformance-probe", DisplayName: "Conformance Probe", Version: "0.2.0",
 		Runtime: plugin.RuntimeConfig{Kind: "builtin", MinHostProtocol: 1},
+		Builtin: &plugin.BuiltinManifestConfig{Stage: plugin.BuiltinStageStable, DefaultEnabled: &defaultOn},
 		Abilities: plugin.AbilitiesConfig{
 			Provides: []string{pluginsdk.AbilityAITools, pluginsdk.AbilityUIIframe, pluginsdk.AbilityUITuiCanvas, pluginsdk.AbilityArtifactType},
 			Uses: []string{

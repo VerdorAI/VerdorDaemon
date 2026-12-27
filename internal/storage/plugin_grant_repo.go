@@ -39,6 +39,13 @@ func (s *SQLiteStore) UpsertPluginGrant(ctx context.Context, rec *contracts.Plug
 	if len(rec.GrantedPermissions) == 0 {
 		permsJSON = []byte("[]")
 	}
+	deniedJSON, err := json.Marshal(rec.DeniedPermissions)
+	if err != nil {
+		return fmt.Errorf("marshal denied_permissions: %w", err)
+	}
+	if len(rec.DeniedPermissions) == 0 {
+		deniedJSON = []byte("[]")
+	}
 
 	trustedInt := 0
 	if rec.Trusted {
@@ -48,6 +55,7 @@ func (s *SQLiteStore) UpsertPluginGrant(ctx context.Context, rec *contracts.Plug
 	if rec.Enabled {
 		enabledInt = 1
 	}
+	enabledMode := contracts.NormalizePluginEnabledMode(rec.EnabledMode)
 
 	rev := rec.GrantRevision
 	if rev == 0 {
@@ -59,14 +67,16 @@ func (s *SQLiteStore) UpsertPluginGrant(ctx context.Context, rec *contracts.Plug
 
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO plugin_grants (
-	workspace_root, plugin_id, manifest_hash, granted_permissions_json,
-	trusted, enabled, grant_revision, trusted_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	workspace_root, plugin_id, manifest_hash, granted_permissions_json, denied_permissions_json,
+	trusted, enabled, enabled_mode, grant_revision, trusted_unix_ms, updated_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(workspace_root, plugin_id) DO UPDATE SET
 	manifest_hash = excluded.manifest_hash,
 	granted_permissions_json = excluded.granted_permissions_json,
+	denied_permissions_json = excluded.denied_permissions_json,
 	trusted = excluded.trusted,
 	enabled = excluded.enabled,
+	enabled_mode = excluded.enabled_mode,
 	grant_revision = CASE
 		WHEN excluded.grant_revision > plugin_grants.grant_revision THEN excluded.grant_revision
 		ELSE plugin_grants.grant_revision + 1
@@ -77,8 +87,10 @@ ON CONFLICT(workspace_root, plugin_id) DO UPDATE SET
 		strings.TrimSpace(rec.PluginID),
 		strings.TrimSpace(rec.ManifestHash),
 		string(permsJSON),
+		string(deniedJSON),
 		trustedInt,
 		enabledInt,
+		enabledMode,
 		rev,
 		trustedAt,
 		updated,
@@ -93,8 +105,8 @@ ON CONFLICT(workspace_root, plugin_id) DO UPDATE SET
 // 未找到匹配行时直接返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) GetPluginGrant(ctx context.Context, workspaceRoot, pluginID string) (*contracts.PluginGrantRecord, error) {
 	row := s.sqlDB.QueryRowContext(ctx, `
-SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json,
-       trusted, enabled, grant_revision, trusted_unix_ms, updated_unix_ms
+SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json, denied_permissions_json,
+       trusted, enabled, enabled_mode, grant_revision, trusted_unix_ms, updated_unix_ms
 FROM plugin_grants
 WHERE workspace_root = ? AND plugin_id = ?`,
 		strings.TrimSpace(workspaceRoot),
@@ -121,14 +133,14 @@ func (s *SQLiteStore) ListPluginGrants(ctx context.Context, workspaceRoot string
 	)
 	if ws == "" {
 		rows, err = s.sqlDB.QueryContext(ctx, `
-SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json,
-       trusted, enabled, grant_revision, trusted_unix_ms, updated_unix_ms
+SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json, denied_permissions_json,
+       trusted, enabled, enabled_mode, grant_revision, trusted_unix_ms, updated_unix_ms
 FROM plugin_grants
 ORDER BY workspace_root ASC, plugin_id ASC`)
 	} else {
 		rows, err = s.sqlDB.QueryContext(ctx, `
-SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json,
-       trusted, enabled, grant_revision, trusted_unix_ms, updated_unix_ms
+SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json, denied_permissions_json,
+       trusted, enabled, enabled_mode, grant_revision, trusted_unix_ms, updated_unix_ms
 FROM plugin_grants
 WHERE workspace_root = '' OR workspace_root = ?
 ORDER BY workspace_root ASC, plugin_id ASC`, ws)
@@ -174,18 +186,22 @@ DELETE FROM plugin_grants WHERE workspace_root = ? AND plugin_id = ?`,
 
 func scanPluginGrantRecord(s rowScanner) (*contracts.PluginGrantRecord, error) {
 	var (
-		rec       contracts.PluginGrantRecord
-		permsJSON string
-		trusted   int
-		enabled   int
+		rec         contracts.PluginGrantRecord
+		permsJSON   string
+		deniedJSON  string
+		trusted     int
+		enabled     int
+		enabledMode string
 	)
 	if err := s.Scan(
 		&rec.WorkspaceRoot,
 		&rec.PluginID,
 		&rec.ManifestHash,
 		&permsJSON,
+		&deniedJSON,
 		&trusted,
 		&enabled,
+		&enabledMode,
 		&rec.GrantRevision,
 		&rec.TrustedUnixMs,
 		&rec.UpdatedUnixMs,
@@ -194,9 +210,15 @@ func scanPluginGrantRecord(s rowScanner) (*contracts.PluginGrantRecord, error) {
 	}
 	rec.Trusted = trusted != 0
 	rec.Enabled = enabled != 0
+	rec.EnabledMode = contracts.NormalizePluginEnabledMode(enabledMode)
 	if trimmed := strings.TrimSpace(permsJSON); trimmed != "" && trimmed != "null" {
 		if err := json.Unmarshal([]byte(trimmed), &rec.GrantedPermissions); err != nil {
 			return nil, fmt.Errorf("unmarshal granted_permissions_json: %w", err)
+		}
+	}
+	if trimmed := strings.TrimSpace(deniedJSON); trimmed != "" && trimmed != "null" {
+		if err := json.Unmarshal([]byte(trimmed), &rec.DeniedPermissions); err != nil {
+			return nil, fmt.Errorf("unmarshal denied_permissions_json: %w", err)
 		}
 	}
 	return &rec, nil

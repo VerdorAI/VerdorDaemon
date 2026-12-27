@@ -35,8 +35,24 @@ const (
 	ExternalCapabilityKindSkill        = "skill"
 	ExternalCapabilityKindMarketSource = "market_source"
 
+	// 内置插件启停状态归属模式（design/0088）：
+	// default 跟随版本清单 defaultEnabled 自动切换；explicit 表示用户显式设定，后续升级绝不覆写。
+	PluginEnabledModeDefault  = "default"
+	PluginEnabledModeExplicit = "explicit"
+
 	MaxCustomDiscoveryDirs = 16
 )
+
+// NormalizePluginEnabledMode 将插件启停归属模式归一化为 "default" 或 "explicit"。
+// 空串与未知取值保守归一化为 "explicit"，兼容存量老版本记录。
+func NormalizePluginEnabledMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case PluginEnabledModeDefault:
+		return PluginEnabledModeDefault
+	default:
+		return PluginEnabledModeExplicit
+	}
+}
 
 // NormalizeDiscoveryTrustMode 将全局发现安全确认策略归一化为 "safe_auto" 或 "manual_all"。
 func NormalizeDiscoveryTrustMode(raw string) string {
@@ -69,14 +85,17 @@ type EcosystemDiscoveryConfig struct {
 	Codex      *EcosystemCapabilityFlags `json:"codex,omitempty"`
 }
 
-// PluginGrantRecord 在 SQLite 中持久化工作区插件（.verdor/plugins/）及全局插件的哈希锁定信任授权与权限列表。
+// PluginGrantRecord 在 SQLite 中持久化工作区插件（.verdor/plugins/）、全局及内置插件的哈希锁定信任授权、
+// 权限决策与启停归属模式（design/0088）。
 type PluginGrantRecord struct {
-	WorkspaceRoot      string   // 授权绑定的工作区根路径；空字符串表示全局级授权
+	WorkspaceRoot      string   // 授权绑定的工作区根路径；空字符串表示全局/内置级授权
 	PluginID           string   // 插件清单中声明的唯一标识符
-	ManifestHash       string   // 授权时锁定的插件清单摘要哈希（用于防篡改校验）
+	ManifestHash       string   // 授权时锁定的插件清单摘要哈希（用于防篡改与跨版本升级识别）
 	GrantedPermissions []string // 用户显式授予该插件的权限集合
+	DeniedPermissions  []string // 用户针对清单显式取消勾选的权限集合（用于升级无损合并与去重复核）
 	Trusted            bool     // 标识该插件当前清单哈希是否已被用户信任
-	Enabled            bool     // 标识该插件在当前作用域是否处于启用状态
+	Enabled            bool     // 当 EnabledMode == "explicit" 时生效的启停状态
+	EnabledMode        string   // 启停归属模式："default"（跟随内置版本默认）或 "explicit"（用户手动锁定）
 	GrantRevision      uint64   // 单调递增授权修订号，每次权限或信任变更时递增用于瞬时撤权
 	TrustedUnixMs      int64    // 首次授予信任时的 Unix 毫秒时间戳
 	UpdatedUnixMs      int64    // 授权记录最近更新的 Unix 毫秒时间戳

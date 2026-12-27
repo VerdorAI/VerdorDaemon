@@ -128,7 +128,8 @@ func TestWave3ProtocolInteractiveExtensions(t *testing.T) {
 			ID:            "verdor-interactive-demo",
 			DisplayName:   "Interactive Demo",
 			Version:       "1.0.0",
-			Runtime:       RuntimeConfig{Kind: "grpc", Entrypoint: "./builtin"},
+			Runtime:       RuntimeConfig{Kind: "builtin"},
+			Builtin:       testBuiltinDefaultEnabled(),
 			Abilities: AbilitiesConfig{
 				Provides: []string{
 					pluginsdk.AbilityCommandSlash,

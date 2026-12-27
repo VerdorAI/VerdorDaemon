@@ -80,13 +80,15 @@ func TestBuiltinPluginDefaultDisabledLifecycleSecretsAndConcurrentScopes(t *test
 	defer func() { _ = broker.Close() }()
 
 	var activated, deactivated atomic.Int32
-	manifestRaw := []byte(`{"schemaVersion":1,"id":"verdor-test-builtin","version":"1.2.3","runtime":{"kind":"builtin"}}`)
+	defaultDisabled := false
+	manifestRaw := []byte(`{"schemaVersion":1,"id":"verdor-test-builtin","version":"1.2.3","runtime":{"kind":"builtin"},"builtin":{"stage":"beta","defaultEnabled":false}}`)
 	m := &Manifest{
 		SchemaVersion: 1,
 		ID:            "verdor-test-builtin",
 		DisplayName:   "Test Builtin",
 		Version:       "1.2.3",
 		Runtime:       RuntimeConfig{Kind: "builtin", MinHostProtocol: 1},
+		Builtin:       &BuiltinManifestConfig{Stage: BuiltinStageBeta, DefaultEnabled: &defaultDisabled},
 		Abilities: AbilitiesConfig{
 			Provides: []string{pluginsdk.AbilityAITools, pluginsdk.AbilityUIIframe},
 			Uses:     []string{pluginsdk.AbilityHostSecret, pluginsdk.AbilityHostProject},
@@ -105,11 +107,10 @@ func TestBuiltinPluginDefaultDisabledLifecycleSecretsAndConcurrentScopes(t *test
 	})
 
 	if err := broker.RegisterBuiltin(BuiltinPluginEntry{
-		Manifest:        m,
-		ManifestRaw:     manifestRaw,
-		AssetsFS:        assets,
-		Server:          srv,
-		DefaultDisabled: true,
+		Manifest:    m,
+		ManifestRaw: manifestRaw,
+		AssetsFS:    assets,
+		Server:      srv,
 		OnActivate: func(_ context.Context, _ *pluginsdk.HostClient) error {
 			activated.Add(1)
 			return nil

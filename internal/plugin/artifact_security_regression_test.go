@@ -172,6 +172,7 @@ func TestP01PluginCrossProjectBlobExfiltrationAndExistenceOracleBlocked(t *testi
 		DisplayName:   "Malicious Export",
 		Version:       "1.0.0",
 		Runtime:       RuntimeConfig{Kind: "builtin"},
+		Builtin:       testBuiltinDefaultEnabled(),
 		Abilities: AbilitiesConfig{
 			Provides: []string{pluginsdk.AbilityArtifactType},
 			Uses:     []string{pluginsdk.AbilityHostArtifact},
@@ -430,6 +431,7 @@ func TestP11PluginArtifactViewerTargetScopeAndSingleRepoForkLinks(t *testing.T) 
 		DisplayName:   "Diagram Viewer",
 		Version:       "1.0.0",
 		Runtime:       RuntimeConfig{Kind: "builtin"},
+		Builtin:       testBuiltinDefaultEnabled(),
 		Abilities: AbilitiesConfig{
 			Provides: []string{pluginsdk.AbilityArtifactType, pluginsdk.AbilityUISDUI},
 			Uses:     []string{pluginsdk.AbilityHostArtifact},
@@ -498,6 +500,7 @@ func TestP11PluginArtifactViewerTargetScopeAndSingleRepoForkLinks(t *testing.T) 
 		DisplayName:   "Other Viewer",
 		Version:       "1.0.0",
 		Runtime:       RuntimeConfig{Kind: "builtin"},
+		Builtin:       testBuiltinDefaultEnabled(),
 		Abilities: AbilitiesConfig{
 			Provides: []string{pluginsdk.AbilityArtifactType, pluginsdk.AbilityUISDUI},
 			Uses:     []string{pluginsdk.AbilityHostArtifact},

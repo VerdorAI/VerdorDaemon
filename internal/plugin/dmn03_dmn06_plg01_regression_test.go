@@ -50,6 +50,7 @@ func TestDMN03_QueryPluginDataAndBoardTrackingNeverSwallowErrors(t *testing.T) {
 		DisplayName:   "ErrProbe",
 		Version:       "0.1.0",
 		Runtime:       RuntimeConfig{Kind: "builtin"},
+		Builtin:       testBuiltinDefaultEnabled(),
 		Abilities:     AbilitiesConfig{Provides: []string{pluginsdk.AbilityUISDUI, pluginsdk.AbilityBoardStatus}},
 	}, true); err != nil {
 		t.Fatalf("ValidateManifest: %v", err)
@@ -60,6 +61,7 @@ func TestDMN03_QueryPluginDataAndBoardTrackingNeverSwallowErrors(t *testing.T) {
 		DisplayName:   "ErrProbe",
 		Version:       "0.1.0",
 		Runtime:       RuntimeConfig{Kind: "builtin"},
+		Builtin:       testBuiltinDefaultEnabled(),
 		Abilities:     AbilitiesConfig{Provides: []string{pluginsdk.AbilityUISDUI, pluginsdk.AbilityBoardStatus}},
 	}
 

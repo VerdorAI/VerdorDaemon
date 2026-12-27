@@ -29,6 +29,10 @@
     "kind": "builtin",
     "minHostProtocol": 1
   },
+  "builtin": {
+    "stage": "beta",
+    "defaultEnabled": false
+  },
   "abilities": {
     "provides": [
       "ai.tools@v1",

@@ -63,12 +63,14 @@ func TestConnectHTTP1PluginServiceV2DataAndBoardRoutes(t *testing.T) {
 	broker := plugin.NewBroker(plugin.BrokerConfig{PluginDataDir: t.TempDir()})
 	defer func() { _ = broker.Close() }()
 
+	defaultOn := true
 	m := &plugin.Manifest{
 		SchemaVersion: 1,
 		ID:            "verdor-connect-v2",
 		DisplayName:   "Connect V2",
 		Version:       "0.2.0",
 		Runtime:       plugin.RuntimeConfig{Kind: "builtin", MinHostProtocol: 1},
+		Builtin:       &plugin.BuiltinManifestConfig{Stage: plugin.BuiltinStageStable, DefaultEnabled: &defaultOn},
 		Abilities: plugin.AbilitiesConfig{
 			Provides: []string{pluginsdk.AbilityUIRightSide, pluginsdk.AbilityUISDUI, pluginsdk.AbilityBoardStatus},
 		},

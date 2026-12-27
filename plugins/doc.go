@@ -6,5 +6,7 @@
 //     `github.com/cli/go-gh/v2/pkg/api` 子包（仅限 `plugins/github/client.go`）与 Go 标准库；
 //   - 严禁导入任何 `github.com/VerdorAI/VerdorDaemon/internal/*` 内部包或 `os/exec`，
 //     由包内 `import_boundary_test.go` 在测试阶段通过 AST 静态强制拦截；
-//   - 所有内置插件默认处于关闭状态（DefaultEnabled=false），由用户在客户端按需一键开启或停用。
+//   - 内置插件的发布阶段（beta / stable）与默认启用态（defaultEnabled）统一以各自内嵌
+//     `manifest.json` 的 `builtin` 块为单一真源（缺省保守为 false）；未手动覆写过启停状态的用户
+//     随版本演进自动切换，手动操作过的用户永久保留个人选择（design/0088）。
 package plugins

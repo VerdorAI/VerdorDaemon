@@ -43,3 +43,19 @@ func copyTestFile(t *testing.T, src, dst string) {
 		t.Fatalf("write %s: %v", dst, err)
 	}
 }
+
+func testBuiltinDefaultEnabled() *BuiltinManifestConfig {
+	v := true
+	return &BuiltinManifestConfig{
+		Stage:          BuiltinStageStable,
+		DefaultEnabled: &v,
+	}
+}
+
+func testBuiltinDefaultDisabled(stage string) *BuiltinManifestConfig {
+	v := false
+	return &BuiltinManifestConfig{
+		Stage:          stage,
+		DefaultEnabled: &v,
+	}
+}

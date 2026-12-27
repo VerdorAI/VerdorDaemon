@@ -4,7 +4,7 @@
 
 ## 概述
 
-随 `VerdorDaemon` 单二进制内置交付的官方插件仓与开放插件 API 合规测试集：所有内置插件严格遵守与第三方外部插件完全一致的公开契约边界（零 `internal/*` 与零 `os/exec` 导入，由 AST 测试强制拦截），默认关闭（`DefaultEnabled = false`）并由用户按需开启；首置官方插件 `verdor-github` v2 工作台（基于纯 Go `go-gh/v2/pkg/api` + `hostHTTPTransport` 零特权直通）以及覆盖全部 26 项开放 Ability 与 56 项宿主回调 RPC 的全量合规套件。
+随 `VerdorDaemon` 单二进制内置交付的官方插件仓与开放插件 API 合规测试集：所有内置插件严格遵守与第三方外部插件完全一致的公开契约边界（零 `internal/*` 与零 `os/exec` 导入，由 AST 测试强制拦截），由内嵌 `manifest.json` 的 `builtin: { stage, defaultEnabled }` 单一真源声明发布阶段与默认启用态（缺省保守为 `false`，用户未手动操作则随版本自动切换，`design/0088`）；首置官方插件 `verdor-github` v2 工作台（当前 `beta` 默认关闭，基于纯 Go `go-gh/v2/pkg/api` + `hostHTTPTransport` 零特权直通）以及覆盖全部 26 项开放 Ability 与 56 项宿主回调 RPC 的全量合规套件。
 
 ## 目录结构
 
@@ -33,7 +33,7 @@ plugins/
 
 | 任务 | 位置 | 说明 |
 | --- | --- | --- |
-| 新增官方内置插件并接入守护进程 | `registry.go` | 追加 `BuiltinSpec`（`DefaultEnabled: false`），并经 `internal/app` 注册至 `Broker` |
+| 新增官方内置插件并接入守护进程 | `registry.go` | 在插件 `manifest.json` 声明 `builtin: { stage, defaultEnabled }`，并于 `registry.go` 追加 `BuiltinSpec` 经 `internal/app` 注册至 `Broker` |
 | 验证公开边界与 26 Ability / 56 RPC 合规性 | `import_boundary_test.go` / `open_api_conformance_test.go` | 变更开放插件协议或内置插件后必跑 |
 | 修改 `verdor-github` API 客户端、代理或 ETag 缓存 | `github/client.go` / `github/repo_resolver.go` | 所有 HTTP 流量经 `hostHTTPTransport` 走宿主 `host.http@v1` 代理 |
 | 修改 `verdor-github` 登录闭环（Device Flow / PAT） | `github/auth_device.go` | 经 `host.auth@v1` 落盘 0600 隔离凭据与脱敏账号态 |
@@ -43,14 +43,14 @@ plugins/
 ## 约定
 
 - **零特权公开边界**：本目录及全部子包仅允许导入 Go 标准库、`pkg/pluginsdk`、`gen/verdor/plugin/v1` 及经 `spec/0010` 锁定准入的 `github.com/cli/go-gh/v2/pkg/api`（仅限 `plugins/github/client.go`），**绝对禁止导入任何 `internal/*` 或 `os/exec`**；
-- **默认关闭按需开启**：所有功能型内置插件在 `BuiltinSpecs()` 中固定 `DefaultEnabled: false`，不经用户显式开启不激活也不占用外部网络请求；
+- **清单单一真源与默认保守关闭**：内置插件的 `stage`（`beta`/`stable`）与 `defaultEnabled` 统一在自身 `manifest.json` 的 `builtin` 块声明（缺省保守为 `false`）；`beta` 阶段不默认激活、不占用外部网络请求，转正后未手动覆写过的用户随版本自动开启（`design/0088`）；
 - **凭据与网络经宿主代理**：内置插件通过 `inProcessHostCallbackClient` 与第三方插件走同一套 `*ForAuth` 鉴权与 SSRF 防护，严禁直接读写宿主机 `auth.json` 或发起未授权外连；
 - **写操作工具强制人工审批**：任何会改变外部状态（创建/评论/审查 PR 或 Issue 等）的 AI 工具必须标注 `RequiresApproval: true`。
 
 ## 反模式
 
 - 在内置插件中图省事直接导入 `internal/daemon`、`internal/config` 或调用本机 `gh` CLI（会立即被 `import_boundary_test.go` 阻断）；
-- 将内置功能插件的 `DefaultEnabled` 设为 `true`；
+- 在 `beta` 阶段或未充分验证前将内置插件 `manifest.json` 的 `builtin.defaultEnabled` 设为 `true`；
 - 未在双语词典 `locales/zh-CN.json` 与 `locales/en-US.json` 同步文案或忽略 `layout_hash` 语种隔离。
 
 ## 调试路径

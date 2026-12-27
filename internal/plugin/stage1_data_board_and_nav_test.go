@@ -113,6 +113,7 @@ func TestQueryPluginDataBoardTrackingAndUiNavigateGuards(t *testing.T) {
 		DisplayName:   "Workbench Test",
 		Version:       "0.2.0",
 		Runtime:       RuntimeConfig{Kind: "builtin", MinHostProtocol: 1},
+		Builtin:       testBuiltinDefaultEnabled(),
 		Abilities: AbilitiesConfig{
 			Provides: []string{pluginsdk.AbilityUIRightSide, pluginsdk.AbilityUISDUI, pluginsdk.AbilityBoardStatus},
 			Uses:     []string{pluginsdk.AbilityHostUiEffect},

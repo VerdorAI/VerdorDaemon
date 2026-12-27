@@ -195,6 +195,7 @@ func TestHostAuthLifecyclePermissionsRedactionAndSymlinkGuard(t *testing.T) {
 		DisplayName:   "Auth Test",
 		Version:       "0.2.0",
 		Runtime:       RuntimeConfig{Kind: "builtin", MinHostProtocol: 1},
+		Builtin:       testBuiltinDefaultEnabled(),
 		Abilities:     AbilitiesConfig{Uses: []string{pluginsdk.AbilityHostAuth, pluginsdk.AbilityHostSecret}},
 		Permissions:   []string{"auth:account", "secret:github_token"},
 	}

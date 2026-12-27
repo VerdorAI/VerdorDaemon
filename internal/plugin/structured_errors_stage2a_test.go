@@ -74,6 +74,7 @@ func TestPluginBrokerStructuredErrors_Stage2A(t *testing.T) {
 		DisplayName:   "GitHub",
 		Version:       "1.0.0",
 		Runtime:       RuntimeConfig{Kind: "builtin"},
+		Builtin:       testBuiltinDefaultEnabled(),
 		Abilities: AbilitiesConfig{
 			Provides: []string{
 				pluginsdk.AbilityUISDUI,

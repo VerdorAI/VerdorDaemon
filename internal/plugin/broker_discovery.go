@@ -143,7 +143,7 @@ func (b *Broker) discoverWithStats(ctx context.Context, workspaceRoot string) (b
 	for _, id := range builtinIDs {
 		entry := b.builtins[id]
 		hash := ComputeBuiltinManifestHash(entry.ManifestRaw, entry.Manifest.Version)
-		trust := b.grants.EvaluateWithOptions(ctx, "builtin", "", entry.Manifest, hash, disabledIDs, !entry.DefaultDisabled)
+		trust := b.grants.EvaluateWithOptions(ctx, "builtin", "", entry.Manifest, hash, disabledIDs, entry.Manifest.BuiltinDefaultEnabled())
 		dp := &discoveredPlugin{
 			manifest:        entry.Manifest,
 			manifestHash:    hash,
@@ -585,6 +585,16 @@ func (b *Broker) toPluginInfo(ctx context.Context, dp *discoveredPlugin, plugins
 		DiscoveryApprovalState:      dp.discoveryApprovalState,
 		SourceSha256:                dp.sourceSHA256,
 		HasNativeHooks:              dp.hasNativeHooks,
+	}
+	if dp.source == "builtin" {
+		info.ReleaseStage = m.BuiltinStage()
+		info.DefaultEnabled = m.BuiltinDefaultEnabled()
+		switch dp.trust.EnabledMode {
+		case contracts.PluginEnabledModeDefault:
+			info.EnabledMode = corev1.PluginEnabledMode_PLUGIN_ENABLED_MODE_DEFAULT
+		case contracts.PluginEnabledModeExplicit:
+			info.EnabledMode = corev1.PluginEnabledMode_PLUGIN_ENABLED_MODE_EXPLICIT
+		}
 	}
 	if len(dp.shadowedEcosystems) > 0 {
 		info.ShadowedEcosystems = append([]string(nil), dp.shadowedEcosystems...)

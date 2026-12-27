@@ -276,8 +276,10 @@ func TestSQLiteStorePluginGrantsRoundTrip(t *testing.T) {
 		PluginID:           "repo-helper",
 		ManifestHash:       "sha256-deadbeef",
 		GrantedPermissions: []string{"network:api.example.com", "secret:token"},
+		DeniedPermissions:  []string{"workspace:write"},
 		Trusted:            true,
 		Enabled:            true,
+		EnabledMode:        contracts.PluginEnabledModeDefault,
 	}
 	if err := store.UpsertPluginGrant(ctx, rec); err != nil {
 		t.Fatalf("UpsertPluginGrant failed: %v", err)
@@ -287,7 +289,10 @@ func TestSQLiteStorePluginGrantsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPluginGrant failed: %v", err)
 	}
-	if !got.Trusted || !got.Enabled || got.ManifestHash != "sha256-deadbeef" || len(got.GrantedPermissions) != 2 {
+	if !got.Trusted || !got.Enabled || got.ManifestHash != "sha256-deadbeef" ||
+		len(got.GrantedPermissions) != 2 || len(got.DeniedPermissions) != 1 ||
+		got.DeniedPermissions[0] != "workspace:write" ||
+		got.EnabledMode != contracts.PluginEnabledModeDefault {
 		t.Fatalf("unexpected grant record: %+v", got)
 	}
 

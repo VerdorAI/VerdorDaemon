@@ -263,6 +263,23 @@ enum PluginLifecycleState {
   PLUGIN_LIFECYCLE_STATE_ERROR = 5;
 }
 
+// PluginEnabledMode describes whether a built-in plugin's enabled state follows
+// the version default or has been explicitly overridden by the user (design/0088).
+enum PluginEnabledMode {
+  PLUGIN_ENABLED_MODE_UNSPECIFIED = 0;
+  PLUGIN_ENABLED_MODE_DEFAULT = 1;
+  PLUGIN_ENABLED_MODE_EXPLICIT = 2;
+}
+
+// PluginEnabledOverrideOp controls how SetPluginTrust updates a plugin's enabled
+// override state without accidentally locking default-following built-ins (design/0088).
+enum PluginEnabledOverrideOp {
+  PLUGIN_ENABLED_OVERRIDE_OP_UNSPECIFIED = 0;
+  PLUGIN_ENABLED_OVERRIDE_OP_SET_EXPLICIT = 1;
+  PLUGIN_ENABLED_OVERRIDE_OP_PRESERVE = 2;
+  PLUGIN_ENABLED_OVERRIDE_OP_FOLLOW_DEFAULT = 3;
+}
+
 message PluginRegisteredView {
   string view_id = 1;
   string slot = 2; // "compact" | "sheet"
@@ -352,6 +369,9 @@ message PluginInfo {
   repeated string shadowed_ecosystems = 36;
   string source_sha256 = 37;
   bool has_native_hooks = 38;
+  string release_stage = 39; // built-in only: "stable" | "beta"; empty for non-builtin
+  bool default_enabled = 40; // built-in only: manifest defaultEnabled; false for non-builtin
+  PluginEnabledMode enabled_mode = 41; // built-in only: DEFAULT | EXPLICIT; UNSPECIFIED for non-builtin
 }
 
 message ListPluginsRequest {
@@ -371,6 +391,7 @@ message SetPluginTrustRequest {
   bool trusted = 4;
   bool enabled = 5;
   repeated string granted_permissions = 6;
+  PluginEnabledOverrideOp enabled_override_op = 7;
 }
 
 message SetPluginTrustResponse {

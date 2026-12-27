@@ -1174,27 +1174,26 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 				}
 			},
 		})
+		broker.SetMarketplaceSettingsProvider(resolveMarketplaceSettings)
+		broker.SetExternalOverrideStore(overrideStore)
+		broker.SetHomeDir(effectiveHome)
 		for _, spec := range builtinplugins.BuiltinSpecs() {
 			var parsedManifest plugin.Manifest
 			if err := json.Unmarshal(spec.ManifestRaw, &parsedManifest); err != nil {
 				return fmt.Errorf("app: parse builtin plugin %q manifest: %w", spec.ID, err)
 			}
 			if err := broker.RegisterBuiltin(plugin.BuiltinPluginEntry{
-				Manifest:        &parsedManifest,
-				ManifestRaw:     spec.ManifestRaw,
-				AssetsFS:        spec.AssetsFS,
-				Server:          spec.Server,
-				DefaultDisabled: !spec.DefaultEnabled,
-				OnActivate:      spec.OnActivate,
-				OnDeactivate:    spec.OnDeactivate,
+				Manifest:     &parsedManifest,
+				ManifestRaw:  spec.ManifestRaw,
+				AssetsFS:     spec.AssetsFS,
+				Server:       spec.Server,
+				OnActivate:   spec.OnActivate,
+				OnDeactivate: spec.OnDeactivate,
 			}); err != nil {
 				return fmt.Errorf("app: register builtin plugin %q: %w", spec.ID, err)
 			}
 		}
 		broker.ActivateEnabledBuiltins(ctx)
-		broker.SetMarketplaceSettingsProvider(resolveMarketplaceSettings)
-		broker.SetExternalOverrideStore(overrideStore)
-		broker.SetHomeDir(effectiveHome)
 		broker.SetExternalHashVerifier(func(c context.Context, workspaceRoot, capabilityKind, originKey string) (string, bool, error) {
 			switch strings.ToLower(strings.TrimSpace(capabilityKind)) {
 			case contracts.ExternalCapabilityKindMCP:
@@ -1317,6 +1316,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		}
 		var marketplaceNoticeRev atomic.Uint64
 		refreshMarketplaceRuntime := func(c context.Context) {
+			broker.SyncBuiltinLifecycles(c)
 			r.mu.RLock()
 			skillsReg := r.skills
 			extPool := r.externalMCPPool

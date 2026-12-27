@@ -621,6 +621,7 @@ func TestBrokerArtifactTypeRegistryAndGracefulDegradation(t *testing.T) {
 		DisplayName:   "Diagram Test",
 		Version:       "1.0.0",
 		Runtime:       RuntimeConfig{Kind: "builtin"},
+		Builtin:       testBuiltinDefaultEnabled(),
 		Abilities: AbilitiesConfig{
 			Provides: []string{pluginsdk.AbilityArtifactType, pluginsdk.AbilityUISDUI},
 			Uses:     []string{pluginsdk.AbilityHostArtifact},

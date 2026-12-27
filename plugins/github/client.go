@@ -28,7 +28,6 @@ import (
 const (
 	defaultGitHubHost     = "github.com"
 	anonTokenSentinel     = "__verdor_anonymous__"
-	githubUserAgent       = "VerdorDaemon-BuiltinGitHub/" + PluginVersion
 	httpCacheSoftTTL      = 30 * time.Second
 	maxCachedEntries      = 128
 	maxRequestPayloadSize = 2 * 1024 * 1024
@@ -36,6 +35,8 @@ const (
 	settingFilterKey      = "filter_state"
 	settingGitHubHostKey  = "github_host"
 )
+
+var githubUserAgent = "VerdorDaemon-BuiltinGitHub/" + PluginVersion
 
 type ghUser struct {
 	Login     string `json:"login"`

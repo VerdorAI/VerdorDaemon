@@ -1361,6 +1361,33 @@ CREATE INDEX IF NOT EXISTS idx_external_discovery_overrides_kind
 	ON external_discovery_overrides(capability_kind, origin_ecosystem);
 `,
 	},
+	{
+		// design/0088：为 plugin_grants 增补 enabled_mode（default 跟随版本自动切换 / explicit 用户手动锁定）
+		// 与 denied_permissions_json（用户显式取消勾选的权限集，用于跨版本升级无损补齐非敏感权限并去重敏感权限复核）。
+		version: 37,
+		name:    "plugin_grants_enabled_mode_and_denied",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			cols := []struct {
+				name string
+				ddl  string
+			}{
+				{
+					name: "enabled_mode",
+					ddl:  `ALTER TABLE plugin_grants ADD COLUMN enabled_mode TEXT NOT NULL DEFAULT 'explicit' CHECK (enabled_mode IN ('default', 'explicit'))`,
+				},
+				{
+					name: "denied_permissions_json",
+					ddl:  `ALTER TABLE plugin_grants ADD COLUMN denied_permissions_json TEXT NOT NULL DEFAULT '[]'`,
+				},
+			}
+			for _, c := range cols {
+				if err := ensureTableColumn(ctx, tx, "plugin_grants", c.name, c.ddl); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================
