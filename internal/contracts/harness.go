@@ -42,7 +42,55 @@ const (
 	CanonicalEventBackgroundTaskLogChunk   CanonicalEventKind = "background_task_log_chunk"  // 外部引擎观测到的后台任务只读日志增量字节分片事件（design/0081）。
 	CanonicalEventBackgroundTaskEvent      CanonicalEventKind = "background_task_event"      // 外部引擎观测到的后台或定时任务结构化时间线事件（design/0081）。
 	CanonicalEventPromptSuggestionUpdated  CanonicalEventKind = "prompt_suggestion_updated"  // 执行引擎原生预测的下一轮建议用户输入更新事件（纯内存瞬时状态，不落盘 SQLite；空串表示清空）。
+	CanonicalEventPlanUpdated              CanonicalEventKind = "plan_updated"               // 执行引擎上报的多引擎任务与步骤进度快照更新或移除事件（design/0075）。
 )
+
+// PlanEntry 表示规范化后的单条执行计划步骤契约（纯标准库，design/0075）。
+type PlanEntry struct {
+	ID          string   // 步骤唯一标识（如 Claude taskId 或位置序号）
+	Content     string   // 步骤展示正文
+	ActiveLabel string   // 可选进行中动名词文案（如 Claude activeForm）
+	Description string   // 可选步骤详细说明
+	Status      string   // 规范五态："pending" | "in_progress" | "completed" | "skipped" | "failed"
+	Priority    string   // 可选优先级："" | "low" | "medium" | "high"
+	BlockedBy   []string // 可选前置依赖步骤 ID 列表
+	Owner       string   // 可选执行归属标识
+}
+
+// PlanSnapshot 表示某个 (SubagentID, PlanID) 槽位的规范化执行计划快照契约（design/0075）。
+type PlanSnapshot struct {
+	PlanID          string      // 计划槽位标识（默认 "default"）
+	SubagentID      string      // 归属外部子代理 ID（主会话为空串）
+	Kind            string      // 载体形态："checklist" | "markdown"
+	Title           string      // 可选计划标题
+	Explanation     string      // 可选计划变更说明（如 Codex explanation）
+	Entries         []PlanEntry // 结构化步骤清单（Kind=="checklist" 时使用）
+	MarkdownContent string      // 自由文本方案正文（Kind=="markdown" 时使用）
+	FilePath        string      // 可选关联方案文件路径（如 ACP Markdown.Path）
+	TurnID          string      // 产生本次更新的回合 ID
+	Removed         bool        // true 表示显式清空或移除该计划槽位（M06 语义）
+	Revision        uint64      // 本地调试修订号（落盘权威 revision 由 SessionActor 以 nextSeq 统一覆写）
+	UpdatedUnixMs   int64       // 计划快照更新 Unix 毫秒时间戳
+}
+
+// Clone 返回 PlanSnapshot 的深拷贝；接收器为 nil 时返回 nil。
+func (p *PlanSnapshot) Clone() *PlanSnapshot {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if len(p.Entries) > 0 {
+		cp.Entries = make([]PlanEntry, len(p.Entries))
+		for i, entry := range p.Entries {
+			e := entry
+			if len(entry.BlockedBy) > 0 {
+				e.BlockedBy = append([]string(nil), entry.BlockedBy...)
+			}
+			cp.Entries[i] = e
+		}
+	}
+	return &cp
+}
 
 // ToolEditProgressSnapshot 描述长耗时文件写入/编辑类工具在参数流式生成期间的节流进度快照。
 type ToolEditProgressSnapshot struct {
@@ -80,8 +128,9 @@ type OpenSessionOptions struct {
 	NativeExternalPlugins  []NativeExternalPlugin  // 已信任启用的完整 Claude Code / Codex 插件包目录，供原生引擎优先挂载
 	IsolationMode          string                  // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
 	MCPBridge              *MCPBridgeSpec          // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）
-	ArtifactTools          MCPToolRouter           // 产物与统一评论 13 项内建工具路由器，供内生 Bamboo 直接桥接（未启用时可为 nil）
-	BrowserTools           MCPToolRouter           // 内置 Browser Use 工具路由器，供内生 Bamboo 直接桥接（未启用或自动化会话时可为 nil）
+	ArtifactTools          MCPToolRouter                 // 产物与统一评论 13 项内建工具路由器，供内生 Bamboo 直接桥接（未启用时可为 nil）
+	BrowserTools           MCPToolRouter                 // 内置 Browser Use 工具路由器，供内生 Bamboo 直接桥接（未启用或自动化会话时可为 nil）
+	InitialPlans           []*corev1.SessionPlanSnapshot // 休眠唤醒或模式重启恢复会话时注入的已持久化权威计划基线（design/0075）
 }
 
 // TurnAttachment 表示随单轮用户输入附带的外部多模态图片、本地文件路径链接或受限暂存文件。
@@ -220,6 +269,7 @@ type CanonicalEvent struct {
 	BackgroundTaskLogChunk     []byte                        // 用于 background_task_log_chunk：外部后台任务只读日志增量字节分片（design/0081）
 	BackgroundTaskEvent        *corev1.TaskTimelineEvent     // 用于 background_task_event：外部后台或定时任务结构化时间线事件（design/0081）
 	PromptSuggestion           string                        // 用于 prompt_suggestion_updated：引擎原生预测的下一轮建议输入（空字符串表示清空或撤回）
+	Plan                       *PlanSnapshot                 // 用于 plan_updated：多引擎任务与步骤进度快照更新或移除载荷（design/0075）
 	TimestampUnixMs            int64                         // 事件产生时的 Unix 毫秒时间戳
 }
 
@@ -302,6 +352,13 @@ type QueueControlSession interface {
 type BackgroundTaskStopper interface {
 	// StopBackgroundTask 向底层执行引擎发送单任务停止指令，不发送整轮 interrupt 且不向对话流注入新消息。
 	StopBackgroundTask(ctx context.Context, externalTaskID string) error
+}
+
+// PlanSyncableSession 为支持在原位对话回退或重做（design/0040 / design/0075）后
+// 同步重置或重灌内部计划追踪器（plan.Tracker / ClaudeTaskTracker）的 [HarnessSession] 提供可选扩展接口。
+type PlanSyncableSession interface {
+	// SyncPlansState 以当前活跃主线重建后的权威计划快照列表重置并重灌驱动内部计划追踪状态。
+	SyncPlansState(plans []*corev1.SessionPlanSnapshot)
 }
 
 // ForkSessionResult 封装底层执行引擎完成会话分叉后的关联外部会话 ID、提示词预填文本与历史消息快照。

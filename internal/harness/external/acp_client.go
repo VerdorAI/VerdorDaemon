@@ -1,11 +1,13 @@
 package external
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -342,6 +345,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			RecognitionTier:  recTier,
 			TimestampUnixMs:  nowMs,
 		})
+		sess.observeACPPlanToolStart(effectiveSubID, tcID, toolName, inputJSON, nowMs)
 		for _, subEv := range sess.observeAgySubagentToolStart(tcID, toolName, tc.Title, inputJSON, effectiveSubID, linkedSubID, isMetaStart, nativeActive, nowMs) {
 			sess.emit(subEv)
 		}
@@ -366,6 +370,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				LinkedSubagentID: linkedSubID,
 				TimestampUnixMs:  nowMs,
 			})
+			sess.observeACPPlanToolEnd(effectiveSubID, tcID, toolName, tc.RawOutput, out, tc.Status == acp.ToolCallStatusFailed, nowMs)
 			for _, subEv := range sess.observeAgySubagentToolEnd(tcID, toolName, tc.Title, inputJSON, out, tc.Status == acp.ToolCallStatusFailed, effectiveSubID, nowMs) {
 				sess.emit(subEv)
 			}
@@ -577,6 +582,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				TimestampUnixMs:  nowMs,
 			})
 		}
+		if enrichedInput != "" || nameEnriched {
+			sess.observeACPPlanToolStart(effectiveSubID, tcID, toolName, effectiveInput, nowMs)
+		}
 		for _, subEv := range sess.observeAgySubagentToolStart(tcID, toolName, updTitle, effectiveInput, effectiveSubID, linkedSubID, isMetaStart, nativeActive, nowMs) {
 			sess.emit(subEv)
 		}
@@ -611,6 +619,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				LinkedSubagentID: linkedSubID,
 				TimestampUnixMs:  nowMs,
 			})
+			sess.observeACPPlanToolEnd(effectiveSubID, tcID, toolName, rawOut, outText, status == acp.ToolCallStatusFailed, nowMs)
 			for _, subEv := range sess.observeAgySubagentToolEnd(tcID, toolName, updTitle, effectiveInput, outText, status == acp.ToolCallStatusFailed, effectiveSubID, nowMs) {
 				sess.emit(subEv)
 			}
@@ -868,17 +877,65 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		})
 
 	case u.Plan != nil:
-		var lines []string
-		for _, entry := range u.Plan.Entries {
-			lines = append(lines, fmt.Sprintf("[%s] %s", entry.Status, entry.Content))
+		if entries, valid := convertACPPlanEntries(u.Plan.Entries); valid {
+			sess.applyACPPlanReplace(plan.Snapshot{
+				PlanID:        plan.DefaultPlanID,
+				SubagentID:    routedSubID,
+				Kind:          plan.KindChecklist,
+				Entries:       entries,
+				TurnID:        sess.currentTurnID(),
+				Source:        plan.SourceProtocolNative,
+				UpdatedUnixMs: nowMs,
+			})
 		}
-		sess.emit(contracts.CanonicalEvent{
-			Kind:            contracts.CanonicalEventSystemNotice,
-			NoticeLevel:     "info",
-			NoticeCode:      "plan_update",
-			NoticeMessage:   strings.Join(lines, "\n"),
-			TimestampUnixMs: nowMs,
-		})
+
+	case u.PlanUpdate != nil:
+		switch {
+		case u.PlanUpdate.Plan.Items != nil:
+			items := u.PlanUpdate.Plan.Items
+			planID := strings.TrimSpace(string(items.PlanId))
+			if planID == "" {
+				planID = plan.DefaultPlanID
+			}
+			if entries, valid := convertACPPlanEntries(items.Entries); valid {
+				sess.applyACPPlanReplace(plan.Snapshot{
+					PlanID:        planID,
+					SubagentID:    routedSubID,
+					Kind:          plan.KindChecklist,
+					Entries:       entries,
+					TurnID:        sess.currentTurnID(),
+					Source:        plan.SourceProtocolNative,
+					UpdatedUnixMs: nowMs,
+				})
+			}
+		case u.PlanUpdate.Plan.Markdown != nil:
+			md := u.PlanUpdate.Plan.Markdown
+			planID := strings.TrimSpace(string(md.PlanId))
+			if planID == "" {
+				planID = plan.DefaultPlanID
+			}
+			filePath := ""
+			if md.Path != nil {
+				filePath = strings.TrimSpace(*md.Path)
+			}
+			sess.applyACPPlanReplace(plan.Snapshot{
+				PlanID:          planID,
+				SubagentID:      routedSubID,
+				Kind:            plan.KindMarkdown,
+				MarkdownContent: md.Content,
+				FilePath:        filePath,
+				TurnID:          sess.currentTurnID(),
+				Source:          plan.SourceProtocolNative,
+				UpdatedUnixMs:   nowMs,
+			})
+		}
+
+	case u.PlanRemoved != nil:
+		planID := strings.TrimSpace(string(u.PlanRemoved.PlanId))
+		if planID == "" {
+			planID = plan.DefaultPlanID
+		}
+		sess.applyACPPlanRemove(routedSubID, planID, plan.SourceProtocolNative, nowMs)
 
 	case u.CurrentModeUpdate != nil:
 		if routedSubID != "" {
@@ -1521,5 +1578,108 @@ func isACPAskQuestionToolName(name string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// convertACPPlanEntries 将 ACP 原生 PlanEntry 切片归一化为薄封装步骤切片（design/0075）。
+// 显式空切片返回 ([]plan.Entry{}, true) 以支持 M06 协议级清空；非空但全部正文为空白时返回 (nil, false)。
+func convertACPPlanEntries(raw []acp.PlanEntry) ([]plan.Entry, bool) {
+	if len(raw) == 0 {
+		return []plan.Entry{}, true
+	}
+	entries := make([]plan.Entry, 0, len(raw))
+	for _, item := range raw {
+		content := strings.TrimSpace(item.Content)
+		if content == "" {
+			continue
+		}
+		entries = append(entries, plan.Entry{
+			ID:       strconv.Itoa(len(entries) + 1),
+			Content:  content,
+			Status:   plan.NormalizeStatus(string(item.Status)),
+			Priority: string(item.Priority),
+		})
+	}
+	if len(entries) == 0 {
+		return nil, false
+	}
+	return entries, true
+}
+
+// observeACPPlanToolStart 为仅透出结构化计划工具调用的非标 ACP 代理提供 SourceToolStructured 旁路兜底（design/0075）。
+// 同回合已收到原生 ACP plan / plan_update 通知时由 plan.Tracker 高水位自动压制防双发。
+func (s *acpSession) observeACPPlanToolStart(subagentID, toolCallID, toolName, inputJSON string, nowMs int64) {
+	if s == nil {
+		return
+	}
+	rawInput := []byte(strings.TrimSpace(inputJSON))
+	if len(rawInput) == 0 {
+		return
+	}
+	_, ct := s.ensurePlanTrackers()
+	entries, changed, recognized := ct.HandleToolStart(subagentID, toolCallID, toolName, rawInput)
+	if recognized {
+		// 对同时属于通用计划工具的 TodoWrite 额外通过 ParseToolPlan 保留可选 title/explanation 与跨源 M06 清空语义；
+		// 对 TaskCreate / TaskUpdate / TaskList 严格采用增量归约结果。
+		if plan.IsPlanToolName(toolName) {
+			if snap, ok := plan.ParseToolPlan(subagentID, s.currentTurnID(), toolName, rawInput, nil, nowMs); ok {
+				s.applyACPPlanReplace(snap)
+				return
+			}
+		}
+		if changed {
+			s.applyACPPlanReplace(plan.Snapshot{
+				PlanID:        plan.DefaultPlanID,
+				SubagentID:    subagentID,
+				Kind:          plan.KindChecklist,
+				Entries:       entries,
+				TurnID:        s.currentTurnID(),
+				Source:        plan.SourceToolStructured,
+				UpdatedUnixMs: nowMs,
+			})
+		}
+		return
+	}
+	if !plan.IsPlanToolName(toolName) {
+		return
+	}
+	if snap, ok := plan.ParseToolPlan(subagentID, s.currentTurnID(), toolName, rawInput, nil, nowMs); ok {
+		s.applyACPPlanReplace(snap)
+	}
+}
+
+// observeACPPlanToolEnd 在 ACP 工具调用完成时驱动 TaskCreate 异步 taskId 回填、错误回滚、
+// TaskList 全量对账以及工具返回体中的权威步骤快照提取（design/0075）。
+func (s *acpSession) observeACPPlanToolEnd(subagentID, toolCallID, toolName string, rawOut json.RawMessage, outText string, isError bool, nowMs int64) {
+	if s == nil {
+		return
+	}
+	_, ct := s.ensurePlanTrackers()
+	if entries, changed, recognized := ct.HandleToolResult(subagentID, toolCallID, toolName, rawOut, outText, isError); recognized {
+		if changed {
+			s.applyACPPlanReplace(plan.Snapshot{
+				PlanID:        plan.DefaultPlanID,
+				SubagentID:    subagentID,
+				Kind:          plan.KindChecklist,
+				Entries:       entries,
+				TurnID:        s.currentTurnID(),
+				Source:        plan.SourceToolStructured,
+				UpdatedUnixMs: nowMs,
+			})
+		}
+		return
+	}
+	if isError || !plan.IsPlanToolName(toolName) {
+		return
+	}
+	outPayload := bytes.TrimSpace(rawOut)
+	if len(outPayload) == 0 && strings.TrimSpace(outText) != "" {
+		outPayload = []byte(strings.TrimSpace(outText))
+	}
+	if len(outPayload) == 0 {
+		return
+	}
+	if snap, ok := plan.ParseToolPlan(subagentID, s.currentTurnID(), toolName, nil, outPayload, nowMs); ok {
+		s.applyACPPlanReplace(snap)
 	}
 }

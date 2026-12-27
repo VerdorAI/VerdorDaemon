@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	bambootool "github.com/bamboo-services/bamboo-agent/tool"
 )
@@ -24,10 +26,17 @@ import (
 const (
 	maxWorkspaceReadBytes = 128 << 10 // 128 KiB 单次文件读取保护上限
 	maxWorkspaceListItems = 200
+	updateStepsToolName   = "update_steps" // Bamboo 内置多态执行步骤进度工具名（design/0075）
 )
 
 func buildSessionTools(opts contracts.OpenSessionOptions) []bambootool.Tool {
-	var tools []bambootool.Tool
+	return buildSessionToolsWithPlan(opts, nil)
+}
+
+func buildSessionToolsWithPlan(opts contracts.OpenSessionOptions, onUpdateSteps func(plan.Snapshot)) []bambootool.Tool {
+	tools := []bambootool.Tool{
+		&updateStepsTool{onUpdate: onUpdateSteps},
+	}
 
 	rootDir := strings.TrimSpace(opts.EffectiveCWD)
 	if rootDir == "" {
@@ -619,6 +628,66 @@ func (t *artifactBridgeTool) Execute(ctx context.Context, input json.RawMessage)
 		Content: res.Content,
 		IsError: res.IsError,
 	}, nil
+}
+
+// ==============================
+// 内置五态步骤进度工具（design/0075）
+// ==============================
+
+// updateStepsTool 为内生 Bamboo 提供并发安全、免人工审批的五态执行步骤进度工具（design/0075）。
+// 工具实现 [bambootool.ConcurrencySafeTool] 以确保在 PermissionModePlan 下自动放行，
+// 并在 default / accept-edits / yolo 模式下由会话 PermissionHandler 显式免审批放行。
+type updateStepsTool struct {
+	onUpdate func(plan.Snapshot)
+}
+
+var (
+	_ bambootool.Tool                = (*updateStepsTool)(nil)
+	_ bambootool.ConcurrencySafeTool = (*updateStepsTool)(nil)
+)
+
+func (t *updateStepsTool) IsConcurrencySafe(_ json.RawMessage) bool { return true }
+
+func (t *updateStepsTool) Info() bambootool.ToolInfo {
+	return bambootool.ToolInfo{
+		Name:        updateStepsToolName,
+		Description: "更新当前任务的执行步骤进度清单（全量替换；传入空数组 steps: [] 可清空当前计划）",
+		Parameters: bambootool.InputSchema{
+			Type: "object",
+			Properties: map[string]bambootool.PropertyDef{
+				"explanation": {
+					Type:        "string",
+					Description: "可选：简短说明本次步骤变更原因",
+				},
+				"steps": {
+					Type:        "array",
+					Description: `完整有序步骤数组，每项为对象格式 {"title": "步骤标题", "status": "pending|in_progress|done|skipped|failed"}，支持可选字段 active_label、description、blocked_by`,
+					Items: &bambootool.PropertyDef{
+						Type:        "object",
+						Description: `单个步骤对象，格式：{"title": "步骤标题", "status": "pending|in_progress|done|skipped|failed"}；可选字段：active_label（进行中动名词文案）、description（步骤详细说明）、blocked_by（前置依赖步骤 ID 字符串数组）`,
+					},
+				},
+			},
+			Required: []string{"steps"},
+		},
+		MaxResultSizeChars: 4000,
+	}
+}
+
+func (t *updateStepsTool) Execute(_ context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
+	nowMs := time.Now().UnixMilli()
+	snap, ok := plan.ParseToolPlan("", "", updateStepsToolName, input, nil, nowMs)
+	if !ok {
+		return &bambootool.ToolResult{
+			Content: `invalid update_steps input: expected JSON object {"steps": [{"title": "...", "status": "pending|in_progress|done|skipped|failed"}]}`,
+			IsError: true,
+		}, nil
+	}
+	snap.Source = plan.SourceProtocolNative
+	if t.onUpdate != nil {
+		t.onUpdate(snap)
+	}
+	return &bambootool.ToolResult{Content: "OK"}, nil
 }
 
 func sanitizeRelativePath(raw string) string {

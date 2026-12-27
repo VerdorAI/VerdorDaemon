@@ -365,6 +365,102 @@ func translateSessionFrameForClient(
 				ev.SubagentUpdated.Subagent.Cwd = translateFreeTextVirtualPaths(ctx, pm, projectID, projectionDir, ev.SubagentUpdated.Subagent.Cwd, atMs)
 			}
 		}
+	case *corev1.SessionServerFrame_PlanUpdated:
+		if ev.PlanUpdated != nil && ev.PlanUpdated.Plan != nil {
+			planAtMs := ev.PlanUpdated.Plan.GetUpdatedUnixMs()
+			if planAtMs <= 0 {
+				planAtMs = atMs
+			}
+			translatePlanSnapshotInPlace(ctx, pm, projectID, projectionDir, ev.PlanUpdated.Plan, planAtMs)
+		}
 	}
 	return cp
+}
+
+// translatePlanSnapshotInPlace 原地对单份 SessionPlanSnapshot 中的自由文本与路径字段执行虚拟项目路径脱敏/还原（design/0075）。
+func translatePlanSnapshotInPlace(
+	ctx context.Context,
+	pm contracts.ProjectManager,
+	projectID string,
+	projectionDir string,
+	plan *corev1.SessionPlanSnapshot,
+	atUnixMs int64,
+) {
+	if plan == nil || pm == nil || projectID == "" {
+		return
+	}
+	if plan.Title != "" {
+		plan.Title = translateFreeTextVirtualPaths(ctx, pm, projectID, projectionDir, plan.Title, atUnixMs)
+	}
+	if plan.Explanation != "" {
+		plan.Explanation = translateFreeTextVirtualPaths(ctx, pm, projectID, projectionDir, plan.Explanation, atUnixMs)
+	}
+	if plan.FilePath != "" {
+		if tr := TranslateVirtualToReal(ctx, pm, projectID, plan.FilePath, atUnixMs); tr != plan.FilePath {
+			plan.FilePath = tr
+		} else {
+			plan.FilePath = translateFreeTextVirtualPaths(ctx, pm, projectID, projectionDir, plan.FilePath, atUnixMs)
+		}
+	}
+	if plan.MarkdownContent != "" {
+		plan.MarkdownContent = translateFreeTextVirtualPaths(ctx, pm, projectID, projectionDir, plan.MarkdownContent, atUnixMs)
+	}
+	for _, entry := range plan.Entries {
+		if entry == nil {
+			continue
+		}
+		if entry.Content != "" {
+			entry.Content = translateFreeTextVirtualPaths(ctx, pm, projectID, projectionDir, entry.Content, atUnixMs)
+		}
+		if entry.ActiveLabel != "" {
+			entry.ActiveLabel = translateFreeTextVirtualPaths(ctx, pm, projectID, projectionDir, entry.ActiveLabel, atUnixMs)
+		}
+		if entry.Description != "" {
+			entry.Description = translateFreeTextVirtualPaths(ctx, pm, projectID, projectionDir, entry.Description, atUnixMs)
+		}
+	}
+}
+
+// translateSessionPlanForClient 返回经读时虚拟路径还原后的单份 SessionPlanSnapshot 深拷贝。
+func translateSessionPlanForClient(
+	ctx context.Context,
+	pm contracts.ProjectManager,
+	projectID string,
+	projectionDir string,
+	plan *corev1.SessionPlanSnapshot,
+) *corev1.SessionPlanSnapshot {
+	if plan == nil {
+		return nil
+	}
+	cp := proto.Clone(plan).(*corev1.SessionPlanSnapshot)
+	if pm == nil || projectID == "" {
+		return cp
+	}
+	atMs := cp.GetUpdatedUnixMs()
+	if atMs <= 0 {
+		atMs = time.Now().UnixMilli()
+	}
+	translatePlanSnapshotInPlace(ctx, pm, projectID, projectionDir, cp, atMs)
+	return cp
+}
+
+// translateSessionPlansForClient 对计划快照切片执行读时虚拟路径还原并返回深拷贝切片。
+func translateSessionPlansForClient(
+	ctx context.Context,
+	pm contracts.ProjectManager,
+	projectID string,
+	projectionDir string,
+	plans []*corev1.SessionPlanSnapshot,
+) []*corev1.SessionPlanSnapshot {
+	if len(plans) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SessionPlanSnapshot, 0, len(plans))
+	for _, p := range plans {
+		if p == nil {
+			continue
+		}
+		out = append(out, translateSessionPlanForClient(ctx, pm, projectID, projectionDir, p))
+	}
+	return out
 }

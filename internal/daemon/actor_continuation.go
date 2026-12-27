@@ -610,6 +610,7 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 	}
 
 	// 4. 重置本轮流式状态机与待办任务，释放发送权。
+	// 按 design/0075 跨渠道换段故意保留既有 a.activePlans 内存投影，直至新引擎首次覆盖更新或显式清空。
 	a.acc.reset(req.targetTurnID)
 	a.turnUsageEmitted = false
 	a.activeToolCalls = make(map[string]struct{})

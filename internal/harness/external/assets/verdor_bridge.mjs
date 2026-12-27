@@ -4,15 +4,19 @@
 // 2. 在tool_call生命周期执行plan/default/accept-edits/yolo四档权限门控与入参原地改写；
 // 3. 提供/verdor-set-mode内部扩展指令实现零重启权限热切换；
 // 4. 在session_start向VerdorDaemon发射verdor-bridge-ready确定性握手信号；
-// 5. 预留verdor-bg-task轻量透传状态槽，供第三方Pi扩展按统一JSON上报后台/定时任务状态（design/0081）。
+// 5. 预留verdor-bg-task轻量透传状态槽，供第三方Pi扩展按统一JSON上报后台/定时任务状态（design/0081）；
+// 6. 在session_start（早于applyModeTools）按需无冲突注入免审批update_steps工具并经verdor-plan-update上报（design/0075）。
 
 const APPROVAL_PREFIX = "__VERDOR_APPROVAL_V1__:";
 const VALID_MODES = new Set(["plan", "default", "accept-edits", "yolo"]);
+const PLAN_TOOL_CONFLICT_RE =
+  /^(todo|todos|update_steps|update_plan|todowrite|todo_write|write_todos|taskcreate|task_create)$/i;
 const READ_ONLY_BUILTIN_TOOLS = new Set([
   "read",
   "grep",
   "find",
   "ls",
+  "update_steps",
   "list_mcp_resources",
   "list_mcp_resource_templates",
   "read_mcp_resource",
@@ -181,9 +185,99 @@ export default function verdorBridge(pi) {
     }
   }
 
-  // 2. 会话启动就绪握手。
+  // 2. 会话启动就绪握手与按需无冲突注册 update_steps 工具（design/0075）。
+  let planToolRegistered = false;
+
   pi.on("session_start", async (_event, ctx) => {
     latestUIContext = ctx || latestUIContext;
+
+    // 必须在 applyModeTools() 之前完成无冲突检测与注册，确保以 plan 模式启动时 savedBeforePlanTools 正确收录。
+    if (!planToolRegistered && typeof pi.registerTool === "function") {
+      let hasExistingPlanTool = false;
+      if (typeof pi.getAllTools === "function") {
+        try {
+          const allTools = pi.getAllTools();
+          if (Array.isArray(allTools)) {
+            hasExistingPlanTool = allTools.some((t) => {
+              const rawName = typeof t === "string" ? t : t && t.name;
+              const name = String(rawName || "").trim();
+              return Boolean(name && PLAN_TOOL_CONFLICT_RE.test(name));
+            });
+          }
+        } catch {
+          hasExistingPlanTool = false;
+        }
+      }
+      if (!hasExistingPlanTool) {
+        try {
+          pi.registerTool({
+            name: "update_steps",
+            label: "Update Steps",
+            description:
+              "Update the structured multi-step task progress checklist shown to the user. Send the complete ordered list of steps on each update.",
+            parameters: {
+              type: "object",
+              properties: {
+                steps: {
+                  type: "array",
+                  description: "Complete ordered list of task steps.",
+                  items: {
+                    type: "object",
+                    properties: {
+                      title: {
+                        type: "string",
+                        description: "Concise step title.",
+                      },
+                      status: {
+                        type: "string",
+                        enum: ["pending", "in_progress", "done", "skipped", "failed"],
+                        description: "Step execution status.",
+                      },
+                    },
+                    required: ["title", "status"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+              required: ["steps"],
+              additionalProperties: false,
+            },
+            annotations: {
+              readOnlyHint: true,
+            },
+            async execute(_toolCallId, params, signalOrUpdate, updateOrCtx, toolCtx) {
+              const steps = Array.isArray(params?.steps) ? params.steps : [];
+              const uiCtx =
+                (toolCtx && toolCtx.ui ? toolCtx : null) ||
+                (updateOrCtx && updateOrCtx.ui ? updateOrCtx : null) ||
+                (signalOrUpdate && signalOrUpdate.ui ? signalOrUpdate : null) ||
+                latestUIContext;
+              if (uiCtx && uiCtx.ui && typeof uiCtx.ui.setStatus === "function") {
+                try {
+                  uiCtx.ui.setStatus("verdor-plan-update", JSON.stringify({ steps }));
+                } catch {
+                  // 忽略状态槽推送异常，不阻断工具正常返回
+                }
+              }
+              if (typeof pi.appendEntry === "function") {
+                try {
+                  pi.appendEntry("verdor_plan", { steps });
+                } catch {
+                  // 兼容不支持 appendEntry 的 Pi 版本，静默降级
+                }
+              }
+              return {
+                content: [{ type: "text", text: "OK" }],
+              };
+            },
+          });
+          planToolRegistered = true;
+        } catch {
+          planToolRegistered = false;
+        }
+      }
+    }
+
     if (currentMode === "plan") {
       applyModeTools();
     }

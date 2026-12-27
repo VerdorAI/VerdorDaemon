@@ -232,6 +232,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 			RecognitionTier:  recTier,
 			TimestampUnixMs:  nowMs,
 		})
+		s.observePlanTool(subID, toolName, env.Input, nil, nowMs)
 		s.observeAgySubagentToolStart(toolCallID, toolName, inputJSON, subID, nowMs)
 		if s.agyAdapter != nil {
 			s.agyAdapter.OnToolStart(toolCallID, toolName, inputJSON, subID)
@@ -285,6 +286,9 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 			SubagentID:      subID,
 			TimestampUnixMs: nowMs,
 		})
+		if !env.IsError {
+			s.observePlanTool(subID, toolName, nil, env.Output, nowMs)
+		}
 		s.observeAgySubagentToolEnd(toolCallID, toolName, savedInput, output, env.IsError, subID, nowMs)
 		if s.agyAdapter != nil {
 			s.agyAdapter.OnToolEnd(toolCallID, toolName, output, env.IsError)
@@ -662,6 +666,7 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 				RecognitionTier:  recTier,
 				TimestampUnixMs:  nowMs,
 			})
+			s.observePlanTool(subID, blk.Name, blk.Input, nil, nowMs)
 			s.observeAgySubagentToolStart(blk.ID, blk.Name, inputJSON, subID, nowMs)
 			if s.agyAdapter != nil {
 				s.agyAdapter.OnToolStart(blk.ID, blk.Name, inputJSON, subID)

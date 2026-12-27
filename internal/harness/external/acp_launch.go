@@ -17,6 +17,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
@@ -30,38 +31,40 @@ import (
 // 该结构对包内外暴露以便同包适配器（如 [AntigravityDriver]）复用完整的 ACP 生命周期、
 // 权限仲裁桥接与工作区路径沙箱能力。
 type ACPLaunchConfig struct {
-	Kind                   corev1.HarnessKind       // 目标执行引擎类型枚举；未指定时默认回退为 HARNESS_KIND_ACP
-	ProviderID             string                   // 逻辑助手唯一标识（design/0046）
-	Command                string                   // 可执行程序路径或名称，必填
-	Args                   []string                 // 传递给子进程的命令行参数列表
-	Env                    []string                 // 子进程完整环境变量切片；为 nil 时继承当前进程环境
-	SessionID              string                   // 守护进程受管会话 ID，用于进程监管作用域追踪
-	ProjectID              string                   // 关联虚拟项目 ID；非空时严格按投影与权威挂载集合构造沙盒白名单
-	WorkspaceRoot          string                   // 工作区根目录，单仓模式下用作文件读写沙箱逃逸检查锚点
-	EffectiveCWD           string                   // 子进程实际工作目录；为空时回退自 WorkspaceRoot 或当前工作目录
-	ExternalSessionID      string                   // 可选外部历史会话 ID；非空且代理支持时优先尝试恢复或加载
-	Label                  string                   // 写入进程监管记录的可读标签；为空时默认 `"acp"`
-	Protocol               string                   // 协议标识元数据，当前约定为 `"acp"`
-	Mode                   string                   // 握手成功后尝试通过 SetSessionMode 应用的初始会话模式
-	ModelProvider          string                   // 可选目标模型所属厂商路由标识（供 JSON 二元组模型值无歧义匹配）
-	Model                  string                   // 握手成功后尝试通过配置项应用的目标模型 ID
-	Effort                 string                   // 握手成功后尝试通过配置项应用的推理深度等级
-	NonStreamingOutput     bool                     // 是否为上游仅提交完整消息的非流式代理（如官方 dsh --profile acp）
-	StaticAdditionalDirs   []string                 // 通过驱动配置或选项显式声明的静态附加目录（独立于动态项目挂载）
-	AdditionalDirs         []string                 // 当代理支持时透传的附加工作区目录列表
-	SandboxAllowedPaths    []string                 // 外部驱动文件读写沙盒放行路径白名单（含活跃挂载目标与去重 GitCommonDir）
-	AllowedLogRoots        []string                 // 允许后台任务实时采集器安全读取的外部日志根目录白名单（遵循 os.OpenRoot 边界）
-	SystemPrompt           string                   // 当代理支持时按追加模式注入的系统提示词正文
-	MCPBridge              *contracts.MCPBridgeSpec // 可选：会话作用域 verdor-mcp-bridge 聚合网关连接规格
-	SupportsSkillIsolation bool                     // 驱动经探针确认是否支持屏蔽外部自带全局 Skill
-	AutoApprovePermissions bool                     // 是否以 YOLO 全自动免审批策略启动（命中 ACP RequestPermission 时即时自动放行）
-	RestartOnModeSwitch    bool                     // 切入/切出 YOLO 或受限权限模式时是否要求通过安全边界重启同会话生效
-	EnableElicitation      bool                     // 是否在 ACP initialize 握手时向代理声明 Elicitation 结构化征询能力（默认 false）
-	EnableTerminalHost     bool                     // 是否在 ACP initialize 握手时向代理声明客户端终端代管能力（terminal/*）
-	PromoteAfter           time.Duration            // 可选：后台任务 10s 晋升阈值覆写；<=0 采用 bgtrack.DefaultPromoteAfter
-	PurgeProfileJSON       string                   // 可选脱敏隔离环境描述 JSON（如 binary_path/gemini_dir），供异步发件箱安全销毁外部快照
-	ClientName             string                   // ACP initialize 请求声明的客户端名称；为空时默认 `"verdor-daemon"`
-	ClientVersion          string                   // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`
+	Kind                   corev1.HarnessKind            // 目标执行引擎类型枚举；未指定时默认回退为 HARNESS_KIND_ACP
+	ProviderID             string                        // 逻辑助手唯一标识（design/0046）
+	Command                string                        // 可执行程序路径或名称，必填
+	Args                   []string                      // 传递给子进程的命令行参数列表
+	Env                    []string                      // 子进程完整环境变量切片；为 nil 时继承当前进程环境
+	SessionID              string                        // 守护进程受管会话 ID，用于进程监管作用域追踪
+	ProjectID              string                        // 关联虚拟项目 ID；非空时严格按投影与权威挂载集合构造沙盒白名单
+	WorkspaceRoot          string                        // 工作区根目录，单仓模式下用作文件读写沙箱逃逸检查锚点
+	EffectiveCWD           string                        // 子进程实际工作目录；为空时回退自 WorkspaceRoot 或当前工作目录
+	ExternalSessionID      string                        // 可选外部历史会话 ID；非空且代理支持时优先尝试恢复或加载
+	Label                  string                        // 写入进程监管记录的可读标签；为空时默认 `"acp"`
+	Protocol               string                        // 协议标识元数据，当前约定为 `"acp"`
+	Mode                   string                        // 握手成功后尝试通过 SetSessionMode 应用的初始会话模式
+	ModelProvider          string                        // 可选目标模型所属厂商路由标识（供 JSON 二元组模型值无歧义匹配）
+	Model                  string                        // 握手成功后尝试通过配置项应用的目标模型 ID
+	Effort                 string                        // 握手成功后尝试通过配置项应用的推理深度等级
+	NonStreamingOutput     bool                          // 是否为上游仅提交完整消息的非流式代理（如官方 dsh --profile acp）
+	StaticAdditionalDirs   []string                      // 通过驱动配置或选项显式声明的静态附加目录（独立于动态项目挂载）
+	AdditionalDirs         []string                      // 当代理支持时透传的附加工作区目录列表
+	SandboxAllowedPaths    []string                      // 外部驱动文件读写沙盒放行路径白名单（含活跃挂载目标与去重 GitCommonDir）
+	AllowedLogRoots        []string                      // 允许后台任务实时采集器安全读取的外部日志根目录白名单（遵循 os.OpenRoot 边界）
+	SystemPrompt           string                        // 当代理支持时按追加模式注入的系统提示词正文
+	MCPBridge              *contracts.MCPBridgeSpec      // 可选：会话作用域 verdor-mcp-bridge 聚合网关连接规格
+	SupportsSkillIsolation bool                          // 驱动经探针确认是否支持屏蔽外部自带全局 Skill
+	AutoApprovePermissions bool                          // 是否以 YOLO 全自动免审批策略启动（命中 ACP RequestPermission 时即时自动放行）
+	RestartOnModeSwitch    bool                          // 切入/切出 YOLO 或受限权限模式时是否要求通过安全边界重启同会话生效
+	EnableElicitation      bool                          // 是否在 ACP initialize 握手时向代理声明 Elicitation 结构化征询能力（默认 false）
+	EnableTerminalHost     bool                          // 是否在 ACP initialize 握手时向代理声明客户端终端代管能力（terminal/*）
+	PromoteAfter           time.Duration                 // 可选：后台任务 10s 晋升阈值覆写；<=0 采用 bgtrack.DefaultPromoteAfter
+	PurgeProfileJSON       string                        // 可选脱敏隔离环境描述 JSON（如 binary_path/gemini_dir），供异步发件箱安全销毁外部快照
+	ClientName             string                        // ACP initialize 请求声明的客户端名称；为空时默认 `"verdor-daemon"`
+	ClientVersion          string                        // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`
+	Restoring              bool                          // 是否为休眠唤醒或模式重启恢复会话（design/0075）
+	InitialPlans           []*corev1.SessionPlanSnapshot // 恢复会话时注入的已持久化权威计划基线（design/0075）
 }
 
 // OpenACPSession 在 [supervisor.ProcessSupervisor] 隔离下启动指定 ACP stdio 代理进程，
@@ -169,6 +172,8 @@ func OpenACPSession(
 		stdoutR:                stdoutR,
 		stderrBuf:              stderrBuf,
 		events:                 make(chan contracts.CanonicalEvent, defaultEventBufSize),
+		planTracker:            plan.NewTracker(),
+		claudeTasks:            plan.NewClaudeTaskTracker(),
 		toolCalls:              make(map[string]*trackedToolCall),
 		pendingApprovals:       make(map[string]*pendingApproval),
 		managedTerminals:       make(map[string]struct{}),
@@ -179,6 +184,9 @@ func OpenACPSession(
 		watchDone:              make(chan struct{}),
 	}
 	sess.initBGTracker(cfg.PromoteAfter, nil)
+	if cfg.Restoring && len(cfg.InitialPlans) > 0 {
+		sess.SyncPlansState(cfg.InitialPlans)
+	}
 
 	clientHandler := &acpClientHandler{sess: sess}
 	conn := acp.NewClientSideConnection(clientHandler, stdinW, stdoutR)
@@ -413,6 +421,7 @@ func initACPConnection(ctx context.Context, conn *acp.ClientSideConnection, cfg 
 				WriteTextFile: true,
 			},
 			Elicitation: elicitationCap,
+			Plan:        &acp.PlanCapabilities{},
 			Subagents:   &acp.SubagentCapabilities{},
 			Session: &acp.ClientSessionCapabilities{
 				ConfigOptions: &acp.SessionConfigOptionsCapabilities{

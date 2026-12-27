@@ -243,6 +243,13 @@ func (s *SQLiteStore) CommitRollbackTx(ctx context.Context, params contracts.Com
 		}
 	}
 
+	// 2c. 非 FILES_ONLY 模式下同事务按活跃主线重建 session_plans（design/0075）。
+	if !params.FilesOnly {
+		if err := RebuildActiveSessionPlansTx(ctx, tx, params.SessionID, nextSeq); err != nil {
+			return 0, err
+		}
+	}
+
 	// 3. 写入追加式 SessionRolledBackEvent（单调递增 seq）。
 	if params.Event != nil {
 		if err := insertEventInTx(ctx, tx, params.SessionID, nextSeq, now, params.Event); err != nil {
@@ -347,6 +354,16 @@ WHERE session_id = ? AND superseded_by_seq = ?`,
 			cpArgs...,
 		); err != nil {
 			return 0, fmt.Errorf("restore turn checkpoints: %w", err)
+		}
+	}
+
+	// 2b. 非 FILES_ONLY 模式下同事务按活跃主线重建 session_plans（design/0075）。
+	redoFilesOnly := params.Event != nil &&
+		params.Event.Frame != nil &&
+		params.Event.Frame.GetSessionRedone().GetMode() == corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY
+	if !redoFilesOnly {
+		if err := RebuildActiveSessionPlansTx(ctx, tx, params.SessionID, nextSeq); err != nil {
+			return 0, err
 		}
 	}
 

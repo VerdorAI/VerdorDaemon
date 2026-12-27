@@ -17,6 +17,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
@@ -35,6 +36,7 @@ var (
 	_ contracts.SlashCommandsSession          = (*acpSession)(nil)
 	_ contracts.SubagentControllableSession   = (*acpSession)(nil)
 	_ contracts.DecisionReplyPreflightSession = (*acpSession)(nil)
+	_ contracts.PlanSyncableSession           = (*acpSession)(nil)
 )
 
 type trackedToolCall struct {
@@ -119,13 +121,15 @@ type acpSession struct {
 	managedTerminal        contracts.ManagedTerminalRunner // 反转注入的 ACP 受管终端代管器（严禁直接依赖 internal/background）
 	bgTracker              *bgtrack.Tracker                // 本会话外部异步后台命令与定时调度归约状态机
 	agyAdapter             *bgtrack.AgyAdapter             // Antigravity 工具调用后台任务适配器（仅 Antigravity 会话启用）
+	planTracker            *plan.Tracker                   // 本会话多槽位执行计划归约状态机（design/0075）
+	claudeTasks            *plan.ClaudeTaskTracker         // ACP 工具旁路兜底用的增量任务归约器（design/0075）
 	purgeProfileJSON       string                          // 脱敏隔离环境描述 JSON，供外部快照异步销毁发件箱使用
-	mcpServers             []acp.McpServer             // 建会期下发的 MCP Server 列表（回退/重做重绑时原样透传）
-	addDirs                []string                    // 建会期下发的附加目录列表（回退/重做重绑时原样透传）
-	sysPrompt              *acp.SystemPrompt           // 建会期下发的系统提示词配置（回退/重做重绑时原样透传）
-	initialAddDirsFP       string                      // 建会期下发的附加目录规范指纹，用于动态挂载重连判定
-	autoApprovePermissions bool                        // 启动时是否开启 YOLO 全自动免审批模式
-	restartOnModeSwitch    bool                        // 切入/切出 YOLO 或不可热切权限模式时是否要求通过安全边界重启同会话生效
+	mcpServers             []acp.McpServer                 // 建会期下发的 MCP Server 列表（回退/重做重绑时原样透传）
+	addDirs                []string                        // 建会期下发的附加目录列表（回退/重做重绑时原样透传）
+	sysPrompt              *acp.SystemPrompt               // 建会期下发的系统提示词配置（回退/重做重绑时原样透传）
+	initialAddDirsFP       string                          // 建会期下发的附加目录规范指纹，用于动态挂载重连判定
+	autoApprovePermissions bool                            // 启动时是否开启 YOLO 全自动免审批模式
+	restartOnModeSwitch    bool                            // 切入/切出 YOLO 或不可热切权限模式时是否要求通过安全边界重启同会话生效
 
 	pooled     bool              // 是否挂载于共享 acpMuxConnection 进程池
 	sharedConn *acpMuxConnection // 共享池模式下的底层多路复用连接；1:1 独占模式为 nil
@@ -140,38 +144,38 @@ type acpSession struct {
 	events chan contracts.CanonicalEvent // 向上层输出规范化事件的通道
 	emitMu sync.RWMutex                  // 协调 emit 发送与 events 通道关闭，杜绝并发关闭导致的 send on closed channel
 
-	mu                    sync.Mutex                                  // 保护活跃回合、工具追踪、审批表、配置项快照、上下文水位、待注入系统提示与关闭状态标记
-	boundary              *acpBoundaryStop                            // 边界停止写入屏障；失败时保留，禁止复用不确定的会话
-	promptReturned        bool                                        // 主请求已返回，禁止向正在结算的轮补发取消
-	boundaryPassedID      string                                      // 仅记录未请求停止且自然结束的目标轮，保留到下一轮开始。
-	promptGroup           *acpPromptGroup                             // 仅已核验的同轮插入代理使用
-	activeTurn            *activeTurnState                            // 当前正在执行的活跃回合状态；空闲时为 nil
-	lastContextWindow     *contracts.ContextWindowSnapshot            // 最近一次由代理上报的真实上下文窗口占用快照
-	pendingSystemPrompt   string                                      // 代理不支持 SessionCapabilities.SystemPrompt 时，留待首轮前导注入的系统指令
-	configOptions         []*corev1.SessionConfigOption               // 会话握手及运行中最新水合的动态配置项列表
-	availableModes        []acp.SessionMode                           // 握手阶段 ACP 返回的可用模式集合
-	currentMode           string                                      // 当前 ACP 会话模式标识
-	toolCalls             map[string]*trackedToolCall                 // 按复合键（subagentID + "\x00" + toolCallID）追踪中的工具元数据
-	pendingApprovals      map[string]*pendingApproval                 // 等待用户裁决的阻塞权限/征询请求映射表
-	pendingElicitations   map[acp.ElicitationId]*pendingApproval      // 按 ElicitationId 索引的挂起 URL Mode 征询表
-	subagents             map[acp.SessionId]*acpSubagentBinding       // 按子会话 ID 索引的已宣告 L1 外部子代理绑定表
-	earlySubagentUpdates  map[acp.SessionId][]acp.SessionNotification // 1:1 模式下早于 subagent_update/SessionReference 到达的子会话事件前置缓冲
-	earlySubagentOrder    []acp.SessionId                             // 前置缓冲子会话插入顺序，用于超限 FIFO 淘汰
-	subagentMessageRoutes map[string]subagentMessageRoute             // 跨会话消息 messageId -> (sender, recipient) 路由表，供 SessionMessageChunk 补齐归属
-	nativeSubagentsActive bool                                        // 一旦收到真实 L1 subagent_update 即置 true，用于压制同会话 L2 虚拟条目防双卡片
-	toolCallToL1Child     map[string]string                           // 父 toolCallId 到已关联 L1 子会话 ID 的映射表（用于 L1/L2 去重）
-	metaSubagents         map[string]struct{}                         // 已宣告过的 L2 虚拟子代理 ID（"meta:<tcID>"）集合
+	mu                      sync.Mutex                                  // 保护活跃回合、工具追踪、审批表、配置项快照、上下文水位、待注入系统提示与关闭状态标记
+	boundary                *acpBoundaryStop                            // 边界停止写入屏障；失败时保留，禁止复用不确定的会话
+	promptReturned          bool                                        // 主请求已返回，禁止向正在结算的轮补发取消
+	boundaryPassedID        string                                      // 仅记录未请求停止且自然结束的目标轮，保留到下一轮开始。
+	promptGroup             *acpPromptGroup                             // 仅已核验的同轮插入代理使用
+	activeTurn              *activeTurnState                            // 当前正在执行的活跃回合状态；空闲时为 nil
+	lastContextWindow       *contracts.ContextWindowSnapshot            // 最近一次由代理上报的真实上下文窗口占用快照
+	pendingSystemPrompt     string                                      // 代理不支持 SessionCapabilities.SystemPrompt 时，留待首轮前导注入的系统指令
+	configOptions           []*corev1.SessionConfigOption               // 会话握手及运行中最新水合的动态配置项列表
+	availableModes          []acp.SessionMode                           // 握手阶段 ACP 返回的可用模式集合
+	currentMode             string                                      // 当前 ACP 会话模式标识
+	toolCalls               map[string]*trackedToolCall                 // 按复合键（subagentID + "\x00" + toolCallID）追踪中的工具元数据
+	pendingApprovals        map[string]*pendingApproval                 // 等待用户裁决的阻塞权限/征询请求映射表
+	pendingElicitations     map[acp.ElicitationId]*pendingApproval      // 按 ElicitationId 索引的挂起 URL Mode 征询表
+	subagents               map[acp.SessionId]*acpSubagentBinding       // 按子会话 ID 索引的已宣告 L1 外部子代理绑定表
+	earlySubagentUpdates    map[acp.SessionId][]acp.SessionNotification // 1:1 模式下早于 subagent_update/SessionReference 到达的子会话事件前置缓冲
+	earlySubagentOrder      []acp.SessionId                             // 前置缓冲子会话插入顺序，用于超限 FIFO 淘汰
+	subagentMessageRoutes   map[string]subagentMessageRoute             // 跨会话消息 messageId -> (sender, recipient) 路由表，供 SessionMessageChunk 补齐归属
+	nativeSubagentsActive   bool                                        // 一旦收到真实 L1 subagent_update 即置 true，用于压制同会话 L2 虚拟条目防双卡片
+	toolCallToL1Child       map[string]string                           // 父 toolCallId 到已关联 L1 子会话 ID 的映射表（用于 L1/L2 去重）
+	metaSubagents           map[string]struct{}                         // 已宣告过的 L2 虚拟子代理 ID（"meta:<tcID>"）集合
 	agySubagents            *agySubagentTracker                         // Antigravity 工具派生子代理的实时生命周期追踪器（受 mu 保护）
 	agySubagentBridge       *agySubagentTranscriptBridge                // Antigravity 子代理 transcript 实时采集桥（受自身 drainMu/mu 保护，严禁在 s.mu 内阻塞）
 	agySubagentPollInterval time.Duration                               // 可选：测试覆盖子代理 transcript 轮询间隔；<=0 采用默认值 250ms
-	compactions           map[string]*acpCompactionState              // 按 compactionId 追踪中的结构化上下文压缩状态与摘要缓冲
-	availableCommands     []acp.AvailableCommand                      // 代理经 available_commands_update 上报的动态斜杠命令列表
-	managedTerminals      map[string]struct{}                         // 本逻辑会话当前存活的 ACP terminal/* 受管终端 ID 集合
-	terminalSessionOwners map[string]string                           // 本逻辑会话内 terminalID -> 归属 ACP SessionId 映射（支持父会话与子代理间强隔离）
-	closing               bool                                        // 标记 Close 已被调用并进入收尾阶段
-	closed                bool                                        // 标记会话已完全关闭且不再接受发送事件
-	exitErr               error                                       // 子进程 Wait 返回的退出错误
-	exited                bool                                        // 标记子进程已退出
+	compactions             map[string]*acpCompactionState              // 按 compactionId 追踪中的结构化上下文压缩状态与摘要缓冲
+	availableCommands       []acp.AvailableCommand                      // 代理经 available_commands_update 上报的动态斜杠命令列表
+	managedTerminals        map[string]struct{}                         // 本逻辑会话当前存活的 ACP terminal/* 受管终端 ID 集合
+	terminalSessionOwners   map[string]string                           // 本逻辑会话内 terminalID -> 归属 ACP SessionId 映射（支持父会话与子代理间强隔离）
+	closing                 bool                                        // 标记 Close 已被调用并进入收尾阶段
+	closed                  bool                                        // 标记会话已完全关闭且不再接受发送事件
+	exitErr                 error                                       // 子进程 Wait 返回的退出错误
+	exited                  bool                                        // 标记子进程已退出
 
 	closedCh     chan struct{} // Close 或父进程退出时立即关闭的停机广播通道
 	eventsClosed chan struct{} // events 通道关闭前先关闭的解除阻塞信号通道
@@ -537,6 +541,9 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 	fallbackSysPrompt := s.pendingSystemPrompt
 	s.pendingSystemPrompt = ""
 	s.mu.Unlock()
+
+	pt, _ := s.ensurePlanTrackers()
+	pt.BeginTurn(turnID)
 
 	if fallbackSysPrompt != "" {
 		preamble := acp.TextBlock("<system_instructions>\n" + fallbackSysPrompt + "\n</system_instructions>")
@@ -1660,6 +1667,86 @@ func (s *acpSession) currentTurnCancelCh() <-chan struct{} {
 		return s.activeTurn.cancelCh
 	}
 	return nil
+}
+
+func (s *acpSession) currentTurnID() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeTurn != nil {
+		return s.activeTurn.id
+	}
+	return ""
+}
+
+func (s *acpSession) ensurePlanTrackers() (*plan.Tracker, *plan.ClaudeTaskTracker) {
+	s.mu.Lock()
+	if s.planTracker == nil {
+		s.planTracker = plan.NewTracker()
+	}
+	if s.claudeTasks == nil {
+		s.claudeTasks = plan.NewClaudeTaskTracker()
+	}
+	pt, ct := s.planTracker, s.claudeTasks
+	s.mu.Unlock()
+	return pt, ct
+}
+
+// SyncPlansState 以当前活跃主线权威计划快照列表重置并重灌 ACP 内部计划与增量任务追踪状态（design/0075）。
+func (s *acpSession) SyncPlansState(plans []*corev1.SessionPlanSnapshot) {
+	if s == nil {
+		return
+	}
+	pt, ct := s.ensurePlanTrackers()
+	pt.SyncFromProto(plans)
+	ct.Reset()
+	for _, snap := range pt.Snapshots() {
+		if snap.Kind == plan.KindChecklist && snap.PlanID == plan.DefaultPlanID && len(snap.Entries) > 0 {
+			ct.Seed(snap.SubagentID, snap.Entries)
+		}
+	}
+}
+
+func (s *acpSession) emitPlanSnapshot(snap plan.Snapshot) {
+	if s == nil {
+		return
+	}
+	contractSnap := snap.ToContract()
+	if contractSnap == nil {
+		return
+	}
+	if contractSnap.TurnID == "" {
+		contractSnap.TurnID = s.currentTurnID()
+	}
+	s.emit(contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventPlanUpdated,
+		TurnID:          contractSnap.TurnID,
+		SubagentID:      contractSnap.SubagentID,
+		Plan:            contractSnap,
+		TimestampUnixMs: contractSnap.UpdatedUnixMs,
+	})
+}
+
+func (s *acpSession) applyACPPlanReplace(snap plan.Snapshot) {
+	if s == nil {
+		return
+	}
+	pt, _ := s.ensurePlanTrackers()
+	if out, changed := pt.ApplyReplace(snap); changed {
+		s.emitPlanSnapshot(out)
+	}
+}
+
+func (s *acpSession) applyACPPlanRemove(subagentID, planID string, source plan.SourceTier, nowMs int64) {
+	if s == nil {
+		return
+	}
+	pt, _ := s.ensurePlanTrackers()
+	if out, changed := pt.ApplyRemove(subagentID, planID, source, nowMs); changed {
+		s.emitPlanSnapshot(out)
+	}
 }
 
 // deriveACPContextWindow 结合实时 UsageUpdate 水位与轮末 resp.Usage 构造单步上下文窗口快照。

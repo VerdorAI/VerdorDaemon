@@ -533,6 +533,12 @@ func (r *Registry) OpenSession(ctx context.Context, opts contracts.OpenSessionOp
 	if err != nil {
 		return nil, fmt.Errorf("open harness %s: %w", actualPID, err)
 	}
+	// 休眠唤醒或模式重启恢复会话时，将已持久化的权威计划基线统一预热至驱动内部追踪器（design/0075）。
+	if opts.Restoring && len(opts.InitialPlans) > 0 {
+		if syncable, ok := sess.(contracts.PlanSyncableSession); ok && syncable != nil {
+			syncable.SyncPlansState(opts.InitialPlans)
+		}
+	}
 	return sess, nil
 }
 

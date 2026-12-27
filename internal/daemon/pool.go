@@ -1604,6 +1604,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 	var (
 		initSubagents          []*corev1.ExternalSubagentSnapshot
 		initCommands           []*corev1.SlashCommandInfo
+		initPlans              = []*corev1.SessionPlanSnapshot{}
 		initPriorAskToolIDs    []string
 		initWaitingForDecision bool
 		initWaitingTurnID      string
@@ -1612,6 +1613,11 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		if subs, cmds, snapErr := p.store.LoadSessionRuntimeSnapshots(ctx, sessionID, rec.ActiveTurnID != ""); snapErr == nil {
 			initSubagents = subs
 			initCommands = cmds
+		}
+		if ps, ok := p.store.(contracts.PlanStore); ok && ps != nil {
+			if loadedPlans, planErr := ps.ListSessionPlans(ctx, sessionID); planErr == nil && len(loadedPlans) > 0 {
+				initPlans = loadedPlans
+			}
 		}
 		if activeMsgs, msgErr := p.store.ListAllActiveMessages(ctx, sessionID); msgErr == nil {
 			initPriorAskToolIDs, initWaitingForDecision, initWaitingTurnID = deriveAskQuestionStateFromMessages(activeMsgs)
@@ -1673,6 +1679,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
 		InitialExternalSubagents:       initSubagents,
 		InitialAvailableCommands:       initCommands,
+		InitialPlans:                   initPlans,
 		InitialPriorAskQuestionToolIDs: initPriorAskToolIDs,
 		InitialWaitingForDecision:      initWaitingForDecision,
 		InitialWaitingDecisionTurnID:   initWaitingTurnID,
@@ -1942,6 +1949,20 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 			(rec.LatestSeq == 1 && strings.TrimSpace(rec.ActiveTurnID) == "") ||
 			strings.TrimSpace(rec.ModelID) != "")
 
+	var initialPlans []*corev1.SessionPlanSnapshot
+	if isRestoring {
+		p.mu.RLock()
+		liveActor := p.actors[rec.SessionID]
+		p.mu.RUnlock()
+		if liveActor != nil {
+			initialPlans = liveActor.SnapshotActivePlans()
+		} else if ps, ok := p.store.(contracts.PlanStore); ok && ps != nil {
+			if loaded, lErr := ps.ListSessionPlans(ctx, rec.SessionID); lErr == nil {
+				initialPlans = cloneSessionPlanSnapshots(loaded)
+			}
+		}
+	}
+
 	pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm, rec.SubSessionDepth)
 	nativePlugins := p.resolveNativeExternalPlugins(ctx)
 	hSess, err := p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
@@ -1968,6 +1989,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		MCPBridge:              mcpSpec,
 		ArtifactTools:          p.artifactToolRouter(),
 		BrowserTools:           p.browserToolRouterForSession(ctx, rec.SessionID),
+		InitialPlans:           initialPlans,
 	})
 	if err != nil {
 		p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)

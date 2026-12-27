@@ -6,6 +6,10 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
+// CapabilitySessionPlansV1 用于 NodeService.Handshake 声明守护进程支持一等执行计划契约（design/0075），
+// 供客户端无歧义区分「旧版 Daemon 不支持 plans 字段」与「新版 Daemon 显式清空后 plans 为空数组」。
+const CapabilitySessionPlansV1 = "session_plans.v1"
+
 // ==============================
 // SubSession 谱系与运行态常量
 // ==============================
@@ -472,6 +476,17 @@ type SessionSnapshotData struct {
 	ActiveContinuation  *corev1.ContinuationOperation      // 当前未收敛接续操作快照（design/0050）
 	ComposerDraft       *corev1.ComposerDraft              // 会话当前未发送的持久化输入框草稿（BUG 0133）
 	RightSideState      *corev1.SessionRightSideState      // 会话持久化 Right Side 协作面板状态（design/0063）
+	Plans               []*corev1.SessionPlanSnapshot      // 会话活跃执行计划权威最新快照列表（design/0075，按更新时间倒序）
+}
+
+// PlanStore 是 [Store] 的可选扩展接口，用于在单写锁单事务内原子落盘 plan_updated 帧并维护 session_plans 权威快照表（design/0075）。
+type PlanStore interface {
+	// AppendPlanEventTx 在单事务内分配全局单调 nextSeq，以 nextSeq 覆写 plan.Revision 与事件帧，
+	// 同步写入 events（plan_updated）并在 session_plans 执行 UPSERT（removed=false）或 DELETE（removed=true）。
+	AppendPlanEventTx(ctx context.Context, sessionID string, event *StoredEvent, plan *corev1.SessionPlanSnapshot, removed bool) (uint64, error)
+
+	// ListSessionPlans 返回指定会话当前全部活跃执行计划权威快照（按 updated_unix_ms DESC, revision DESC 排序）。
+	ListSessionPlans(ctx context.Context, sessionID string) ([]*corev1.SessionPlanSnapshot, error)
 }
 
 // SessionMessagesPage 表示按游标向前分页加载的历史结构化消息切片。

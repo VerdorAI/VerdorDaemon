@@ -1162,6 +1162,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	case contracts.CanonicalEventPromptSuggestionUpdated:
 		a.handlePromptSuggestionUpdatedEvent(ev)
 
+	case contracts.CanonicalEventPlanUpdated:
+		a.handlePlanUpdatedEvent(ctx, ev, turnID, nowMs)
+
 	case contracts.CanonicalEventSessionInfoUpdated:
 		newTitle := strings.TrimSpace(ev.SessionTitle)
 		current := a.Title()
@@ -1276,6 +1279,172 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			})
 		}
 		a.resumeDeliveriesAfterGateClear(ctx)
+	}
+}
+
+func (a *SessionActor) handlePlanUpdatedEvent(ctx context.Context, ev contracts.CanonicalEvent, turnID string, nowMs int64) {
+	if ev.Plan == nil {
+		return
+	}
+	planProto := contractPlanToProto(ev.Plan, ev.SubagentID, turnID, nowMs)
+	if planProto == nil {
+		return
+	}
+
+	// 写时虚拟项目路径脱敏：覆盖 Title / Explanation / FilePath / MarkdownContent 及全部条目文本（design/0075）。
+	if a.projects != nil && a.session.ProjectID != "" {
+		translatePlanSnapshotInPlace(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), planProto, planProto.UpdatedUnixMs)
+	}
+
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: planProto.UpdatedUnixMs,
+		TurnId:          planProto.TurnId,
+		Event: &corev1.SessionServerFrame_PlanUpdated{
+			PlanUpdated: &corev1.PlanUpdatedEvent{
+				Plan:    planProto,
+				Removed: ev.Plan.Removed,
+			},
+		},
+	}
+
+	var seq uint64
+	if a.store != nil {
+		storedEv := &contracts.StoredEvent{
+			SessionID:       a.sessionID,
+			TurnID:          planProto.TurnId,
+			EventType:       string(contracts.CanonicalEventPlanUpdated),
+			TimestampUnixMs: planProto.UpdatedUnixMs,
+			Frame:           frame,
+		}
+		if ps, ok := a.store.(contracts.PlanStore); ok && ps != nil {
+			var err error
+			seq, err = ps.AppendPlanEventTx(ctx, a.sessionID, storedEv, planProto, ev.Plan.Removed)
+			if err != nil {
+				slog.Warn("persist plan_updated via PlanStore failed",
+					"session_id", a.sessionID,
+					"plan_id", planProto.GetPlanId(),
+					"subagent_id", planProto.GetSubagentId(),
+					"error", sanitizeLogError(err),
+				)
+				return
+			}
+		} else {
+			planProto.Revision = a.session.LatestSeq + 1
+			var err error
+			seq, err = a.store.AppendEventTx(ctx, a.sessionID, storedEv, nil, nil)
+			if err != nil {
+				slog.Warn("persist plan_updated via AppendEventTx failed",
+					"session_id", a.sessionID,
+					"plan_id", planProto.GetPlanId(),
+					"error", sanitizeLogError(err),
+				)
+				return
+			}
+		}
+	} else {
+		seq = a.session.LatestSeq + 1
+	}
+
+	planProto.Revision = seq
+	frame.Seq = seq
+	a.session.LatestSeq = seq
+	if planProto.UpdatedUnixMs > 0 {
+		a.session.UpdatedUnixMs = planProto.UpdatedUnixMs
+	}
+
+	slot := planSlotKey(planProto.GetSubagentId(), planProto.GetPlanId())
+	if ev.Plan.Removed {
+		delete(a.activePlans, slot)
+	} else {
+		a.activePlans[slot] = proto.Clone(planProto).(*corev1.SessionPlanSnapshot)
+	}
+	a.syncActivePlansMirror()
+	a.recordAndFanout(frame)
+}
+
+func contractPlanToProto(src *contracts.PlanSnapshot, fallbackSubagentID, fallbackTurnID string, fallbackNowMs int64) *corev1.SessionPlanSnapshot {
+	if src == nil {
+		return nil
+	}
+	subID := strings.TrimSpace(src.SubagentID)
+	if subID == "" {
+		subID = strings.TrimSpace(fallbackSubagentID)
+	}
+	planID := normalizeActorPlanID(src.PlanID)
+	kind := protoPlanKindFromContract(src.Kind, src.MarkdownContent, len(src.Entries))
+	turnID := strings.TrimSpace(src.TurnID)
+	if turnID == "" {
+		turnID = strings.TrimSpace(fallbackTurnID)
+	}
+	ts := src.UpdatedUnixMs
+	if ts <= 0 {
+		ts = fallbackNowMs
+	}
+	if ts <= 0 {
+		ts = time.Now().UnixMilli()
+	}
+
+	var entries []*corev1.SessionPlanEntry
+	if len(src.Entries) > 0 {
+		entries = make([]*corev1.SessionPlanEntry, 0, len(src.Entries))
+		for _, e := range src.Entries {
+			entries = append(entries, &corev1.SessionPlanEntry{
+				Id:          e.ID,
+				Content:     e.Content,
+				ActiveLabel: e.ActiveLabel,
+				Description: e.Description,
+				Status:      protoPlanEntryStatusFromContract(e.Status),
+				Priority:    e.Priority,
+				BlockedBy:   append([]string(nil), e.BlockedBy...),
+				Owner:       e.Owner,
+			})
+		}
+	}
+
+	return &corev1.SessionPlanSnapshot{
+		PlanId:          planID,
+		SubagentId:      subID,
+		Kind:            kind,
+		Title:           src.Title,
+		Explanation:     src.Explanation,
+		Entries:         entries,
+		MarkdownContent: src.MarkdownContent,
+		FilePath:        src.FilePath,
+		TurnId:          turnID,
+		Revision:        src.Revision,
+		UpdatedUnixMs:   ts,
+	}
+}
+
+func protoPlanKindFromContract(raw, markdownContent string, entryCount int) corev1.PlanKind {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "markdown", "plan_kind_markdown":
+		return corev1.PlanKind_PLAN_KIND_MARKDOWN
+	case "checklist", "plan_kind_checklist":
+		return corev1.PlanKind_PLAN_KIND_CHECKLIST
+	default:
+		if strings.TrimSpace(markdownContent) != "" && entryCount == 0 {
+			return corev1.PlanKind_PLAN_KIND_MARKDOWN
+		}
+		return corev1.PlanKind_PLAN_KIND_CHECKLIST
+	}
+}
+
+func protoPlanEntryStatusFromContract(raw string) corev1.PlanEntryStatus {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "pending", "plan_entry_status_pending":
+		return corev1.PlanEntryStatus_PLAN_ENTRY_STATUS_PENDING
+	case "in_progress", "inprogress", "running", "plan_entry_status_in_progress":
+		return corev1.PlanEntryStatus_PLAN_ENTRY_STATUS_IN_PROGRESS
+	case "completed", "done", "plan_entry_status_completed":
+		return corev1.PlanEntryStatus_PLAN_ENTRY_STATUS_COMPLETED
+	case "skipped", "plan_entry_status_skipped":
+		return corev1.PlanEntryStatus_PLAN_ENTRY_STATUS_SKIPPED
+	case "failed", "error", "plan_entry_status_failed":
+		return corev1.PlanEntryStatus_PLAN_ENTRY_STATUS_FAILED
+	default:
+		return corev1.PlanEntryStatus_PLAN_ENTRY_STATUS_PENDING
 	}
 }
 

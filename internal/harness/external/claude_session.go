@@ -21,6 +21,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
@@ -37,6 +38,7 @@ var (
 	_ contracts.RollbackCapableSession = (*claudeSession)(nil)
 	_ contracts.PoolMetadataSession    = (*claudeSession)(nil)
 	_ contracts.BackgroundTaskStopper  = (*claudeSession)(nil)
+	_ contracts.PlanSyncableSession    = (*claudeSession)(nil)
 )
 
 type claudePendingApproval struct {
@@ -50,11 +52,13 @@ type claudePendingApproval struct {
 }
 
 type claudeSession struct {
-	supervisor *supervisor.ProcessSupervisor
-	launchCfg  claudeLaunchConfig
-	emitter    *harness.EventEmitter
-	bgTracker  *bgtrack.Tracker
-	bgAdapter  *bgtrack.ClaudeAdapter
+	supervisor  *supervisor.ProcessSupervisor
+	launchCfg   claudeLaunchConfig
+	emitter     *harness.EventEmitter
+	bgTracker   *bgtrack.Tracker
+	bgAdapter   *bgtrack.ClaudeAdapter
+	planTracker *plan.Tracker
+	claudeTasks *plan.ClaudeTaskTracker
 
 	writeMu sync.Mutex
 
@@ -116,6 +120,8 @@ func newClaudeSession(sup *supervisor.ProcessSupervisor, cfg claudeLaunchConfig)
 		asyncSubagents:    make(map[string]string),
 		subagentModels:    make(map[string]string),
 		pendingApprovals:  make(map[string]claudePendingApproval),
+		planTracker:       plan.NewTracker(),
+		claudeTasks:       plan.NewClaudeTaskTracker(),
 	}
 	if s.externalSessionID != "" {
 		s.emitter.SetExternalSessionID(s.externalSessionID)
@@ -182,6 +188,25 @@ func (s *claudeSession) ExternalSessionID() string {
 
 func (s *claudeSession) Events() <-chan contracts.CanonicalEvent {
 	return s.emitter.Events()
+}
+
+// SyncPlansState 实现 [contracts.PlanSyncableSession]，在休眠唤醒恢复或原位 Rollback/Redo 后
+// 重置并重灌计划归约状态机，同时提取主会话及子代理默认清单条目预热增量任务基线（design/0075）。
+func (s *claudeSession) SyncPlansState(plans []*corev1.SessionPlanSnapshot) {
+	if s == nil {
+		return
+	}
+	tracker, tasks := s.ensurePlanTrackers()
+	tracker.SyncFromProto(plans)
+	tasks.Reset()
+	if snap, ok := tracker.Snapshot("", plan.DefaultPlanID); ok && snap.Kind == plan.KindChecklist && len(snap.Entries) > 0 {
+		tasks.Seed("", snap.Entries)
+	}
+	for _, snap := range tracker.Snapshots() {
+		if snap.SubagentID != "" && snap.PlanID == plan.DefaultPlanID && snap.Kind == plan.KindChecklist && len(snap.Entries) > 0 {
+			tasks.Seed(snap.SubagentID, snap.Entries)
+		}
+	}
 }
 
 func (s *claudeSession) RollbackStrategy() contracts.RollbackStrategy {
@@ -401,6 +426,8 @@ func (s *claudeSession) StartTurn(ctx context.Context, input contracts.TurnInput
 	s.stateMu.Unlock()
 
 	s.emitter.BeginTurn(turnID)
+	tracker, _ := s.ensurePlanTrackers()
+	tracker.BeginTurn(turnID)
 
 	if err := s.writeFrame(userFrame); err != nil {
 		s.finishActiveTurn(turnID)
@@ -614,6 +641,8 @@ func (s *claudeSession) Close(ctx context.Context) error {
 		s.stateMu.Lock()
 		s.closing = true
 		s.closed = true
+		clear(s.toolNames)
+		clear(s.toolStartTimes)
 		cancelCh := s.turnCancelCh
 		s.stateMu.Unlock()
 
@@ -1309,6 +1338,34 @@ func (s *claudeSession) ensureToolArgTrackerLocked() *harness.ToolArgStreamTrack
 	return s.toolArgTracker
 }
 
+func (s *claudeSession) ensurePlanTrackers() (*plan.Tracker, *plan.ClaudeTaskTracker) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.planTracker == nil {
+		s.planTracker = plan.NewTracker()
+	}
+	if s.claudeTasks == nil {
+		s.claudeTasks = plan.NewClaudeTaskTracker()
+	}
+	return s.planTracker, s.claudeTasks
+}
+
+func (s *claudeSession) applyClaudePlanEntries(emit harness.ScopedEmitter, subagentID string, entries []plan.Entry) {
+	tracker, _ := s.ensurePlanTrackers()
+	snap := plan.Snapshot{
+		PlanID:        plan.DefaultPlanID,
+		SubagentID:    subagentID,
+		Kind:          plan.KindChecklist,
+		Entries:       entries,
+		TurnID:        s.emitter.CurrentTurnID(),
+		Source:        plan.SourceToolStructured,
+		UpdatedUnixMs: time.Now().UnixMilli(),
+	}
+	if applied, ok := tracker.ApplyReplace(snap); ok {
+		emit.EmitPlanUpdated(applied.ToContract())
+	}
+}
+
 func (s *claudeSession) handleStreamEventFrame(frame claudeInboundFrame) {
 	if frame.Event == nil {
 		return
@@ -1443,6 +1500,12 @@ func (s *claudeSession) handleAssistantFrame(frame claudeInboundFrame) {
 				inJSON = "{}"
 			}
 			s.stateMu.Lock()
+			if s.toolNames == nil {
+				s.toolNames = make(map[string]string)
+			}
+			if s.toolStartTimes == nil {
+				s.toolStartTimes = make(map[string]time.Time)
+			}
 			s.toolNames[block.ID] = block.Name
 			tracker := s.ensureToolArgTrackerLocked()
 			if ts, ok := tracker.ConsumeStartTime(block.ID); ok {
@@ -1454,12 +1517,18 @@ func (s *claudeSession) handleAssistantFrame(frame claudeInboundFrame) {
 			s.stateMu.Unlock()
 			emit.EmitToolStart(block.ID, block.Name, inJSON)
 
+			subID := ""
+			if parentTU != "" {
+				subID = "claude-task:" + parentTU
+			}
 			if s.bgAdapter != nil {
-				subID := ""
-				if parentTU != "" {
-					subID = "claude-task:" + parentTU
-				}
 				s.bgAdapter.OnToolUseWithSubagent(block.ID, block.Name, block.Input, subID)
+			}
+
+			// 仅在完整 assistant tool_use 块消费计划任务工具（绝不消费 input_json_delta 半截 JSON，design/0075）。
+			_, tasks := s.ensurePlanTrackers()
+			if entries, changed, recognized := tasks.HandleToolStart(subID, block.ID, block.Name, block.Input); recognized && changed {
+				s.applyClaudePlanEntries(emit, subID, entries)
 			}
 
 			if parentTU == "" && isClaudeSubagentSpawnerTool(block.Name) {
@@ -1527,6 +1596,15 @@ func (s *claudeSession) handleUserFrame(frame claudeInboundFrame) {
 
 		if s.bgAdapter != nil {
 			s.bgAdapter.OnToolResult(block.ToolUseID, toolName, outStr, block.IsError, frame.ToolUseResult)
+		}
+
+		subID := ""
+		if parentTU != "" {
+			subID = "claude-task:" + parentTU
+		}
+		_, tasks := s.ensurePlanTrackers()
+		if entries, changed, recognized := tasks.HandleToolResult(subID, block.ToolUseID, toolName, frame.ToolUseResult, outStr, block.IsError); recognized && changed {
+			s.applyClaudePlanEntries(emit, subID, entries)
 		}
 
 		if parentTU == "" && isClaudeSubagentSpawnerTool(toolName) {

@@ -56,7 +56,7 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 		}
 	}()
 
-	// 0.5 BUG 0108: 在 WatchSession 协程（loop() 之外）水合 session_tasks，
+	// 0.5 BUG 0108: 在 WatchSession 协程（loop() 之外）水合 session_tasks 并执行 plans 读时虚拟路径还原，
 	// 严禁在 SessionActor.loop() 内做同步 SQLite / Automation 查询。
 	if a.bgSink != nil && res.attached != nil {
 		if tasks, listErr := a.bgSink.ListSessionTasks(ctx, a.sessionID, true, true); listErr == nil {
@@ -66,6 +66,11 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 				"session_id", a.sessionID,
 				"error", listErr,
 			)
+		}
+	}
+	if res.attached != nil && len(res.attached.Plans) > 0 && a.projects != nil {
+		if pid := a.ProjectID(); pid != "" {
+			res.attached.Plans = translateSessionPlansForClient(ctx, a.projects, pid, a.currentProjectionDir(), res.attached.Plans)
 		}
 	}
 
@@ -316,6 +321,7 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		ConfigOptions:       contracts.CloneSessionConfigOptions(a.session.ConfigOptions),
 		ExternalSubagents:   a.snapshotExternalSubagents(),
 		AvailableCommands:   a.snapshotAvailableCommands(),
+		Plans:               a.snapshotActivePlans(),
 		ControlMode:         a.currentControlMode(),
 		RuntimeState:        a.buildRuntimeStateLocked(),
 		Recovery: &corev1.StreamRecoveryInfo{

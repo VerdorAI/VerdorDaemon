@@ -284,6 +284,22 @@ func (e *EventEmitter) EmitBackgroundTaskEvent(taskID string, ev *corev1.TaskTim
 	}, false)
 }
 
+// EmitPlanUpdated 发射多引擎任务与步骤进度快照更新或移除事件（design/0075）。
+// 当接收器或 snap 为 nil 时静默忽略；发射前对 snap 执行深拷贝，避免调用方后续复写产生数据竞争。
+func (e *EventEmitter) EmitPlanUpdated(snap *contracts.PlanSnapshot) {
+	if e == nil || snap == nil {
+		return
+	}
+	cloned := snap.Clone()
+	e.emitScoped(cloned.SubagentID, contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventPlanUpdated,
+		TurnID:          cloned.TurnID,
+		SubagentID:      cloned.SubagentID,
+		Plan:            cloned,
+		TimestampUnixMs: cloned.UpdatedUnixMs,
+	}, false)
+}
+
 // WithScope 返回绑定至指定逻辑流作用域键（scopeKey）的轻量视图 [ScopedEmitter]。
 //
 // 该视图拥有独立于主对话流（""）的流式文本防重槽位，并在每次发射前依次调用可选修饰钩子 decorate，
@@ -529,6 +545,27 @@ func (s ScopedEmitter) EmitBackgroundTaskEvent(taskID string, ev *corev1.TaskTim
 		BackgroundTaskEvent: cloned,
 	}
 	s.applyDecorators(&canonical)
+	s.emitter.emitScoped(s.scopeKey, canonical, false)
+}
+
+// EmitPlanUpdated 在当前作用域发射多引擎任务与步骤进度快照更新或移除事件（design/0075）。
+// 当底层发射器或 snap 为 nil 时静默忽略；发射前深拷贝 snap 并在装饰钩子注入 SubagentID 后自动对齐快照归属。
+func (s ScopedEmitter) EmitPlanUpdated(snap *contracts.PlanSnapshot) {
+	if s.emitter == nil || snap == nil {
+		return
+	}
+	cloned := snap.Clone()
+	canonical := contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventPlanUpdated,
+		TurnID:          cloned.TurnID,
+		SubagentID:      cloned.SubagentID,
+		Plan:            cloned,
+		TimestampUnixMs: cloned.UpdatedUnixMs,
+	}
+	s.applyDecorators(&canonical)
+	if canonical.SubagentID != "" && cloned.SubagentID == "" {
+		cloned.SubagentID = canonical.SubagentID
+	}
 	s.emitter.emitScoped(s.scopeKey, canonical, false)
 }
 

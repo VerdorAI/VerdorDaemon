@@ -13,6 +13,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
@@ -26,7 +27,8 @@ import (
 // 导出 BambooSession 实现
 // ==============================
 
-// BambooSession 实现 [contracts.HarnessSession]、[contracts.ConfigOptionsSession] 与 [contracts.CompactableSession]（依据 design/0067 §3.5），
+// BambooSession 实现 [contracts.HarnessSession]、[contracts.ConfigOptionsSession]、
+// [contracts.CompactableSession] 与 [contracts.PlanSyncableSession]（依据 design/0067 §3.5、design/0075），
 // 将进程内 `bamboo-agent` 流式 ReAct 循环桥接为 VerdorDaemon 规范化事件流。
 type BambooSession struct {
 	cfgMgr         contracts.ConfigManager
@@ -38,6 +40,7 @@ type BambooSession struct {
 	opts           contracts.OpenSessionOptions
 	sessionStore   *bambooagent.MemoryStore
 	storeKey       string
+	planTracker    *plan.Tracker
 
 	events chan contracts.CanonicalEvent
 
@@ -73,12 +76,13 @@ func newBambooSession(
 	if clientBuilder == nil {
 		clientBuilder = platformai.BuildBambooClient
 	}
-	return &BambooSession{
+	sess := &BambooSession{
 		cfgMgr:           cfgMgr,
 		clientBuilder:    clientBuilder,
 		opts:             opts,
 		sessionStore:     bambooagent.NewMemoryStore(),
 		storeKey:         storeKey,
+		planTracker:      plan.NewTracker(),
 		events:           make(chan contracts.CanonicalEvent, 256),
 		providerID:       providerID,
 		modelID:          modelID,
@@ -86,6 +90,10 @@ func newBambooSession(
 		permMode:         permMode,
 		pendingApprovals: make(map[string]chan contracts.ApprovalDecision),
 	}
+	if opts.Restoring && len(opts.InitialPlans) > 0 {
+		sess.SyncPlansState(opts.InitialPlans)
+	}
+	return sess
 }
 
 func (s *BambooSession) Kind() corev1.HarnessKind {
@@ -221,6 +229,8 @@ func (s *BambooSession) startTurn(ctx context.Context, input contracts.TurnInput
 	s.boundary.Store(&boundarySteerHook{turnID: turnID})
 	s.wg.Add(1)
 	s.mu.Unlock()
+
+	s.ensurePlanTracker().BeginTurn(turnID)
 
 	targetCopy := *target
 	if targetCopy.HTTPClient == nil && s.proxyClientFn != nil {
@@ -404,7 +414,9 @@ func (s *BambooSession) runTurnLoop(
 	if toolOpts.ProposeRepoRename != nil && !s.resolvePlatformRunner().IsFeatureEnabled(turnCtx, platformai.FeatureProjectRename) {
 		toolOpts.ProposeRepoRename = nil
 	}
-	tools := buildSessionTools(toolOpts)
+	tools := buildSessionToolsWithPlan(toolOpts, func(snap plan.Snapshot) {
+		s.applyPlanUpdate(turnID, snap)
+	})
 	if cuTools := buildComputerTurnTools(computerAuth); len(cuTools) > 0 {
 		tools = append(tools, cuTools...)
 	}
@@ -537,6 +549,9 @@ func (s *BambooSession) runTurnLoop(
 
 func (s *BambooSession) makePermissionHandler(turnID, permMode string) bambooagent.PermissionHandler {
 	return func(ctx context.Context, toolName string, input json.RawMessage) (bambooagent.PermissionResult, error) {
+		if toolName == updateStepsToolName {
+			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "builtin plan progress tool"}, nil
+		}
 		if strings.HasPrefix(toolName, computerToolPrefix) {
 			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "computer use confirmed locally on desktop"}, nil
 		}
@@ -718,8 +733,53 @@ func buildUsageTotals(u *bamboo.Usage, mdl *contracts.ModelEntryConfig) *contrac
 	}
 }
 
+// SyncPlansState 以当前活跃主线权威计划快照列表重置并重灌 Bamboo 内部计划追踪状态（design/0075）。
+func (s *BambooSession) SyncPlansState(plans []*corev1.SessionPlanSnapshot) {
+	if s == nil {
+		return
+	}
+	s.ensurePlanTracker().SyncFromProto(plans)
+}
+
+func (s *BambooSession) ensurePlanTracker() *plan.Tracker {
+	s.mu.Lock()
+	if s.planTracker == nil {
+		s.planTracker = plan.NewTracker()
+	}
+	pt := s.planTracker
+	s.mu.Unlock()
+	return pt
+}
+
+func (s *BambooSession) applyPlanUpdate(turnID string, snap plan.Snapshot) {
+	if s == nil {
+		return
+	}
+	snap.TurnID = strings.TrimSpace(turnID)
+	snap.Source = plan.SourceProtocolNative
+	if snap.UpdatedUnixMs == 0 {
+		snap.UpdatedUnixMs = time.Now().UnixMilli()
+	}
+	out, changed := s.ensurePlanTracker().ApplyReplace(snap)
+	if !changed {
+		return
+	}
+	contractSnap := out.ToContract()
+	if contractSnap == nil {
+		return
+	}
+	s.emitEvent(contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventPlanUpdated,
+		TurnID:          contractSnap.TurnID,
+		SubagentID:      contractSnap.SubagentID,
+		Plan:            contractSnap,
+		TimestampUnixMs: contractSnap.UpdatedUnixMs,
+	})
+}
+
 var (
 	_ contracts.HarnessSession       = (*BambooSession)(nil)
 	_ contracts.ConfigOptionsSession = (*BambooSession)(nil)
 	_ contracts.CompactableSession   = (*BambooSession)(nil)
+	_ contracts.PlanSyncableSession  = (*BambooSession)(nil)
 )

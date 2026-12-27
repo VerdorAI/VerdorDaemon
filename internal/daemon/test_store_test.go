@@ -39,7 +39,10 @@ type memStore struct {
 	tagBindings     map[string][]*contracts.SessionTagBindingRecord
 	repoTagBindings map[string][]string
 	contextDeltas   map[string][]*contracts.ContextDeltaRecord
+	plans           map[string]map[string]*corev1.SessionPlanSnapshot
 }
+
+var _ contracts.PlanStore = (*memStore)(nil)
 
 func newMemStore() *memStore {
 	return &memStore{
@@ -55,6 +58,7 @@ func newMemStore() *memStore {
 		tagBindings:     make(map[string][]*contracts.SessionTagBindingRecord),
 		repoTagBindings: make(map[string][]string),
 		contextDeltas:   make(map[string][]*contracts.ContextDeltaRecord),
+		plans:           make(map[string]map[string]*corev1.SessionPlanSnapshot),
 	}
 }
 
@@ -187,6 +191,7 @@ func (s *memStore) DeleteSessionWithPurges(_ context.Context, sessionID string, 
 	delete(s.recaps, sessionID)
 	delete(s.events, sessionID)
 	delete(s.messages, sessionID)
+	delete(s.plans, sessionID)
 	for id, a := range s.approvals {
 		if a.SessionID == sessionID {
 			delete(s.approvals, id)
@@ -359,7 +364,92 @@ func (s *memStore) GetSnapshotDataWindow(_ context.Context, sessionID string, re
 		OldestMessageSeq:  oldestSeq,
 		ExternalSubagents: extSubagents,
 		AvailableCommands: availCmds,
+		Plans:             s.listSessionPlansLocked(sessionID),
 	}, nil
+}
+
+func (s *memStore) AppendPlanEventTx(_ context.Context, sessionID string, event *contracts.StoredEvent, plan *corev1.SessionPlanSnapshot, removed bool) (uint64, error) {
+	if strings.TrimSpace(sessionID) == "" || plan == nil {
+		return 0, contracts.ErrInvalidArgument
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.sessions[sessionID]
+	if !ok {
+		return 0, contracts.ErrNotFound
+	}
+	rec.LatestSeq++
+	seq := rec.LatestSeq
+	plan.PlanId = normalizeActorPlanID(plan.GetPlanId())
+	plan.SubagentId = strings.TrimSpace(plan.GetSubagentId())
+	if plan.Kind == corev1.PlanKind_PLAN_KIND_UNSPECIFIED {
+		plan.Kind = corev1.PlanKind_PLAN_KIND_CHECKLIST
+	}
+	if plan.UpdatedUnixMs <= 0 {
+		plan.UpdatedUnixMs = time.Now().UnixMilli()
+	}
+	plan.Revision = seq
+	if event != nil {
+		cp := *event
+		cp.SessionID = sessionID
+		cp.Seq = seq
+		if cp.EventType == "" {
+			cp.EventType = string(contracts.CanonicalEventPlanUpdated)
+		}
+		if cp.Frame != nil {
+			f := proto.Clone(cp.Frame).(*corev1.SessionServerFrame)
+			f.Seq = seq
+			if pu := f.GetPlanUpdated(); pu != nil && pu.Plan != nil {
+				pu.Plan.PlanId = plan.PlanId
+				pu.Plan.SubagentId = plan.SubagentId
+				pu.Plan.Kind = plan.Kind
+				pu.Plan.Revision = seq
+				pu.Removed = removed
+			}
+			cp.Frame = f
+		}
+		s.events[sessionID] = append(s.events[sessionID], &cp)
+	}
+	slot := planSlotKey(plan.SubagentId, plan.PlanId)
+	if removed {
+		if m := s.plans[sessionID]; m != nil {
+			delete(m, slot)
+		}
+	} else {
+		if s.plans == nil {
+			s.plans = make(map[string]map[string]*corev1.SessionPlanSnapshot)
+		}
+		if s.plans[sessionID] == nil {
+			s.plans[sessionID] = make(map[string]*corev1.SessionPlanSnapshot)
+		}
+		s.plans[sessionID][slot] = proto.Clone(plan).(*corev1.SessionPlanSnapshot)
+	}
+	rec.UpdatedUnixMs = plan.UpdatedUnixMs
+	return seq, nil
+}
+
+func (s *memStore) ListSessionPlans(_ context.Context, sessionID string) ([]*corev1.SessionPlanSnapshot, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, contracts.ErrInvalidArgument
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listSessionPlansLocked(sessionID), nil
+}
+
+func (s *memStore) listSessionPlansLocked(sessionID string) []*corev1.SessionPlanSnapshot {
+	m := s.plans[sessionID]
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SessionPlanSnapshot, 0, len(m))
+	for _, p := range m {
+		if p != nil {
+			out = append(out, proto.Clone(p).(*corev1.SessionPlanSnapshot))
+		}
+	}
+	sortSessionPlans(out)
+	return out
 }
 
 func (s *memStore) LoadSessionRuntimeSnapshots(_ context.Context, sessionID string, hasActiveTurn bool) ([]*corev1.ExternalSubagentSnapshot, []*corev1.SlashCommandInfo, error) {

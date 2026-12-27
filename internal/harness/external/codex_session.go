@@ -17,6 +17,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -34,6 +35,7 @@ var (
 	_ contracts.RemoteDeletableSession   = (*codexSession)(nil)
 	_ contracts.WorkspaceSyncableSession = (*codexSession)(nil)
 	_ contracts.PoolMetadataSession      = (*codexSession)(nil)
+	_ contracts.PlanSyncableSession      = (*codexSession)(nil)
 	_ delivery.TurnSteererWithID         = (*codexSession)(nil)
 	_ delivery.SteerConsumptionReporter  = (*codexSession)(nil)
 )
@@ -83,6 +85,7 @@ type codexSession struct {
 	emitter         *harness.EventEmitter
 	bgTracker       *bgtrack.Tracker
 	bgAdapter       *bgtrack.CodexAdapter
+	planTracker     *plan.Tracker
 
 	stateMu             sync.Mutex
 	closed              bool
@@ -107,7 +110,8 @@ type codexSession struct {
 	hasLastTotalUsage   bool
 	toolNames           map[string]string
 	toolStartTimes      map[string]time.Time
-	collabSubagentIDs   map[string]string // collabAgentToolCall item.ID -> 稳定的规范 SubagentID，防止 started/completed 双 ID 分裂
+	planMarkdownBufs    map[string]*strings.Builder // 按 ToolCallSlotKey(subID, itemID) 缓冲实验性 item/plan/delta 正文（design/0075）
+	collabSubagentIDs   map[string]string           // collabAgentToolCall item.ID -> 稳定的规范 SubagentID，防止 started/completed 双 ID 分裂
 	collabThreadToSubID map[string]string // Codex 子代理 threadId -> 规范 SubagentID，用于精准隔离路由子线程流式事件
 	pendingApprovals    map[string]codexPendingServerReq
 	compactWaitCh       chan struct{}
@@ -136,8 +140,10 @@ func newCodexSession(cfg codexSessionConfig) *codexSession {
 		writableRoots:    append([]string(nil), cfg.WritableRoots...),
 		toolNames:        make(map[string]string),
 		toolStartTimes:   make(map[string]time.Time),
+		planMarkdownBufs: make(map[string]*strings.Builder),
 		pendingApprovals: make(map[string]codexPendingServerReq),
 		serverTurnToHost: make(map[string]string),
+		planTracker:      plan.NewTracker(),
 	}
 	s.configOptions = buildCodexConfigOptionsWithNative(s.models, s.nativeConfig, s.currentModel, s.currentEffort, s.currentMode)
 	s.emitter.SetExternalSessionID(s.threadID)
@@ -170,6 +176,18 @@ func (s *codexSession) ExternalSessionID() string {
 
 func (s *codexSession) Events() <-chan contracts.CanonicalEvent {
 	return s.emitter.Events()
+}
+
+// SyncPlansState 实现 [contracts.PlanSyncableSession]，在休眠唤醒恢复或原位 Rollback/Redo 后
+// 重置 Markdown 提案增量缓冲并以持久化权威快照重灌计划状态机（design/0075）。
+func (s *codexSession) SyncPlansState(plans []*corev1.SessionPlanSnapshot) {
+	if s == nil {
+		return
+	}
+	s.stateMu.Lock()
+	clear(s.planMarkdownBufs)
+	s.stateMu.Unlock()
+	s.ensurePlanTracker().SyncFromProto(plans)
 }
 
 func (s *codexSession) RollbackStrategy() contracts.RollbackStrategy {
@@ -430,9 +448,11 @@ func (s *codexSession) StartTurn(ctx context.Context, input contracts.TurnInput)
 	s.pendingSteers = nil
 	clear(s.toolNames)
 	clear(s.toolStartTimes)
+	clear(s.planMarkdownBufs)
 	s.stateMu.Unlock()
 
 	s.emitter.BeginTurn(turnID)
+	s.ensurePlanTracker().BeginTurn(turnID)
 
 	rawResp, err := s.conn.call(ctx, "turn/start", codexTurnStartParams{
 		ThreadID:       threadID,
@@ -648,6 +668,7 @@ func (s *codexSession) Close(_ context.Context) error {
 	s.closeOnce.Do(func() {
 		s.stateMu.Lock()
 		s.closed = true
+		clear(s.planMarkdownBufs)
 		tid := s.threadID
 		s.stateMu.Unlock()
 
@@ -980,16 +1001,28 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 			}
 		}
 
+	case "turn/plan/updated":
+		var p codexTurnPlanUpdatedNotif
+		if json.Unmarshal(rawParams, &p) == nil {
+			s.handleTurnPlanUpdated(p)
+		}
+
+	case "item/plan/delta":
+		var p codexPlanDeltaNotif
+		if json.Unmarshal(rawParams, &p) == nil {
+			s.handlePlanDelta(p)
+		}
+
 	case "item/started":
 		var p codexItemNotification
 		if json.Unmarshal(rawParams, &p) == nil {
-			s.handleItemStartedForThread(p.ThreadID, p.Item)
+			s.handleItemStartedForThreadTurn(p.ThreadID, p.TurnID, p.Item)
 		}
 
 	case "item/completed":
 		var p codexItemNotification
 		if json.Unmarshal(rawParams, &p) == nil {
-			s.handleItemCompletedForThread(p.ThreadID, p.Item)
+			s.handleItemCompletedForThreadTurn(p.ThreadID, p.TurnID, p.Item)
 		}
 
 	case "thread/tokenUsage/updated":
@@ -1074,7 +1107,12 @@ func (s *codexSession) handleItemStarted(item codexItemEntry) {
 }
 
 func (s *codexSession) handleItemStartedForThread(threadID string, item codexItemEntry) {
-	_, subID := s.scopedEmitterForThread(threadID)
+	s.handleItemStartedForThreadTurn(threadID, "", item)
+}
+
+func (s *codexSession) handleItemStartedForThreadTurn(threadID, serverTurnID string, item codexItemEntry) {
+	emit, subID := s.scopedEmitterForThread(threadID)
+	hostTurnID := s.resolveHostTurnID(serverTurnID)
 	switch item.Type {
 	case "commandExecution":
 		inBytes, _ := json.Marshal(map[string]any{"command": item.Command, "cwd": item.CWD})
@@ -1103,12 +1141,14 @@ func (s *codexSession) handleItemStartedForThread(threadID string, item codexIte
 			inJSON = "{}"
 		}
 		s.recordToolStartScoped(subID, item.ID, toolName, inJSON)
+		s.tryApplyCodexToolPlan(emit, subID, hostTurnID, toolName, item.Arguments, nil)
 	case "dynamicToolCall":
 		inJSON := rawJSONToString(item.Arguments)
 		if inJSON == "" {
 			inJSON = "{}"
 		}
 		s.recordToolStartScoped(subID, item.ID, item.Tool, inJSON)
+		s.tryApplyCodexToolPlan(emit, subID, hostTurnID, item.Tool, item.Arguments, nil)
 	case "webSearch":
 		inBytes, _ := json.Marshal(map[string]any{"query": item.Query})
 		s.recordToolStartScoped(subID, item.ID, "web_search", string(inBytes))
@@ -1181,8 +1221,15 @@ func (s *codexSession) handleItemCompleted(item codexItemEntry) {
 }
 
 func (s *codexSession) handleItemCompletedForThread(threadID string, item codexItemEntry) {
+	s.handleItemCompletedForThreadTurn(threadID, "", item)
+}
+
+func (s *codexSession) handleItemCompletedForThreadTurn(threadID, serverTurnID string, item codexItemEntry) {
 	emit, subID := s.scopedEmitterForThread(threadID)
+	hostTurnID := s.resolveHostTurnID(serverTurnID)
 	switch item.Type {
+	case "plan":
+		s.handlePlanItemCompleted(emit, subID, hostTurnID, item)
 	case "userMessage":
 		if subID == "" {
 			s.handleSteerUserMessageCompleted(item)
@@ -1221,9 +1268,15 @@ func (s *codexSession) handleItemCompletedForThread(threadID string, item codexI
 			outStr = rawJSONToString(item.Error)
 		}
 		s.recordToolEndScoped(subID, item.ID, toolName, outStr, isErr, item.DurationMs)
+		if !isErr {
+			s.tryApplyCodexToolPlan(emit, subID, hostTurnID, toolName, item.Arguments, item.Result)
+		}
 	case "dynamicToolCall":
 		isErr := item.Status == "failed" || (item.Success != nil && !*item.Success)
 		s.recordToolEndScoped(subID, item.ID, item.Tool, rawJSONToString(item.ContentItems), isErr, item.DurationMs)
+		if !isErr {
+			s.tryApplyCodexToolPlan(emit, subID, hostTurnID, item.Tool, item.Arguments, item.ContentItems)
+		}
 	case "webSearch":
 		s.recordToolEndScoped(subID, item.ID, "web_search", item.Query, false, nil)
 	case "collabAgentToolCall":
@@ -1517,6 +1570,148 @@ func (s *codexSession) handleSteerUserMessageCompleted(item codexItemEntry) {
 		ItemID:    matched.deliveryID,
 		TextDelta: text,
 	})
+}
+
+func (s *codexSession) ensurePlanTracker() *plan.Tracker {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.planTracker == nil {
+		s.planTracker = plan.NewTracker()
+	}
+	return s.planTracker
+}
+
+func (s *codexSession) resolveHostTurnID(serverTurnID string) string {
+	srvTurn := strings.TrimSpace(serverTurnID)
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if srvTurn != "" {
+		if mapped := s.serverTurnToHost[srvTurn]; mapped != "" {
+			return mapped
+		}
+	}
+	if s.activeTurnID != "" {
+		return s.activeTurnID
+	}
+	if s.lastHostTurnID != "" {
+		return s.lastHostTurnID
+	}
+	return srvTurn
+}
+
+func (s *codexSession) handleTurnPlanUpdated(p codexTurnPlanUpdatedNotif) {
+	if p.Plan == nil {
+		return
+	}
+	emit, subID := s.scopedEmitterForThread(p.ThreadID)
+	turnID := s.resolveHostTurnID(p.TurnID)
+	steps := make([]plan.CodexPlanStep, len(p.Plan))
+	for i, st := range p.Plan {
+		steps[i] = plan.CodexPlanStep{
+			Step:   st.Step,
+			Status: st.Status,
+		}
+	}
+	snap := plan.NormalizeCodexPlan(subID, turnID, p.Explanation, steps, time.Now().UnixMilli())
+	if applied, ok := s.ensurePlanTracker().ApplyReplace(snap); ok {
+		emit.EmitPlanUpdated(applied.ToContract())
+	}
+}
+
+func (s *codexSession) handlePlanDelta(p codexPlanDeltaNotif) {
+	itemID := strings.TrimSpace(p.ItemID)
+	if itemID == "" || p.Delta == "" {
+		return
+	}
+	emit, subID := s.scopedEmitterForThread(p.ThreadID)
+	slot := contracts.ToolCallSlotKey(subID, itemID)
+
+	s.stateMu.Lock()
+	if s.planMarkdownBufs == nil {
+		s.planMarkdownBufs = make(map[string]*strings.Builder)
+	}
+	buf := s.planMarkdownBufs[slot]
+	if buf == nil {
+		buf = &strings.Builder{}
+		s.planMarkdownBufs[slot] = buf
+	}
+	const maxBufBytes = plan.MaxMarkdownRunes * 4
+	if buf.Len() < maxBufBytes {
+		buf.WriteString(p.Delta)
+	}
+	accumulated := buf.String()
+	s.stateMu.Unlock()
+
+	snap := plan.NormalizeCodexMarkdownPlan(subID, s.resolveHostTurnID(p.TurnID), itemID, "", accumulated, time.Now().UnixMilli())
+	if applied, ok := s.ensurePlanTracker().ApplyReplace(snap); ok {
+		emit.EmitPlanUpdated(applied.ToContract())
+	}
+}
+
+func (s *codexSession) handlePlanItemCompleted(emit harness.ScopedEmitter, subID, hostTurnID string, item codexItemEntry) {
+	itemID := strings.TrimSpace(item.ID)
+	if itemID == "" {
+		return
+	}
+	slot := contracts.ToolCallSlotKey(subID, itemID)
+	md := extractCodexPlanMarkdown(item)
+
+	s.stateMu.Lock()
+	if buf := s.planMarkdownBufs[slot]; buf != nil {
+		if md == "" {
+			md = buf.String()
+		}
+		delete(s.planMarkdownBufs, slot)
+	}
+	s.stateMu.Unlock()
+
+	if strings.TrimSpace(md) == "" {
+		return
+	}
+	snap := plan.NormalizeCodexMarkdownPlan(subID, hostTurnID, itemID, strings.TrimSpace(item.Title), md, time.Now().UnixMilli())
+	if applied, ok := s.ensurePlanTracker().ApplyReplace(snap); ok {
+		emit.EmitPlanUpdated(applied.ToContract())
+	}
+}
+
+func (s *codexSession) tryApplyCodexToolPlan(emit harness.ScopedEmitter, subID, turnID, toolName string, rawInput, rawOutput []byte) {
+	snap, ok := plan.ParseToolPlan(subID, turnID, toolName, unwrapJSONRawObject(rawInput), unwrapJSONRawObject(rawOutput), time.Now().UnixMilli())
+	if !ok {
+		return
+	}
+	if applied, changed := s.ensurePlanTracker().ApplyReplace(snap); changed {
+		emit.EmitPlanUpdated(applied.ToContract())
+	}
+}
+
+func extractCodexPlanMarkdown(item codexItemEntry) string {
+	if item.Text != "" {
+		return item.Text
+	}
+	if len(item.Content) > 0 {
+		var s string
+		if json.Unmarshal(item.Content, &s) == nil && s != "" {
+			return s
+		}
+		if joined := extractCodexUserMessageText(item); joined != "" {
+			return joined
+		}
+	}
+	return ""
+}
+
+func unwrapJSONRawObject(raw []byte) []byte {
+	trimmed := strings.TrimSpace(string(raw))
+	if len(trimmed) < 2 {
+		return raw
+	}
+	if trimmed[0] == '"' {
+		var unquoted string
+		if json.Unmarshal([]byte(trimmed), &unquoted) == nil {
+			return []byte(unquoted)
+		}
+	}
+	return raw
 }
 
 func extractCodexUserMessageText(item codexItemEntry) string {

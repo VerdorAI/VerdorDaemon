@@ -8,6 +8,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 )
 
 // ==============================
@@ -52,6 +53,8 @@ func (s *piSession) handleToolExecutionStart(env piEventEnvelope) {
 	if adapter := s.ensureBgAdapter(); adapter != nil {
 		adapter.OnToolExecutionStart(env.ToolCallID, env.ToolName, env.Args)
 	}
+
+	s.handlePiToolPlanStart(turnID, env.ToolCallID, env.ToolName, env.Args)
 }
 
 func (s *piSession) handleToolExecutionUpdate(env piEventEnvelope) {
@@ -125,6 +128,8 @@ func (s *piSession) handleToolExecutionEnd(env piEventEnvelope) {
 	if adapter := s.ensureBgAdapter(); adapter != nil {
 		adapter.OnToolExecutionEnd(env.ToolCallID, env.ToolName, output, extractPiToolDetails(env.Result), env.IsError)
 	}
+
+	s.handlePiToolPlanEnd(turnID, env.ToolCallID, env.ToolName, env.Result, output, env.IsError)
 }
 
 func (s *piSession) handleExtensionUIRequest(env piEventEnvelope) {
@@ -218,8 +223,11 @@ func (s *piSession) handleExtensionUIRequest(env piEventEnvelope) {
 			NoticeMessage: extractPiStringJSON(env.Message),
 		})
 
+	case "setWidget":
+		s.handlePiSetWidget(env.WidgetKey, env.WidgetLines)
+
 	default:
-		// 即发即弃的 TUI widget/title 请求与未知的非交互扩展 UI 方法会被安全忽略，以免无头 RPC 会话阻塞。
+		// 即发即弃的非任务类 TUI 请求与未知的非交互扩展 UI 方法会被安全忽略，以免无头 RPC 会话阻塞。
 	}
 }
 
@@ -278,7 +286,120 @@ func (s *piSession) handleBridgeStatusUpdate(statusKey, statusText string) {
 		if adapter := s.ensureBgAdapter(); adapter != nil {
 			adapter.OnExtensionBgTaskStatus(statusText)
 		}
+
+	case "verdor-plan-update":
+		s.handleBridgePlanUpdate(statusText)
 	}
+}
+
+func (s *piSession) handleBridgePlanUpdate(statusText string) {
+	turnID := s.currentTurnID()
+	snap, ok := plan.ParseToolPlan("", turnID, "update_steps", []byte(statusText), nil, time.Now().UnixMilli())
+	if !ok {
+		return
+	}
+	snap.Source = plan.SourceBridgeExtension
+	tracker, _ := s.ensurePlanTrackers()
+	if applied, changed := tracker.ApplyReplace(snap); changed {
+		s.emitPlanUpdated(applied.ToContract())
+	}
+}
+
+func (s *piSession) handlePiToolPlanStart(turnID, toolCallID, toolName string, rawArgs json.RawMessage) {
+	tracker, tasks := s.ensurePlanTrackers()
+	nowMs := time.Now().UnixMilli()
+	if entries, changed, recognized := tasks.HandleToolStart("", toolCallID, toolName, rawArgs); recognized {
+		if changed {
+			snap := plan.Snapshot{
+				PlanID:        plan.DefaultPlanID,
+				Kind:          plan.KindChecklist,
+				Entries:       entries,
+				TurnID:        turnID,
+				Source:        plan.SourceToolStructured,
+				UpdatedUnixMs: nowMs,
+			}
+			if applied, ok := tracker.ApplyReplace(snap); ok {
+				s.emitPlanUpdated(applied.ToContract())
+			}
+		}
+		return
+	}
+	if snap, ok := plan.ParseToolPlan("", turnID, toolName, rawArgs, nil, nowMs); ok {
+		if applied, changed := tracker.ApplyReplace(snap); changed {
+			s.emitPlanUpdated(applied.ToContract())
+		}
+	}
+}
+
+func (s *piSession) handlePiToolPlanEnd(turnID, toolCallID, toolName string, rawResult json.RawMessage, output string, isError bool) {
+	tracker, tasks := s.ensurePlanTrackers()
+	nowMs := time.Now().UnixMilli()
+	if entries, changed, recognized := tasks.HandleToolResult("", toolCallID, toolName, extractPiToolDetails(rawResult), output, isError); recognized {
+		if changed {
+			snap := plan.Snapshot{
+				PlanID:        plan.DefaultPlanID,
+				Kind:          plan.KindChecklist,
+				Entries:       entries,
+				TurnID:        turnID,
+				Source:        plan.SourceToolStructured,
+				UpdatedUnixMs: nowMs,
+			}
+			if applied, ok := tracker.ApplyReplace(snap); ok {
+				s.emitPlanUpdated(applied.ToContract())
+			}
+		}
+		return
+	}
+	if isError {
+		return
+	}
+	// 优先从返回体（如官方 todo.ts 的 result.details.todos）提取权威全量步骤快照（design/0075）。
+	if snap, ok := plan.ParseToolPlan("", turnID, toolName, nil, rawResult, nowMs); ok {
+		if applied, changed := tracker.ApplyReplace(snap); changed {
+			s.emitPlanUpdated(applied.ToContract())
+		}
+	}
+}
+
+func (s *piSession) handlePiSetWidget(widgetKey string, lines []string) {
+	key := strings.TrimSpace(widgetKey)
+	if key == "" {
+		return
+	}
+	turnID := s.currentTurnID()
+	nowMs := time.Now().UnixMilli()
+	tracker, _ := s.ensurePlanTrackers()
+
+	snap, isRemove, recognized := plan.ParsePiWidget("", turnID, key, lines, nowMs)
+	if recognized {
+		if isRemove {
+			if removed, ok := tracker.ApplyRemove("", snap.PlanID, plan.SourceWidgetHeuristic, nowMs); ok {
+				s.emitPlanUpdated(removed.ToContract())
+			}
+			return
+		}
+		if applied, ok := tracker.ApplyReplace(snap); ok {
+			s.emitPlanUpdated(applied.ToContract())
+		}
+		return
+	}
+
+	// 若此前因全行复选框启发式曾登记过非关键字 widgetKey，收到空行或全空白行时同样安全移除；
+	// 对从未登记的普通 TUI Widget，ApplyRemove 恒返回 false 不会产生任何事件。
+	if allPiWidgetLinesBlank(lines) {
+		if removed, ok := tracker.ApplyRemove("", "widget:"+key, plan.SourceWidgetHeuristic, nowMs); ok {
+			s.emitPlanUpdated(removed.ToContract())
+		}
+	}
+}
+
+func allPiWidgetLinesBlank(lines []string) bool {
+	for _, raw := range lines {
+		if strings.TrimSpace(plan.StripANSI(raw)) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // extractPiToolDetails 从 Pi tool_execution_end.result 中提取 details 原始 JSON 载荷；

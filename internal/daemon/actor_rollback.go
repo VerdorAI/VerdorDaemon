@@ -3,12 +3,16 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"sort"
 	"strings"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // ==============================
@@ -411,6 +415,13 @@ func (a *SessionActor) handleRollbackSession(ctx context.Context, req *corev1.Ro
 	if out.EventFrame != nil {
 		a.recordAndFanout(out.EventFrame)
 	}
+	if out.Mode != corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY {
+		tsMs := a.session.UpdatedUnixMs
+		if out.EventFrame != nil && out.EventFrame.GetTimestampUnixMs() > 0 {
+			tsMs = out.EventFrame.GetTimestampUnixMs()
+		}
+		a.reconcilePlansAfterTimelineMutation(ctx, out.EventSeq, tsMs)
+	}
 	a.pauseDeliveries()
 	a.publishSessionRollbackNotice("session_rolled_back")
 
@@ -469,6 +480,7 @@ func (a *SessionActor) handleRedoSession(ctx context.Context, req *corev1.RedoSe
 		a.promptSuggestionTurnID = ""
 		a.rebuildAskQuestionStateFromStore(ctx)
 		a.publishRuntimeStateChanged()
+		a.reconcilePlansAfterTimelineMutation(ctx, out.EventSeq, a.session.UpdatedUnixMs)
 	}
 	a.pauseDeliveries()
 	a.publishSessionRollbackNotice("session_redone")
@@ -482,6 +494,133 @@ func (a *SessionActor) handleRedoSession(ctx context.Context, req *corev1.RedoSe
 		RestoredFilesCount: out.RestoredFilesCount,
 		RedoneMode:         out.LastMode,
 	}, nil
+}
+
+func (a *SessionActor) reconcilePlansAfterTimelineMutation(ctx context.Context, revSeq uint64, tsMs int64) {
+	ps, ok := a.store.(contracts.PlanStore)
+	if !ok || ps == nil {
+		return
+	}
+	rebuilt, err := ps.ListSessionPlans(ctx, a.sessionID)
+	if err != nil {
+		slog.Warn("reload rebuilt session_plans after rollback/redo failed",
+			"session_id", a.sessionID,
+			"error", sanitizeLogError(err),
+		)
+		return
+	}
+	if tsMs <= 0 {
+		tsMs = time.Now().UnixMilli()
+	}
+
+	nextMap := make(map[string]*corev1.SessionPlanSnapshot, len(rebuilt))
+	rebuiltNormalized := make([]*corev1.SessionPlanSnapshot, 0, len(rebuilt))
+	for _, p := range rebuilt {
+		if p == nil {
+			continue
+		}
+		cp := proto.Clone(p).(*corev1.SessionPlanSnapshot)
+		cp.PlanId = normalizeActorPlanID(cp.GetPlanId())
+		cp.SubagentId = strings.TrimSpace(cp.GetSubagentId())
+		if cp.Kind == corev1.PlanKind_PLAN_KIND_UNSPECIFIED {
+			cp.Kind = corev1.PlanKind_PLAN_KIND_CHECKLIST
+		}
+		if revSeq > 0 && cp.Revision < revSeq {
+			cp.Revision = revSeq
+		}
+		slot := planSlotKey(cp.SubagentId, cp.PlanId)
+		nextMap[slot] = cp
+		rebuiltNormalized = append(rebuiltNormalized, proto.Clone(cp).(*corev1.SessionPlanSnapshot))
+	}
+	sortSessionPlans(rebuiltNormalized)
+
+	prevMap := a.activePlans
+	a.activePlans = nextMap
+	a.syncActivePlansMirror()
+
+	// 通知原位复用的活跃执行驱动同步重置/重灌其内部 plan.Tracker / ClaudeTaskTracker（design/0075）。
+	if syncable, ok := a.harness.(contracts.PlanSyncableSession); ok && syncable != nil {
+		syncable.SyncPlansState(cloneSessionPlanSnapshots(rebuiltNormalized))
+	}
+
+	// 1. 广播本次回退/重做中被移除的计划槽位（Removed: true，Revision: out.EventSeq）。
+	var removedSlots []string
+	for slot := range prevMap {
+		if _, exists := nextMap[slot]; !exists {
+			removedSlots = append(removedSlots, slot)
+		}
+	}
+	sort.Strings(removedSlots)
+	for _, slot := range removedSlots {
+		oldPlan := prevMap[slot]
+		if oldPlan == nil {
+			continue
+		}
+		rmSnap := &corev1.SessionPlanSnapshot{
+			PlanId:        normalizeActorPlanID(oldPlan.GetPlanId()),
+			SubagentId:    strings.TrimSpace(oldPlan.GetSubagentId()),
+			Kind:          oldPlan.GetKind(),
+			TurnId:        oldPlan.GetTurnId(),
+			Revision:      revSeq,
+			UpdatedUnixMs: tsMs,
+		}
+		a.fanoutLiveFrame(&corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			Seq:             0,
+			TimestampUnixMs: tsMs,
+			Event: &corev1.SessionServerFrame_PlanUpdated{
+				PlanUpdated: &corev1.PlanUpdatedEvent{
+					Plan:    rmSnap,
+					Removed: true,
+				},
+			},
+		})
+	}
+
+	// 2. 广播本次回退/重做中新增或内容发生变更的活跃计划槽位（Removed: false，Revision: out.EventSeq）。
+	var changedSlots []string
+	for slot, nextPlan := range nextMap {
+		prevPlan, existed := prevMap[slot]
+		if !existed || !planSnapshotContentEqual(prevPlan, nextPlan) {
+			changedSlots = append(changedSlots, slot)
+		}
+	}
+	sort.Strings(changedSlots)
+	for _, slot := range changedSlots {
+		planToSend := proto.Clone(nextMap[slot]).(*corev1.SessionPlanSnapshot)
+		if revSeq > 0 {
+			planToSend.Revision = revSeq
+		}
+		if a.projects != nil && a.session.ProjectID != "" {
+			planToSend = translateSessionPlanForClient(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), planToSend)
+		}
+		a.fanoutLiveFrame(&corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			Seq:             0,
+			TimestampUnixMs: tsMs,
+			TurnId:          planToSend.GetTurnId(),
+			Event: &corev1.SessionServerFrame_PlanUpdated{
+				PlanUpdated: &corev1.PlanUpdatedEvent{
+					Plan:    planToSend,
+					Removed: false,
+				},
+			},
+		})
+	}
+}
+
+func planSnapshotContentEqual(a, b *corev1.SessionPlanSnapshot) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	ac := proto.Clone(a).(*corev1.SessionPlanSnapshot)
+	bc := proto.Clone(b).(*corev1.SessionPlanSnapshot)
+	ac.Revision = 0
+	bc.Revision = 0
+	return proto.Equal(ac, bc)
 }
 
 func (a *SessionActor) publishSessionRollbackNotice(action string) {

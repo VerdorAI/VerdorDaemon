@@ -158,8 +158,11 @@ type piEventEnvelope struct {
 	Prefill               string                   `json:"prefill,omitempty"`               // input/editor 对话框默认预填文本
 	Timeout               int64                    `json:"timeout,omitempty"`               // 交互对话框超时时间
 	NotifyType            string                   `json:"notifyType,omitempty"`            // notify 通知严重程度级别
-	StatusKey             string                   `json:"statusKey,omitempty"`             // setStatus 键名（含 verdor-bridge-ready / verdor-bridge-state）
+	StatusKey             string                   `json:"statusKey,omitempty"`             // setStatus 键名（含 verdor-bridge-ready / verdor-bridge-state / verdor-plan-update）
 	StatusText            string                   `json:"statusText,omitempty"`            // setStatus 状态文本载荷
+	WidgetKey             string                   `json:"widgetKey,omitempty"`             // setWidget 键名（如 plan-todos、todos 等，design/0075）
+	WidgetLines           []string                 `json:"widgetLines,omitempty"`           // setWidget 文本行数组（为空或省略表示移除该 Widget，design/0075）
+	WidgetPlacement       string                   `json:"widgetPlacement,omitempty"`       // setWidget 展示位置（如 aboveEditor，design/0075）
 	ExtensionPath         string                   `json:"extensionPath,omitempty"`         // 触发错误的扩展文件路径
 	Event                 string                   `json:"event,omitempty"`                 // 触发扩展错误的事件钩子名称
 	FinalError            string                   `json:"finalError,omitempty"`            // auto_retry_end 失败后的终态错误描述

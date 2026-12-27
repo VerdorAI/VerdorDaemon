@@ -26,6 +26,7 @@ var DefaultDaemonCapabilities = []string{
 	"session_continuation.v1",
 	contracts.CapabilityHarnessMultiAccountV1,
 	contracts.CapabilityArtifactsV1,
+	contracts.CapabilitySessionPlansV1,
 }
 
 // InstallInfo 描述当前 VerdorDaemon 宿主安装形态、路径可写性与外部监督自省结果。

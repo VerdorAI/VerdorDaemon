@@ -754,6 +754,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnHibernateBarrier:            p.registerSessionHibernateBarrier,
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
 		InitialMCPToken:               initialMCPToken,
+		InitialPlans:                  []*corev1.SessionPlanSnapshot{},
 		InitialClientLocale:           explicitClientLocaleFromContext(ctx),
 		recaps:                        p.recaps,
 		autoTagger:                    p.autoTagger,
@@ -1076,6 +1077,11 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		}
 	}
 
+	plans := snap.Plans
+	if pm != nil && snap.Session.ProjectID != "" && len(plans) > 0 {
+		plans = translateSessionPlansForClient(ctx, pm, snap.Session.ProjectID, projectionDir, plans)
+	}
+
 	return &corev1.GetSessionSnapshotResponse{
 		DeliveryQueue:       p.deliverySnapshot(snap),
 		Recap:               snap.Recap,
@@ -1095,6 +1101,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		RuntimeState:        runtimeState,
 		ComposerDraft:       snap.ComposerDraft,
 		RightSideState:      snap.RightSideState,
+		Plans:               plans,
 		SessionTasks:        sessionTasks,
 	}, nil
 }

@@ -338,7 +338,7 @@ message GetSessionSnapshotResponse {
   ComposerDraft composer_draft = 16;
   SessionRightSideState right_side_state = 17;
   SessionRecapStatus recap_status = 18;
-  // Field 19 reserved for design/0075 session plans.
+  repeated SessionPlanSnapshot plans = 19;
   repeated BackgroundTaskSummary session_tasks = 20;
 }
 
@@ -494,7 +494,7 @@ message SessionServerFrame {
     ContinuationCommittedEvent continuation_committed = 38;
     ApprovalExecutionChangedEvent approval_execution_changed = 39;
     RuntimeStateChangedEvent runtime_state_changed = 40;
-    // Field 41 reserved for design/0075 plan_updated.
+    PlanUpdatedEvent plan_updated = 41;
     BackgroundTaskSummary background_task_updated = 42;
   }
 }
@@ -556,8 +556,58 @@ message WatchAttachedEvent {
   SessionRuntimeState runtime_state = 16;
   string account_id = 17;
   string account_label = 18;
-  // Field 19 reserved for design/0075 session plans.
+  repeated SessionPlanSnapshot plans = 19;
   repeated BackgroundTaskSummary session_tasks = 20;
+}
+
+// 执行计划载体形态（design/0075）：区分结构化步骤清单与自由文本 Markdown 方案文档。
+enum PlanKind {
+  PLAN_KIND_UNSPECIFIED = 0;
+  PLAN_KIND_CHECKLIST = 1;
+  PLAN_KIND_MARKDOWN = 2;
+}
+
+// 单个执行计划步骤的五态枚举（design/0075）。
+enum PlanEntryStatus {
+  PLAN_ENTRY_STATUS_UNSPECIFIED = 0;
+  PLAN_ENTRY_STATUS_PENDING = 1;
+  PLAN_ENTRY_STATUS_IN_PROGRESS = 2;
+  PLAN_ENTRY_STATUS_COMPLETED = 3;
+  PLAN_ENTRY_STATUS_SKIPPED = 4;
+  PLAN_ENTRY_STATUS_FAILED = 5;
+}
+
+// 规范化后的单条执行步骤条目（design/0075）。
+message SessionPlanEntry {
+  string id = 1;
+  string content = 2;
+  string active_label = 3;
+  string description = 4;
+  PlanEntryStatus status = 5;
+  string priority = 6;
+  repeated string blocked_by = 7;
+  string owner = 8;
+}
+
+// 某个 (subagent_id, plan_id) 槽位的权威执行计划快照（design/0075）。
+message SessionPlanSnapshot {
+  string plan_id = 1;
+  string subagent_id = 2;
+  PlanKind kind = 3;
+  string title = 4;
+  string explanation = 5;
+  repeated SessionPlanEntry entries = 6;
+  string markdown_content = 7;
+  string file_path = 8;
+  string turn_id = 9;
+  uint64 revision = 10;
+  int64 updated_unix_ms = 11;
+}
+
+// 会话执行计划增量更新或移除事件（design/0075）。
+message PlanUpdatedEvent {
+  SessionPlanSnapshot plan = 1;
+  bool removed = 2;
 }
 
 message SessionHeartbeatEvent {

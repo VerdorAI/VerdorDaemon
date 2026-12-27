@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,6 +54,7 @@ type SessionActorConfig struct {
 	InitialMCPToken               string                                                                                                                                                    // 随初始 Harness 签发的一次性 MCP Bridge Token（供首次休眠精确吊销）
 	InitialExternalSubagents      []*corev1.ExternalSubagentSnapshot                                                                                                                        // 休眠/冷启动恢复时从事件表水合的外部子代理快照
 	InitialAvailableCommands      []*corev1.SlashCommandInfo                                                                                                                                // 休眠/冷启动恢复时从事件表水合的引擎动态斜杠命令快照
+	InitialPlans                  []*corev1.SessionPlanSnapshot                                                                                                                             // 休眠/冷启动恢复时从 session_plans 水合的活跃执行计划快照（nil 时若 Store 实现 PlanStore 则自动水合）
 	InitialPriorAskQuestionToolIDs []string                                                                                                                                                 // 休眠/冷启动恢复时从主线活跃消息水合的历史提问工具 ID，防止后续回答轮重放旧工具帧误置等待态
 	InitialWaitingForDecision     bool                                                                                                                                                      // 休眠/冷启动恢复时从主线末轮水合的决策等待态
 	InitialWaitingDecisionTurnID  string                                                                                                                                                    // 休眠/冷启动恢复时对应的未决提问回合 ID
@@ -180,6 +182,7 @@ type SessionActor struct {
 	drainingTurnID           string                                      // 用户中断后等待底层驱动释放 activeTurn 的排空轮次 ID（BUG 0098）
 	earlyCanceledApprovals map[string]earlyApprovalCancel                // 暂存先于 ApprovalRequested 到达的底层取消事件，消除异步竞态导致的永久 pending 僵尸卡
 	externalSubagents      map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
+	activePlans            map[string]*corev1.SessionPlanSnapshot      // 当前会话活跃执行计划内存投影（键为 planSlotKey(subagentID, planID)，仅由 Actor 主循环读写，design/0075）
 	cachedCommands         atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
 	pendingModeSwitch      *pendingPermissionModeSwitch                // 待在工具完成安全边界触发的权限模式重启续跑任务
 	pendingArchive         *pendingTurnEndArchive                      // 当前单轮内存态 AI 受控归档预约（绝不落盘，满足 design/0042 E7）
@@ -217,6 +220,7 @@ type SessionActor struct {
 	titleSourceMirror  contracts.SessionTitleSource // 会话标题来源镜像（避免外部晚到标题误覆盖平台自动标题）
 	userRenamedMirror  bool                        // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
 	capsMirror          *corev1.HarnessCapabilities // 当前生效能力位图镜像（供跨协程无竞态查询）
+	activePlansMirror   []*corev1.SessionPlanSnapshot // 当前活跃执行计划只读排序镜像（供跨协程唤醒驱动与快照免阻塞读取，design/0075）
 	approvalExecsMirror []*corev1.ApprovalExecution // 审批副作用执行状态只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0107）
 	runtimeStateMirror   *corev1.SessionRuntimeState // 权威 SessionRuntimeState 只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0112）
 	pendingArchiveMirror *pendingTurnEndArchive      // 当前单轮回合结束归档预约只读镜像（不含回调，供 MCP 工具幂等查询）
@@ -444,6 +448,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		approvalExecutions:            make(map[string]*corev1.ApprovalExecution),
 		earlyCanceledApprovals:        make(map[string]earlyApprovalCancel),
 		externalSubagents:             make(map[string]*corev1.ExternalSubagentSnapshot),
+		activePlans:                   make(map[string]*corev1.SessionPlanSnapshot),
 		harnessKindMirror:             rec.HarnessKind,
 		providerIDMirror:              effectiveProviderID,
 		accountIDMirror:               contracts.NormalizeAccountID(rec.AccountID),
@@ -523,6 +528,29 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 			actor.externalSubagents[snap.GetSubagentId()] = proto.Clone(snap).(*corev1.ExternalSubagentSnapshot)
 		}
 	}
+	initPlans := cfg.InitialPlans
+	if initPlans == nil && cfg.Store != nil && strings.TrimSpace(rec.SessionID) != "" {
+		if ps, ok := cfg.Store.(contracts.PlanStore); ok && ps != nil {
+			hCtx, hCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			if loaded, lErr := ps.ListSessionPlans(hCtx, rec.SessionID); lErr == nil {
+				initPlans = loaded
+			}
+			hCancel()
+		}
+	}
+	for _, p := range initPlans {
+		if p == nil {
+			continue
+		}
+		cp := proto.Clone(p).(*corev1.SessionPlanSnapshot)
+		cp.PlanId = normalizeActorPlanID(cp.GetPlanId())
+		cp.SubagentId = strings.TrimSpace(cp.GetSubagentId())
+		if cp.Kind == corev1.PlanKind_PLAN_KIND_UNSPECIFIED {
+			cp.Kind = corev1.PlanKind_PLAN_KIND_CHECKLIST
+		}
+		actor.activePlans[planSlotKey(cp.SubagentId, cp.PlanId)] = cp
+	}
+	actor.syncActivePlansMirror()
 	if len(cfg.InitialAvailableCommands) > 0 {
 		cloned := runtimesnapshot.CloneSlashCommands(cfg.InitialAvailableCommands)
 		actor.cachedCommands.Store(&cloned)
@@ -1341,6 +1369,87 @@ func (a *SessionActor) snapshotAvailableCommands() []*corev1.SlashCommandInfo {
 		return nil
 	}
 	return runtimesnapshot.CloneSlashCommands(*ptr)
+}
+
+// SnapshotActivePlans 线程安全地返回当前活跃执行计划的排序深拷贝切片（供休眠唤醒注入 InitialPlans 等跨协程读取，design/0075）。
+func (a *SessionActor) SnapshotActivePlans() []*corev1.SessionPlanSnapshot {
+	if a == nil {
+		return nil
+	}
+	a.metaMu.RLock()
+	mirror := a.activePlansMirror
+	a.metaMu.RUnlock()
+	return cloneSessionPlanSnapshots(mirror)
+}
+
+func normalizeActorPlanID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "default"
+	}
+	return trimmed
+}
+
+func planSlotKey(subagentID, planID string) string {
+	return strings.TrimSpace(subagentID) + "\x00" + normalizeActorPlanID(planID)
+}
+
+func cloneSessionPlanSnapshot(p *corev1.SessionPlanSnapshot) *corev1.SessionPlanSnapshot {
+	if p == nil {
+		return nil
+	}
+	return proto.Clone(p).(*corev1.SessionPlanSnapshot)
+}
+
+func cloneSessionPlanSnapshots(plans []*corev1.SessionPlanSnapshot) []*corev1.SessionPlanSnapshot {
+	if len(plans) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SessionPlanSnapshot, 0, len(plans))
+	for _, p := range plans {
+		if p != nil {
+			out = append(out, proto.Clone(p).(*corev1.SessionPlanSnapshot))
+		}
+	}
+	return out
+}
+
+func sortSessionPlans(plans []*corev1.SessionPlanSnapshot) {
+	sort.Slice(plans, func(i, j int) bool {
+		a, b := plans[i], plans[j]
+		if a.GetUpdatedUnixMs() != b.GetUpdatedUnixMs() {
+			return a.GetUpdatedUnixMs() > b.GetUpdatedUnixMs()
+		}
+		if a.GetRevision() != b.GetRevision() {
+			return a.GetRevision() > b.GetRevision()
+		}
+		if a.GetSubagentId() != b.GetSubagentId() {
+			return a.GetSubagentId() < b.GetSubagentId()
+		}
+		return a.GetPlanId() < b.GetPlanId()
+	})
+}
+
+func (a *SessionActor) snapshotActivePlans() []*corev1.SessionPlanSnapshot {
+	if len(a.activePlans) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SessionPlanSnapshot, 0, len(a.activePlans))
+	for _, p := range a.activePlans {
+		if p == nil {
+			continue
+		}
+		out = append(out, proto.Clone(p).(*corev1.SessionPlanSnapshot))
+	}
+	sortSessionPlans(out)
+	return out
+}
+
+func (a *SessionActor) syncActivePlansMirror() {
+	ordered := a.snapshotActivePlans()
+	a.metaMu.Lock()
+	a.activePlansMirror = ordered
+	a.metaMu.Unlock()
 }
 
 func (a *SessionActor) snapshotExternalSubagents() []*corev1.ExternalSubagentSnapshot {

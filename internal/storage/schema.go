@@ -1163,7 +1163,28 @@ CREATE INDEX IF NOT EXISTS idx_schedules_created_by_session
 		},
 	},
 	{
-		// v32 预留给 design/0075（plan/0082），产物子系统与统一评论线程顺排占用 v33（spec/0006 §4 · design/0071 §3.1）。
+		// design/0075 · plan/0082 · spec/0006：按 (session_id, subagent_id, plan_id) 持久化每会话活跃执行计划权威最新快照。
+		version: 32,
+		name:    "session_plans",
+		sql: `
+CREATE TABLE IF NOT EXISTS session_plans (
+	session_id      TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	subagent_id     TEXT NOT NULL DEFAULT '',
+	plan_id         TEXT NOT NULL DEFAULT 'default',
+	kind            INTEGER NOT NULL DEFAULT 1,
+	turn_id         TEXT NOT NULL DEFAULT '',
+	revision        INTEGER NOT NULL DEFAULT 0,
+	snapshot_proto  BLOB NOT NULL,
+	updated_unix_ms INTEGER NOT NULL,
+	PRIMARY KEY (session_id, subagent_id, plan_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_plans_session_updated
+	ON session_plans(session_id, updated_unix_ms DESC);
+`,
+	},
+	{
+		// v32 已由 design/0075（plan/0082）使用，产物子系统与统一评论线程顺排占用 v33（spec/0006 §4 · design/0071 §3.1）。
 		version: 33,
 		name:    "artifacts_and_unified_comments",
 		sql: `

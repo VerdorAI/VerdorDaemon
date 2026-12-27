@@ -22,6 +22,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
@@ -32,6 +33,7 @@ import (
 var (
 	_ contracts.HarnessSession         = (*antigravityStreamSession)(nil)
 	_ contracts.RollbackCapableSession = (*antigravityStreamSession)(nil)
+	_ contracts.PlanSyncableSession    = (*antigravityStreamSession)(nil)
 )
 
 type antigravityStreamSession struct {
@@ -45,6 +47,7 @@ type antigravityStreamSession struct {
 	caps                   *corev1.HarnessCapabilities // stream-json 模式能力位图
 	bgTracker              *bgtrack.Tracker            // 后台异步命令与定时调度归约状态机
 	agyAdapter             *bgtrack.AgyAdapter         // Antigravity 工具调用后台任务适配器
+	planTracker            *plan.Tracker               // 多槽位执行计划归约状态机（design/0075）
 
 	proc      *supervisor.ManagedProcess // 受管 `agy` 子进程组句柄
 	stdinW    *os.File                   // 写入 NDJSON 请求的标准输入管道
@@ -53,25 +56,25 @@ type antigravityStreamSession struct {
 
 	events chan contracts.CanonicalEvent // 规范化事件输出通道
 
-	mu                sync.Mutex // 保护 activeTurn、externalSessionID、上下文水位与关闭状态标记
-	stdinMu           sync.Mutex // 串行化写入 stdinW 的互斥锁
-	boundary          streamBoundary
-	activeTurn        *activeTurnState                 // 当前活跃交互回合；空闲时为 nil
-	lastContextWindow *contracts.ContextWindowSnapshot // 最近单步真实上下文窗口占用快照
+	mu                      sync.Mutex // 保护 activeTurn、externalSessionID、上下文水位与关闭状态标记
+	stdinMu                 sync.Mutex // 串行化写入 stdinW 的互斥锁
+	boundary                streamBoundary
+	activeTurn              *activeTurnState                 // 当前活跃交互回合；空闲时为 nil
+	lastContextWindow       *contracts.ContextWindowSnapshot // 最近单步真实上下文窗口占用快照
 	metaSubagents           map[string]struct{}              // 已宣告过的 stream-json L2 虚拟子代理 ID（"meta:<parentToolUseId>"）集合
 	metaSubagentModels      map[string]string                // stream-json L2 虚拟子代理最近一次已上报的权威模型（用于按 subID 去重）
 	agySubagents            *agySubagentTracker              // stream-json 模式下 Antigravity 子代理实时生命周期追踪器（受 mu 保护）
 	agySubagentBridge       *agySubagentTranscriptBridge     // stream-json 模式下 Antigravity 子代理 transcript 实时采集桥
 	agySubagentPollInterval time.Duration                    // 可选：测试覆盖子代理 transcript 轮询间隔；<=0 采用默认值 250ms
-	toolArgTracker    *harness.ToolArgStreamTracker    // 工具参数流式追踪器（首字节占位、路径补全与长编辑进度节流）
-	toolStartTimes    map[string]time.Time             // 工具调用真实起始时间表（保留自参数流首个分片开始的耗时）
-	toolCallNames     map[string]string                // 工具调用 ID 到工具名的映射表（供省略 tool_name 的 tool_result 归因）
-	toolCallInputs    map[string]string                // 工具调用 ID 到原始入参 JSON 的映射表（供 manage_subagents/swarm 收尾归因）
-	toolCallOutputs   map[string]string                // 工具调用 ID 最近已见累积输出（用于将 tool_call_update/tool_output 累积帧求差转为增量）
-	closing           bool                             // 标记会话正在执行 Close
-	closed            bool                             // 标记会话已停止并关闭事件发送
-	exited            bool                             // 标记底层子进程已结束运行
-	exitErr           error                            // 子进程 Wait 返回的退出状态错误
+	toolArgTracker          *harness.ToolArgStreamTracker    // 工具参数流式追踪器（首字节占位、路径补全与长编辑进度节流）
+	toolStartTimes          map[string]time.Time             // 工具调用真实起始时间表（保留自参数流首个分片开始的耗时）
+	toolCallNames           map[string]string                // 工具调用 ID 到工具名的映射表（供省略 tool_name 的 tool_result 归因）
+	toolCallInputs          map[string]string                // 工具调用 ID 到原始入参 JSON 的映射表（供 manage_subagents/swarm 收尾归因）
+	toolCallOutputs         map[string]string                // 工具调用 ID 最近已见累积输出（用于将 tool_call_update/tool_output 累积帧求差转为增量）
+	closing                 bool                             // 标记会话正在执行 Close
+	closed                  bool                             // 标记会话已停止并关闭事件发送
+	exited                  bool                             // 标记底层子进程已结束运行
+	exitErr                 error                            // 子进程 Wait 返回的退出状态错误
 
 	closedCh     chan struct{} // Close 启动时广播关闭的通知通道
 	eventsClosed chan struct{} // events 通道关闭后解除阻塞发送的信号通道
@@ -157,6 +160,8 @@ func (s *antigravityStreamSession) StartTurn(ctx context.Context, input contract
 	}
 	clear(s.toolStartTimes)
 	s.mu.Unlock()
+
+	s.ensurePlanTracker().BeginTurn(turnID)
 
 	promptText := input.Prompt
 	if strings.TrimSpace(promptText) == "" && len(input.Attachments) > 0 {
@@ -543,6 +548,64 @@ func (s *antigravityStreamSession) updateExternalSessionID(id string) {
 	s.mu.Lock()
 	s.externalSessionID = trimmed
 	s.mu.Unlock()
+}
+
+func (s *antigravityStreamSession) ensurePlanTracker() *plan.Tracker {
+	s.mu.Lock()
+	if s.planTracker == nil {
+		s.planTracker = plan.NewTracker()
+	}
+	pt := s.planTracker
+	s.mu.Unlock()
+	return pt
+}
+
+func (s *antigravityStreamSession) currentTurnID() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeTurn != nil {
+		return s.activeTurn.id
+	}
+	return ""
+}
+
+// SyncPlansState 以当前活跃主线权威计划快照列表重置并重灌 Antigravity stream-json 会话的计划追踪器（design/0075）。
+func (s *antigravityStreamSession) SyncPlansState(plans []*corev1.SessionPlanSnapshot) {
+	if s == nil {
+		return
+	}
+	s.ensurePlanTracker().SyncFromProto(plans)
+}
+
+func (s *antigravityStreamSession) observePlanTool(subagentID, toolName string, rawInput, rawOutput []byte, nowMs int64) {
+	if s == nil || !plan.IsPlanToolName(toolName) {
+		return
+	}
+	snap, ok := plan.ParseToolPlan(subagentID, s.currentTurnID(), toolName, rawInput, rawOutput, nowMs)
+	if !ok {
+		return
+	}
+	out, changed := s.ensurePlanTracker().ApplyReplace(snap)
+	if !changed {
+		return
+	}
+	contractSnap := out.ToContract()
+	if contractSnap == nil {
+		return
+	}
+	if contractSnap.TurnID == "" {
+		contractSnap.TurnID = s.currentTurnID()
+	}
+	s.emit(contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventPlanUpdated,
+		TurnID:          contractSnap.TurnID,
+		SubagentID:      contractSnap.SubagentID,
+		Plan:            contractSnap,
+		TimestampUnixMs: contractSnap.UpdatedUnixMs,
+	})
 }
 
 func (s *antigravityStreamSession) initBGTracker(promoteAfter time.Duration, clock bgtrack.Clock) {

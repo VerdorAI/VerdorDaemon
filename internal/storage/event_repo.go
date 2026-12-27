@@ -325,6 +325,11 @@ WHERE session_id = ? AND seq >= ?`
 		activeContinuation = openOp.ToProto(nil)
 	}
 
+	plans, err := querySessionPlansTx(ctx, tx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
 	return &contracts.SessionSnapshotData{
 		Recap:               snapshotRecap(ctx, tx, sessionID),
 		Session:             session,
@@ -341,6 +346,7 @@ WHERE session_id = ? AND seq >= ?`
 		ActiveContinuation:  activeContinuation,
 		ComposerDraft:       snapshotComposerDraft(ctx, tx, sessionID),
 		RightSideState:      snapshotSessionRightSide(ctx, tx, sessionID),
+		Plans:               plans,
 	}, nil
 }
 

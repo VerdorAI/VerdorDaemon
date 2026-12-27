@@ -21,6 +21,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
@@ -31,6 +32,7 @@ import (
 var (
 	_ contracts.HarnessSession          = (*piSession)(nil)
 	_ contracts.CompactableSession      = (*piSession)(nil)
+	_ contracts.PlanSyncableSession     = (*piSession)(nil)
 	_ delivery.TurnSteererWithID        = (*piSession)(nil)
 	_ delivery.SteerConsumptionReporter = (*piSession)(nil)
 )
@@ -133,6 +135,8 @@ type piSession struct {
 	bgClock                 bgtrack.Clock                // 可选时钟注入（仅单测使用；生产为 nil 回退 RealClock）
 	bgTracker               *bgtrack.Tracker             // 外部长耗时终端与扩展后台任务追踪状态机（按需懒初始化，Close 时释放）
 	bgAdapter               *bgtrack.PiAdapter           // Pi 工具与 verdor-bg-task 状态槽适配器
+	planTracker             *plan.Tracker                // 多引擎步骤进度薄封装状态机（按需懒初始化，design/0075）
+	claudeTasks             *plan.ClaudeTaskTracker      // 兼容 pi-tasks 增量 TaskCreate/TaskUpdate/TaskList 的归约器（design/0075）
 
 	exitMu      sync.Mutex    // 保护 exitErr 写入与读取的互斥锁
 	exitErr     error         // mp.Wait() 返回的子进程退出状态错误
@@ -164,6 +168,20 @@ func (s *piSession) ExternalSessionID() string {
 
 func (s *piSession) Events() <-chan contracts.CanonicalEvent {
 	return s.events
+}
+
+// SyncPlansState 实现 [contracts.PlanSyncableSession]，在休眠唤醒恢复或原位 Rollback/Redo 后
+// 重置并重灌计划状态机，同时将主会话默认步骤清单条目预热至 [plan.ClaudeTaskTracker] 基线（design/0075）。
+func (s *piSession) SyncPlansState(plans []*corev1.SessionPlanSnapshot) {
+	if s == nil {
+		return
+	}
+	tracker, tasks := s.ensurePlanTrackers()
+	tracker.SyncFromProto(plans)
+	tasks.Reset()
+	if snap, ok := tracker.Snapshot("", plan.DefaultPlanID); ok && snap.Kind == plan.KindChecklist && len(snap.Entries) > 0 {
+		tasks.Seed("", snap.Entries)
+	}
 }
 
 func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
@@ -224,6 +242,9 @@ func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (c
 	s.hasTurnUsage = false
 	s.resetTurnStreamStateLocked()
 	s.stateMu.Unlock()
+
+	tracker, _ := s.ensurePlanTrackers()
+	tracker.BeginTurn(turnID)
 
 	msg := formatPiTurnMessage(input)
 	if reposSummary != "" {
@@ -802,5 +823,36 @@ func (s *piSession) emitBackgroundTaskEvent(taskID string, ev *corev1.TaskTimeli
 		Kind:                contracts.CanonicalEventBackgroundTaskEvent,
 		BackgroundTaskID:    trimmedID,
 		BackgroundTaskEvent: cloned,
+	})
+}
+
+func (s *piSession) ensurePlanTrackers() (*plan.Tracker, *plan.ClaudeTaskTracker) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.planTracker == nil {
+		s.planTracker = plan.NewTracker()
+	}
+	if s.claudeTasks == nil {
+		s.claudeTasks = plan.NewClaudeTaskTracker()
+	}
+	return s.planTracker, s.claudeTasks
+}
+
+func (s *piSession) emitPlanUpdated(snap *contracts.PlanSnapshot) {
+	if snap == nil {
+		return
+	}
+	cloned := snap.Clone()
+	turnID := cloned.TurnID
+	if turnID == "" {
+		turnID = s.currentTurnID()
+		cloned.TurnID = turnID
+	}
+	s.emit(contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventPlanUpdated,
+		TurnID:          turnID,
+		SubagentID:      cloned.SubagentID,
+		Plan:            cloned,
+		TimestampUnixMs: cloned.UpdatedUnixMs,
 	})
 }

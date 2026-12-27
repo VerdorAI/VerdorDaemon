@@ -202,6 +202,7 @@ type codexItemEntry struct {
 	ID              string                   `json:"id"`
 	Type            string                   `json:"type"`
 	ClientID        string                   `json:"clientId,omitempty"`
+	Title           string                   `json:"title,omitempty"`
 	Text            string                   `json:"text,omitempty"`
 	Content         json.RawMessage          `json:"content,omitempty"`
 	Command         string                   `json:"command,omitempty"`
@@ -254,6 +255,28 @@ type codexDeltaNotification struct {
 	ItemID    string `json:"itemId"`
 	ProcessID string `json:"processId,omitempty"`
 	Delta     string `json:"delta"`
+}
+
+// codexTurnPlanStep 对应 Codex `turn/plan/updated` 通知中的单条步骤载荷（design/0075）。
+type codexTurnPlanStep struct {
+	Step   string `json:"step"`
+	Status string `json:"status"`
+}
+
+// codexTurnPlanUpdatedNotif 对应 Codex `turn/plan/updated` 一等步骤进度通知（design/0075）。
+type codexTurnPlanUpdatedNotif struct {
+	ThreadID    string              `json:"threadId"`
+	TurnID      string              `json:"turnId"`
+	Explanation string              `json:"explanation,omitempty"`
+	Plan        []codexTurnPlanStep `json:"plan"`
+}
+
+// codexPlanDeltaNotif 对应 Codex 实验性 `item/plan/delta` 方案正文流式增量通知（design/0075）。
+type codexPlanDeltaNotif struct {
+	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
+	ItemID   string `json:"itemId"`
+	Delta    string `json:"delta"`
 }
 
 // codexThreadPredictionResult 对应 Codex `thread/prediction/updated` 通知中的预测结果负载。
