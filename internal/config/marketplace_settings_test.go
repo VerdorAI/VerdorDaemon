@@ -84,7 +84,7 @@ func TestCustomDiscoveryDirValidationAndRemoteGuard(t *testing.T) {
 	sshDir := filepath.Join(homeDir, ".ssh")
 	symlinkDir := filepath.Join(homeDir, "link-skills")
 	regularFile := filepath.Join(homeDir, "not-a-dir.txt")
-	for _, d := range []string{customOK, sshDir} {
+	for _, d := range []string{customOK, filepath.Join(customOK, "nested"), sshDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
@@ -139,6 +139,7 @@ func TestCustomDiscoveryDirValidationAndRemoteGuard(t *testing.T) {
 		{"ssh", sshDir},
 		{"verdor_root", mgr.Paths().RootDir},
 		{"symlink", symlinkDir},
+		{"symlink_parent", filepath.Join(symlinkDir, "nested")},
 		{"regular_file", regularFile},
 		{"missing", filepath.Join(homeDir, "does-not-exist")},
 	}

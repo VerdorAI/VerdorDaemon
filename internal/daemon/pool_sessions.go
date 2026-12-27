@@ -3781,10 +3781,8 @@ func normalizeSessionModelPair(harnessKind corev1.HarnessKind, modelProvider, mo
 	if m == "" {
 		return p, ""
 	}
-	if left, right, ok := contracts.SplitCompositeModelOptionValue(m); ok {
-		if p == "" || harnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
-			p = left
-		}
+	if left, right, ok := contracts.SplitCompositeModelOptionValue(m); ok && (p == "" || harnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO) {
+		p = left
 		m = right
 	}
 	if harnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {

@@ -284,6 +284,30 @@ func hasDisallowedAncestorSymlink(cleanPath, evalPath string) bool {
 			return false
 		}
 	}
+	// Windows 下 8.3 短文件名（如 RUNNER~1 -> runneradmin）或盘符大小写差异会导致 cleanPath != evalPath；
+	// 逐级 Lstat 严查整条路径链无符号链接或重解析点（Junction/Mount Point），仅放行指向同一目录的纯名称规范化。
+	if runtime.GOOS == "windows" {
+		cur := cleanPath
+		for {
+			info, err := os.Lstat(cur)
+			if err != nil {
+				return true
+			}
+			if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				return true
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+		cleanInfo, err1 := os.Stat(cleanPath)
+		evalInfo, err2 := os.Stat(evalPath)
+		if err1 == nil && err2 == nil && os.SameFile(cleanInfo, evalInfo) {
+			return false
+		}
+	}
 	return true
 }
 
