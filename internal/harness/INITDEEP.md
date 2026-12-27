@@ -4,7 +4,7 @@
 
 ## 概述
 
-定义多执行引擎驱动抽象接口 `Driver`（含 `WarmupDriver`、`PoolInvalidatableDriver`、`PoolStatsDriver`）、共享依赖 `DriverDeps` 与线程安全路由注册表 `Registry`（含多账号探测与路由），提供多形态输出归一化、流式长文件编辑进度提取、多协议策略路由、运行中消息分批（`delivery/`）、多引擎后台任务观测与安全日志采尾（`bgtrack/`）、双轨三模回退与跨渠道对话接续原语；向下纳管内生 `bamboo/` 引擎以及 `external/` 下的五大原生外部引擎（通用 ACP + 24 款精选原生态 ACP 目录与托管安装/认证、Antigravity、Pi、Claude Code、Codex）及其共享复用池、子代理追踪与订阅配额只读探针。
+定义多执行引擎驱动抽象接口 `Driver`（含 `WarmupDriver`、`PoolInvalidatableDriver`、`PoolStatsDriver`）、共享依赖 `DriverDeps` 与线程安全路由注册表 `Registry`（含多账号探测与路由），提供多形态输出归一化、流式长文件编辑进度提取、多协议策略路由、运行中消息分批（`delivery/`）、多引擎后台任务观测与安全日志采尾（`bgtrack/`）、双轨三模回退与跨渠道对话接续原语；向下纳管内生 `bamboo/` 引擎以及 `external/` 下的五大原生外部引擎（通用 ACP + 25 款精选原生态 ACP 目录与托管安装/认证、Antigravity、Pi、Claude Code、Codex）及其共享复用池、子代理追踪与订阅配额只读探针。
 
 ## 目录结构
 
@@ -26,10 +26,10 @@ internal/harness/
 │   └── agy_adapter.go / claude_adapter.go / codex_adapter.go / pi_adapter.go
 ├── bamboo/                       # 内生 BambooHarness 驱动（HARNESS_KIND_BAMBOO）
 │   ├── doc.go / driver.go / session.go / model.go / compact.go / continuation.go / rename.go / rollback.go / tools.go
-└── external/                     # 外部执行引擎适配器、24 款精选 ACP 目录/安装/认证、复用池、隔离与配额探针
+└── external/                     # 外部执行引擎适配器、25 款精选 ACP 目录/安装/认证、复用池、隔离与配额探针
     ├── doc.go / strategy_adapters.go / warmup.go / continuation.go / stream_boundary.go / accounts_helpers.go
     ├── acp_catalog.go / acp_profile_driver.go / acp_installer.go / acp_auth.go / acp_auth_accounts.go
-    │                             # 24 款精选原生态 ACP 白名单、托管安装器（binary/npm-prefix/uv-tool）与 OAuth/终端 PTY 认证协调器
+    │                             # 25 款精选原生态 ACP 白名单、托管安装器（binary/npm-prefix/uv-tool）与 OAuth/终端 PTY 认证协调器
     ├── acp_driver.go / acp_launch.go / acp_client.go / acp_client_fs.go / acp_session.go / acp_boundary.go / acp_pending_question.go / acp_sdk_logger.go / acp_steer.go
     ├── acp_pool.go / acp_mux_conn.go / acp_subagent.go / acp_subagent_meta.go / acp_rollback.go
     │                             # ACPBucketKey 分桶复用池、子代理 L1/L2/L3 状态归并、安全截断 SDK 日志适配器与预分叉回退
@@ -50,7 +50,7 @@ internal/harness/
 | --- | --- | --- |
 | 注册新引擎、多账号路由或池统计/失效 | `driver.go` / `registry.go` / `registry_accounts.go` | 配置指纹变更或 `InvalidateKind` 时排空旧连接桶 |
 | 调整后台命令 10s 晋升、去重或日志采尾 | `bgtrack/tracker.go` / `bgtrack/safe_tail.go` | `SourceACPManaged > SourceProtocolNative > SourceToolObserved`，子代理严格排除 |
-| 调整 24 款精选 ACP 目录、托管安装或登录闭环 | `external/acp_catalog.go` / `acp_installer.go` / `acp_auth*.go` | 严禁收录 `claude-acp`/`codex-acp`/`pi-acp`；安装落盘 `~/.verdor/daemon/acp-agents/<id>/` |
+| 调整 25 款精选 ACP 目录、托管安装或登录闭环 | `external/acp_catalog.go` / `acp_installer.go` / `acp_auth*.go` | 严禁收录 `claude-acp`/`codex-acp`/`pi-acp`；安装落盘 `~/.verdor/daemon/acp-agents/<id>/` |
 | 调整 ACP 按桶进程复用池或子代理沙箱 | `external/acp_pool.go` / `acp_mux_conn.go` / `acp_subagent*.go` | 严格遵守 `acpMuxPool.mu -> acpMuxConnection.mu -> acpSession.mu` 锁序 |
 | 调整 Antigravity 子代理实时追踪或 Transcript 桥 | `external/antigravity_subagent*.go` / `antigravity_steer.go` | 支持实时生命周期追踪、L3 启发式识别与同轮提示交接 |
 | 调整 Claude Code / Codex / Pi 协议、隔离或回退 | `external/{claude,codex,pi}_*.go` / `isolation_*.go` | 含 Claude 协议原生 `stop_task`、按模型探测思考深度档位与原生下一步输入预测 |
@@ -61,7 +61,7 @@ internal/harness/
 ## 约定
 
 - **无静默降级路由**：`Registry.OpenSession` 严格按请求的 `HarnessKind` 与 `providerID` 路由，绝不静默切换至其他引擎；`settings.json` 禁用时强制 `Available = false`；
-- **精选白名单与原生隔离**：Claude Code、Codex 与 Pi 走各自原生协议适配器，严禁归入 `acp_catalog.go` 24 款精选 ACP 池；托管安装绝不静默后台下载且仅消费白名单载体；
+- **精选白名单与原生隔离**：Claude Code、Codex 与 Pi 走各自原生协议适配器，严禁归入 `acp_catalog.go` 25 款精选 ACP 池；托管安装绝不静默后台下载且仅消费白名单载体；
 - **`bgtrack` 分层与只读边界**：`internal/harness/bgtrack` 仅依赖标准库、`gen/verdor/core/v1` 与 `internal/contracts`，严禁引入 `internal/background`/`internal/daemon`/`internal/storage`；外部观测任务默认 `CanWriteInput=false`、`CanResizeViewport=false`，仅活跃 Claude Code 绑定 `ExternalTaskId` 开放协议直停 `CanStopDirectly=true`；
 - **进程复用与锁序红线**：共享 ACP 池仅允许进程级不可热变属性（`ACPBucketKey`）完全一致的会话复用；外部子代理每次 FS 回调实时与父会话最新 `sandboxAllowedRoots` 求交集；
 - **安全外部日志采尾**：`SafeFileTailer` 使用 `os.OpenRoot` 逐段 `Lstat` 校验并确认常规文件，兼容 macOS `/tmp -> /private/tmp` 且阻断软链逃逸/FIFO/设备文件。

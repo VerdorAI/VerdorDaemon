@@ -1562,7 +1562,8 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 		}
 		if isEffortOpt {
 			targetValue := strings.TrimSpace(cmd.GetValue())
-			if targetValue == "" {
+			allowEmpty := matchedOpt != nil && contracts.HasExplicitEmptyChoice(matchedOpt.GetChoices())
+			if targetValue == "" && !allowEmpty {
 				return nil, status.Error(codes.InvalidArgument, "effort value is required")
 			}
 			if matchedOpt != nil && len(matchedOpt.GetChoices()) > 0 {
@@ -1837,7 +1838,7 @@ func (a *SessionActor) persistConfigOptionsIfChanged(
 		statusUpd.ExternalSessionID = &extID
 	}
 	if modelVal := extractModelIDFromConfigOptions(cloned); modelVal != "" {
-		if p, m, ok := strings.Cut(modelVal, "::"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+		if p, m, ok := contracts.SplitCompositeModelOptionValue(modelVal); ok {
 			provider, modelID := normalizeSessionModelPair(a.session.HarnessKind, p, m)
 			a.session.ModelProvider = provider
 			a.session.ModelID = modelID

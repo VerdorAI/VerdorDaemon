@@ -88,9 +88,16 @@ func TestProbeACPPerModelEffortsViaSetter(t *testing.T) {
 		}
 	})
 
-	// 初始激活模型（gemini-4-neon）不应重复触发 setModel RPC。
-	if len(probedModels) != 3 {
-		t.Fatalf("expected 3 setModel probes (skipping active model), got %d (%v)", len(probedModels), probedModels)
+	// 探测阶段跳过初始激活模型（gemini-4-neon），仅探测其余 3 个候选模型；
+	// 探测结束后补发 1 次切回初始模型，避免持久会话停留在最后探测的模型上（plan/0092 P1-4）。
+	wantCalls := []string{"gemini-4-carbon", "gemini-helium", "gemini-pro-orchestrator-neon", "gemini-4-neon"}
+	if len(probedModels) != len(wantCalls) {
+		t.Fatalf("expected %d setModel calls (3 probes + 1 restore), got %d (%v)", len(wantCalls), len(probedModels), probedModels)
+	}
+	for i, want := range wantCalls {
+		if probedModels[i] != want {
+			t.Fatalf("setModel call[%d] = %q, want %q (all=%v)", i, probedModels[i], want, probedModels)
+		}
 	}
 	modelOpt, effOpt := findModelAndEffortOptions(out)
 	if modelOpt.GetCurrentValue() != "gemini-4-neon" || effOpt.GetCurrentValue() != "high" {

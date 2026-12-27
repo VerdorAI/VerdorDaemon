@@ -196,7 +196,8 @@ func (a *SessionActor) handleEffortSwitch(
 	matchedOpt *corev1.SessionConfigOption,
 ) (*corev1.SendSessionCommandResponse, error) {
 	targetValue := strings.TrimSpace(rawValue)
-	if targetValue == "" {
+	allowEmpty := matchedOpt != nil && contracts.HasExplicitEmptyChoice(matchedOpt.GetChoices())
+	if targetValue == "" && !allowEmpty {
 		return nil, status.Error(codes.InvalidArgument, "effort value is required")
 	}
 	if matchedOpt != nil && len(matchedOpt.GetChoices()) > 0 {

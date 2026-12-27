@@ -652,6 +652,7 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 
 	if modelVal := extractModelIDFromConfigOptions(liveOpts); modelVal != "" {
 		cfgProvider, cfgModelID := normalizeSessionModelPair(a.session.HarnessKind, a.session.ModelProvider, modelVal)
+		_, _, isCompositeVal := contracts.SplitCompositeModelOptionValue(modelVal)
 		if a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
 			nextProvider, nextModel := normalizeSessionModelPair(a.session.HarnessKind, "", modelVal)
 			if nextModel != "" && (a.session.ModelProvider != nextProvider || a.session.ModelID != nextModel) {
@@ -660,7 +661,7 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 				a.setModelIDMirror(nextModel)
 				metaDirty = true
 			}
-		} else if a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
+		} else if a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_PI || isCompositeVal {
 			if cfgProvider != "" && cfgModelID != "" && (a.session.ModelProvider != cfgProvider || a.session.ModelID != cfgModelID) {
 				a.session.ModelProvider = cfgProvider
 				a.session.ModelID = cfgModelID

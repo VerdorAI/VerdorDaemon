@@ -2038,7 +2038,7 @@ func (r *Runtime) aggregateExternalMCPConfigs(ctx context.Context) ([]contracts.
 
 // NewDefaultHarnessProvider 装配 VerdorDaemon 标准执行引擎注册表：
 // 包含内生 Bamboo、原生外部专有驱动（Antigravity、Pi、Claude Code `stream-json`、Codex `app-server`）
-// 以及 24 款精选原生态 ACP 驱动（Claude Code 与 Codex 严禁进入统一 ACP 池，遵循 design/0046、design/0048 与 design/0049）。
+// 以及 25 款精选原生态 ACP 驱动（Claude Code 与 Codex 严禁进入统一 ACP 池，遵循 design/0046、design/0048 与 design/0049）。
 func NewDefaultHarnessProvider(
 	cfg contracts.ConfigManager,
 	sup *supervisor.ProcessSupervisor,

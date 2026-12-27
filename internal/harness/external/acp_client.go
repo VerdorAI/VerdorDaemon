@@ -185,7 +185,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		}
 
 	case u.AgentMessageChunk != nil:
-		if text := extractACPContentText(u.AgentMessageChunk.Content); text != "" {
+		if text := extractACPDisplayContentText(u.AgentMessageChunk.Content); text != "" {
 			var itemID string
 			if u.AgentMessageChunk.MessageId != nil {
 				itemID = string(*u.AgentMessageChunk.MessageId)
@@ -1008,6 +1008,52 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 }
 
 func buildACPPromptBlocks(input contracts.TurnInput) []acp.ContentBlock {
+	blocks, _ := buildACPPromptBlocksWithCapabilities(input, true)
+	return blocks
+}
+
+func isStandardACPRasterImageMIME(mime string) bool {
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasACPImageBlocks(blocks []acp.ContentBlock) bool {
+	for _, b := range blocks {
+		if b.Image != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func isACPImageUnsupportedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(err.Error()))
+	if lower == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"does not declare image input",
+		"inline image prompts were not advertised",
+		"image prompt blocks are not enabled",
+		"image input is not supported",
+		"image prompts are not supported",
+		"image mimetype must be",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildACPPromptBlocksWithCapabilities(input contracts.TurnInput, supportsImage bool) ([]acp.ContentBlock, error) {
 	blocks := make([]acp.ContentBlock, 0, 1+len(input.Mentions)+len(input.Attachments))
 	promptText := input.Prompt
 	if strings.TrimSpace(promptText) == "" && len(input.Attachments) > 0 {
@@ -1030,11 +1076,12 @@ func buildACPPromptBlocks(input contracts.TurnInput) []acp.ContentBlock {
 	for _, att := range input.Attachments {
 		switch att.Kind {
 		case corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE:
-			if len(att.Data) > 0 {
-				mime := strings.TrimSpace(att.MimeType)
-				if mime == "" {
-					mime = "image/png"
-				}
+			mime := strings.TrimSpace(att.MimeType)
+			if mime == "" {
+				mime = "image/png"
+			}
+			canSendInline := supportsImage && len(att.Data) > 0 && isStandardACPRasterImageMIME(mime)
+			if canSendInline {
 				blocks = append(blocks, acp.ImageBlock(base64.StdEncoding.EncodeToString(att.Data), mime))
 			} else if trimmed := strings.TrimSpace(att.LocalPath); trimmed != "" {
 				uri := trimmed
@@ -1046,6 +1093,12 @@ func buildACPPromptBlocks(input contracts.TurnInput) []acp.ContentBlock {
 					name = filepath.Base(trimmed)
 				}
 				blocks = append(blocks, acp.ResourceLinkBlock(name, uri))
+			} else if len(att.Data) > 0 {
+				return nil, fmt.Errorf(
+					"%w: current ACP model route does not support inline image input (%s)",
+					contracts.ErrUnsupported,
+					mime,
+				)
 			}
 		default:
 			if trimmed := strings.TrimSpace(att.LocalPath); trimmed != "" {
@@ -1061,7 +1114,7 @@ func buildACPPromptBlocks(input contracts.TurnInput) []acp.ContentBlock {
 			}
 		}
 	}
-	return blocks
+	return blocks, nil
 }
 
 func extractACPContentText(block acp.ContentBlock) string {
@@ -1075,6 +1128,28 @@ func extractACPContentText(block acp.ContentBlock) string {
 	default:
 		return ""
 	}
+}
+
+// extractACPDisplayContentText 在纯文本提取基础上为助手或工具回传的 `image` 内容块提供可见回退说明，
+// 专供消息与工具输出展示路径使用，避免污染 `extractFirstACPPromptSuggestion` 与调度通知嗅探。
+func extractACPDisplayContentText(block acp.ContentBlock) string {
+	if text := extractACPContentText(block); text != "" {
+		return text
+	}
+	if block.Image != nil {
+		mime := strings.TrimSpace(block.Image.MimeType)
+		if mime == "" {
+			mime = "image"
+		}
+		trimmedData := strings.TrimSpace(block.Image.Data)
+		unpadded := strings.TrimRight(trimmedData, "=")
+		decodedBytes := (len(unpadded) * 3) / 4
+		if decodedBytes > 0 {
+			return fmt.Sprintf("[图片附件：%s，约 %d 字节]", mime, decodedBytes)
+		}
+		return fmt.Sprintf("[图片附件：%s]", mime)
+	}
+	return ""
 }
 
 // extractFirstACPPromptSuggestion 从 ACP `prompt_suggestions_update` 有序候选列表中提取首条有效预测文本。
@@ -1099,7 +1174,7 @@ func extractToolCallOutput(content []acp.ToolCallContent, rawOutput json.RawMess
 	for _, item := range content {
 		switch {
 		case item.Content != nil:
-			if t := extractACPContentText(item.Content.Content); t != "" {
+			if t := extractACPDisplayContentText(item.Content.Content); t != "" {
 				parts = append(parts, t)
 			}
 		case item.Diff != nil:
@@ -1381,6 +1456,7 @@ func isGenericACPCommandTool(toolName string, kind acp.ToolKind) bool {
 	switch norm {
 	case "run_command",
 		"bash",
+		"bash_persistent",
 		"shell",
 		"execute_command",
 		"exec_command",
@@ -1388,6 +1464,8 @@ func isGenericACPCommandTool(toolName string, kind acp.ToolKind) bool {
 		"run_terminal_command",
 		"terminal",
 		"powershell",
+		"pwsh",
+		"pwsh_persistent",
 		"cmd",
 		"sh",
 		"zsh",

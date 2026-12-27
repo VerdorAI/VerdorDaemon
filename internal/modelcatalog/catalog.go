@@ -531,12 +531,12 @@ func ResolveEffectiveSpec(modelsCfg *contracts.ModelsConfig, cat *Catalog, in Ef
 		return EffectiveSpecResult{}
 	}
 
-	// 提取兼容模型标识：同时支持 `provider::model` 与 Pi `<subProvider>/<bareModel>` 形态。
-	if sep := strings.Index(rawModel, "::"); sep > 0 && sep < len(rawModel)-2 {
+	// 提取兼容模型标识：同时支持 JSON 二元组 `["provider","model"]`、`provider::model` 与 Pi `<subProvider>/<bareModel>` 形态。
+	if p, m, ok := contracts.SplitCompositeModelOptionValue(rawModel); ok {
 		if scopeProv == "" {
-			scopeProv = normalizeScopeProviderID(rawModel[:sep])
+			scopeProv = normalizeScopeProviderID(p)
 		}
-		rawModel = strings.TrimSpace(rawModel[sep+2:])
+		rawModel = m
 	}
 	barePiModel := ""
 	if scopeProv == "pi" {

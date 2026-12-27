@@ -57,6 +57,7 @@ type acpMuxConnection struct {
 	supportsFork           bool                       // 代理是否声明支持 session/fork（用于零损预分叉回退）
 	supportsOptions        bool                       // 代理是否声明支持不稳定接口 session/options 探测默认配置项
 	supportsAdditionalDirs bool                       // 代理是否声明支持会话级 AdditionalDirectories
+	supportsPromptImage    bool                       // 代理在 initialize 中是否声明支持内联图片 Prompt 块
 	supportsResume         bool                       // 代理是否声明支持 session/resume
 	supportsLoad           bool                       // 代理是否声明支持 session/load
 	enableElicitation      bool                            // 本连接是否启用 ACP Elicitation（默认 false，关闭时拒绝入站征询）
@@ -396,6 +397,7 @@ func newACPMuxConnection(
 	mc.supportsFork = initResp.AgentCapabilities.SessionCapabilities.Fork != nil
 	mc.supportsOptions = initResp.AgentCapabilities.SessionCapabilities.Options != nil
 	mc.supportsAdditionalDirs = initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil
+	mc.supportsPromptImage = initResp.AgentCapabilities.PromptCapabilities.Image
 	mc.supportsResume = initResp.AgentCapabilities.SessionCapabilities.Resume != nil
 	mc.supportsLoad = initResp.AgentCapabilities.LoadSession
 	mc.mu.Lock()
@@ -963,6 +965,9 @@ func (c *acpMuxConnection) openSession(
 
 	canResume := c.supportsLoad || c.supportsResume
 	caps := defaultACPCapabilities(canResume)
+	if cfg.NonStreamingOutput {
+		caps.SupportsStreaming = false
+	}
 	caps.SupportsSteer = supportsACPSteering(kind, c.initResp)
 	caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
 	caps.SupportsMcpOverride = true
@@ -994,6 +999,8 @@ func (c *acpMuxConnection) openSession(
 		supportsResume:         c.supportsResume,
 		supportsLoad:           c.supportsLoad,
 		supportsAdditionalDirs: c.supportsAdditionalDirs,
+		promptImageKnown:       true,
+		supportsPromptImage:    c.supportsPromptImage,
 		agyTurnUsage:           kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY && hasAgyTurnUsageCapability(c.initResp),
 		enableElicitation:      c.enableElicitation,
 		enableTerminalHost:     c.enableTerminalHost,

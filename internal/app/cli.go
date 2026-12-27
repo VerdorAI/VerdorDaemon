@@ -181,7 +181,7 @@ func parseHarnessKind(raw string) corev1.HarnessKind {
 }
 
 // parseHarnessTarget 将 `--harness` 参数解析为 (HarnessKind, providerID)。
-// 除内置原生引擎外，支持传入任意 24 款精选 ACP provider_id 或 `custom:<slug>`，不再静默回退到 Bamboo。
+// 除内置原生引擎外，支持传入任意 25 款精选 ACP provider_id 或 `custom:<slug>`，不再静默回退到 Bamboo。
 func parseHarnessTarget(raw string) (corev1.HarnessKind, string) {
 	trimmed := strings.ToLower(strings.TrimSpace(raw))
 	switch trimmed {

@@ -397,7 +397,7 @@ func cloneLeafEffortChoices(choices []*corev1.SessionConfigChoice) []*corev1.Ses
 	}
 	out := make([]*corev1.SessionConfigChoice, 0, len(choices))
 	for _, c := range choices {
-		if c == nil || strings.TrimSpace(c.GetValue()) == "" {
+		if c == nil || (strings.TrimSpace(c.GetValue()) == "" && strings.TrimSpace(c.GetLabel()) == "") {
 			continue
 		}
 		out = append(out, &corev1.SessionConfigChoice{
@@ -458,6 +458,7 @@ func probeACPPerModelEffortsViaSetter(
 
 	deadline := time.Now().Add(totalModelEffortProbeBudget)
 	probed := 0
+	lastSetModel := ""
 	for _, ch := range modelOpt.Choices {
 		if ch == nil || ch.GetEffortProbed() {
 			continue
@@ -488,11 +489,26 @@ func probeACPPerModelEffortsViaSetter(
 		nextOpts, err := setModel(probeCtx, modelOptionID, val)
 		cancel()
 		probed++
-		if err != nil || len(nextOpts) == 0 {
+		if err != nil {
+			continue
+		}
+		lastSetModel = val
+		if len(nextOpts) == 0 {
 			continue
 		}
 		_, effOpt := findModelAndEffortOptions(nextOpts)
 		applyModelEffortToChoice(ch, effOpt)
+	}
+
+	// 探测完成后切回初始模型，避免会话停留在最后探测的模型上落盘污染状态（plan/0092 P1-4）。
+	if lastSetModel != "" && initialModel != "" && !strings.EqualFold(lastSetModel, initialModel) {
+		parentCtx := ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		restoreCtx, cancel := context.WithTimeout(parentCtx, perModelEffortProbeTimeout)
+		_, _ = setModel(restoreCtx, modelOptionID, initialModel)
+		cancel()
 	}
 
 	return cloned

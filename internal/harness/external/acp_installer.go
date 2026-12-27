@@ -37,11 +37,15 @@ import (
 
 // 托管安装器公开默认常量与机器可读错误码（design/0046 §6）。
 const (
-	DefaultACPRegistryURL = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
-	defaultRegistryTTL    = 6 * time.Hour
-	maxArchiveBytes       = 512 * 1024 * 1024 // 单次下载严格上限 512 MiB
-	maxExtractedFileBytes = 512 * 1024 * 1024 // 单文件解压防 zip bomb 上限 512 MiB
-	maxExtractedFiles     = 4096              // 单包解压文件数上限
+	DefaultACPRegistryURL       = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
+	DefaultDirectNPMRegistryURL = "https://registry.npmjs.org"
+	directNPMCacheFileName      = "acp-npm-direct.json"
+	defaultRegistryTTL          = 6 * time.Hour
+	directNPMFetchTimeout       = 10 * time.Second
+	maxDirectNPMResponseBytes   = 1 * 1024 * 1024 // npm 版本元信息响应严格上限 1 MiB
+	maxArchiveBytes             = 512 * 1024 * 1024 // 单次下载严格上限 512 MiB
+	maxExtractedFileBytes       = 512 * 1024 * 1024 // 单文件解压防 zip bomb 上限 512 MiB
+	maxExtractedFiles           = 4096              // 单包解压文件数上限
 
 	InstallErrInvalidProvider   = "INVALID_PROVIDER"
 	InstallErrUnsupportedOS     = "UNSUPPORTED_OS"
@@ -62,6 +66,7 @@ type ACPManagedInstallerOptions struct {
 	Config                   contracts.ConfigManager      // 配置管理器（提供 DaemonDir）
 	DaemonDir                string                       // 可选守护进程目录覆写（为空时取 Config.Paths().DaemonDir）
 	RegistryURL              string                       // 可选官方 Registry URL 覆写（为空时走 DefaultACPRegistryURL）
+	DirectNPMRegistryURL     string                       // 可选白名单直连 npm 源 URL 覆写（测试注入或默认读取 NPM_CONFIG_REGISTRY / registry.npmjs.org）
 	HTTPClient               *http.Client                 // 可选自定义 HTTP 客户端（测试注入 TLS Client）
 	NetworkProxy             *netproxy.Manager            // 可选守护进程统一网络代理管理器（未传 HTTPClient 时按 ProfileHarness/ScopeHarness 生效）
 	HasActiveTurn            func() bool                  // 可选全局活跃对话回合检查回调（向后兼容旧单测）
@@ -76,13 +81,14 @@ type ACPManagedInstallerOptions struct {
 //
 // 严格遵循 design/0046 红线：
 //   - 绝不静默后台下载，仅在用户显式触发 InstallHarness 时落盘至 ~/.verdor/daemon/acp-agents/<id>/；
-//   - 仅消费 24 款精选白名单，拒绝 claude-acp / codex-acp / 企业项；
+//   - 仅消费 25 款精选白名单，拒绝 claude-acp / codex-acp / 企业项；
 //   - 全链路纯 Go 标准库（CGO_ENABLED=0），零新增第三方依赖。
 type ACPManagedInstaller struct {
 	reg                      *harness.Registry
 	cfg                      contracts.ConfigManager
 	daemonDir                string
 	registryURL              string
+	directNPMRegistryURL     string
 	proxyMu                  sync.RWMutex
 	proxyMgr                 *netproxy.Manager
 	hasCustomHTTPClient      bool
@@ -111,6 +117,7 @@ func NewACPManagedInstaller(opts ACPManagedInstallerOptions) *ACPManagedInstalle
 		cfg:                      opts.Config,
 		daemonDir:                daemonDir,
 		registryURL:              regURL,
+		directNPMRegistryURL:     strings.TrimRight(strings.TrimSpace(opts.DirectNPMRegistryURL), "/"),
 		proxyMgr:                 opts.NetworkProxy,
 		hasCustomHTTPClient:      opts.HTTPClient != nil,
 		hasActiveTurn:            opts.HasActiveTurn,
@@ -248,13 +255,9 @@ func (i *ACPManagedInstaller) InstallHarness(
 		return err
 	}
 
-	regDoc, err := i.loadRegistryDoc(ctx, req.GetForceReinstall())
+	agentEntry, err := i.resolveInstallEntry(ctx, profile, req.GetForceReinstall())
 	if err != nil {
-		return sendFail(InstallErrRegistryFetch, fmt.Sprintf("fetch registry failed: %v", err), "")
-	}
-	agentEntry, found := regDoc.findByID(profile.RegistryID)
-	if !found {
-		return sendFail(InstallErrRegistryFetch, fmt.Sprintf("agent %q (%s) not found in curated registry", profile.ProviderID, profile.RegistryID), "")
+		return sendFail(InstallErrRegistryFetch, err.Error(), "")
 	}
 
 	daemonDir := i.resolveDaemonDir()
@@ -369,7 +372,7 @@ func (i *ACPManagedInstaller) UninstallHarnessWithOptions(ctx context.Context, r
 	if pid == "" {
 		return nil, fmt.Errorf("%w: provider_id is required", contracts.ErrInvalidArgument)
 	}
-	// P0 安全防线：卸载必须与安装共用 24 款精选白名单，彻底杜绝路径穿越与越界递归删除。
+	// P0 安全防线：卸载必须与安装共用 25 款精选白名单，彻底杜绝路径穿越与越界递归删除。
 	profile, ok := lookupCuratedOrAntigravityInstallProfile(pid)
 	if !ok {
 		return nil, fmt.Errorf("%w: provider %q is not in curated ACP managed catalog", contracts.ErrInvalidArgument, pid)
@@ -499,7 +502,7 @@ func (i *ACPManagedInstaller) hasSystemInstallAvailable(ctx context.Context, saf
 }
 
 // CheckHarnessCatalogUpdates 实现 [contracts.HarnessInstallerProvider.CheckHarnessCatalogUpdates]，
-// 刷新或读取官方白名单缓存并返回 24 款精选最新版本号及升级状态。
+// 刷新或读取精选白名单缓存并返回 25 款精选最新版本号及升级状态（含白名单直连 npm-prefix 源单条容错隔离）。
 func (i *ACPManagedInstaller) CheckHarnessCatalogUpdates(ctx context.Context, forceRefresh bool) (*corev1.CheckHarnessCatalogUpdatesResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -512,10 +515,15 @@ func (i *ACPManagedInstaller) CheckHarnessCatalogUpdates(ctx context.Context, fo
 	profiles := CuratedACPProfiles()
 	entries := make([]*corev1.HarnessCatalogVersionEntry, 0, len(profiles))
 	for _, p := range profiles {
-		entry, ok := doc.findByID(p.RegistryID)
 		latest := ""
 		distKind := p.InstallCarrier
-		if ok {
+		if p.UsesDirectNPMManagedInstall() {
+			// 单条 npm 查询失败仅降级留空/读旧缓存，绝不阻断其余 24 款官方 Registry 条目（plan/0092 P1-5）。
+			if ver, npmErr := i.fetchDirectNPMLatestVersion(ctx, p, forceRefresh); npmErr == nil {
+				latest = strings.TrimSpace(ver)
+			}
+			distKind = ACPInstallCarrierNPMPrefix
+		} else if entry, ok := doc.findByID(p.RegistryID); ok {
 			latest = strings.TrimSpace(entry.Version)
 			if k := i.resolveInstallKind(p, entry); k != "" {
 				distKind = k
@@ -650,7 +658,7 @@ func (i *ACPManagedInstaller) loadRegistryDoc(ctx context.Context, forceRefresh 
 		return nil, fmt.Errorf("decode registry json: %w", err)
 	}
 
-	// 严格按 24 款精选白名单过滤，杜绝 claude-acp / codex-acp / 企业项进入缓存或安装管线。
+	// 严格按 25 款精选白名单过滤（带 RegistryID 的 24 款走官方 Registry），杜绝 claude-acp / codex-acp / 企业项进入缓存或安装管线。
 	allowSet := curatedACPRegistryIDSet()
 	filtered := &acpRegistryDocument{
 		Version:       raw.Version,
@@ -888,9 +896,17 @@ func (i *ACPManagedInstaller) installNPMPrefix(
 	cmd.Env = netproxy.FinalizeChildEnv(enrichedProcessEnv(applyHarnessProxyBaseEnv(i.networkProxy()), filepath.Dir(npmPath)))
 	out, runErr := cmd.CombinedOutput()
 	if runErr != nil {
+		rawOut := string(out)
+		msg := i18n.T(loc, "harness.install_npm_failed", map[string]string{"error": runErr.Error(), "output": truncateOutput(rawOut, 400)})
+		lowerOut := strings.ToLower(rawOut)
+		if strings.Contains(lowerOut, "ebadengine") || strings.Contains(lowerOut, "unsupported engine") {
+			if profile.ProviderID == "deepseek-harness" {
+				msg = msg + " (DeepSeek Harness requires Node.js ^24.22.3 || >=26.13.1)"
+			}
+		}
 		return nil, &installCodeError{
 			code: InstallErrPackageInstall,
-			msg:  i18n.T(loc, "harness.install_npm_failed", map[string]string{"error": runErr.Error(), "output": truncateOutput(string(out), 400)}),
+			msg:  msg,
 		}
 	}
 

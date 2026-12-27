@@ -82,8 +82,12 @@ func (s *acpSession) steerReentrantPrompt(ctx context.Context, turnID, text stri
 	id := s.externalSessionID
 	s.mu.Unlock()
 	defer group.pending.Done()
+	blocks, blockErr := buildACPPromptBlocksWithCapabilities(contracts.TurnInput{Prompt: text}, s.allowsPromptImage())
+	if blockErr != nil {
+		return blockErr
+	}
 	// SDK 在 Prompt 的 context 取消时会补发 session/cancel。由连接收敛请求，不绑定调用方超时。
-	resp, err := s.conn.Prompt(context.Background(), acp.PromptRequest{SessionId: acp.SessionId(id), Prompt: buildACPPromptBlocks(contracts.TurnInput{Prompt: text})})
+	resp, err := s.conn.Prompt(context.Background(), acp.PromptRequest{SessionId: acp.SessionId(id), Prompt: blocks})
 	if err != nil {
 		return err
 	}

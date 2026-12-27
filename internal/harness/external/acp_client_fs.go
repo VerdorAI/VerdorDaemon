@@ -62,30 +62,10 @@ func handleACPRequestPermission(ctx context.Context, sess *acpSession, sub *acpS
 	} else if t, ok := req.ToolCall.Title.Value(); ok && strings.TrimSpace(t) != "" {
 		toolName = strings.TrimSpace(t)
 	}
-	if toolName == "" {
-		slotKey := contracts.ToolCallSlotKey(subagentID, tcID)
-		sess.mu.Lock()
-		if tracked := sess.toolCalls[slotKey]; tracked != nil {
-			toolName = tracked.Name
-		} else if subagentID == "" {
-			if tracked := sess.toolCalls[tcID]; tracked != nil {
-				toolName = tracked.Name
-			}
-		}
-		sess.mu.Unlock()
-	}
-	if toolName == "" {
-		toolName = "acp_tool"
-	}
-
 	rawInput, _ := req.ToolCall.RawInput.Value()
-	reason := ""
-	if t, ok := req.ToolCall.Title.Value(); ok && strings.TrimSpace(t) != "" {
-		reason = strings.TrimSpace(t)
-	}
-	if reason == "" {
-		reason = fmt.Sprintf("ACP agent requests permission for %s", toolName)
-	}
+	inputJSON := rawJSONToString(rawInput)
+	needBackfillInput := !hasMeaningfulJSONPayload(rawInput)
+	slotKey := contracts.ToolCallSlotKey(subagentID, tcID)
 
 	sess.mu.Lock()
 	if sess.closing || sess.closed {
@@ -93,6 +73,20 @@ func handleACPRequestPermission(ctx context.Context, sess *acpSession, sub *acpS
 		return acp.RequestPermissionResponse{
 			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
 		}, nil
+	}
+	if toolName == "" || needBackfillInput {
+		tracked := sess.toolCalls[slotKey]
+		if tracked == nil && subagentID == "" {
+			tracked = sess.toolCalls[tcID]
+		}
+		if tracked != nil {
+			if toolName == "" {
+				toolName = tracked.Name
+			}
+			if needBackfillInput && strings.TrimSpace(tracked.InputJSON) != "" {
+				inputJSON = tracked.InputJSON
+			}
+		}
 	}
 	autoApprove := sess.autoApprovePermissions
 	if autoApprove {
@@ -103,6 +97,17 @@ func handleACPRequestPermission(ctx context.Context, sess *acpSession, sub *acpS
 	}
 	sess.pendingApprovals[approvalID] = pending
 	sess.mu.Unlock()
+
+	if toolName == "" {
+		toolName = "acp_tool"
+	}
+	reason := ""
+	if t, ok := req.ToolCall.Title.Value(); ok && strings.TrimSpace(t) != "" {
+		reason = strings.TrimSpace(t)
+	}
+	if reason == "" {
+		reason = fmt.Sprintf("ACP agent requests permission for %s", toolName)
+	}
 
 	defer func() {
 		sess.mu.Lock()
@@ -115,7 +120,7 @@ func handleACPRequestPermission(ctx context.Context, sess *acpSession, sub *acpS
 		ApprovalID:      approvalID,
 		ToolCallID:      tcID,
 		ToolName:        toolName,
-		InputJSON:       rawJSONToString(rawInput),
+		InputJSON:       inputJSON,
 		ApprovalReason:  reason,
 		SupportsRewrite: false,
 		SubagentID:      subagentID,

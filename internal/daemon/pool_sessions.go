@@ -578,10 +578,11 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		}
 		if modelVal := extractModelIDFromConfigOptions(configOpts); modelVal != "" {
 			cfgProvider, cfgModelID := normalizeSessionModelPair(harnessKind, modelProvider, modelVal)
+			_, _, isCompositeVal := contracts.SplitCompositeModelOptionValue(modelVal)
 			if harnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
 				// Driver 已校验并补全唯一绑定，不能再将创建请求中的半组值拼入。
 				modelProvider, modelID = normalizeSessionModelPair(harnessKind, "", modelVal)
-			} else if harnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
+			} else if harnessKind == corev1.HarnessKind_HARNESS_KIND_PI || isCompositeVal {
 				if cfgProvider != "" && cfgModelID != "" {
 					modelProvider = cfgProvider
 					modelID = cfgModelID
@@ -3772,22 +3773,18 @@ func (p *DaemonCorePool) refreshBambooSummaryConfigOptions(
 }
 
 // normalizeSessionModelPair 剥离模型 ID 中的重复 provider/ 前缀；
-// 针对 Bamboo 支持 provider::modelId 复合值拆解，针对 Pi 支持 provider/modelId 拆解。
+// 支持 JSON 二元组 `["provider","model"]`、`provider::modelId` 复合值拆解，并针对 Pi 支持 `provider/modelId` 拆解。
 func normalizeSessionModelPair(harnessKind corev1.HarnessKind, modelProvider, modelID string) (string, string) {
 	p := strings.TrimSpace(modelProvider)
 	m := strings.TrimSpace(modelID)
 	if m == "" {
 		return p, ""
 	}
-	if p == "" {
-		if left, right, ok := strings.Cut(m, "::"); ok {
-			l := strings.TrimSpace(left)
-			r := strings.TrimSpace(right)
-			if l != "" && r != "" {
-				p = l
-				m = r
-			}
+	if left, right, ok := contracts.SplitCompositeModelOptionValue(m); ok {
+		if p == "" || harnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+			p = left
 		}
+		m = right
 	}
 	if harnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
 		return p, m

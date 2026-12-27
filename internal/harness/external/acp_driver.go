@@ -247,6 +247,7 @@ func prepareACPLaunchPlanWithProxy(
 		Label:                  "acp",
 		Protocol:               "acp",
 		Mode:                   rawMode,
+		ModelProvider:          opts.ModelProvider,
 		Model:                  utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
 		Effort:                 utility.FirstNonBlank(explicitEffort, configOption(cfg, "effort"), configOption(cfg, "thought_level")),
 		StaticAdditionalDirs:   explicitAddDirs,

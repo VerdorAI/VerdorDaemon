@@ -435,7 +435,7 @@ type HarnessInstallerProvider interface {
 	// UninstallHarness 排空并安全卸载指定 providerID 的幽篁托管目录，绝不触碰系统 PATH。
 	UninstallHarness(ctx context.Context, providerID string) (*corev1.UninstallHarnessResponse, error)
 
-	// CheckHarnessCatalogUpdates 刷新或读取官方 Registry 白名单缓存并返回 24 款精选最新版本号。
+	// CheckHarnessCatalogUpdates 刷新或读取精选白名单缓存并返回 25 款精选最新版本号。
 	CheckHarnessCatalogUpdates(ctx context.Context, forceRefresh bool) (*corev1.CheckHarnessCatalogUpdatesResponse, error)
 }
 
@@ -451,6 +451,8 @@ func NormalizeProviderID(raw string) string {
 		return "copilot"
 	case "grok-build":
 		return "grok"
+	case "dsh", "deepseek-dsh":
+		return "deepseek-harness"
 	default:
 		return s
 	}

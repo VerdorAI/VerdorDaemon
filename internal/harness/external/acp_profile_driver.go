@@ -49,7 +49,7 @@ type ManagedAgentManifest struct {
 	InstalledUnixMs  int64             `json:"installed_unix_ms,omitempty"` // 安装完成时间（Unix 毫秒）
 }
 
-// ACPProfileDriver 为 23 款精选原生态 ACP 软件及用户自定义具名 ACP 代理（`custom:<slug>`）提供统一声明式驱动实现，
+// ACPProfileDriver 为 24 款精选原生态 ACP 软件及用户自定义具名 ACP 代理（`custom:<slug>`）提供统一声明式驱动实现，
 // 共享 [OpenACPSession] 与实例级按隔离指纹桶复用的 [acpMuxPool]。
 type ACPProfileDriver struct {
 	profile    ACPProviderProfile
@@ -126,7 +126,7 @@ func NewCustomACPProfileDriver(slug string, spec contracts.CustomACPProviderSpec
 	}
 }
 
-// RegisterCuratedACPDrivers 向 [harness.Registry] 批量注册除 Antigravity 外的 23 款精选原生态 ACP 驱动，
+// RegisterCuratedACPDrivers 向 [harness.Registry] 批量注册除 Antigravity 外的 24 款精选原生态 ACP 驱动，
 // 并按需加载已持久化的 custom_acp_providers 以及历史 VERDOR_ACP_COMMAND（迁为 custom:legacy-acp）。
 func RegisterCuratedACPDrivers(reg *harness.Registry, cfgMgr contracts.ConfigManager) {
 	RegisterCuratedACPDriversWithProxy(reg, cfgMgr, nil)
@@ -280,6 +280,10 @@ func (d *ACPProfileDriver) Probe(ctx context.Context, cfg *contracts.HarnessConf
 	}
 
 	onDemandRunner := d.profile.OnDemandRunner()
+	caps := defaultACPCapabilities(true)
+	if d.profile.NonStreamingOutput {
+		caps.SupportsStreaming = false
+	}
 	info := &corev1.HarnessInfo{
 		Kind:                   corev1.HarnessKind_HARNESS_KIND_ACP,
 		Id:                     d.profile.ProviderID,
@@ -298,10 +302,14 @@ func (d *ACPProfileDriver) Probe(ctx context.Context, cfg *contracts.HarnessConf
 		SupportsOnDemandLaunch: onDemandRunner != "",
 		OnDemandRunner:         onDemandRunner,
 		SupportsManagedInstall: !d.isCustom && d.profile.SupportsManagedInstallForOS(runtime.GOOS),
-		Capabilities:           defaultACPCapabilities(true),
+		Capabilities:           caps,
 	}
 	if !d.isCustom && d.daemonDir != "" {
-		if latestVer := readCachedRegistryVersion(d.daemonDir, d.profile.RegistryID); latestVer != "" {
+		if d.profile.UsesDirectNPMManagedInstall() {
+			if latestVer := readCachedDirectNPMVersion(d.daemonDir, d.profile.ProviderID); latestVer != "" {
+				info.LatestRegistryVersion = latestVer
+			}
+		} else if latestVer := readCachedRegistryVersion(d.daemonDir, d.profile.RegistryID); latestVer != "" {
 			info.LatestRegistryVersion = latestVer
 		}
 	}
@@ -707,8 +715,10 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 		Label:                  d.profile.ProviderID,
 		Protocol:               "acp",
 		Mode:                   rawMode,
+		ModelProvider:          opts.ModelProvider,
 		Model:                  utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
 		Effort:                 utility.FirstNonBlank(explicitEffort, configOption(cfg, "effort"), configOption(cfg, "thought_level")),
+		NonStreamingOutput:     d.profile.NonStreamingOutput,
 		StaticAdditionalDirs:   explicitAddDirs,
 		AdditionalDirs:         addDirs,
 		SandboxAllowedPaths:    opts.SandboxAllowedPaths,
@@ -1078,8 +1088,17 @@ func warmupACPLaunchConfigWithAuth(
 	defer func() {
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
-		_ = mp.Kill()
-		_ = mp.Wait()
+		waitCh := make(chan struct{})
+		go func() {
+			_ = mp.Wait()
+			close(waitCh)
+		}()
+		select {
+		case <-waitCh:
+		case <-time.After(500 * time.Millisecond):
+			_ = mp.Kill()
+			<-waitCh
+		}
 	}()
 
 	dummySess := &acpSession{

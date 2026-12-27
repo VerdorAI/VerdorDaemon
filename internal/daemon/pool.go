@@ -1819,7 +1819,11 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 	if rec.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
 		savedModel := contracts.ExtractModelFromConfigOptions(rec.ConfigOptions)
 		if savedModel == "" {
-			savedModel = strings.TrimSpace(rec.ModelID)
+			if existing := strings.TrimSpace(mergedOpts["model"]); existing != "" {
+				savedModel = existing
+			} else {
+				savedModel = strings.TrimSpace(rec.ModelID)
+			}
 		}
 		if savedModel != "" {
 			if mergedOpts == nil {

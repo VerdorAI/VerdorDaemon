@@ -43,8 +43,10 @@ type ACPLaunchConfig struct {
 	Label                  string                   // 写入进程监管记录的可读标签；为空时默认 `"acp"`
 	Protocol               string                   // 协议标识元数据，当前约定为 `"acp"`
 	Mode                   string                   // 握手成功后尝试通过 SetSessionMode 应用的初始会话模式
+	ModelProvider          string                   // 可选目标模型所属厂商路由标识（供 JSON 二元组模型值无歧义匹配）
 	Model                  string                   // 握手成功后尝试通过配置项应用的目标模型 ID
 	Effort                 string                   // 握手成功后尝试通过配置项应用的推理深度等级
+	NonStreamingOutput     bool                     // 是否为上游仅提交完整消息的非流式代理（如官方 dsh --profile acp）
 	StaticAdditionalDirs   []string                 // 通过驱动配置或选项显式声明的静态附加目录（独立于动态项目挂载）
 	AdditionalDirs         []string                 // 当代理支持时透传的附加工作区目录列表
 	SandboxAllowedPaths    []string                 // 外部驱动文件读写沙盒放行路径白名单（含活跃挂载目标与去重 GitCommonDir）
@@ -205,6 +207,9 @@ func OpenACPSession(
 	canResume := initResp.AgentCapabilities.LoadSession || initResp.AgentCapabilities.SessionCapabilities.Resume != nil
 	supportsFork := initResp.AgentCapabilities.SessionCapabilities.Fork != nil
 	sess.caps = defaultACPCapabilities(canResume)
+	if cfg.NonStreamingOutput {
+		sess.caps.SupportsStreaming = false
+	}
 	sess.caps.SupportsSteer = supportsACPSteering(kind, initResp)
 	sess.caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
 	sess.caps.SupportsMcpOverride = true
@@ -215,6 +220,8 @@ func OpenACPSession(
 	sess.supportsResume = initResp.AgentCapabilities.SessionCapabilities.Resume != nil
 	sess.supportsLoad = initResp.AgentCapabilities.LoadSession
 	sess.supportsAdditionalDirs = initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil
+	sess.promptImageKnown = true
+	sess.supportsPromptImage = initResp.AgentCapabilities.PromptCapabilities.Image
 	sess.agyTurnUsage = kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY && hasAgyTurnUsageCapability(initResp)
 	sess.enableElicitation = cfg.EnableElicitation
 	sess.purgeProfileJSON = strings.TrimSpace(cfg.PurgeProfileJSON)
@@ -544,7 +551,7 @@ func (s *acpSession) applyInitialSessionOptions(
 	if model := strings.TrimSpace(cfg.Model); model != "" {
 		configID := findConfigOptionID(currentOpts, "model", acp.SessionConfigOptionCategoryModel)
 		if configID != "" {
-			resolvedModel, suffixEffort := resolveACPModelConfigValue(currentOpts, configID, model)
+			resolvedModel, suffixEffort := resolveACPModelConfigValue(currentOpts, configID, cfg.ModelProvider, model)
 			inferredEffort = suffixEffort
 			resp, err := s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
 				ValueId: &acp.SetSessionConfigOptionValueId{
@@ -639,6 +646,7 @@ func findConfigOptionID(
 func resolveACPModelConfigValue(
 	options []acp.SessionConfigOption,
 	configID acp.SessionConfigId,
+	rawProvider string,
 	rawModel string,
 ) (modelValue string, inferredEffort string) {
 	var choices []acp.SessionConfigSelectOption
@@ -658,23 +666,81 @@ func resolveACPModelConfigValue(
 	if len(choices) == 0 {
 		return rawModel, ""
 	}
-	for _, ch := range choices {
-		if string(ch.Value) == rawModel {
-			return rawModel, ""
-		}
+	if matched, ok := matchACPModelChoice(choices, rawProvider, rawModel); ok {
+		return matched, ""
 	}
 	// 兼容旧式组合模型 ID（如 "gemini-4-neon-high" -> 基础模型 "gemini-4-neon" + 思考等级 "high"）。
 	for _, suffix := range []string{"-xhigh", "-high", "-medium", "-low", "-minimal"} {
 		if strings.HasSuffix(strings.ToLower(rawModel), suffix) {
 			base := rawModel[:len(rawModel)-len(suffix)]
-			for _, ch := range choices {
-				if string(ch.Value) == base {
-					return base, strings.TrimPrefix(suffix, "-")
-				}
+			if matched, ok := matchACPModelChoice(choices, rawProvider, base); ok {
+				return matched, strings.TrimPrefix(suffix, "-")
 			}
 		}
 	}
 	return rawModel, ""
+}
+
+func matchACPModelChoice(choices []acp.SessionConfigSelectOption, rawProvider, rawModel string) (string, bool) {
+	trimmedModel := strings.TrimSpace(rawModel)
+	trimmedProv := strings.TrimSpace(rawProvider)
+	if trimmedModel == "" {
+		return "", false
+	}
+	for _, ch := range choices {
+		if string(ch.Value) == trimmedModel {
+			return string(ch.Value), true
+		}
+	}
+	// 兼容 JSON 二元组候选值 `["provider","model"]`（如 DeepSeek Harness ACP）：
+	// 优先按 `(provider, model)` 精确路由匹配，缺省 provider 时仅在裸模型名或展示名唯一命中时解析。
+	reqProv := trimmedProv
+	reqModel := trimmedModel
+	if p, m, ok := contracts.SplitCompositeModelOptionValue(trimmedModel); ok {
+		reqProv = p
+		reqModel = m
+	} else if reqProv == "" {
+		if p, m, found := strings.Cut(trimmedModel, "/"); found && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+			// 先尝试作为 `provider/model` 精确路由匹配 JSON 元组，不命中时再按完整裸模型名（如 OpenRouter 带斜杠模型）匹配。
+			for _, ch := range choices {
+				if cp, cm, ok := contracts.ParseJSONModelTuple(string(ch.Value)); ok &&
+					strings.EqualFold(cp, strings.TrimSpace(p)) && strings.EqualFold(cm, strings.TrimSpace(m)) {
+					return string(ch.Value), true
+				}
+			}
+		}
+	}
+	if reqProv != "" {
+		for _, ch := range choices {
+			if cp, cm, ok := contracts.ParseJSONModelTuple(string(ch.Value)); ok &&
+				strings.EqualFold(cp, reqProv) && strings.EqualFold(cm, reqModel) {
+				return string(ch.Value), true
+			}
+		}
+	}
+	uniqueVal := ""
+	uniqueCount := 0
+	for _, ch := range choices {
+		if _, cm, ok := contracts.ParseJSONModelTuple(string(ch.Value)); ok && strings.EqualFold(cm, reqModel) {
+			uniqueVal = string(ch.Value)
+			uniqueCount++
+		}
+	}
+	if uniqueCount == 1 {
+		return uniqueVal, true
+	}
+	uniqueVal = ""
+	uniqueCount = 0
+	for _, ch := range choices {
+		if _, _, ok := contracts.ParseJSONModelTuple(string(ch.Value)); ok && strings.EqualFold(strings.TrimSpace(ch.Name), reqModel) {
+			uniqueVal = string(ch.Value)
+			uniqueCount++
+		}
+	}
+	if uniqueCount == 1 {
+		return uniqueVal, true
+	}
+	return "", false
 }
 
 func acpConfigOptionsToProto(options []acp.SessionConfigOption) []*corev1.SessionConfigOption {

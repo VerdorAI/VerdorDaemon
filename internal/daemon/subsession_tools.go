@@ -2166,7 +2166,7 @@ func resolveSubSessionHarnessTarget(rawKind, rawProviderID string, parentRec *co
 		if kind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 			return kind, contracts.ResolveEffectiveProviderID("", kind)
 		}
-		// 支持在 harness_kind 参数中直接传入 24 款精选或 custom:<slug> provider_id。
+		// 支持在 harness_kind 参数中直接传入 25 款精选或 custom:<slug> provider_id。
 		pid := contracts.NormalizeProviderID(trimmedKind)
 		return contracts.HarnessKindForProviderID(pid), pid
 	}

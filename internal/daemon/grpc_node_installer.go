@@ -94,7 +94,7 @@ func (s *NodeServer) UninstallHarness(ctx context.Context, req *corev1.Uninstall
 	return resp, nil
 }
 
-// CheckHarnessCatalogUpdates 查询或刷新官方精选白名单缓存并返回 24 款助手的最新版本号。
+// CheckHarnessCatalogUpdates 查询或刷新精选白名单缓存并返回 25 款助手的最新版本号。
 func (s *NodeServer) CheckHarnessCatalogUpdates(ctx context.Context, req *corev1.CheckHarnessCatalogUpdatesRequest) (*corev1.CheckHarnessCatalogUpdatesResponse, error) {
 	if s.harnesses == nil {
 		return &corev1.CheckHarnessCatalogUpdatesResponse{}, nil

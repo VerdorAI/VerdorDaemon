@@ -82,10 +82,25 @@ func HarnessOptionsForEffort(effort string) map[string]string {
 	}
 }
 
+// HasExplicitEmptyChoice 判断候选项切片中是否显式声明了空字符串值且带非空标签的合法选项
+// （例如 DeepSeek Harness ACP 的 `{ value: "", name: "Provider default" }`）。
+func HasExplicitEmptyChoice(choices []*corev1.SessionConfigChoice) bool {
+	for _, choice := range choices {
+		if choice != nil && strings.TrimSpace(choice.GetValue()) == "" && strings.TrimSpace(choice.GetLabel()) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // EffortChoiceMatches 判断候选项切片是否为空或包含与 target 大小写不敏感匹配的选项，并返回规范值。
+// 当 target 为空字符串时，仅在 choices 显式声明了合法空值候选项（如 "Provider default"）时才放行匹配。
 func EffortChoiceMatches(choices []*corev1.SessionConfigChoice, target string) (string, bool) {
 	trimmed := strings.TrimSpace(target)
 	if trimmed == "" {
+		if HasExplicitEmptyChoice(choices) {
+			return "", true
+		}
 		return "", false
 	}
 	if len(choices) == 0 {
@@ -100,13 +115,11 @@ func EffortChoiceMatches(choices []*corev1.SessionConfigChoice, target string) (
 }
 
 // EnsureEffortOption 更新会话配置项快照中思考深度选项的当前值（返回深拷贝）。
-// 若快照中尚未包含思考深度选项且 preferredEffort 非空，则追加一条最小持久化选项以便休眠唤醒与重建透传。
+// 若快照中尚未包含思考深度选项且 preferredEffort 非空，则追加一条最小持久化选项以便休眠唤醒与重建透传；
+// 若快照中既有思考深度选项显式声明了合法空值候选项且 preferredEffort 为空，则将其当前值写回 `""`。
 func EnsureEffortOption(opts []*corev1.SessionConfigOption, optionID, preferredEffort string) []*corev1.SessionConfigOption {
 	cloned := CloneSessionConfigOptions(opts)
 	preferred := strings.TrimSpace(preferredEffort)
-	if preferred == "" {
-		return cloned
-	}
 
 	var effortOpt *corev1.SessionConfigOption
 	for _, opt := range cloned {
@@ -114,6 +127,13 @@ func EnsureEffortOption(opts []*corev1.SessionConfigOption, optionID, preferredE
 			effortOpt = opt
 			break
 		}
+	}
+
+	if preferred == "" {
+		if effortOpt != nil && HasExplicitEmptyChoice(effortOpt.GetChoices()) {
+			effortOpt.CurrentValue = ""
+		}
+		return cloned
 	}
 
 	if effortOpt == nil {

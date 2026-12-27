@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"encoding/json"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -38,7 +39,50 @@ func ExtractModelFromConfigOptions(opts []*corev1.SessionConfigOption) string {
 	return ""
 }
 
+// ParseJSONModelTuple 解析形如 `["provider","model"]` 的 ACP 严格二元字符串 JSON 数组模型值
+// （例如 DeepSeek Harness ACP 的 `JSON.stringify([provider, model])`）。
+func ParseJSONModelTuple(raw string) (provider, model string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 7 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
+		return "", "", false
+	}
+	var tuple []string
+	if err := json.Unmarshal([]byte(trimmed), &tuple); err != nil || len(tuple) != 2 {
+		return "", "", false
+	}
+	p := strings.TrimSpace(tuple[0])
+	m := strings.TrimSpace(tuple[1])
+	if p == "" || m == "" {
+		return "", "", false
+	}
+	return p, m, true
+}
+
+// SplitCompositeModelOptionValue 解析跨引擎复合模型配置值：
+//   - JSON 二元组 `["provider","model"]`（如 DeepSeek Harness ACP）；
+//   - 双冒号复合值 `provider::model`（如 Bamboo / Codex）。
+//
+// 不盲目按 `/` 切分，避免破坏 OpenRouter / Claude / Codex 等自带斜杠的模型 ID。
+func SplitCompositeModelOptionValue(raw string) (provider, model string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false
+	}
+	if p, m, matched := ParseJSONModelTuple(trimmed); matched {
+		return p, m, true
+	}
+	if p, m, found := strings.Cut(trimmed, "::"); found {
+		p = strings.TrimSpace(p)
+		m = strings.TrimSpace(m)
+		if p != "" && m != "" {
+			return p, m, true
+		}
+	}
+	return "", "", false
+}
+
 // ModelChoiceMatches 判断模型候选项切片是否为空或包含与 target 匹配的选项，并返回规范值。
+// 兼容精确值、大小写不敏感匹配以及 JSON 二元组 `["provider","model"]` 的复合/唯一模型名匹配。
 func ModelChoiceMatches(choices []*corev1.SessionConfigChoice, target string) (string, bool) {
 	trimmed := strings.TrimSpace(target)
 	if trimmed == "" {
@@ -56,6 +100,38 @@ func ModelChoiceMatches(choices []*corev1.SessionConfigChoice, target string) (s
 		if choice != nil && strings.EqualFold(strings.TrimSpace(choice.GetValue()), trimmed) {
 			return choice.GetValue(), true
 		}
+	}
+	// 兼容 JSON 二元组候选值：支持 `provider::model`、`provider/model` 精确路由匹配及唯一裸模型名匹配。
+	reqProv, reqModel, hasComposite := SplitCompositeModelOptionValue(trimmed)
+	if !hasComposite {
+		if p, m, found := strings.Cut(trimmed, "/"); found && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+			reqProv, reqModel, hasComposite = strings.TrimSpace(p), strings.TrimSpace(m), true
+		}
+	}
+	if hasComposite {
+		for _, choice := range choices {
+			if choice == nil {
+				continue
+			}
+			if cp, cm, ok := ParseJSONModelTuple(choice.GetValue()); ok &&
+				strings.EqualFold(cp, reqProv) && strings.EqualFold(cm, reqModel) {
+				return choice.GetValue(), true
+			}
+		}
+	}
+	uniqueVal := ""
+	uniqueCount := 0
+	for _, choice := range choices {
+		if choice == nil {
+			continue
+		}
+		if _, cm, ok := ParseJSONModelTuple(choice.GetValue()); ok && strings.EqualFold(cm, trimmed) {
+			uniqueVal = choice.GetValue()
+			uniqueCount++
+		}
+	}
+	if uniqueCount == 1 {
+		return uniqueVal, true
 	}
 	return "", false
 }

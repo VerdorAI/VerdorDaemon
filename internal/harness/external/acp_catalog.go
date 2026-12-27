@@ -8,7 +8,7 @@ import (
 )
 
 // ==============================
-// 导出 24 款精选原生态 ACP 目录定义（design/0046）
+// 导出 25 款精选原生态 ACP 目录定义（design/0046）
 // ==============================
 
 // ACP 多路复用策略与托管安装载体常量。
@@ -25,18 +25,19 @@ const (
 //
 // 硬红线约束（design/0046）：
 //   - Claude Code 与 Codex 必须走各自原生适配，严禁收录 claude-acp / codex-acp / pi-acp；
-//   - 剔除偏企业项（IBM Bob / Cortex Code / Poolside / Muse Code）与 D 组小众长尾，严格收口为 24 款。
+//   - 剔除偏企业项（IBM Bob / Cortex Code / Poolside / Muse Code）与 D 组小众长尾，严格收口为 25 款。
 type ACPProviderProfile struct {
-	ProviderID          string                    // 全局唯一规范逻辑助手标识（如 "gemini"、"kimi-code"、"opencode"）
-	RegistryID          string                    // 官方 ACP Registry (registry.json) 中对应的唯一 ID
+	ProviderID          string                    // 全局唯一规范逻辑助手标识（如 "gemini"、"kimi-code"、"deepseek-harness"、"opencode"）
+	RegistryID          string                    // 官方 ACP Registry (registry.json) 中对应的唯一 ID（未入库直连 npm-prefix 白名单项可为空）
 	DisplayName         string                    // 面向用户展示的品牌名称（遵守 spec/0007 零协议黑话）
 	Group               corev1.HarnessGroup       // 生态分组（国际 / 国内 / 顶级开源）
 	Tier                corev1.HarnessCatalogTier // 展示层级（featured 置顶 / curated 折叠）
 	Order               int                       // 同组同层级内的确定性排列顺位
 	BinaryCandidates    []string                  // 本机 PATH 与常见目录优先探测的可执行文件名列表
-	FingerprintKeywords []string                  // 对短通用命令（如 duo/kimi/qoder）执行 --help 核验的关键词集合
+	FingerprintKeywords []string                  // 对短通用命令（如 duo/kimi/qoder/dsh）执行 --help 核验的 OR 关键词集合（严禁含命令本身防重名误放）
 	ACPArgs             []string                  // 启动原生 ACP stdio 服务时的默认参数
 	DefaultEnv          map[string]string         // 默认注入子进程的环境变量（如禁用后台自更新或开启默认模型）
+	NonStreamingOutput  bool                      // 代理是否仅在消息提交后整段返回（无逐 token 流式 delta，如官方 dsh --profile acp）
 	InstallCarrier      string                    // 托管下载器优先载体（binary / npm-prefix / uv-tool）
 	NPXPackage          string                    // 对应 npm 包名（供 npm-prefix 托管安装与显式 npx 按需开关复用）
 	NPXBinName          string                    // 多 bin npm 包时优先匹配的可执行入口名（空时取 package.json 首项）
@@ -49,10 +50,20 @@ type ACPProviderProfile struct {
 	UnsupportedOS       []string                  // 官方 Registry 明确不提供二进制包的 GOOS 列表（如 kiro 无 windows）
 }
 
+// UsesDirectNPMManagedInstall 判断该白名单 Profile 是否走不依赖官方 ACP Registry 的受控直连 npm-prefix 托管通道。
+func (p ACPProviderProfile) UsesDirectNPMManagedInstall() bool {
+	return strings.TrimSpace(p.RegistryID) == "" &&
+		p.InstallCarrier == ACPInstallCarrierNPMPrefix &&
+		strings.TrimSpace(p.NPXPackage) != ""
+}
+
 // SupportsManagedInstallForOS 判断当前操作系统下该 Profile 是否支持一键托管安装。
 func (p ACPProviderProfile) SupportsManagedInstallForOS(goos string) bool {
-	if strings.TrimSpace(p.InstallCarrier) == "" || strings.TrimSpace(p.RegistryID) == "" {
+	if strings.TrimSpace(p.InstallCarrier) == "" {
 		return false
+	}
+	if strings.TrimSpace(p.RegistryID) == "" {
+		return p.UsesDirectNPMManagedInstall()
 	}
 	if p.InstallCarrier == ACPInstallCarrierBinary {
 		cur := strings.ToLower(strings.TrimSpace(goos))
@@ -79,8 +90,8 @@ func (p ACPProviderProfile) OnDemandRunner() string {
 	return ""
 }
 
-// CuratedACPProfiles 返回经过团队裁决并经线上 registry.json 逐条核验的 24 款精选原生态 ACP 软件白名单拷贝。
-// 包含：国际一线 12 款（含 Antigravity）、国内头部 6 款、顶级开源 6 款。
+// CuratedACPProfiles 返回经过团队裁决并逐条核验的 25 款精选原生态 ACP 软件白名单拷贝。
+// 包含：国际一线 12 款（含 Antigravity）、国内头部 7 款（含 DeepSeek Harness）、顶级开源 6 款。
 func CuratedACPProfiles() []ACPProviderProfile {
 	out := make([]ACPProviderProfile, len(curatedACPProfiles))
 	for i, p := range curatedACPProfiles {
@@ -101,8 +112,12 @@ func LookupCuratedACPProfile(providerID string) (ACPProviderProfile, bool) {
 }
 
 // LookupCuratedACPProfileByRegistryID 按官方 registry_id 查找精选目录中的 Profile（托管下载器白名单过滤使用）。
+// 显式拒绝空字符串，防止无 RegistryID 的白名单直连 npm 条目被空串误命中。
 func LookupCuratedACPProfileByRegistryID(registryID string) (ACPProviderProfile, bool) {
 	rid := strings.ToLower(strings.TrimSpace(registryID))
+	if rid == "" {
+		return ACPProviderProfile{}, false
+	}
 	for _, p := range curatedACPProfiles {
 		if strings.EqualFold(p.RegistryID, rid) {
 			return cloneACPProviderProfile(p), true
@@ -112,7 +127,7 @@ func LookupCuratedACPProfileByRegistryID(registryID string) (ACPProviderProfile,
 }
 
 // ==============================
-// 私有精选静态白名单表（严格 24 款）
+// 私有精选静态白名单表（严格 25 款）
 // ==============================
 
 var curatedACPProfiles = []ACPProviderProfile{
@@ -317,7 +332,7 @@ var curatedACPProfiles = []ACPProviderProfile{
 		HomepageURL:         "https://docs.gitlab.com/user/gitlab_duo_cli/use/#use-the-gitlab-duo-cli-in-an-acp-client",
 	},
 
-	// ---------- 国内头部原生态 ACP（6 款） ----------
+	// ---------- 国内头部原生态 ACP（7 款） ----------
 	{
 		ProviderID:          "kimi-code",
 		RegistryID:          "kimi-code",
@@ -404,6 +419,25 @@ var curatedACPProfiles = []ACPProviderProfile{
 		IconKey:             "qoder",
 		InstallHint:         "npm install -g @qoder-ai/qodercli",
 		HomepageURL:         "https://qoder.com",
+	},
+	{
+		ProviderID:          "deepseek-harness",
+		RegistryID:          "",
+		DisplayName:         "DeepSeek Harness",
+		Group:               corev1.HarnessGroup_HARNESS_GROUP_DOMESTIC,
+		Tier:                corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_FEATURED,
+		Order:               55,
+		BinaryCandidates:    []string{"dsh"},
+		FingerprintKeywords: []string{"deepseek harness", "deepseek"},
+		ACPArgs:             []string{"--profile", "acp"},
+		NonStreamingOutput:  true,
+		InstallCarrier:      ACPInstallCarrierNPMPrefix,
+		NPXPackage:          "@deepseek-ai/dsh",
+		NPXBinName:          "dsh",
+		MultiplexingPolicy:  ACPMultiplexAutoByCapability,
+		IconKey:             "deepseek",
+		InstallHint:         "npm install -g @deepseek-ai/dsh（需 Node.js >= 24.22.3）",
+		HomepageURL:         "https://github.com/deepseek-ai/deepseek-harness",
 	},
 	{
 		ProviderID:         "dimcode",

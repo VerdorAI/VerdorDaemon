@@ -4,7 +4,7 @@
 
 ## 概述
 
-幽篁（Verdor，`verdor.dev`）的 Go 1.26 纯 Go 零 CGO 常驻守护进程与单二进制后端核心，基于 `bamboo-base-go` v2 装配运行时，对外通过跨平台本机端点（Unix `< 100` 字节原子 UDS / Windows Named Pipe）、按需热启停 Direct TLS 1.3 及 `VerdorHub` 零知识 Noise NK/yamux 中继（含纯标准库 Connect HTTP/1.1 JSON Bridge）提供 13 项公共 `verdor.core.v1` 服务与仅限本机的 `ComputerService`；内部编排多会话 Actor 池与跨渠道对话接续、单连接 SQLite WAL 持久化（Schema v35）、内生 Bamboo 与多外部执行引擎（通用 ACP + 24 款精选原生态 ACP 目录/托管安装/认证、Antigravity、Pi、Claude Code、Codex）、7 项平台内置高阶 AI 能力与 `models.dev` 目录、内嵌聚合 MCP 网关、多运行时开放插件宿主 v2（含多源市场与外部插件导入）、产物 CAS 与统一评论、纯 Go 持久化自动化调度、受管后台 PTY 与滚存日志库、Browser/Computer Use 控制枢纽、多账号用量配额调度、虚拟项目投影与 Ed25519 验签自更新。
+幽篁（Verdor，`verdor.dev`）的 Go 1.26 纯 Go 零 CGO 常驻守护进程与单二进制后端核心，基于 `bamboo-base-go` v2 装配运行时，对外通过跨平台本机端点（Unix `< 100` 字节原子 UDS / Windows Named Pipe）、按需热启停 Direct TLS 1.3 及 `VerdorHub` 零知识 Noise NK/yamux 中继（含纯标准库 Connect HTTP/1.1 JSON Bridge）提供 13 项公共 `verdor.core.v1` 服务与仅限本机的 `ComputerService`；内部编排多会话 Actor 池与跨渠道对话接续、单连接 SQLite WAL 持久化（Schema v35）、内生 Bamboo 与多外部执行引擎（通用 ACP + 25 款精选原生态 ACP 目录/托管安装/认证、Antigravity、Pi、Claude Code、Codex）、7 项平台内置高阶 AI 能力与 `models.dev` 目录、内嵌聚合 MCP 网关、多运行时开放插件宿主 v2（含多源市场与外部插件导入）、产物 CAS 与统一评论、纯 Go 持久化自动化调度、受管后台 PTY 与滚存日志库、Browser/Computer Use 控制枢纽、多账号用量配额调度、虚拟项目投影与 Ed25519 验签自更新。
 
 ## 目录结构
 
@@ -30,7 +30,7 @@ VerdorDaemon/
     ├── supervisor/                # PGID / Job Object 进程树隔离、跨代际孤儿防误杀回收与 FD 计数
     ├── background/                # 用户交互 PTY、会话后台 PTY、ACP 强只读受管终端、4 MiB 滚存日志库与三层只读门禁
     ├── daemon/                    # DaemonCorePool、SessionActor、权威运行态、跨渠道接续、归档 v2、CallbackBus/NoticeBus、ApprovalBroker 与 gRPC 适配
-    ├── harness/                   # 多引擎 Registry/策略路由、delivery/、bgtrack/ 10s 晋升采尾、bamboo/ 与 external/（含 24 款精选 ACP）
+    ├── harness/                   # 多引擎 Registry/策略路由、delivery/、bgtrack/ 10s 晋升采尾、bamboo/ 与 external/（含 25 款精选 ACP）
     ├── artifact/                  # 产物 SHA-256 CAS（0700/0600 拒软链）、分片上传、内置类型、真实 Diff、Turn 占用锁与评论跨版本重锚
     ├── automation/                # 纯 Go 自动化调度（at/every/5 段 cron+DST）、公平源、非阻塞执行器、零 Hook Git 触发与独立 HMAC Webhook
     ├── browser/                   # Browser Use 双向控制枢纽（ClientBridgeHub）与受控唯一共享 Cookie Store
@@ -65,7 +65,7 @@ VerdorDaemon/
 | 修改进程树隔离、跨代际孤儿回收或 FD 采样 | [`internal/supervisor/INITDEEP.md`](./internal/supervisor/INITDEEP.md) | Unix `Setsid` / Windows Job Object + 启动时间防误杀 |
 | 调整交互/后台 PTY、ACP 受管终端或 4 MiB 滚存日志库 | [`internal/background/INITDEEP.md`](./internal/background/INITDEEP.md) | `TaskLogStore`、三层只读门禁、`ClaimViewport` 视口仲裁 |
 | 修改会话 Actor、接续、归档 v2、投递队列、自更新或 gRPC 适配 | [`internal/daemon/INITDEEP.md`](./internal/daemon/INITDEEP.md) | `SessionActor`、权威运行态、`CallbackBus`、`ApprovalBroker` |
-| 接入或调试内生 Bamboo、外部引擎、24 款精选 ACP 或 `bgtrack` | [`internal/harness/INITDEEP.md`](./internal/harness/INITDEEP.md) | `bamboo/` + `bgtrack/` + `delivery/` + `external/` |
+| 接入或调试内生 Bamboo、外部引擎、25 款精选 ACP 或 `bgtrack` | [`internal/harness/INITDEEP.md`](./internal/harness/INITDEEP.md) | `bamboo/` + `bgtrack/` + `delivery/` + `external/` |
 | 修改产物 CAS、分片上传、Diff、Turn 占用锁或评论重锚 | [`internal/artifact/INITDEEP.md`](./internal/artifact/INITDEEP.md) | `CASStore`（`0700`/`0600` 拒软链）、5 分钟锁 TTL |
 | 修改定时/Git/Webhook 自动化计划调度或会话只读投影 | [`internal/automation/INITDEEP.md`](./internal/automation/INITDEEP.md) | 纯 Go `cron`/DST、零 Hook Git 监听、独立 HMAC Webhook |
 | 修改 Browser Use 双向控制桥或共享 Cookie 存储 | [`internal/browser/INITDEEP.md`](./internal/browser/INITDEEP.md) | `ClientBridgeHub` 与 `allow_internal_cookies` 精确域名过滤 |
@@ -148,7 +148,7 @@ buf generate proto                                  # 修改 proto/*.proto 后�
 - [transport 知识索引](./internal/transport/INITDEEP.md) — UDS/Named Pipe、C3 本机校验、Direct TLS 1.3、Hub Noise NK/yamux/Connect 桥与独立 Webhook 监听
 - [supervisor 知识索引](./internal/supervisor/INITDEEP.md) — PGID / Job Object 进程树隔离、跨代际孤儿防误杀回收与 FD 采样
 - [background 知识索引](./internal/background/INITDEEP.md) — 交互/后台 PTY、ACP 强只读受管终端、4 MiB 滚存日志库与视口仲裁
-- [harness 知识索引](./internal/harness/INITDEEP.md) — 驱动注册表、策略路由、`delivery/`、`bgtrack/`、`bamboo/` 与 24 款精选 ACP / 外部原生引擎
+- [harness 知识索引](./internal/harness/INITDEEP.md) — 驱动注册表、策略路由、`delivery/`、`bgtrack/`、`bamboo/` 与 25 款精选 ACP / 外部原生引擎
 - [artifact 知识索引](./internal/artifact/INITDEEP.md) — 产物 SHA-256 CAS、分片上传、内置类型、真实 Diff、Turn 占用锁与评论跨版本重锚
 - [automation 知识索引](./internal/automation/INITDEEP.md) — 纯 Go 定时/Git/Webhook 自动化计划调度、公平认领源、非阻塞执行器与会话只读投影
 - [browser 知识索引](./internal/browser/INITDEEP.md) — Browser Use 在线桌面端双向控制桥与受控唯一共享 Cookie 存储

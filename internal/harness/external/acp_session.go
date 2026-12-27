@@ -111,6 +111,8 @@ type acpSession struct {
 	supportsResume         bool                            // 代理是否在能力协商中声明支持 session/resume
 	supportsLoad           bool                            // 代理是否在能力协商中声明支持 session/load
 	supportsAdditionalDirs bool                            // 代理是否在能力协商中声明支持会话级 AdditionalDirectories
+	promptImageKnown       bool                            // 是否已由 initialize 协商显式确认 promptCapabilities.image
+	supportsPromptImage    bool                            // 代理在 initialize 中是否声明支持内联图片 Prompt 块
 	agyTurnUsage           bool                            // Antigravity ACP 是否声明 agentCapabilities._meta.antigravity.turnUsage
 	enableElicitation      bool                            // 本会话是否启用 ACP Elicitation 征询能力（默认 false，关闭时拒绝入站征询）
 	enableTerminalHost     bool                            // 本会话是否启用 ACP terminal/* 客户端只读终端代管能力
@@ -183,6 +185,10 @@ type acpSession struct {
 // ==============================
 // 私有会话生命周期与回合调度方法
 // ==============================
+
+func (s *acpSession) allowsPromptImage() bool {
+	return !s.promptImageKnown || s.supportsPromptImage
+}
 
 func (s *acpSession) Kind() corev1.HarnessKind {
 	return s.kind
@@ -361,7 +367,8 @@ func (s *acpSession) SetConfigOption(ctx context.Context, optionID, value string
 		}
 	} else {
 		trimmedVal := strings.TrimSpace(value)
-		if trimmedVal == "" {
+		allowEmpty := matched != nil && contracts.HasExplicitEmptyChoice(matched.GetChoices())
+		if trimmedVal == "" && !allowEmpty {
 			s.mu.Unlock()
 			return nil, fmt.Errorf("%w: config option value is required for %q", contracts.ErrInvalidArgument, trimmedID)
 		}
@@ -485,6 +492,18 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 		return contracts.TurnHandle{}, fmt.Errorf("%w: ACP session is closed", contracts.ErrPreconditionFailed)
 	}
 
+	// 严禁在写入 s.activeTurn 后再因构块失败早退，前置校验图像能力并构块，杜绝会话永久锁死（plan/0092 P0-4）。
+	blocks, blockErr := buildACPPromptBlocksWithCapabilities(input, s.allowsPromptImage())
+	if blockErr != nil {
+		return contracts.TurnHandle{}, blockErr
+	}
+	var imageFallbackBlocks []acp.ContentBlock
+	if hasACPImageBlocks(blocks) {
+		if fb, fbErr := buildACPPromptBlocksWithCapabilities(input, false); fbErr == nil {
+			imageFallbackBlocks = fb
+		}
+	}
+
 	s.mu.Lock()
 	if s.closing || s.closed || s.exited {
 		s.mu.Unlock()
@@ -519,10 +538,12 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 	s.pendingSystemPrompt = ""
 	s.mu.Unlock()
 
-	blocks := buildACPPromptBlocks(input)
 	if fallbackSysPrompt != "" {
 		preamble := acp.TextBlock("<system_instructions>\n" + fallbackSysPrompt + "\n</system_instructions>")
 		blocks = append([]acp.ContentBlock{preamble}, blocks...)
+		if len(imageFallbackBlocks) > 0 {
+			imageFallbackBlocks = append([]acp.ContentBlock{preamble}, imageFallbackBlocks...)
+		}
 	}
 
 	awaitPreflight := input.WaitingForDecision && hasNonTextACPBlocks(blocks)
@@ -532,7 +553,7 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 		s.mu.Unlock()
 	}
 
-	go s.runTurn(turnCtx, turn, acp.SessionId(extID), blocks)
+	go s.runTurn(turnCtx, turn, acp.SessionId(extID), blocks, imageFallbackBlocks)
 
 	if awaitPreflight {
 		timer := time.NewTimer(acpDecisionReplyPreflightTimeout)
@@ -567,6 +588,7 @@ func (s *acpSession) runTurn(
 	turn *activeTurnState,
 	sessionID acp.SessionId,
 	blocks []acp.ContentBlock,
+	imageFallbackBlocks []acp.ContentBlock,
 ) {
 	defer close(turn.done)
 	defer turn.cancel()
@@ -575,6 +597,25 @@ func (s *acpSession) runTurn(
 		SessionId: sessionID,
 		Prompt:    blocks,
 	})
+
+	// 反应式图像降级重试（plan/0092 P0-4）：当连接级 initialize 曾允许图片，但当前切换到的模型不支持视觉输入
+	// 且对端在尚未产出任何输出前即以 -32602 拒单时，若存在本地文件路径则自动降级为 ResourceLinkBlock 透明重试一次；
+	// 纯内存图无本地路径时转化为清晰的 ErrUnsupported。
+	if err != nil && !turn.interrupted && hasACPImageBlocks(blocks) && isACPImageUnsupportedError(err) {
+		s.mu.Lock()
+		sawOutput := turn.sawVisibleOutput
+		s.mu.Unlock()
+		if !sawOutput {
+			if len(imageFallbackBlocks) > 0 {
+				resp, err = s.conn.Prompt(turnCtx, acp.PromptRequest{
+					SessionId: sessionID,
+					Prompt:    imageFallbackBlocks,
+				})
+			} else {
+				err = fmt.Errorf("%w: %v", contracts.ErrUnsupported, err)
+			}
+		}
+	}
 
 	var (
 		preStageUsage *acp.Usage
@@ -1544,6 +1585,7 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 	}
 	var consumedIDs []string
 	if s.activeTurn != nil && ev.Kind != contracts.CanonicalEventTurnSettled {
+		s.activeTurn.sawVisibleOutput = true
 		s.activeTurn.markPreflightAccepted()
 	}
 	if ev.TurnID == "" && s.activeTurn != nil {
