@@ -14,6 +14,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -97,7 +98,9 @@ type ConfigServiceHandler struct {
 	directEffectiveAddrFn   func() string                                                  // 可选直连监听器当前实际绑定地址只读查询回调（零反向依赖 internal/app）
 	marketplaceHooks        []func(ctx context.Context)                                    // 可选应用市场设置变更后热刷新与重扫广播回调（design/0087）
 	marketplaceMetricsFn    func(ctx context.Context) *corev1.MarketplaceLiveMetrics       // 可选实时能力汇总指标只读查询回调（design/0087）
-	onConfigChangedScopeFn  func(scope string, revision uint64)                            // 可选细粒度配置变更作用域广播回调（如 "marketplace"）
+	proxyManager            *netproxy.Manager                                              // 可选全链路网络代理中枢（design/0089）
+	proxyHooks              []func(ctx context.Context)                                    // 可选网络代理变更后热刷新广播回调（Pool / Hub / MCP）
+	onConfigChangedScopeFn  func(scope string, revision uint64)                            // 可选细粒度配置变更作用域广播回调（如 "marketplace" / "network_proxy"）
 	platformAIHook          PlatformAIHook                                                 // 可选平台高阶能力试测与脱敏调用诊断钩子（design/0067）
 	pluginLogsFn            PluginLogsProvider                                             // 可选插件近期结构化日志只读提供者（design/0077）
 	runtimeMeta             RuntimeLogMetadata                                             // 当前守护进程版本与启动代际元数据（design/0077）
@@ -341,6 +344,83 @@ func (h *ConfigServiceHandler) invokeMarketplaceHooks(ctx context.Context, rev u
 	}
 }
 
+// SetNetworkProxyManager 挂载全链路网络代理中枢，用于摘要富化、实时探测与写后热重载（design/0089）。
+func (h *ConfigServiceHandler) SetNetworkProxyManager(mgr *netproxy.Manager) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.proxyManager = mgr
+	h.mcpHooksMu.Unlock()
+}
+
+// AddNetworkProxyHook 追加网络代理配置变更后的异步广播回调（如 DaemonCorePool、HubRelayController、ExternalMCPPool）。
+func (h *ConfigServiceHandler) AddNetworkProxyHook(fn func(ctx context.Context)) {
+	if h == nil || fn == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.proxyHooks = append(h.proxyHooks, fn)
+	h.mcpHooksMu.Unlock()
+}
+
+func (h *ConfigServiceHandler) enrichNetworkProxySummary(ctx context.Context, summary *corev1.GetConfigSummaryResponse) {
+	if h == nil || summary == nil {
+		return
+	}
+	h.mcpHooksMu.RLock()
+	mgr := h.proxyManager
+	h.mcpHooksMu.RUnlock()
+	if mgr == nil {
+		return
+	}
+	settingsCfg, _ := h.manager.Settings(ctx)
+	authCfg, _ := h.manager.Auth(ctx)
+	var npCfg *contracts.NetworkProxyConfig
+	var npAuth *contracts.ProxyAuthConfig
+	if settingsCfg != nil {
+		npCfg = settingsCfg.NetworkProxy
+	}
+	if authCfg != nil {
+		npAuth = authCfg.Proxy
+	}
+	summary.NetworkProxy = mgr.Summary(npCfg, npAuth)
+}
+
+func (h *ConfigServiceHandler) invokeNetworkProxyHooks(ctx context.Context, rev uint64) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.RLock()
+	mgr := h.proxyManager
+	hooks := make([]func(context.Context), len(h.proxyHooks))
+	copy(hooks, h.proxyHooks)
+	scopeFn := h.onConfigChangedScopeFn
+	h.mcpHooksMu.RUnlock()
+
+	if mgr != nil {
+		settingsCfg, _ := h.manager.Settings(ctx)
+		authCfg, _ := h.manager.Auth(ctx)
+		var npCfg *contracts.NetworkProxyConfig
+		var npAuth *contracts.ProxyAuthConfig
+		if settingsCfg != nil {
+			npCfg = settingsCfg.NetworkProxy
+		}
+		if authCfg != nil {
+			npAuth = authCfg.Proxy
+		}
+		mgr.Reload(ctx, npCfg, npAuth)
+	}
+	for _, hook := range hooks {
+		if hook != nil {
+			hook(ctx)
+		}
+	}
+	if scopeFn != nil {
+		scopeFn("network_proxy", rev)
+	}
+}
+
 // SetMCPRuntimeProvider 挂载外部 MCP 实时运行态快照查询钩子（通常桥接 ExternalMCPPool.RuntimeSnapshots）。
 func (h *ConfigServiceHandler) SetMCPRuntimeProvider(fn func(context.Context) []contracts.McpServerRuntimeSnapshot) {
 	if h == nil {
@@ -454,6 +534,7 @@ func (h *ConfigServiceHandler) GetConfigSummary(ctx context.Context, _ *corev1.G
 	h.modelCatalog.EnrichConfigSummaryWithModels(summary, modelsCfg)
 	h.enrichDirectRuntimeSummary(summary)
 	h.enrichMarketplaceSummary(ctx, summary)
+	h.enrichNetworkProxySummary(ctx, summary)
 	return summary, nil
 }
 
@@ -662,6 +743,15 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		marketplaceMutated = true
 	}
 
+	networkProxyMutated := false
+	if np := req.GetNetworkProxy(); np != nil {
+		if err := h.checkRemoteHostMutationAllowed(ctx, "remote network proxy modification is disabled by host settings"); err != nil {
+			return nil, err
+		}
+		patch.NetworkProxy = protoToNetworkProxyPatch(np)
+		networkProxyMutated = true
+	}
+
 	if _, err := h.manager.UpdateSettings(ctx, patch); err != nil {
 		return nil, mapConfigErrorCtx(ctx, err)
 	}
@@ -703,6 +793,9 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	if marketplaceMutated {
 		h.invokeMarketplaceHooks(ctx, rev)
 	}
+	if networkProxyMutated {
+		h.invokeNetworkProxyHooks(ctx, rev)
+	}
 
 	// BUG 0112：解耦写 ACK 与读模型刷新——写盘成功即权威生效，后续 ConfigSummary 构造失败绝不反转写入结果。
 	summary, err := h.manager.ConfigSummary(ctx)
@@ -720,11 +813,229 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	h.modelCatalog.EnrichConfigSummaryWithModels(summary, modelsCfg)
 	h.enrichDirectRuntimeSummary(summary)
 	h.enrichMarketplaceSummary(ctx, summary)
+	h.enrichNetworkProxySummary(ctx, summary)
 	return &corev1.UpdateSettingsResponse{
 		Summary:  summary,
 		Applied:  true,
 		Revision: rev,
 	}, nil
+}
+
+// DetectSystemProxy 探测宿主机当前操作系统代理设置（必要时强制刷新缓存），供设置页即时反馈。
+func (h *ConfigServiceHandler) DetectSystemProxy(ctx context.Context, req *corev1.DetectSystemProxyRequest) (*corev1.DetectSystemProxyResponse, error) {
+	force := req != nil && req.GetForceRefresh()
+	h.mcpHooksMu.RLock()
+	mgr := h.proxyManager
+	h.mcpHooksMu.RUnlock()
+	if mgr != nil {
+		detected := mgr.DetectSystemProxy(ctx, force)
+		return &corev1.DetectSystemProxyResponse{Detected: detected.ToProto()}, nil
+	}
+	det := netproxy.NewSystemProxyDetector().Detect(ctx, force)
+	return &corev1.DetectSystemProxyResponse{Detected: det.ToProto()}, nil
+}
+
+// TestNetworkProxy 使用当前已保存代理或临时草稿对公网目标执行带 SSRF 防护的连通性测试（design/0089）。
+func (h *ConfigServiceHandler) TestNetworkProxy(ctx context.Context, req *corev1.TestNetworkProxyRequest) (*corev1.TestNetworkProxyResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil {
+		req = &corev1.TestNetworkProxyRequest{}
+	}
+	if req.GetDraftOverride() != nil {
+		if err := h.checkRemoteHostMutationAllowed(ctx, "remote draft proxy probe is disabled by host settings"); err != nil {
+			return nil, err
+		}
+	}
+
+	settingsCfg, err := h.manager.Settings(ctx)
+	if err != nil {
+		return nil, mapConfigErrorCtx(ctx, err)
+	}
+	authCfg, err := h.manager.Auth(ctx)
+	if err != nil {
+		return nil, mapConfigErrorCtx(ctx, err)
+	}
+
+	candidateCfg := cloneNetworkProxyConfig(settingsCfg.NetworkProxy)
+	var candidateAuth *contracts.ProxyAuthConfig
+	savedEndpointKey := contracts.BuildProxyEndpointKey(candidateCfg)
+	if authCfg != nil && authCfg.Proxy != nil {
+		cp := *authCfg.Proxy
+		candidateAuth = &cp
+	}
+
+	if draft := req.GetDraftOverride(); draft != nil {
+		patch := protoToNetworkProxyPatch(draft)
+		applyDraftNetworkProxy(candidateCfg, patch)
+		if err := ValidateNetworkProxyConfig(candidateCfg); err != nil {
+			return nil, mapConfigErrorCtx(ctx, err)
+		}
+		draftKey := contracts.BuildProxyEndpointKey(candidateCfg)
+		clearAuth := patch.ClearAuth != nil && *patch.ClearAuth
+		hasNewPwd := patch.Password != nil && strings.TrimSpace(*patch.Password) != ""
+		switch {
+		case clearAuth:
+			candidateAuth = nil
+		case hasNewPwd:
+			if strings.HasPrefix(strings.TrimSpace(*patch.Password), "!") {
+				return nil, mapConfigErrorCtx(ctx, contracts.NewCodedError(contracts.ErrConfigInvalid, contracts.ReasonConfigInvalid, "proxy password cannot use !command", nil))
+			}
+			user := ""
+			if patch.Username != nil {
+				user = strings.TrimSpace(*patch.Username)
+			} else if candidateAuth != nil {
+				user = strings.TrimSpace(candidateAuth.Username)
+			}
+			candidateAuth = &contracts.ProxyAuthConfig{
+				EndpointKey: draftKey,
+				Username:    user,
+				Password:    *patch.Password,
+			}
+		default:
+			// P0-4 防跨主机窃密：草稿变更代理协议/主机/端口时严禁复用既有密码。
+			savedKey := savedEndpointKey
+			if candidateAuth != nil && strings.TrimSpace(candidateAuth.EndpointKey) != "" {
+				savedKey = strings.TrimSpace(candidateAuth.EndpointKey)
+			}
+			if draftKey == "" || savedKey == "" || draftKey != savedKey {
+				candidateAuth = nil
+			} else if candidateAuth != nil && patch.Username != nil {
+				candidateAuth.Username = strings.TrimSpace(*patch.Username)
+			}
+		}
+	}
+
+	h.mcpHooksMu.RLock()
+	mgr := h.proxyManager
+	h.mcpHooksMu.RUnlock()
+	var detected netproxy.DetectedSystemProxy
+	if mgr != nil {
+		detected = mgr.DetectSystemProxy(ctx, false)
+	} else {
+		detected = netproxy.NewSystemProxyDetector().Detect(ctx, false)
+	}
+
+	snap := netproxy.ResolveConfigSnapshot(0, candidateCfg, candidateAuth, detected)
+	return netproxy.Probe(ctx, snap, req.GetTargetUrl(), req.GetTimeoutMs(), netproxy.ProbeOptions{}), nil
+}
+
+func protoToNetworkProxyPatch(np *corev1.NetworkProxySettingsPatch) *contracts.NetworkProxyPatch {
+	if np == nil {
+		return nil
+	}
+	toEP := func(src *corev1.ProxyEndpoint) *contracts.ProxyEndpointConfig {
+		if src == nil {
+			return nil
+		}
+		port := uint16(0)
+		if src.GetPort() <= 65535 {
+			port = uint16(src.GetPort())
+		}
+		return &contracts.ProxyEndpointConfig{
+			Protocol: src.GetProtocol(),
+			Host:     src.GetHost(),
+			Port:     port,
+		}
+	}
+	out := &contracts.NetworkProxyPatch{
+		Mode:                np.Mode,
+		UsePerProtocol:      np.UsePerProtocol,
+		Unified:             toEP(np.GetUnified()),
+		HTTP:                toEP(np.GetHttp()),
+		HTTPS:               toEP(np.GetHttps()),
+		SOCKS5:              toEP(np.GetSocks5()),
+		Username:            np.Username,
+		Password:            np.Password,
+		ClearAuth:           np.ClearAuth,
+		BypassPrivateRanges: np.BypassPrivateRanges,
+		ApplyToHarnesses:    np.ApplyToHarnesses,
+		ApplyToTerminal:     np.ApplyToTerminal,
+	}
+	if np.GetBypassList() != nil {
+		entries := append([]string(nil), np.GetBypassList().GetEntries()...)
+		out.BypassList = &entries
+	}
+	return out
+}
+
+func cloneNetworkProxyConfig(src *contracts.NetworkProxyConfig) *contracts.NetworkProxyConfig {
+	if src == nil {
+		return &contracts.NetworkProxyConfig{}
+	}
+	cp := *src
+	cloneBool := func(b *bool) *bool {
+		if b == nil {
+			return nil
+		}
+		v := *b
+		return &v
+	}
+	cloneEP := func(ep *contracts.ProxyEndpointConfig) *contracts.ProxyEndpointConfig {
+		if ep == nil {
+			return nil
+		}
+		v := *ep
+		return &v
+	}
+	cp.UsePerProtocol = cloneBool(src.UsePerProtocol)
+	cp.Unified = cloneEP(src.Unified)
+	cp.HTTP = cloneEP(src.HTTP)
+	cp.HTTPS = cloneEP(src.HTTPS)
+	cp.SOCKS5 = cloneEP(src.SOCKS5)
+	cp.BypassPrivateRanges = cloneBool(src.BypassPrivateRanges)
+	cp.ApplyToHarnesses = cloneBool(src.ApplyToHarnesses)
+	cp.ApplyToTerminal = cloneBool(src.ApplyToTerminal)
+	if src.BypassList != nil {
+		entries := append([]string(nil), (*src.BypassList)...)
+		cp.BypassList = &entries
+	}
+	return &cp
+}
+
+func applyDraftNetworkProxy(dst *contracts.NetworkProxyConfig, patch *contracts.NetworkProxyPatch) {
+	if dst == nil || patch == nil {
+		return
+	}
+	if patch.Mode != nil {
+		dst.Mode = *patch.Mode
+	}
+	if patch.UsePerProtocol != nil {
+		v := *patch.UsePerProtocol
+		dst.UsePerProtocol = &v
+	}
+	applyEP := func(target **contracts.ProxyEndpointConfig, src *contracts.ProxyEndpointConfig) {
+		if src == nil {
+			return
+		}
+		if strings.TrimSpace(src.Host) == "" && src.Port == 0 {
+			*target = nil
+			return
+		}
+		v := *src
+		*target = &v
+	}
+	applyEP(&dst.Unified, patch.Unified)
+	applyEP(&dst.HTTP, patch.HTTP)
+	applyEP(&dst.HTTPS, patch.HTTPS)
+	applyEP(&dst.SOCKS5, patch.SOCKS5)
+	if patch.BypassPrivateRanges != nil {
+		v := *patch.BypassPrivateRanges
+		dst.BypassPrivateRanges = &v
+	}
+	if patch.BypassList != nil {
+		entries := append([]string(nil), (*patch.BypassList)...)
+		dst.BypassList = &entries
+	}
+	if patch.ApplyToHarnesses != nil {
+		v := *patch.ApplyToHarnesses
+		dst.ApplyToHarnesses = &v
+	}
+	if patch.ApplyToTerminal != nil {
+		v := *patch.ApplyToTerminal
+		dst.ApplyToTerminal = &v
+	}
 }
 
 // UpsertModelProvider 新增或替换 models.json 中的指定提供商配置，并返回脱敏后的提供商摘要。

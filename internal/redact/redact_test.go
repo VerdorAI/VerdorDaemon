@@ -79,18 +79,20 @@ func TestSanitizeSecretsWithoutEmail_MasksMCPTokenAndPreservesEmail(t *testing.T
 	raw := strings.Join([]string{
 		"Author: Alice <author@example.com>",
 		"export VERDOR_MCP_TOKEN=mcp_secret_token_998877",
+		"export ALL_PROXY=socks4a://secret_token_only@127.0.0.1:1080",
+		"export HTTP_PROXY=http://vprx:deadbeef01234567@127.0.0.1:54321",
 		"mcp_token=inner_secret_4455",
 		"Authorization: Bearer top_secret_bearer_123",
 	}, "\n")
 
 	cleaned, hits := SanitizeSecretsWithoutEmail(raw)
-	if hits < 3 {
-		t.Fatalf("expected at least 3 redaction hits, got %d in:\n%s", hits, cleaned)
+	if hits < 5 {
+		t.Fatalf("expected at least 5 redaction hits, got %d in:\n%s", hits, cleaned)
 	}
 	if !strings.Contains(cleaned, "author@example.com") {
 		t.Fatalf("expected email to be preserved verbatim, got:\n%s", cleaned)
 	}
-	for _, secret := range []string{"mcp_secret_token_998877", "inner_secret_4455", "top_secret_bearer_123"} {
+	for _, secret := range []string{"mcp_secret_token_998877", "inner_secret_4455", "top_secret_bearer_123", "secret_token_only", "deadbeef01234567"} {
 		if strings.Contains(cleaned, secret) {
 			t.Fatalf("SanitizeSecretsWithoutEmail leaked %q in:\n%s", secret, cleaned)
 		}

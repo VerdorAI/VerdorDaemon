@@ -20,6 +20,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -54,7 +55,8 @@ type ACPProfileDriver struct {
 	profile    ACPProviderProfile
 	customSpec *contracts.CustomACPProviderSpec // 非 nil 时表示用户自定义具名 ACP 代理
 	isCustom   bool
-	daemonDir  string // 可选守护进程根目录，供探测托管清单 ~/.verdor/daemon/acp-agents/<id>/manifest.json
+	daemonDir  string                           // 可选守护进程根目录，供探测托管清单 ~/.verdor/daemon/acp-agents/<id>/manifest.json
+	proxyMgr   atomic.Pointer[netproxy.Manager] // 可选守护进程统一网络代理管理器（nil-safe）
 
 	poolOnce          sync.Once
 	pool              *acpMuxPool
@@ -64,6 +66,21 @@ type ACPProfileDriver struct {
 	authState   corev1.HarnessAuthState
 	authMethods []contracts.AuthMethodSpec
 	canLogout   bool
+}
+
+// SetNetworkProxy 注入或替换守护进程统一网络代理管理器（nil-safe）。
+func (d *ACPProfileDriver) SetNetworkProxy(mgr *netproxy.Manager) {
+	if d == nil {
+		return
+	}
+	d.proxyMgr.Store(mgr)
+}
+
+func (d *ACPProfileDriver) networkProxy() *netproxy.Manager {
+	if d == nil {
+		return nil
+	}
+	return d.proxyMgr.Load()
 }
 
 // NewACPProfileDriver 基于静态精选 [ACPProviderProfile] 构造声明式 ACP 驱动实例。
@@ -112,6 +129,11 @@ func NewCustomACPProfileDriver(slug string, spec contracts.CustomACPProviderSpec
 // RegisterCuratedACPDrivers 向 [harness.Registry] 批量注册除 Antigravity 外的 23 款精选原生态 ACP 驱动，
 // 并按需加载已持久化的 custom_acp_providers 以及历史 VERDOR_ACP_COMMAND（迁为 custom:legacy-acp）。
 func RegisterCuratedACPDrivers(reg *harness.Registry, cfgMgr contracts.ConfigManager) {
+	RegisterCuratedACPDriversWithProxy(reg, cfgMgr, nil)
+}
+
+// RegisterCuratedACPDriversWithProxy 向 [harness.Registry] 批量注册精选与自定义 ACP 驱动并注入统一网络代理管理器。
+func RegisterCuratedACPDriversWithProxy(reg *harness.Registry, cfgMgr contracts.ConfigManager, proxyMgr *netproxy.Manager) {
 	if reg == nil {
 		return
 	}
@@ -124,7 +146,9 @@ func RegisterCuratedACPDrivers(reg *harness.Registry, cfgMgr contracts.ConfigMan
 			// Antigravity 由专属双轨 AntigravityDriver 承接（保留 agy-clean 隔离与 agy clean 回收）。
 			continue
 		}
-		reg.Register(NewACPProfileDriver(profile, daemonDir))
+		drv := NewACPProfileDriver(profile, daemonDir)
+		drv.SetNetworkProxy(proxyMgr)
+		reg.Register(drv)
 	}
 
 	var settingsCfg *contracts.SettingsConfig
@@ -135,7 +159,9 @@ func RegisterCuratedACPDrivers(reg *harness.Registry, cfgMgr contracts.ConfigMan
 	}
 	if settingsCfg != nil {
 		for slug, spec := range settingsCfg.CustomACPProviders {
-			reg.Register(NewCustomACPProfileDriver(slug, spec, daemonDir))
+			drv := NewCustomACPProfileDriver(slug, spec, daemonDir)
+			drv.SetNetworkProxy(proxyMgr)
+			reg.Register(drv)
 		}
 	}
 
@@ -156,13 +182,15 @@ func RegisterCuratedACPDrivers(reg *harness.Registry, cfgMgr contracts.ConfigMan
 	}
 	if legacyCmd != "" {
 		if _, exists := reg.DriverByProviderID("custom:legacy-acp"); !exists {
-			reg.Register(NewCustomACPProfileDriver("legacy-acp", contracts.CustomACPProviderSpec{
+			drv := NewCustomACPProfileDriver("legacy-acp", contracts.CustomACPProviderSpec{
 				DisplayName:       "自定义外部助手（迁移）",
 				Command:           legacyCmd,
 				Args:              legacyArgs,
 				AllowMultiplexing: false,
 				Enabled:           legacyEnabled,
-			}, daemonDir))
+			}, daemonDir)
+			drv.SetNetworkProxy(proxyMgr)
+			reg.Register(drv)
 		}
 	}
 }
@@ -633,7 +661,8 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 		return nil, fmt.Errorf("%w: %v", contracts.ErrPreconditionFailed, target.Err)
 	}
 
-	env := enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnv(cfg, opts.HarnessOptions), target.ExtraEnv), filepath.Dir(target.BinaryPath))
+	env := enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnvWithProxy(d.networkProxy(), cfg, opts.HarnessOptions), target.ExtraEnv), filepath.Dir(target.BinaryPath))
+	env = netproxy.FinalizeChildEnv(applyAccountEnv(env, opts.AccountRuntime))
 	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
 	explicitAddDirs := parseListOption(utility.FirstNonBlank(
 		optionValue(opts.HarnessOptions, "add_dir"),
@@ -875,25 +904,39 @@ func mergeProfileEnvSlice(base []string, extra map[string]string) []string {
 	if len(base) == 0 {
 		base = os.Environ()
 	}
-	envMap := make(map[string]string, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	existingExact := make(map[string]struct{}, len(base))
+	existingFold := make(map[string]struct{}, len(base))
 	for _, kv := range base {
-		if idx := strings.IndexByte(kv, '='); idx > 0 {
-			envMap[kv[:idx]] = kv[idx+1:]
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			continue
 		}
+		out = append(out, kv)
+		existingExact[k] = struct{}{}
+		existingFold[strings.ToUpper(k)] = struct{}{}
 	}
-	for k, v := range extra {
-		if _, exists := envMap[k]; !exists {
-			envMap[k] = v
-		}
-	}
-	keys := make([]string, 0, len(envMap))
-	for k := range envMap {
+	keys := make([]string, 0, len(extra))
+	for k := range extra {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		out = append(out, k+"="+envMap[k])
+		trimmed := strings.TrimSpace(k)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := existingExact[trimmed]; exists {
+			continue
+		}
+		if (runtime.GOOS == "windows" || isCaseInsensitiveProxyEnvKey(trimmed)) {
+			if _, exists := existingFold[strings.ToUpper(trimmed)]; exists {
+				continue
+			}
+		}
+		out = append(out, trimmed+"="+extra[k])
+		existingExact[trimmed] = struct{}{}
+		existingFold[strings.ToUpper(trimmed)] = struct{}{}
 	}
 	return out
 }
@@ -1003,12 +1046,16 @@ func warmupACPLaunchConfigWithAuth(
 		_ = stdinW.Close()
 		return nil, fmt.Errorf("create warmup stdout pipe: %w", err)
 	}
+	warmupEnv := cfg.Env
+	if len(warmupEnv) > 0 {
+		warmupEnv = netproxy.FinalizeChildEnv(warmupEnv)
+	}
 	stderrBuf := newTailBuffer(defaultStderrTailBytes)
 	mp, err := sup.StartCommand(context.Background(), supervisor.ProcessSpec{
 		Name:      cfg.Command,
 		Args:      cfg.Args,
 		Dir:       effectiveCWD,
-		Env:       cfg.Env,
+		Env:       warmupEnv,
 		Stdin:     stdinR,
 		Stdout:    stdoutW,
 		Stderr:    stderrBuf,

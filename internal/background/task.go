@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/charmbracelet/x/xpty"
 	"github.com/google/uuid"
@@ -540,11 +541,7 @@ func (m *BackgroundManager) spawnPtyTask(spec spawnSpec) (*managedTask, error) {
 
 	cmd := exec.Command(spec.command, spec.args...)
 	cmd.Dir = spec.workspaceRoot
-	if len(spec.env) > 0 {
-		cmd.Env = spec.env
-	} else {
-		cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	}
+	cmd.Env = m.buildPtyTaskEnv(spec)
 	supervisor.ConfigureCommand(cmd, true)
 
 	if err := pt.Start(cmd); err != nil {
@@ -636,6 +633,24 @@ func (m *BackgroundManager) spawnPtyTask(spec spawnSpec) (*managedTask, error) {
 	m.publishNotice(task.summary())
 	go m.pumpTask(task)
 	return task, nil
+}
+
+// buildPtyTaskEnv 严格按 design/0089 §4.1 分层构造 PTY 子进程环境变量：
+// os.Environ() -> proxyMgr.ApplyProcessEnv(scope) -> spec.env 覆写 -> netproxy.FinalizeChildEnv。
+// 其中 USER_PTY / AGENT_PTY 归属 ScopeTerminal，隔离认证 PTY（authPtyTaskKind）归属 ScopeHarness。
+func (m *BackgroundManager) buildPtyTaskEnv(spec spawnSpec) []string {
+	scope := netproxy.ScopeTerminal
+	if spec.kind == authPtyTaskKind {
+		scope = netproxy.ScopeHarness
+	}
+	base := os.Environ()
+	if proxyMgr := m.networkProxy(); proxyMgr != nil {
+		base = proxyMgr.ApplyProcessEnv(base, scope)
+	}
+	if len(spec.env) > 0 {
+		return netproxy.FinalizeChildEnv(mergeCommandEnv(base, spec.env))
+	}
+	return netproxy.FinalizeChildEnv(mergeCommandEnv(base, []string{"TERM=xterm-256color"}))
 }
 
 func (m *BackgroundManager) pumpTask(task *managedTask) {

@@ -17,6 +17,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -98,6 +99,7 @@ type HostCallbackOption func(*HostCallbackHub)
 func WithCallbackHTTPClientForTest(client *http.Client) HostCallbackOption {
 	return func(h *HostCallbackHub) {
 		h.httpClient = client
+		h.customHTTPClient = client != nil
 	}
 }
 
@@ -105,6 +107,20 @@ func WithCallbackHTTPClientForTest(client *http.Client) HostCallbackOption {
 func WithCallbackAllowPrivateForTest() HostCallbackOption {
 	return func(h *HostCallbackHub) {
 		h.allowPrivate = true
+	}
+}
+
+// WithCallbackNetworkProxy 为宿主回调中心注入全链路网络代理中枢（ProfileApp + 双路径 SSRF，design/0089 §5.2）。
+func WithCallbackNetworkProxy(mgr *netproxy.Manager) HostCallbackOption {
+	return func(h *HostCallbackHub) {
+		h.proxyMgr = mgr
+	}
+}
+
+// WithCallbackSSRFResolverForTest 注入确定性 DNS 解析器，仅用于隔离验证双路径 SSRF 与 Split-Horizon 防护。
+func WithCallbackSSRFResolverForTest(resolver netproxy.IPResolver) HostCallbackOption {
+	return func(h *HostCallbackHub) {
+		h.ssrfResolver = resolver
 	}
 }
 
@@ -117,10 +133,13 @@ func WithCallbackAllowPrivateForTest() HostCallbackOption {
 type HostCallbackHub struct {
 	pluginv1.UnimplementedHostCallbackServiceServer // 嵌入默认未实现桩以保障前向兼容
 
-	notices      NoticePublisher   // 广播 UI 副作用与视图补丁的通知发布器
-	promptSink   SessionPromptSink // 可选的插件会话提示词投递接收器
-	httpClient   *http.Client      // 代理插件 HTTP 请求的安全客户端
-	allowPrivate bool              // 测试专用的私网访问豁免开关
+	notices          NoticePublisher     // 广播 UI 副作用与视图补丁的通知发布器
+	promptSink       SessionPromptSink   // 可选的插件会话提示词投递接收器
+	httpClient       *http.Client        // 代理插件 HTTP 请求的安全客户端
+	customHTTPClient bool                // 标记是否由测试显式注入自定义客户端
+	proxyMgr         *netproxy.Manager   // 可选全链路网络代理中枢（ProfileApp）
+	ssrfResolver     netproxy.IPResolver // 可选测试注入 DNS 解析器
+	allowPrivate     bool                // 测试专用的私网访问豁免开关
 
 	approvals            *PluginActionApprovalBroker                 // 独立于 YOLO 模式的宿主动作审批管理器
 	domains              HostDomainProviders                         // 由 internal/app 注入的窄领域读写适配接口
@@ -164,9 +183,22 @@ func NewHostCallbackHub(notices NoticePublisher, promptSink SessionPromptSink, o
 		}
 	}
 	if h.httpClient == nil {
-		h.httpClient = buildSafeCallbackHTTPClient(h.allowPrivate)
+		h.httpClient = buildSafeCallbackHTTPClientWithOptions(h.allowPrivate, h.proxyMgr, h.ssrfResolver)
 	}
 	return h
+}
+
+// SetNetworkProxy 动态注入或更新 host.http@v1 使用的全链路网络代理中枢（ProfileApp + 双路径 SSRF，design/0089 §5.2）。
+func (h *HostCallbackHub) SetNetworkProxy(mgr *netproxy.Manager) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.proxyMgr = mgr
+	if !h.customHTTPClient {
+		h.httpClient = buildSafeCallbackHTTPClientWithOptions(h.allowPrivate, mgr, h.ssrfResolver)
+	}
+	h.mu.Unlock()
 }
 
 // Start 在 socketDir 中绑定本地 Unix 域套接字并启动 HostCallbackService；

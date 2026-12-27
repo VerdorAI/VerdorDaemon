@@ -988,6 +988,13 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				return
 			}
 		}
+
+		// 网络代理热切换延后休眠：若活跃回合期间发生代理变更且此刻已回归安全空闲态，立即休眠释放旧代理进程（design/0089）。
+		if a.hibernateAfterTurn.Load() && a.session.ActiveTurnID == "" {
+			if a.handleHibernateIfIdle(hibernateReq{idleTTL: 0, forceLRU: true}) {
+				a.hibernateAfterTurn.Store(false)
+			}
+		}
 		if a.parentSessionID != "" {
 			nextSubState := contracts.SubSessionStateCompleted
 			switch finalStatus {

@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -32,9 +34,25 @@ import (
 // `--effort`、`--sandbox`、`--agent`、`--add-dir` 与 `--conversation <external_session_id>`，
 // 并使用无 64 KiB 截断限制的 `bufio.Reader.ReadBytes('\n')` 持续读取 NDJSON 事件流。
 type AntigravityDriver struct {
-	daemonDir string      // 可选守护进程根目录，用于读取托管清单 ~/.verdor/daemon/acp-agents/antigravity/manifest.json
-	poolOnce  sync.Once   // 懒初始化实例级连接池，确保并发测试零串扰
-	pool      *acpMuxPool // 实例级按隔离指纹桶复用的 Antigravity ACP 共享连接池
+	daemonDir string                           // 可选守护进程根目录，用于读取托管清单 ~/.verdor/daemon/acp-agents/antigravity/manifest.json
+	proxyMgr  atomic.Pointer[netproxy.Manager] // 可选守护进程统一网络代理管理器（nil-safe）
+	poolOnce  sync.Once                        // 懒初始化实例级连接池，确保并发测试零串扰
+	pool      *acpMuxPool                      // 实例级按隔离指纹桶复用的 Antigravity ACP 共享连接池
+}
+
+// SetNetworkProxy 注入或替换守护进程统一网络代理管理器（nil-safe）。
+func (d *AntigravityDriver) SetNetworkProxy(mgr *netproxy.Manager) {
+	if d == nil {
+		return
+	}
+	d.proxyMgr.Store(mgr)
+}
+
+func (d *AntigravityDriver) networkProxy() *netproxy.Manager {
+	if d == nil {
+		return nil
+	}
+	return d.proxyMgr.Load()
 }
 
 // NewAntigravityDriver 创建 Antigravity（`agy`）执行引擎驱动实例。
@@ -177,7 +195,7 @@ func (d *AntigravityDriver) Probe(ctx context.Context, cfg *contracts.HarnessCon
 	info.InstallState = corev1.HarnessInstallState_HARNESS_INSTALL_STATE_SYSTEM_INSTALLED
 	info.InstalledSource = resolved.source
 	info.ResolvedBinary = sysBin
-	if loggedIn, _, checked := cachedInspectAntigravityHostLoginStatus(ctx, sysBin); checked {
+	if loggedIn, _, checked := cachedInspectAntigravityHostLoginStatusWithProxy(ctx, sysBin, d.networkProxy()); checked {
 		if loggedIn {
 			info.AuthState = corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED
 		} else {
@@ -221,7 +239,7 @@ func (d *AntigravityDriver) Open(
 	}
 
 	if protoName == antigravityProtocolStreamJSON {
-		return openAntigravityStreamJSON(ctx, resolved.binaryPath, opts, cfg, deps)
+		return openAntigravityStreamJSONWithProxy(ctx, resolved.binaryPath, opts, cfg, deps, d.networkProxy())
 	}
 
 	return d.openAntigravityACP(ctx, resolved.binaryPath, opts, cfg, deps)
@@ -354,7 +372,7 @@ func (d *AntigravityDriver) openAntigravityACP(
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
 ) (contracts.HarnessSession, error) {
-	plan, err := prepareAntigravityACPLaunchPlan(ctx, binPath, opts, cfg, deps)
+	plan, err := prepareAntigravityACPLaunchPlanWithProxy(ctx, binPath, opts, cfg, deps, d.networkProxy())
 	if err != nil {
 		return nil, err
 	}
@@ -382,8 +400,8 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 		args = append(args, extraArgs...)
 	}
 	cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(manifest.EntryCmd, args)
-	baseEnv := enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnv(cfg, opts.HarnessOptions), manifest.Env), filepath.Dir(manifest.EntryCmd))
-	env := buildAntigravityAccountRuntimeEnv(baseEnv, opts.AccountRuntime)
+	baseEnv := enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnvWithProxy(d.networkProxy(), cfg, opts.HarnessOptions), manifest.Env), filepath.Dir(manifest.EntryCmd))
+	env := netproxy.FinalizeChildEnv(buildAntigravityAccountRuntimeEnv(baseEnv, opts.AccountRuntime))
 	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)
 	poolCfg := resolveHarnessPoolConfig(ctx, deps)
 	enableTerminalHost := shouldEnableACPTerminalHost(opts, cfg, deps)
@@ -474,6 +492,17 @@ func prepareAntigravityACPLaunchPlan(
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
 ) (*acpDriverLaunchPlan, error) {
+	return prepareAntigravityACPLaunchPlanWithProxy(ctx, binPath, opts, cfg, deps, nil)
+}
+
+func prepareAntigravityACPLaunchPlanWithProxy(
+	ctx context.Context,
+	binPath string,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+	proxyMgr *netproxy.Manager,
+) (*acpDriverLaunchPlan, error) {
 	isoProbe := ProbeAntigravityIsolation(ctx, binPath)
 	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
 	isoBuilder := NewIsolationProfileBuilderFromConfig(deps.Config)
@@ -490,7 +519,7 @@ func prepareAntigravityACPLaunchPlan(
 		return nil, err
 	}
 	if wantAuth && !isNonDefault && !isoProfile.HasAuth {
-		if loggedIn, _, checked := inspectAntigravityLoginStatus(ctx, binPath, nil); !checked || !loggedIn {
+		if loggedIn, _, checked := inspectAntigravityLoginStatusWithProxy(ctx, binPath, nil, proxyMgr); !checked || !loggedIn {
 			diag := isoProfile.AuthDiagnostic
 			if diag == "" {
 				diag = "Antigravity 尚未登录，请先运行 `agy login` 完成授权"
@@ -568,8 +597,8 @@ func prepareAntigravityACPLaunchPlan(
 	model := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
 	explicitEffort, _ := contracts.ExtractEffortFromHarnessOptions(opts.HarnessOptions)
 	effort := utility.FirstNonBlank(explicitEffort, configOption(cfg, "effort"), configOption(cfg, "thought_level"))
-	baseEnv := enrichedProcessEnv(buildProcessEnv(cfg, opts.HarnessOptions), filepath.Dir(binPath))
-	env := buildAntigravityAccountRuntimeEnv(baseEnv, opts.AccountRuntime)
+	baseEnv := enrichedProcessEnv(buildProcessEnvWithProxy(proxyMgr, cfg, opts.HarnessOptions), filepath.Dir(binPath))
+	env := netproxy.FinalizeChildEnv(buildAntigravityAccountRuntimeEnv(baseEnv, opts.AccountRuntime))
 	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)
 
 	baseLaunchCfg := ACPLaunchConfig{
@@ -645,6 +674,17 @@ func openAntigravityStreamJSON(
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
 ) (contracts.HarnessSession, error) {
+	return openAntigravityStreamJSONWithProxy(ctx, binPath, opts, cfg, deps, nil)
+}
+
+func openAntigravityStreamJSONWithProxy(
+	ctx context.Context,
+	binPath string,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+	proxyMgr *netproxy.Manager,
+) (contracts.HarnessSession, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -712,7 +752,7 @@ func openAntigravityStreamJSON(
 		return nil, isoErr
 	}
 	if wantAuth && !isNonDefault && !isoProfile.HasAuth {
-		if loggedIn, _, checked := inspectAntigravityLoginStatus(ctx, binPath, nil); !checked || !loggedIn {
+		if loggedIn, _, checked := inspectAntigravityLoginStatusWithProxy(ctx, binPath, nil, proxyMgr); !checked || !loggedIn {
 			_ = stdinR.Close()
 			_ = stdinW.Close()
 			_ = stdoutR.Close()
@@ -730,8 +770,8 @@ func openAntigravityStreamJSON(
 		args = append(args, isoProfile.ExtraStreamArgs...)
 	}
 
-	streamBaseEnv := enrichedProcessEnv(buildProcessEnv(cfg, opts.HarnessOptions), filepath.Dir(binPath))
-	streamEnv := buildAntigravityAccountRuntimeEnv(streamBaseEnv, opts.AccountRuntime)
+	streamBaseEnv := enrichedProcessEnv(buildProcessEnvWithProxy(proxyMgr, cfg, opts.HarnessOptions), filepath.Dir(binPath))
+	streamEnv := netproxy.FinalizeChildEnv(buildAntigravityAccountRuntimeEnv(streamBaseEnv, opts.AccountRuntime))
 	mp, err := sup.StartCommand(context.Background(), supervisor.ProcessSpec{
 		Name:      binPath,
 		Args:      args,

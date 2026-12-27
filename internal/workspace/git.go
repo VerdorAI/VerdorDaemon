@@ -10,18 +10,74 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
+	"weak"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/bluekeyes/go-gitdiff/gitdiff"
 )
+
+// ==============================
+// 导出工作区网络代理注入选项与方法（design/0089 §4.1）
+// ==============================
+
+var (
+	workspaceProxyMu  sync.RWMutex
+	workspaceProxyMap = make(map[weak.Pointer[Manager]]*netproxy.Manager)
+)
+
+// WithNetworkProxy 在构造工作区 [Manager] 时注入统一网络代理管理器（nil-safe）。
+func WithNetworkProxy(mgr *netproxy.Manager) Option {
+	return func(m *Manager) {
+		m.SetNetworkProxy(mgr)
+	}
+}
+
+// SetNetworkProxy 并发安全地为工作区 [Manager] 注入或替换统一网络代理管理器（nil-safe）。
+// 仅对涉及远端 HTTP/HTTPS 网络交互的 Git 子命令（clone/fetch/pull/push/ls-remote/submodule）按 ScopeTerminal 注入代理，
+// 对技能 Git 导入按 ScopeApp 注入代理；高频本地 Git 命令恒定免注入且绝不触碰 GIT_SSH_COMMAND。
+func (m *Manager) SetNetworkProxy(mgr *netproxy.Manager) {
+	if m == nil {
+		return
+	}
+	key := weak.Make(m)
+	workspaceProxyMu.Lock()
+	if mgr == nil {
+		delete(workspaceProxyMap, key)
+		workspaceProxyMu.Unlock()
+		return
+	}
+	_, existed := workspaceProxyMap[key]
+	workspaceProxyMap[key] = mgr
+	workspaceProxyMu.Unlock()
+	if !existed {
+		runtime.AddCleanup(m, func(k weak.Pointer[Manager]) {
+			workspaceProxyMu.Lock()
+			delete(workspaceProxyMap, k)
+			workspaceProxyMu.Unlock()
+		}, key)
+	}
+}
+
+func (m *Manager) networkProxy() *netproxy.Manager {
+	if m == nil {
+		return nil
+	}
+	key := weak.Make(m)
+	workspaceProxyMu.RLock()
+	mgr := workspaceProxyMap[key]
+	workspaceProxyMu.RUnlock()
+	return mgr
+}
 
 // ==============================
 // 导出 Git 状态与 Worktree 管理方法
@@ -787,10 +843,18 @@ func (m *Manager) CommitWorkspaceChanges(ctx context.Context, workspaceRoot, mes
 // 私有 Git 命令执行与输出解析
 // ==============================
 
+func (m *Manager) runGit(ctx context.Context, dir string, args ...string) (string, string, error) {
+	return runGitWithProxy(ctx, dir, m.networkProxy(), args...)
+}
+
 func runGit(ctx context.Context, dir string, args ...string) (string, string, error) {
+	return runGitWithProxy(ctx, dir, nil, args...)
+}
+
+func runGitWithProxy(ctx context.Context, dir string, proxyMgr *netproxy.Manager, args ...string) (string, string, error) {
 	cmdArgs := append([]string{"-C", dir}, args...)
 	cmd := utility.NewHiddenCommandContext(ctx, "git", cmdArgs...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	cmd.Env = buildGitCommandEnv(proxyMgr, args)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -799,6 +863,52 @@ func runGit(ctx context.Context, dir string, args ...string) (string, string, er
 		err = ctx.Err()
 	}
 	return stdout.String(), stderr.String(), err
+}
+
+// buildGitCommandEnv 为 Git 子进程构造环境变量：
+//   - 仅当子命令命中远端网络 I/O 集合（clone/fetch/pull/push/ls-remote/submodule）且 proxyMgr 非空时，
+//     经 ScopeTerminal 注入代理并执行 FinalizeChildEnv；
+//   - 高频本地只读/写命令（status/diff/log/rev-parse/branch/worktree 等）保持零代理开销且不唤醒本地桥接；
+//   - 始终保留 GIT_TERMINAL_PROMPT=0 与 LC_ALL=C，绝不修改 GIT_SSH_COMMAND。
+func buildGitCommandEnv(proxyMgr *netproxy.Manager, args []string) []string {
+	base := os.Environ()
+	if proxyMgr != nil && isRemoteNetworkGitSubcommand(args) {
+		env := proxyMgr.ApplyProcessEnv(base, netproxy.ScopeTerminal)
+		env = append(env, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+		return netproxy.FinalizeChildEnv(env)
+	}
+	return append(base, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+}
+
+// isRemoteNetworkGitSubcommand 判定给定的 git 参数列表（跳过前置全局选项）是否属于会发起远端网络交互的子命令。
+func isRemoteNetworkGitSubcommand(args []string) bool {
+	switch extractGitSubcommand(args) {
+	case "clone", "fetch", "pull", "push", "ls-remote", "submodule":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractGitSubcommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		if a == "" {
+			continue
+		}
+		if a == "--" {
+			return ""
+		}
+		if strings.HasPrefix(a, "-") {
+			switch a {
+			case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env":
+				i++
+			}
+			continue
+		}
+		return strings.ToLower(a)
+	}
+	return ""
 }
 
 func isGitRepo(ctx context.Context, dir string) (bool, string) {

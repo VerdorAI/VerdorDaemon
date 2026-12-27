@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +21,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -33,11 +36,51 @@ import (
 // 本驱动严格遵守 design/0046 与 design/0048 红线：绝不进入统一 ACP 池，
 // 在 `verdor_managed` 模式下通过白名单净化 `claude-clean/settings.json` 与 `--settings` 保留宿主认证并屏蔽全局 Hook/插件/MCP 污染，
 // 并仅通过内联 `--mcp-config` 与 `${VERDOR_MCP_TOKEN}` 占位符注入会话级 `verdor-mcp-bridge`。
-type ClaudeCodeDriver struct{}
+type ClaudeCodeDriver struct {
+	proxyMu         sync.RWMutex
+	proxyMgr        *netproxy.Manager
+	quotaHTTPClient *http.Client
+}
 
 // NewClaudeCodeDriver 创建 Claude Code 原生双向 `stream-json` 驱动实例。
 func NewClaudeCodeDriver() *ClaudeCodeDriver {
 	return &ClaudeCodeDriver{}
+}
+
+// SetNetworkProxy 注入或替换守护进程统一网络代理管理器（nil-safe），
+// 同步缓存配额探针使用的 ProfileHarness 动态代理 HTTP 客户端。
+func (d *ClaudeCodeDriver) SetNetworkProxy(mgr *netproxy.Manager) {
+	if d == nil {
+		return
+	}
+	var hc *http.Client
+	if mgr != nil {
+		hc = mgr.HTTPClient(netproxy.ProfileHarness, claudeQuotaHTTPTimeout)
+	}
+	d.proxyMu.Lock()
+	d.proxyMgr = mgr
+	d.quotaHTTPClient = hc
+	d.proxyMu.Unlock()
+}
+
+func (d *ClaudeCodeDriver) networkProxy() *netproxy.Manager {
+	if d == nil {
+		return nil
+	}
+	d.proxyMu.RLock()
+	mgr := d.proxyMgr
+	d.proxyMu.RUnlock()
+	return mgr
+}
+
+func (d *ClaudeCodeDriver) quotaClient() *http.Client {
+	if d == nil {
+		return nil
+	}
+	d.proxyMu.RLock()
+	hc := d.quotaHTTPClient
+	d.proxyMu.RUnlock()
+	return hc
 }
 
 // Kind 返回 [corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE]。
@@ -211,7 +254,7 @@ func (d *ClaudeCodeDriver) WarmupAccount(
 		IsoProbe:        isoProbe,
 		WarmupNoPersist: true,
 	})
-	env := buildClaudeProcessEnvWithAccount(binaryPath, isoProfile, account, cfg, opts, nil)
+	env := buildClaudeProcessEnvWithProxy(d.networkProxy(), binaryPath, isoProfile, account, cfg, opts, nil)
 
 	initCtx, cancel := context.WithTimeout(ctx, claudeWarmupTimeout)
 	defer cancel()
@@ -369,6 +412,7 @@ func (d *ClaudeCodeDriver) Open(
 		Account:                opts.AccountRuntime,
 		Cfg:                    cfg,
 		Opts:                   opts.HarnessOptions,
+		ProxyMgr:               d.networkProxy(),
 	}
 
 	sess := newClaudeSession(sup, launchCfg)
@@ -557,6 +601,7 @@ type claudeLaunchConfig struct {
 	Account            *contracts.ResolvedHarnessAccount
 	Cfg                *contracts.HarnessConfigEntry
 	Opts               map[string]string
+	ProxyMgr           *netproxy.Manager
 	WarmupNoPersist    bool
 	SkipStrictMCP      bool
 }
@@ -655,7 +700,19 @@ func buildClaudeProcessEnvWithAccount(
 	opts map[string]string,
 	mcpSpec *contracts.MCPBridgeSpec,
 ) []string {
-	env := buildProcessEnv(cfg, opts)
+	return buildClaudeProcessEnvWithProxy(nil, binaryPath, isoProfile, account, cfg, opts, mcpSpec)
+}
+
+func buildClaudeProcessEnvWithProxy(
+	proxyMgr *netproxy.Manager,
+	binaryPath string,
+	isoProfile *ClaudeIsolationProfile,
+	account *contracts.ResolvedHarnessAccount,
+	cfg *contracts.HarnessConfigEntry,
+	opts map[string]string,
+	mcpSpec *contracts.MCPBridgeSpec,
+) []string {
+	env := buildProcessEnvWithProxy(proxyMgr, cfg, opts)
 	env = enrichedProcessEnv(env, filepath.Dir(binaryPath))
 	if isoProfile != nil && strings.TrimSpace(isoProfile.ClaudeConfigDir) != "" {
 		env = setProcessEnvKey(env, "CLAUDE_CONFIG_DIR", strings.TrimSpace(isoProfile.ClaudeConfigDir))
@@ -666,7 +723,7 @@ func buildClaudeProcessEnvWithAccount(
 	if mcpSpec != nil && strings.TrimSpace(mcpSpec.Token) != "" {
 		env = setProcessEnvKey(env, contracts.EnvMCPBridgeToken, strings.TrimSpace(mcpSpec.Token))
 	}
-	return env
+	return netproxy.FinalizeChildEnv(env)
 }
 
 func extractClaudeConfiguredModelsForRun(

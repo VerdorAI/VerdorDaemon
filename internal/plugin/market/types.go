@@ -18,6 +18,8 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
+	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
 )
 
 // ==============================
@@ -369,6 +371,7 @@ type ServiceConfig struct {
 	TargetArch     string                                               // 目标体系结构覆盖项（为空默认 runtime.GOARCH）
 	HTTPClient     *http.Client                                         // 可选：元数据与目录请求客户端（缺省使用 DefaultHTTPTimeout）
 	DownloadClient *http.Client                                         // 可选：包体下载客户端（缺省使用 DefaultDownloadTimeout）
+	NetworkProxy   *netproxy.Manager                                    // 可选：全链路网络代理中枢（ProfileApp / ScopeApp）
 	IndexCacheTTL  time.Duration                                        // 静态索引内存缓存 TTL（缺省 DefaultIndexCacheTTL）
 	LoadSecrets    func(pluginID string) (map[string]string, error)     // 可选：读取已有插件隔离密钥以填充 env_requirements.is_set
 	SaveSecrets    func(pluginDataDir string, values map[string]string) error // 可选：持久化插件隔离密钥
@@ -377,12 +380,15 @@ type ServiceConfig struct {
 
 // Service 是 VerdorDaemon 多源扩展市场的核心引擎，负责源管理、多源检索、预审、强校验安装与更新检查。
 type Service struct {
-	cfg            ServiceConfig
-	httpClient     *http.Client
-	downloadClient *http.Client
-	targetOS       string
-	targetArch     string
-	indexCacheTTL  time.Duration
+	cfg                  ServiceConfig
+	httpClient           *http.Client
+	downloadClient       *http.Client
+	customHTTPClient     bool
+	customDownloadClient bool
+	proxyMgr             *netproxy.Manager
+	targetOS             string
+	targetArch           string
+	indexCacheTTL        time.Duration
 
 	mu               sync.RWMutex
 	memSources       []contracts.MarketSourceConfig   // 当 cfg.Sources 为 nil 时的内存源表
@@ -422,18 +428,98 @@ func NewService(cfg ServiceConfig) *Service {
 		ttl = DefaultIndexCacheTTL
 	}
 
-	return &Service{
-		cfg:            cfg,
-		httpClient:     httpClient,
-		downloadClient: dlClient,
-		targetOS:       targetOS,
-		targetArch:     targetArch,
-		indexCacheTTL:  ttl,
-		memSources:     []contracts.MarketSourceConfig{DefaultOfficialSource()},
-		sourceStats:    make(map[string]*sourceRuntimeStatus),
-		indexCache:     make(map[string]*cachedStaticSnapshot),
-		homeDir:        strings.TrimSpace(cfg.HomeDir),
+	svc := &Service{
+		cfg:                  cfg,
+		httpClient:           httpClient,
+		downloadClient:       dlClient,
+		customHTTPClient:     cfg.HTTPClient != nil,
+		customDownloadClient: cfg.DownloadClient != nil,
+		targetOS:             targetOS,
+		targetArch:           targetArch,
+		indexCacheTTL:        ttl,
+		memSources:           []contracts.MarketSourceConfig{DefaultOfficialSource()},
+		sourceStats:          make(map[string]*sourceRuntimeStatus),
+		indexCache:           make(map[string]*cachedStaticSnapshot),
+		homeDir:              strings.TrimSpace(cfg.HomeDir),
 	}
+	if cfg.NetworkProxy != nil {
+		svc.SetNetworkProxy(cfg.NetworkProxy)
+	}
+	return svc
+}
+
+// SetNetworkProxy 注入或更新市场服务使用的全链路网络代理中枢（ProfileApp / ScopeApp），
+// 同步切换目录查询客户端、包体下载客户端与 Agent 市场 Git/导入通道（design/0089 §4.1）。
+func (s *Service) SetNetworkProxy(mgr *netproxy.Manager) {
+	if s == nil {
+		return
+	}
+	var newHTTP, newDL *http.Client
+	if mgr != nil {
+		newHTTP = hardenRedirectAuthClient(mgr.HTTPClient(netproxy.ProfileApp, DefaultHTTPTimeout), DefaultHTTPTimeout)
+		newDL = hardenRedirectAuthClient(mgr.HTTPClient(netproxy.ProfileApp, DefaultDownloadTimeout), DefaultDownloadTimeout)
+	} else {
+		newHTTP = hardenRedirectAuthClient(nil, DefaultHTTPTimeout)
+		newDL = hardenRedirectAuthClient(nil, DefaultDownloadTimeout)
+	}
+	s.mu.Lock()
+	s.proxyMgr = mgr
+	if !s.customHTTPClient {
+		s.httpClient = newHTTP
+	}
+	if !s.customDownloadClient {
+		s.downloadClient = newDL
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) currentHTTPClient() *http.Client {
+	s.mu.RLock()
+	cli := s.httpClient
+	s.mu.RUnlock()
+	return cli
+}
+
+func (s *Service) currentDownloadClient() *http.Client {
+	s.mu.RLock()
+	cli := s.downloadClient
+	s.mu.RUnlock()
+	return cli
+}
+
+func (s *Service) currentNetworkProxy() *netproxy.Manager {
+	s.mu.RLock()
+	mgr := s.proxyMgr
+	s.mu.RUnlock()
+	return mgr
+}
+
+func (s *Service) gitProcessEnv() []string {
+	mgr := s.currentNetworkProxy()
+	var env []string
+	if mgr != nil {
+		env = mgr.ApplyProcessEnv(os.Environ(), netproxy.ScopeApp)
+	} else {
+		env = os.Environ()
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0")
+}
+
+func (s *Service) importerFetchOptions() importer.FetchOptions {
+	s.mu.RLock()
+	mgr := s.proxyMgr
+	httpCli := s.httpClient
+	customHTTP := s.customHTTPClient
+	s.mu.RUnlock()
+
+	var opts importer.FetchOptions
+	if mgr != nil {
+		opts.HTTPClient = httpCli
+		opts.GitEnv = mgr.ApplyProcessEnv(os.Environ(), netproxy.ScopeApp)
+	} else if customHTTP {
+		opts.HTTPClient = httpCli
+	}
+	return opts
 }
 
 // DefaultOfficialSource 返回内置默认官方市场源配置（`https://plugins.verdor.dev`，默认双区聚合 `hybrid`）。

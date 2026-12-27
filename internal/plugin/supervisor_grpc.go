@@ -10,6 +10,7 @@ import (
 	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 )
 
 // ==============================
@@ -25,6 +26,7 @@ type GrpcSupervisorConfig struct {
 	CrashWindow        time.Duration                                // 崩溃熔断统计滑动窗口时长
 	CrashTripThreshold int                                          // 滑动窗口内触发自动熔断的崩溃次数阈值
 	OnCircuitTrip      func(pluginID, workspaceRoot, reason string) // 崩溃熔断首次触发时调用的可选通知回调
+	NetworkProxy       *netproxy.Manager                            // 可选全链路网络代理中枢（按 network:* 最小权限门禁注入 ScopeApp）
 }
 
 // GrpcSupervisor 通过本地 UDS 或回环 TCP 按需监管外部 go-grpc-plugins 子进程，
@@ -32,6 +34,9 @@ type GrpcSupervisorConfig struct {
 type GrpcSupervisor struct {
 	cfg      GrpcSupervisorConfig // 监督器运行时配置
 	callback *HostCallbackHub     // 宿主能力反向代理中心，用于签发/吊销子进程回调令牌
+
+	proxyMu  sync.RWMutex      // 保护动态注入的 proxyMgr
+	proxyMgr *netproxy.Manager // 可选全链路网络代理中枢
 
 	mu    sync.Mutex                     // 保护 procs 注册表的互斥锁
 	procs map[string]*managedGrpcProcess // 受管子进程状态表，键格式为 workspaceRoot + "\x00" + pluginID
@@ -64,11 +69,33 @@ func NewGrpcSupervisor(callback *HostCallbackHub, cfg GrpcSupervisorConfig) *Grp
 	s := &GrpcSupervisor{
 		cfg:        cfg,
 		callback:   callback,
+		proxyMgr:   cfg.NetworkProxy,
 		procs:      make(map[string]*managedGrpcProcess),
 		stopReaper: make(chan struct{}),
 	}
 	go s.reapIdleLoop()
 	return s
+}
+
+// SetNetworkProxy 注入或更新外部 gRPC 插件子进程使用的全链路网络代理中枢（design/0089 §4.1）。
+// 仅具备 network:* 授权的插件可按 ScopeApp 获得代理/桥接环境，零网络权限插件强制剥离代理变量。
+func (s *GrpcSupervisor) SetNetworkProxy(mgr *netproxy.Manager) {
+	if s == nil {
+		return
+	}
+	s.proxyMu.Lock()
+	s.proxyMgr = mgr
+	s.proxyMu.Unlock()
+}
+
+func (s *GrpcSupervisor) currentNetworkProxy() *netproxy.Manager {
+	if s == nil {
+		return nil
+	}
+	s.proxyMu.RLock()
+	mgr := s.proxyMgr
+	s.proxyMu.RUnlock()
+	return mgr
 }
 
 // IsTripped 报告指定作用域下的插件当前是否因频繁崩溃而处于熔断禁用状态及原因。

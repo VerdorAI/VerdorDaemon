@@ -13,6 +13,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 )
 
 // ==============================
@@ -104,10 +105,10 @@ func (d *AntigravityDriver) WarmupAccount(
 			ProviderID:    "antigravity",
 			Command:       cmdPath,
 			Args:          wrappedArgs,
-			Env: buildAntigravityAccountRuntimeEnv(
-				enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnv(cfg, opts), m.Env), filepath.Dir(m.EntryCmd)),
+			Env: netproxy.FinalizeChildEnv(buildAntigravityAccountRuntimeEnv(
+				enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnvWithProxy(d.networkProxy(), cfg, opts), m.Env), filepath.Dir(m.EntryCmd)),
 				account,
-			),
+			)),
 			SessionID:     "warmup-antigravity",
 			WorkspaceRoot: tmpDir,
 			EffectiveCWD:  tmpDir,
@@ -133,7 +134,7 @@ func (d *AntigravityDriver) WarmupAccount(
 		IsolationMode:  opts["isolation_mode"],
 	}
 
-	plan, err := prepareAntigravityACPLaunchPlan(warmupCtx, resolved.binaryPath, openOpts, cfg, deps)
+	plan, err := prepareAntigravityACPLaunchPlanWithProxy(warmupCtx, resolved.binaryPath, openOpts, cfg, deps, d.networkProxy())
 	if err != nil {
 		res := classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, err)
 		res.AccountID = accountID
@@ -176,7 +177,7 @@ func (d *ACPDriver) Warmup(
 		IsolationMode:  opts["isolation_mode"],
 	}
 
-	plan, err := prepareACPLaunchPlan(warmupCtx, openOpts, cfg, deps)
+	plan, err := prepareACPLaunchPlanWithProxy(warmupCtx, openOpts, cfg, deps, d.networkProxy())
 	if err != nil {
 		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ACP, err), nil
 	}

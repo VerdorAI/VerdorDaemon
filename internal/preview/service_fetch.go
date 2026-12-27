@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -31,6 +33,14 @@ type WebPreviewOption func(*WebPreviewService)
 func WithHTTPClientForTest(client *http.Client) WebPreviewOption {
 	return func(s *WebPreviewService) {
 		s.client = client
+		s.customClient = client != nil
+	}
+}
+
+// WithWebNetworkProxy 为网页 OG 抓取与关联图片代理注入全链路网络代理中枢（ProfileApp + 双路径 SSRF）。
+func WithWebNetworkProxy(mgr *netproxy.Manager) WebPreviewOption {
+	return func(s *WebPreviewService) {
+		s.proxyMgr = mgr
 	}
 }
 
@@ -68,7 +78,10 @@ func WithImageProxy(proxy *CardImageProxy) WebPreviewOption {
 // WebPreviewService 在严格的 SSRF、响应体积、并发槽位、超时与反爬虫过滤约束下抓取公开网页
 // HTML <head> 元数据，并通过 [CardImageProxy] 代理提取主图与站点图标。
 type WebPreviewService struct {
+	clientMu            sync.RWMutex
 	client              *http.Client                                 // 执行网页抓取的安全 HTTP 客户端
+	customClient        bool                                         // 标记是否由测试显式注入自定义客户端
+	proxyMgr            *netproxy.Manager                            // 可选全链路网络代理中枢（ProfileApp）
 	imageProxy          *CardImageProxy                              // 负责安全抓取并编码主图与 favicon 的代理
 	cache               *ttlLRU[string, *corev1.PreviewLinkResponse] // 按规范化 URL 缓存成功与失败响应的 LRU
 	sem                 chan struct{}                                // 限制出站并发抓取数量的有界信号量
@@ -116,9 +129,17 @@ func NewWebPreviewService(opts ...WebPreviewOption) *WebPreviewService {
 		if s.cookieProvider != nil {
 			imgOpts = append(imgOpts, WithImageCookieProvider(s.cookieProvider))
 		}
+		if s.proxyMgr != nil {
+			imgOpts = append(imgOpts, WithImageNetworkProxy(s.proxyMgr))
+		}
 		s.imageProxy = NewCardImageProxy(imgOpts...)
-	} else if s.cookieProvider != nil {
-		s.imageProxy.SetCookieProvider(s.cookieProvider)
+	} else {
+		if s.cookieProvider != nil {
+			s.imageProxy.SetCookieProvider(s.cookieProvider)
+		}
+		if s.proxyMgr != nil {
+			s.imageProxy.SetNetworkProxy(s.proxyMgr)
+		}
 	}
 
 	if s.client == nil {
@@ -127,11 +148,37 @@ func NewWebPreviewService(opts ...WebPreviewOption) *WebPreviewService {
 			maxRedirects:        maxWebRedirects,
 			disableCompression:  true, // 由 decodeResponseBody 强制执行解压后 512 KiB 体积限制。
 			allowPrivateForTest: s.allowPrivateForTest,
+			proxyMgr:            s.proxyMgr,
 			resolver:            s.resolver,
 			dialRaw:             s.dialRaw,
 		})
 	}
 	return s
+}
+
+// SetNetworkProxy 动态注入或更新网页 OG 抓取与关联图片代理的网络代理中枢（ProfileApp + 双路径 SSRF）。
+func (s *WebPreviewService) SetNetworkProxy(mgr *netproxy.Manager) {
+	if s == nil {
+		return
+	}
+	s.clientMu.Lock()
+	s.proxyMgr = mgr
+	if !s.customClient {
+		s.client = newSafeHTTPClient(safeClientConfig{
+			timeout:             s.timeout,
+			maxRedirects:        maxWebRedirects,
+			disableCompression:  true,
+			allowPrivateForTest: s.allowPrivateForTest,
+			proxyMgr:            mgr,
+			resolver:            s.resolver,
+			dialRaw:             s.dialRaw,
+		})
+	}
+	imgProxy := s.imageProxy
+	s.clientMu.Unlock()
+	if imgProxy != nil {
+		imgProxy.SetNetworkProxy(mgr)
+	}
 }
 
 // Preview 抓取公开 http(s) URL 的网页头部信息并构建清洗后的 [corev1.PreviewLinkResponse]。
@@ -284,7 +331,11 @@ func (s *WebPreviewService) fetchAndBuild(ctx context.Context, targetURL string,
 		}
 	}
 
-	httpResp, err := s.client.Do(req)
+	s.clientMu.RLock()
+	client := s.client
+	s.clientMu.RUnlock()
+
+	httpResp, err := client.Do(req)
 	if err != nil {
 		return webFailure(fmt.Sprintf("fetch failed: %v", err))
 	}

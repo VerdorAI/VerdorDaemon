@@ -14,6 +14,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"google.golang.org/grpc/codes"
@@ -45,6 +46,7 @@ type NoticePublisher interface {
 type ManagerConfig struct {
 	Supervisor        *supervisor.ProcessSupervisor // 进程组监控器，用于登记与级联终止后台 PTY 进程树；为 nil 时退化为单进程管理
 	Workspace         contracts.WorkspaceManager    // 工作区管理器，用于校验并解析用户终端的 workspace_root；为 nil 时跳过校验
+	NetworkProxy      *netproxy.Manager             // 可选统一网络代理管理器，用于新派生 PTY/命令按作用域注入代理环境变量
 	NoticePublisher   NoticePublisher               // 任务状态变更通知发布器；为 nil 时不发布全局通知
 	DaemonEpoch       string                        // 当前守护进程启动纪元标识，写入订阅心跳帧与持久化任务记录中
 	HeartbeatInterval time.Duration                 // 流订阅心跳发送间隔；小于等于 0 时回退为 25 秒
@@ -61,6 +63,7 @@ type RuntimeDeps struct {
 	NoticePublisher NoticePublisher                      // 全局后台任务状态变更通知发布器
 	ExternalStopper contracts.ExternalTaskStopper        // 可选外部引擎协议原生单任务直停路由器（如 Claude stop_task）
 	OnUserStopped   contracts.TaskUserStoppedHook        // 可选用户主动直停后的会话时间线原位收敛钩子
+	NetworkProxy    *netproxy.Manager                    // 可选统一网络代理管理器（非 nil 时注入替换）
 	DaemonEpoch     string                               // 可选覆盖当前守护进程代际标识
 }
 
@@ -88,6 +91,7 @@ type BackgroundManager struct {
 
 	supervisor        *supervisor.ProcessSupervisor // 进程组追踪与级联查杀器
 	workspace         contracts.WorkspaceManager    // 工作区根目录合法性校验器
+	proxyMgr          atomic.Pointer[netproxy.Manager] // 可选守护进程统一网络代理管理器（nil-safe）
 	heartbeatInterval time.Duration                 // 订阅流心跳周期
 	ringBufferBytes   int                           // 单任务字节环形缓冲区容量
 
@@ -127,7 +131,7 @@ func NewBackgroundManager(cfg ManagerConfig) *BackgroundManager {
 	} else if ringBytes > MaxRingBufferBytes {
 		ringBytes = MaxRingBufferBytes
 	}
-	return &BackgroundManager{
+	m := &BackgroundManager{
 		supervisor:        cfg.Supervisor,
 		workspace:         cfg.Workspace,
 		noticePublisher:   cfg.NoticePublisher,
@@ -139,6 +143,25 @@ func NewBackgroundManager(cfg ManagerConfig) *BackgroundManager {
 		tasks:             make(map[string]*managedTask),
 		acpHandles:        make(map[string]*managedTask),
 	}
+	m.proxyMgr.Store(cfg.NetworkProxy)
+	return m
+}
+
+// SetNetworkProxy 并发安全地注入或替换守护进程统一网络代理管理器（nil-safe）。
+// 新创建的 USER_PTY / AGENT_PTY 与 ACP 受管命令按 ScopeTerminal 注入代理，隔离认证 PTY 按 ScopeHarness 注入代理；
+// 绝不向已运行中的 PTY 强写 stdin 或修改用户 Shell 启动脚本（design/0089 §4.1）。
+func (m *BackgroundManager) SetNetworkProxy(mgr *netproxy.Manager) {
+	if m == nil {
+		return
+	}
+	m.proxyMgr.Store(mgr)
+}
+
+func (m *BackgroundManager) networkProxy() *netproxy.Manager {
+	if m == nil {
+		return nil
+	}
+	return m.proxyMgr.Load()
 }
 
 // SetRuntimeDeps 并发安全地注入仓储、滚存日志库、脱敏函数、自动化投影器与通知发布器。
@@ -168,6 +191,9 @@ func (m *BackgroundManager) SetRuntimeDeps(deps RuntimeDeps) {
 	}
 	if deps.OnUserStopped != nil {
 		m.onUserStopped = deps.OnUserStopped
+	}
+	if deps.NetworkProxy != nil {
+		m.proxyMgr.Store(deps.NetworkProxy)
 	}
 	if epoch := strings.TrimSpace(deps.DaemonEpoch); epoch != "" {
 		m.daemonEpoch = epoch

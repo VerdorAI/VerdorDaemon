@@ -148,7 +148,17 @@
     "DISCOVERY_DIR_NOT_DIRECTORY": "The specified path is not a folder. Choose a directory and try again.",
     "DISCOVERY_DIR_LIMIT_EXCEEDED": "Custom discovery folders have reached the maximum limit (16). Remove an unused folder before adding another.",
     "EXTERNAL_CAPABILITY_HASH_MISMATCH": "This externally discovered extension changed since the last scan. Rescan and review it before confirming.",
-    "EXTERNAL_CAPABILITY_READONLY_UNINSTALL_FORBIDDEN": "Externally discovered extensions are read-only and cannot be uninstalled from disk. Disable it in Verdor instead."
+    "EXTERNAL_CAPABILITY_READONLY_UNINSTALL_FORBIDDEN": "Externally discovered extensions are read-only and cannot be uninstalled from disk. Disable it in Verdor instead.",
+    "PROXY_INVALID_MODE": "Unsupported proxy mode. Choose system, manual, or direct.",
+    "PROXY_INVALID_PROTOCOL": "Unsupported proxy protocol. Only HTTP, HTTPS, and SOCKS5 are supported.",
+    "PROXY_INVALID_HOST": "Invalid proxy host. Enter a hostname or IP address without credentials or path.",
+    "PROXY_INVALID_PORT": "Proxy port must be between 1 and 65535.",
+    "PROXY_INVALID_BYPASS_RULE": "Invalid bypass rule or bypass list limit exceeded (up to 128 rules).",
+    "PROXY_AUTH_REENTER_REQUIRED": "Proxy protocol, host, or port changed. Re-enter the password or clear authentication to protect your credentials.",
+    "PROXY_AUTH_REQUIRED": "Proxy authentication was rejected. Check your username and password and try again.",
+    "PROXY_UNREACHABLE": "Unable to reach the proxy server. Verify it is running and the host and port are correct.",
+    "PROXY_TIMEOUT": "Timed out connecting to the test target through the proxy. Check your proxy server or network.",
+    "PROXY_TARGET_REJECTED": "Unsupported test target URL. Only public HTTP or HTTPS URLs are allowed."
   },
   "session": {
     "new_chat": "New Chat",

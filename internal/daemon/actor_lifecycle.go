@@ -229,6 +229,21 @@ func (a *SessionActor) HasLiveHarness() bool {
 	return a.currentHarness() != nil
 }
 
+// RequestProxyRefreshHibernate 在网络代理变更后尝试平滑休眠外部引擎会话以切入新代理环境（design/0089）：
+// 若当前空闲则立即休眠释放旧进程；若当前存在运行中回合或待决审批，则置位 hibernateAfterTurn
+// 在本轮结算且队列空闲后自动休眠，绝不强杀正在生成的回复。
+func (a *SessionActor) RequestProxyRefreshHibernate(ctx context.Context) bool {
+	if a == nil || a.currentHarness() == nil {
+		return false
+	}
+	if a.HibernateIfIdle(ctx, 0, true) {
+		a.hibernateAfterTurn.Store(false)
+		return true
+	}
+	a.hibernateAfterTurn.Store(true)
+	return false
+}
+
 // ==============================
 // 私有唤醒单飞、休眠卸载与冷 Actor 驱逐实现
 // ==============================

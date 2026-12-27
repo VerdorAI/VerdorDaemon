@@ -19,6 +19,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -251,7 +252,7 @@ func (m *Manager) ImportSkill(ctx context.Context, req *corev1.ImportSkillReques
 		if err := validateSkillGitURI(sourceURI); err != nil {
 			return nil, err
 		}
-		srcSkillDir, cleanupSrc, err = cloneSkillGitSource(ctx, sourceURI, slug)
+		srcSkillDir, cleanupSrc, err = cloneSkillGitSourceWithProxy(ctx, sourceURI, slug, m.networkProxy())
 		if err != nil {
 			return nil, err
 		}
@@ -653,6 +654,10 @@ func validateSkillGitURI(raw string) error {
 }
 
 func cloneSkillGitSource(ctx context.Context, uri, targetSlug string) (skillDir string, cleanup func(), err error) {
+	return cloneSkillGitSourceWithProxy(ctx, uri, targetSlug, nil)
+}
+
+func cloneSkillGitSourceWithProxy(ctx context.Context, uri, targetSlug string, proxyMgr *netproxy.Manager) (skillDir string, cleanup func(), err error) {
 	tmpDir, err := os.MkdirTemp("", "verdor-skill-git-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("create temp git clone dir: %w", err)
@@ -667,7 +672,7 @@ func cloneSkillGitSource(ctx context.Context, uri, targetSlug string) (skillDir 
 	defer cancel()
 
 	cmd := utility.NewHiddenCommandContext(cloneCtx, "git", "clone", "--depth", "1", "--single-branch", "--", uri, tmpDir)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1")
+	cmd.Env = buildSkillGitCloneEnv(proxyMgr)
 	out, runErr := cmd.CombinedOutput()
 	if runErr != nil {
 		cleanupFn()
@@ -683,6 +688,17 @@ func cloneSkillGitSource(ctx context.Context, uri, targetSlug string) (skillDir 
 		return "", nil, locErr
 	}
 	return located, cleanupFn, nil
+}
+
+// buildSkillGitCloneEnv 按 design/0089 §4.1 为技能 Git 导入注入 ScopeApp 代理环境并经 FinalizeChildEnv 后置收口，
+// 同时保留 GIT_TERMINAL_PROMPT=0、LC_ALL=C、GIT_CONFIG_NOSYSTEM=1 且绝不修改 GIT_SSH_COMMAND。
+func buildSkillGitCloneEnv(proxyMgr *netproxy.Manager) []string {
+	base := os.Environ()
+	if proxyMgr != nil {
+		base = proxyMgr.ApplyProcessEnv(base, netproxy.ScopeApp)
+	}
+	base = append(base, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1")
+	return netproxy.FinalizeChildEnv(base)
 }
 
 // locateClonedSkillDir 在浅克隆仓库根目录或唯一直接子目录中定位合法的 SKILL.md 所在目录。

@@ -11,6 +11,7 @@ import (
 
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
@@ -50,6 +51,7 @@ type hubRelayController struct {
 	mu                 sync.Mutex
 	svcsReady          bool
 	svcs               transport.Services
+	proxyMgr           *netproxy.Manager
 	directMetaProvider transport.DirectMetaProvider
 	onStateChanged     func()
 	instances          map[string]*managedHubRelay
@@ -79,6 +81,37 @@ func (c *hubRelayController) SetDirectMetaProvider(fn transport.DirectMetaProvid
 	c.mu.Lock()
 	c.directMetaProvider = fn
 	c.mu.Unlock()
+}
+
+// SetNetworkProxy 注入全链路网络代理中枢，用于新建 HubConnector 与热切换重拨（design/0089）。
+func (c *hubRelayController) SetNetworkProxy(mgr *netproxy.Manager) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.proxyMgr = mgr
+	c.mu.Unlock()
+}
+
+// OnNetworkProxyChanged 通知所有活跃 VerdorHub 中继连接器按最新代理快照评估路由变化并按需平滑重拨。
+func (c *hubRelayController) OnNetworkProxyChanged(ctx context.Context) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	notifiers := make([]transport.HubProxyNotifier, 0, len(c.instances))
+	for _, m := range c.instances {
+		if m == nil || m.instance == nil || m.instance.plugin == nil {
+			continue
+		}
+		if n, ok := m.instance.plugin.(transport.HubProxyNotifier); ok {
+			notifiers = append(notifiers, n)
+		}
+	}
+	c.mu.Unlock()
+	for _, n := range notifiers {
+		n.OnNetworkProxyChanged(ctx)
+	}
 }
 
 // SetOnHubStateChanged 注册连接器状态切换（如进入 HubStateRevoked）时的无锁异步通知回调。
@@ -154,6 +187,7 @@ func (c *hubRelayController) ReloadHubRelay(ctx context.Context) error {
 	c.mu.Lock()
 	ready := c.svcsReady
 	svcs := c.svcs
+	proxyMgr := c.proxyMgr
 	directMetaProvider := c.directMetaProvider
 	if !ready {
 		desiredList = nil
@@ -206,8 +240,9 @@ func (c *hubRelayController) ReloadHubRelay(ctx context.Context) error {
 
 		targetEndpoint := target.endpoint
 		_, factory := transport.NewHubRelayPlugin(transport.HubRelayPluginConfig{
-			Key:      hubRelayPluginKey(targetEndpoint),
-			Endpoint: targetEndpoint,
+			Key:          hubRelayPluginKey(targetEndpoint),
+			Endpoint:     targetEndpoint,
+			NetworkProxy: proxyMgr,
 			IdentityProvider: func(cctx context.Context) (*contracts.HostIdentity, error) {
 				return c.cfgMgr.Identity(cctx)
 			},

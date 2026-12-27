@@ -13,11 +13,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 )
 
 // ==============================
@@ -57,8 +61,66 @@ type iconFetchFlight struct {
 }
 
 // ==============================
-// 导出项目探测与图标缓存生命周期方法
+// 导出项目探测、网络代理注入与图标缓存生命周期方法
 // ==============================
+
+type projectProxyBinding struct {
+	mgr       *netproxy.Manager
+	transport http.RoundTripper
+}
+
+var (
+	projectProxyMu       sync.RWMutex
+	projectProxyBindings = make(map[weak.Pointer[Manager]]*projectProxyBinding)
+)
+
+// WithNetworkProxy 为项目管理器注入全链路网络代理中枢（ProfileApp），供 GitHub 组织图标安全抓取使用（design/0089 §4.1）。
+func WithNetworkProxy(mgr *netproxy.Manager) Option {
+	return func(m *Manager) {
+		m.SetNetworkProxy(mgr)
+	}
+}
+
+// SetNetworkProxy 动态注入或更新项目管理器使用的全链路网络代理中枢（ProfileApp）；
+// 传入 nil 时清除代理注入并回退默认 HTTP 传输。
+func (m *Manager) SetNetworkProxy(mgr *netproxy.Manager) {
+	if m == nil {
+		return
+	}
+	wp := weak.Make(m)
+	if mgr == nil {
+		projectProxyMu.Lock()
+		delete(projectProxyBindings, wp)
+		projectProxyMu.Unlock()
+		return
+	}
+	tr := mgr.Transport(netproxy.ProfileApp, repoIconFetchTimeout)
+	projectProxyMu.Lock()
+	_, existed := projectProxyBindings[wp]
+	projectProxyBindings[wp] = &projectProxyBinding{mgr: mgr, transport: tr}
+	projectProxyMu.Unlock()
+	if !existed {
+		runtime.AddCleanup(m, func(key weak.Pointer[Manager]) {
+			projectProxyMu.Lock()
+			delete(projectProxyBindings, key)
+			projectProxyMu.Unlock()
+		}, wp)
+	}
+}
+
+func (m *Manager) networkProxyTransport() http.RoundTripper {
+	if m == nil {
+		return nil
+	}
+	wp := weak.Make(m)
+	projectProxyMu.RLock()
+	binding := projectProxyBindings[wp]
+	projectProxyMu.RUnlock()
+	if binding == nil {
+		return nil
+	}
+	return binding.transport
+}
 
 // repoIconCacheDir 返回守护进程私有的项目图标缓存目录路径（~/.verdor/daemon/cache/repo-icons）。
 func (m *Manager) repoIconCacheDir() string {
@@ -681,7 +743,7 @@ func (m *Manager) fetchAndCacheGitHubIconSingleflight(
 	baseURL := m.iconBaseURL
 	m.iconMu.Unlock()
 
-	dataURL, ok := fetchAndCacheGitHubIcon(ctx, baseURL, cacheDir, repoID, owner)
+	dataURL, ok := fetchAndCacheGitHubIconWithTransport(ctx, baseURL, cacheDir, repoID, owner, m.networkProxyTransport())
 	if ok {
 		// 落盘后再次核对项目是否仍在白名单，避免 UnregisterRepo 并发交错导致孤儿缓存文件残留。
 		if rec, err := m.store.GetRegisteredRepo(ctx, repoID); err != nil || rec == nil {
@@ -715,6 +777,10 @@ func ensurePrivateIconCacheDir(cacheDir string) error {
 }
 
 func fetchAndCacheGitHubIcon(ctx context.Context, baseURL, cacheDir, repoID, owner string) (string, bool) {
+	return fetchAndCacheGitHubIconWithTransport(ctx, baseURL, cacheDir, repoID, owner, nil)
+}
+
+func fetchAndCacheGitHubIconWithTransport(ctx context.Context, baseURL, cacheDir, repoID, owner string, transport http.RoundTripper) (string, bool) {
 	if cacheDir == "" || !repoIDSafePattern.MatchString(repoID) || !githubOwnerPattern.MatchString(owner) {
 		return "", false
 	}
@@ -726,7 +792,8 @@ func fetchAndCacheGitHubIcon(ctx context.Context, baseURL, cacheDir, repoID, own
 
 	isLocalTest := strings.HasPrefix(base, "http://127.0.0.1") || strings.HasPrefix(base, "http://localhost")
 	client := &http.Client{
-		Timeout: repoIconFetchTimeout,
+		Timeout:   repoIconFetchTimeout,
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= repoIconMaxRedirects {
 				return errors.New("too many redirects")

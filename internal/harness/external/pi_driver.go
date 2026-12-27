@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -25,11 +27,28 @@ import (
 // PiDriver 通过 `pi --mode rpc` 接入外部 Pi 编码代理实现 [harness.Driver] 接口。
 // 每次开启会话都会隔离 `--session-dir`（并在配置要求时隔离 `PI_CODING_AGENT_DIR`），
 // 所有文件引用与交互控制均经由标准流 JSONL RPC 通信，绝不向命令行传递 `@file` 参数。
-type PiDriver struct{}
+type PiDriver struct {
+	proxyMgr atomic.Pointer[netproxy.Manager]
+}
 
 // NewPiDriver 创建 Pi 外部执行引擎驱动实例。
 func NewPiDriver() *PiDriver {
 	return &PiDriver{}
+}
+
+// SetNetworkProxy 注入或替换守护进程统一网络代理管理器（nil-safe）。
+func (d *PiDriver) SetNetworkProxy(mgr *netproxy.Manager) {
+	if d == nil {
+		return
+	}
+	d.proxyMgr.Store(mgr)
+}
+
+func (d *PiDriver) networkProxy() *netproxy.Manager {
+	if d == nil {
+		return nil
+	}
+	return d.proxyMgr.Load()
 }
 
 // Kind 返回 [corev1.HarnessKind_HARNESS_KIND_PI]。
@@ -205,7 +224,7 @@ func (d *PiDriver) Open(
 	}
 
 	args := buildPiArgs(sessionDir, effectiveCWD, opts, cfg, isoProfile, isoProbe, bridgePath, permMode, appendSystemPromptFile)
-	env, err := buildPiEnv(daemonDir, binaryPath, opts, cfg, isoProfile, permMode, bridgeAttempted)
+	env, err := buildPiEnvWithProxy(d.networkProxy(), daemonDir, binaryPath, opts, cfg, isoProfile, permMode, bridgeAttempted)
 	if err != nil {
 		if appendSystemPromptFile != "" {
 			_ = os.Remove(appendSystemPromptFile)
@@ -568,7 +587,21 @@ func buildPiEnv(
 	permMode string,
 	bridgeAttempted bool,
 ) ([]string, error) {
-	env := enrichedProcessEnv(nil, filepath.Dir(binaryPath))
+	return buildPiEnvWithProxy(nil, daemonDir, binaryPath, opts, cfg, isoProfile, permMode, bridgeAttempted)
+}
+
+func buildPiEnvWithProxy(
+	proxyMgr *netproxy.Manager,
+	daemonDir string,
+	binaryPath string,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	isoProfile *PiIsolationProfile,
+	permMode string,
+	bridgeAttempted bool,
+) ([]string, error) {
+	env := buildProcessEnvWithProxy(proxyMgr, cfg, opts.HarnessOptions)
+	env = enrichedProcessEnv(env, filepath.Dir(binaryPath))
 	if isoProfile != nil && isoProfile.ProfileDir != "" && (isoProfile.Mode == contracts.HarnessIsolationModeVerdorManaged || isManagedNonDefaultAccount(opts.AccountRuntime)) {
 		env = setProcessEnvKey(env, "PI_CODING_AGENT_DIR", isoProfile.ProfileDir)
 	} else if isManagedNonDefaultAccount(opts.AccountRuntime) {
@@ -602,7 +635,7 @@ func buildPiEnv(
 	if bridgeAttempted {
 		env = setProcessEnvKey(env, "VERDOR_PI_PERMISSION_MODE", permMode)
 	}
-	return env, nil
+	return netproxy.FinalizeChildEnv(env), nil
 }
 
 func resolvePiInitialPermissionMode(opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry, bridgeAttempted bool) string {

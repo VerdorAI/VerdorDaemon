@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -18,6 +19,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -35,8 +37,24 @@ import (
 // 纳入分桶键，杜绝跨会话 `VERDOR_MCP_TOKEN` 串号或连坐 401。
 type CodexDriver struct {
 	cfg      contracts.ConfigManager
+	proxyMgr atomic.Pointer[netproxy.Manager]
 	poolOnce sync.Once
 	pool     *codexMuxPool
+}
+
+// SetNetworkProxy 注入或替换守护进程统一网络代理管理器（nil-safe）。
+func (d *CodexDriver) SetNetworkProxy(mgr *netproxy.Manager) {
+	if d == nil {
+		return
+	}
+	d.proxyMgr.Store(mgr)
+}
+
+func (d *CodexDriver) networkProxy() *netproxy.Manager {
+	if d == nil {
+		return nil
+	}
+	return d.proxyMgr.Load()
 }
 
 // NewCodexDriver 创建 OpenAI Codex 原生 `app-server` 驱动实例。
@@ -285,7 +303,7 @@ func (d *CodexDriver) WarmupAccount(
 	}
 
 	args := buildCodexAppServerArgs(isoProfile, cfg, opts)
-	env := applyAccountEnv(buildCodexProcessEnv(binaryPath, isoProfile, cfg, opts, nil), account)
+	env := buildCodexProcessEnvWithProxy(d.networkProxy(), binaryPath, isoProfile, account, cfg, opts, nil)
 
 	initCtx, cancel := context.WithTimeout(ctx, codexWarmupTimeout)
 	defer cancel()
@@ -423,7 +441,7 @@ func (d *CodexDriver) Open(
 	verdorMode, approvalPolicy, sandboxMode, _ := mapVerdorModeToCodex(initialMode, writableRoots)
 
 	args := buildCodexAppServerArgs(isoProfile, cfg, opts.HarnessOptions)
-	env := applyAccountEnv(buildCodexProcessEnv(binaryPath, isoProfile, cfg, opts.HarnessOptions, opts.MCPBridge), opts.AccountRuntime)
+	env := buildCodexProcessEnvWithProxy(d.networkProxy(), binaryPath, isoProfile, opts.AccountRuntime, cfg, opts.HarnessOptions, opts.MCPBridge)
 	codexHome := ""
 	if isoProfile != nil {
 		codexHome = isoProfile.CodexHomeDir
@@ -823,7 +841,7 @@ func (d *CodexDriver) probeCodexRateLimitsShortLivedAccount(
 	if strings.TrimSpace(codexHome) != "" {
 		isoProfile = &CodexIsolationProfile{CodexHomeDir: strings.TrimSpace(codexHome)}
 	}
-	env := applyAccountEnv(buildCodexProcessEnv(binaryPath, isoProfile, cfg, nil, nil), account)
+	env := buildCodexProcessEnvWithProxy(d.networkProxy(), binaryPath, isoProfile, account, cfg, nil, nil)
 	sup := deps.Supervisor
 	if sup == nil {
 		sup, err = supervisor.NewProcessSupervisor("", "codex-quota-probe")
@@ -898,7 +916,7 @@ func (d *CodexDriver) PurgeExternalSession(ctx context.Context, target contracts
 		}
 	}
 	args := buildCodexAppServerArgs(isoProfile, nil, nil)
-	env := buildCodexProcessEnv(binaryPath, isoProfile, nil, nil, nil)
+	env := buildCodexProcessEnvWithProxy(d.networkProxy(), binaryPath, isoProfile, nil, nil, nil, nil)
 
 	purgeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -1028,15 +1046,28 @@ func buildCodexProcessEnv(
 	opts map[string]string,
 	mcpSpec *contracts.MCPBridgeSpec,
 ) []string {
-	env := buildProcessEnv(cfg, opts)
+	return buildCodexProcessEnvWithProxy(nil, binaryPath, isoProfile, nil, cfg, opts, mcpSpec)
+}
+
+func buildCodexProcessEnvWithProxy(
+	proxyMgr *netproxy.Manager,
+	binaryPath string,
+	isoProfile *CodexIsolationProfile,
+	account *contracts.ResolvedHarnessAccount,
+	cfg *contracts.HarnessConfigEntry,
+	opts map[string]string,
+	mcpSpec *contracts.MCPBridgeSpec,
+) []string {
+	env := buildProcessEnvWithProxy(proxyMgr, cfg, opts)
 	env = enrichedProcessEnv(env, filepath.Dir(binaryPath))
 	if isoProfile != nil && strings.TrimSpace(isoProfile.CodexHomeDir) != "" {
 		env = setProcessEnvKey(env, "CODEX_HOME", strings.TrimSpace(isoProfile.CodexHomeDir))
 	}
+	env = applyAccountEnv(env, account)
 	if mcpSpec != nil && strings.TrimSpace(mcpSpec.Token) != "" {
 		env = setProcessEnvKey(env, contracts.EnvMCPBridgeToken, strings.TrimSpace(mcpSpec.Token))
 	}
-	return env
+	return netproxy.FinalizeChildEnv(env)
 }
 
 func hasCodexCredentialsInConfig(cfg *contracts.HarnessConfigEntry, opts map[string]string) bool {

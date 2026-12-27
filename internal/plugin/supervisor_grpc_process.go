@@ -15,6 +15,7 @@ import (
 	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc"
@@ -86,7 +87,7 @@ func (s *GrpcSupervisor) startLocked(
 
 	cmd := utility.NewHiddenCommand(entrypoint)
 	cmd.Dir = auth.DataDir
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(buildGrpcPluginChildEnv(os.Environ(), auth, s.currentNetworkProxy()),
 		fmt.Sprintf("%s=%s", pluginsdk.EnvMagicCookie, pluginsdk.DefaultMagicCookieValue),
 		fmt.Sprintf("%s=%d", pluginsdk.EnvProtocolVersion, pluginsdk.ProtocolVersion),
 		fmt.Sprintf("%s=%s", pluginsdk.EnvDataDir, auth.DataDir),
@@ -311,9 +312,36 @@ func (s *GrpcSupervisor) stopProcessLocked(p *managedGrpcProcess) {
 	}
 }
 
+func hasNetworkPermission(auth *PluginSessionAuth) bool {
+	if auth == nil || auth.Manifest == nil {
+		return false
+	}
+	for _, perm := range auth.GrantedPermissions {
+		p := strings.TrimSpace(perm)
+		if strings.HasPrefix(p, "network:") && len(p) > len("network:") && auth.Manifest.HasPermission(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// buildGrpcPluginChildEnv 严格按插件 network:* 最小权限门禁构造子进程环境变量（design/0089 §4.1）：
+// 仅当插件已获授任一 network:<host> 权限时按 ScopeApp 注入代理/桥接环境；
+// 零网络权限插件一律剥离全部代理环境变量并锁定回环 NO_PROXY，严禁下发 LocalProxyBridge 凭据。
+func buildGrpcPluginChildEnv(baseEnv []string, auth *PluginSessionAuth, proxyMgr *netproxy.Manager) []string {
+	if !hasNetworkPermission(auth) {
+		return netproxy.StripProxyEnv(baseEnv)
+	}
+	if proxyMgr != nil {
+		return proxyMgr.ApplyProcessEnv(baseEnv, netproxy.ScopeApp)
+	}
+	return netproxy.FinalizeChildEnv(baseEnv)
+}
+
 func dialPluginEndpoint(transportKind, endpoint string) (*grpc.ClientConn, error) {
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithNoProxy(),
 		grpc.WithDefaultCallOptions(
 			grpc.MaxCallRecvMsgSize(16*1024*1024),
 			grpc.MaxCallSendMsgSize(16*1024*1024),

@@ -267,7 +267,13 @@ func (s *BambooSession) resolvePlatformRunner() *platformai.Runner {
 	if s.platformRunner != nil {
 		return s.platformRunner
 	}
-	return platformai.NewRunner(s.cfgMgr).WithClientBuilder(s.clientBuilder)
+	r := platformai.NewRunner(s.cfgMgr).WithClientBuilder(s.clientBuilder)
+	if s.proxyMgrFn != nil {
+		if mgr := s.proxyMgrFn(); mgr != nil {
+			r.SetNetworkProxy(mgr)
+		}
+	}
+	return r
 }
 
 func (s *BambooSession) resolveCurrentModelContextWindow(ctx context.Context, providerID, modelID string) uint64 {

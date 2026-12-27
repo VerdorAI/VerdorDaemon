@@ -93,7 +93,10 @@ func buildComputerTurnTools(auth *contracts.ComputerTurnCredential) []bambootool
 	if auth == nil || strings.TrimSpace(auth.Token) == "" || strings.TrimSpace(auth.EndpointURL) == "" {
 		return nil
 	}
-	client := &http.Client{}
+	// 显式锁定 Proxy: nil 确保本机回环 Computer Use 工具通信永久免疫宿主机代理环境变量（design/0089 §4.1）。
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: nil},
+	}
 	endpoint := strings.TrimSpace(auth.EndpointURL)
 	token := auth.Token
 

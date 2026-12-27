@@ -315,7 +315,7 @@ func (r *Runner) TestCapabilityModel(ctx context.Context, overrideProviderID, ov
 		}
 	}
 
-	client, err := r.clientBuilder(*target)
+	client, err := r.buildClient(*target)
 	if err != nil {
 		code, msg := classifyInvokeErrorForLocale(uiLocale, err)
 		return &corev1.TestCapabilityModelResponse{

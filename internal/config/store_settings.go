@@ -17,6 +17,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 )
 
 // 内置官方扩展市场源常量（design/0037）。
@@ -478,13 +479,164 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		}
 	}
 
+	var proxyAuthToWrite *contracts.AuthConfig
+	var proxyAuthRawTop map[string]json.RawMessage
+	if patch.NetworkProxy != nil {
+		authCfg, rawTop, aErr := m.readAuthUnlocked()
+		if aErr != nil {
+			return nil, aErr
+		}
+		authDirty, pErr := m.applyNetworkProxyPatchUnlocked(cfg, authCfg, patch.NetworkProxy)
+		if pErr != nil {
+			return nil, pErr
+		}
+		if authDirty {
+			proxyAuthToWrite = authCfg
+			proxyAuthRawTop = rawTop
+		}
+	}
+
 	if err := validateSettingsStruct(cfg); err != nil {
 		return nil, err
+	}
+	if proxyAuthToWrite != nil {
+		if err := m.writeAuthUnlocked(proxyAuthToWrite, proxyAuthRawTop); err != nil {
+			return nil, err
+		}
 	}
 	if err := m.writeSettingsUnlocked(cfg); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+func (m *Manager) applyNetworkProxyPatchUnlocked(
+	cfg *contracts.SettingsConfig,
+	authCfg *contracts.AuthConfig,
+	patch *contracts.NetworkProxyPatch,
+) (bool, error) {
+	if cfg.NetworkProxy == nil {
+		cfg.NetworkProxy = &contracts.NetworkProxyConfig{}
+	}
+	oldEndpointKey := contracts.BuildProxyEndpointKey(cfg.NetworkProxy)
+
+	if patch.Mode != nil {
+		cfg.NetworkProxy.Mode = *patch.Mode
+	}
+	if patch.UsePerProtocol != nil {
+		v := *patch.UsePerProtocol
+		cfg.NetworkProxy.UsePerProtocol = &v
+	}
+	applyEndpoint := func(dst **contracts.ProxyEndpointConfig, src *contracts.ProxyEndpointConfig) {
+		if src == nil {
+			return
+		}
+		if strings.TrimSpace(src.Host) == "" && src.Port == 0 {
+			*dst = nil
+			return
+		}
+		cp := *src
+		*dst = &cp
+	}
+	applyEndpoint(&cfg.NetworkProxy.Unified, patch.Unified)
+	applyEndpoint(&cfg.NetworkProxy.HTTP, patch.HTTP)
+	applyEndpoint(&cfg.NetworkProxy.HTTPS, patch.HTTPS)
+	applyEndpoint(&cfg.NetworkProxy.SOCKS5, patch.SOCKS5)
+
+	if patch.BypassPrivateRanges != nil {
+		v := *patch.BypassPrivateRanges
+		cfg.NetworkProxy.BypassPrivateRanges = &v
+	}
+	if patch.BypassList != nil {
+		cp := append([]string(nil), (*patch.BypassList)...)
+		cfg.NetworkProxy.BypassList = &cp
+	}
+	if patch.ApplyToHarnesses != nil {
+		v := *patch.ApplyToHarnesses
+		cfg.NetworkProxy.ApplyToHarnesses = &v
+	}
+	if patch.ApplyToTerminal != nil {
+		v := *patch.ApplyToTerminal
+		cfg.NetworkProxy.ApplyToTerminal = &v
+	}
+
+	if err := ValidateNetworkProxyConfig(cfg.NetworkProxy); err != nil {
+		return false, err
+	}
+
+	newEndpointKey := contracts.BuildProxyEndpointKey(cfg.NetworkProxy)
+	hasExistingAuth := authCfg != nil && authCfg.Proxy != nil && strings.TrimSpace(authCfg.Proxy.Password) != ""
+	existingKey := ""
+	if hasExistingAuth {
+		existingKey = strings.TrimSpace(authCfg.Proxy.EndpointKey)
+		if existingKey == "" {
+			existingKey = oldEndpointKey
+		}
+	}
+
+	authDirty := false
+	clearAuth := patch.ClearAuth != nil && *patch.ClearAuth
+	newPassword := ""
+	hasNewPassword := false
+	if patch.Password != nil && strings.TrimSpace(*patch.Password) != "" {
+		newPassword = *patch.Password
+		if strings.HasPrefix(strings.TrimSpace(newPassword), "!") {
+			return false, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonConfigInvalid,
+				"proxy password cannot use shell command credentials (!command)",
+				nil,
+			)
+		}
+		hasNewPassword = true
+	}
+
+	switch {
+	case clearAuth:
+		if authCfg.Proxy != nil {
+			authCfg.Proxy = nil
+			authDirty = true
+		}
+	case hasNewPassword:
+		user := ""
+		if patch.Username != nil {
+			user = strings.TrimSpace(*patch.Username)
+		} else if authCfg.Proxy != nil {
+			user = strings.TrimSpace(authCfg.Proxy.Username)
+		}
+		authCfg.Proxy = &contracts.ProxyAuthConfig{
+			EndpointKey: newEndpointKey,
+			Username:    user,
+			Password:    newPassword,
+		}
+		authDirty = true
+	default:
+		endpointChanged := existingKey != "" && newEndpointKey != "" && existingKey != newEndpointKey
+		if hasExistingAuth && endpointChanged && contracts.ResolveNetworkProxyMode(cfg.NetworkProxy) == contracts.ProxyModeManual {
+			return false, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonProxyAuthReenterRequired,
+				"proxy protocol, host, or port changed; re-enter password or clear authentication",
+				nil,
+			).WithViolations(contracts.NewFieldViolation("network_proxy.password", contracts.ReasonProxyAuthReenterRequired, nil))
+		}
+		if hasExistingAuth && patch.Username != nil {
+			nextUser := strings.TrimSpace(*patch.Username)
+			if authCfg.Proxy.Username != nextUser || authCfg.Proxy.EndpointKey != newEndpointKey {
+				authCfg.Proxy.Username = nextUser
+				authCfg.Proxy.EndpointKey = newEndpointKey
+				authDirty = true
+			}
+		}
+	}
+
+	cfg.NetworkProxy.UpdatedAtUnixMs = m.now().UnixMilli()
+	return authDirty, nil
+}
+
+func buildStaticNetworkProxySummary(settings *contracts.NetworkProxyConfig, auth *contracts.ProxyAuthConfig) *corev1.NetworkProxySettingsSummary {
+	var mgr *netproxy.Manager
+	return mgr.Summary(settings, auth)
 }
 
 // UpdateHarnessConfig 更新 settings.json 中指定执行引擎 kind 的配置条目并原子写回。
@@ -1254,6 +1406,9 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 		return err
 	}
 	if err := contracts.ValidateRollbackConfig(cfg.Rollback); err != nil {
+		return err
+	}
+	if err := ValidateNetworkProxyConfig(cfg.NetworkProxy); err != nil {
 		return err
 	}
 	if cfg.Automation != nil && cfg.Automation.MaxConcurrentRuns != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/protobuf/proto"
 )
@@ -133,7 +134,7 @@ func (d *AntigravityDriver) ProbeAccountQuota(
 	}
 	resolved := resolveAntigravityLaunchTarget(cfg, nil, daemonDir, antigravityProtocolACP)
 	if resolved.err == nil && resolved.source != "managed" && strings.TrimSpace(resolved.binaryPath) != "" {
-		if snap, handled := probeAntigravityUsageCLIWithAccount(ctx, resolved.binaryPath, cfg, account, now); handled && snap != nil {
+		if snap, handled := probeAntigravityUsageCLIWithAccountProxy(ctx, resolved.binaryPath, cfg, account, d.networkProxy(), now); handled && snap != nil {
 			snap.AccountId = accountID
 			if strings.TrimSpace(snap.MaskedAccount) == "" && maskedIdent != "" {
 				snap.MaskedAccount = maskedIdent
@@ -184,11 +185,22 @@ func probeAntigravityUsageCLIWithAccount(
 	account *contracts.ResolvedHarnessAccount,
 	nowMs int64,
 ) (*corev1.ProviderQuotaSnapshot, bool) {
+	return probeAntigravityUsageCLIWithAccountProxy(ctx, binaryPath, cfg, account, nil, nowMs)
+}
+
+func probeAntigravityUsageCLIWithAccountProxy(
+	ctx context.Context,
+	binaryPath string,
+	cfg *contracts.HarnessConfigEntry,
+	account *contracts.ResolvedHarnessAccount,
+	proxyMgr *netproxy.Manager,
+	nowMs int64,
+) (*corev1.ProviderQuotaSnapshot, bool) {
 	runCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
 	cmd := utility.NewHiddenCommandContext(runCtx, binaryPath, "usage", "--json")
-	cmd.Env = buildAntigravityShortLivedEnv(buildAntigravityUsageEnv(cfg), account)
+	cmd.Env = buildAntigravityShortLivedEnv(buildAntigravityUsageEnvWithProxy(proxyMgr, cfg), account)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &stdout, max: antigravityUsageMaxOutputBytes}
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: 64 * 1024}
@@ -197,7 +209,7 @@ func probeAntigravityUsageCLIWithAccount(
 	loc := i18n.LocaleFromContext(ctx)
 	if snap := parseAntigravityUsageJSONLocalized(loc, stdout.Bytes(), nowMs); snap != nil {
 		if snap.PlanLabel == "" || snap.PlanLabel == "Google AI" {
-			if tierLabel := probeAntigravityTierLabelWithAccount(ctx, binaryPath, cfg, account); tierLabel != "" {
+			if tierLabel := probeAntigravityTierLabelWithAccountProxy(ctx, binaryPath, cfg, account, proxyMgr); tierLabel != "" {
 				snap.PlanLabel = tierLabel
 			}
 		}
@@ -269,17 +281,25 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func buildAntigravityUsageEnv(_ *contracts.HarnessConfigEntry) []string {
-	return os.Environ()
+func buildAntigravityUsageEnv(cfg *contracts.HarnessConfigEntry) []string {
+	return buildAntigravityUsageEnvWithProxy(nil, cfg)
+}
+
+func buildAntigravityUsageEnvWithProxy(proxyMgr *netproxy.Manager, cfg *contracts.HarnessConfigEntry) []string {
+	return buildProcessEnvWithProxy(proxyMgr, cfg, nil)
 }
 
 // probeAntigravityTierLabel 在 `agy usage --json` 确认已登录后，通过短命只读 `agy acp --stdio`
 // 执行 `initialize` + `authenticate(oauth-personal)` 获取真实订阅等级（如 `Google AI Ultra` / `Google AI Pro`）。
 func probeAntigravityTierLabel(ctx context.Context, binaryPath string, cfg *contracts.HarnessConfigEntry) string {
-	return probeAntigravityTierLabelWithAccount(ctx, binaryPath, cfg, nil)
+	return probeAntigravityTierLabelWithAccountProxy(ctx, binaryPath, cfg, nil, nil)
 }
 
 func probeAntigravityTierLabelWithAccount(ctx context.Context, binaryPath string, cfg *contracts.HarnessConfigEntry, account *contracts.ResolvedHarnessAccount) string {
+	return probeAntigravityTierLabelWithAccountProxy(ctx, binaryPath, cfg, account, nil)
+}
+
+func probeAntigravityTierLabelWithAccountProxy(ctx context.Context, binaryPath string, cfg *contracts.HarnessConfigEntry, account *contracts.ResolvedHarnessAccount, proxyMgr *netproxy.Manager) string {
 	if strings.TrimSpace(binaryPath) == "" {
 		return ""
 	}
@@ -291,7 +311,7 @@ func probeAntigravityTierLabelWithAccount(ctx context.Context, binaryPath string
 		args = append(args, "--gemini-dir", filepath.Join(strings.TrimSpace(account.IsolatedDir), ".gemini"))
 	}
 	cmd := utility.NewHiddenCommandContext(runCtx, binaryPath, args...)
-	cmd.Env = buildAntigravityShortLivedEnv(buildAntigravityUsageEnv(cfg), account)
+	cmd.Env = buildAntigravityShortLivedEnv(buildAntigravityUsageEnvWithProxy(proxyMgr, cfg), account)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return ""

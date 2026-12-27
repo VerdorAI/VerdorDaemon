@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -16,6 +17,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
@@ -37,10 +39,11 @@ const (
 
 // ACPAuthCoordinatorOptions 定义构造 [ACPAuthCoordinator] 所需的注册表、监督器与隔离 PTY 运行器。
 type ACPAuthCoordinatorOptions struct {
-	Registry     *harness.Registry            // 所属 Harness 注册表
-	Config       contracts.ConfigManager      // 配置管理器
+	Registry     *harness.Registry             // 所属 Harness 注册表
+	Config       contracts.ConfigManager       // 配置管理器
 	Supervisor   *supervisor.ProcessSupervisor // 子进程监督器
-	AuthTerminal contracts.AuthTerminalRunner // 隔离认证 PTY 运行器（由 internal/background 实现经 contracts 注入）
+	AuthTerminal contracts.AuthTerminalRunner  // 隔离认证 PTY 运行器（由 internal/background 实现经 contracts 注入）
+	NetworkProxy *netproxy.Manager             // 可选守护进程统一网络代理管理器（nil-safe）
 }
 
 // ACPAuthCoordinator 实现 [contracts.HarnessAuthProvider]，统一编排 ACP 代理的
@@ -51,6 +54,7 @@ type ACPAuthCoordinator struct {
 	cfg          contracts.ConfigManager
 	sup          *supervisor.ProcessSupervisor
 	authTerminal contracts.AuthTerminalRunner
+	proxyMgr     atomic.Pointer[netproxy.Manager]
 
 	mu               sync.Mutex
 	accountAuthLocks sync.Map // map[string]*sync.Mutex 按 (provider_id, account_id) 单飞串行化认证与登出
@@ -58,12 +62,29 @@ type ACPAuthCoordinator struct {
 
 // NewACPAuthCoordinator 构造 ACP 认证与注销协调器实例。
 func NewACPAuthCoordinator(opts ACPAuthCoordinatorOptions) *ACPAuthCoordinator {
-	return &ACPAuthCoordinator{
+	c := &ACPAuthCoordinator{
 		reg:          opts.Registry,
 		cfg:          opts.Config,
 		sup:          opts.Supervisor,
 		authTerminal: opts.AuthTerminal,
 	}
+	c.proxyMgr.Store(opts.NetworkProxy)
+	return c
+}
+
+// SetNetworkProxy 动态注入或替换守护进程统一网络代理管理器（nil-safe）。
+func (c *ACPAuthCoordinator) SetNetworkProxy(mgr *netproxy.Manager) {
+	if c == nil {
+		return
+	}
+	c.proxyMgr.Store(mgr)
+}
+
+func (c *ACPAuthCoordinator) networkProxy() *netproxy.Manager {
+	if c == nil {
+		return nil
+	}
+	return c.proxyMgr.Load()
 }
 
 // SetAuthTerminalRunner 动态挂载或更新隔离认证 PTY 运行器。
@@ -336,7 +357,7 @@ func (c *ACPAuthCoordinator) runTerminalAuthFlow(
 	termArgs = append(termArgs, target.authPrefixArgs...)
 	termArgs = append(termArgs, selected.Args...)
 	cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(baseCmd, termArgs)
-	mergedEnv := mergeProfileEnvSlice(target.env, selected.Env)
+	mergedEnv := netproxy.FinalizeChildEnv(mergeProfileEnvSlice(target.env, selected.Env))
 
 	taskID, doneCh, err := runner.StartAuthPty(ctx, contracts.AuthPtySpec{
 		ProviderID: pid,
@@ -532,13 +553,17 @@ func (c *ACPAuthCoordinator) startAuthACPProcess(
 		return nil, nil, nil, acp.InitializeResponse{}, err
 	}
 
+	authEnv := target.env
+	if len(authEnv) > 0 {
+		authEnv = netproxy.FinalizeChildEnv(authEnv)
+	}
 	stderrBuf := newTailBuffer(defaultStderrTailBytes)
 	cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(target.binaryPath, target.acpArgs)
 	mp, err := sup.StartCommand(ctx, supervisor.ProcessSpec{
 		Name:   cmdPath,
 		Args:   wrappedArgs,
 		Dir:    target.workDir,
-		Env:    target.env,
+		Env:    authEnv,
 		Stdin:  stdinR,
 		Stdout: stdoutW,
 		Stderr: stderrBuf,
@@ -690,7 +715,7 @@ func (c *ACPAuthCoordinator) resolveAuthLaunchTarget(ctx context.Context, pid st
 			}
 			return authLaunchTarget{}, profDrv, fmt.Errorf("%s 尚未安装或不可用（%s）", profDrv.profile.DisplayName, reason)
 		}
-		env := enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnv(cfgEntry, nil), resolved.ExtraEnv), filepath.Dir(resolved.BinaryPath))
+		env := netproxy.FinalizeChildEnv(enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnvWithProxy(c.networkProxy(), cfgEntry, nil), resolved.ExtraEnv), filepath.Dir(resolved.BinaryPath)))
 		baseCmd := resolved.AuthBaseCmd
 		if baseCmd == "" {
 			baseCmd = resolved.BinaryPath
@@ -723,14 +748,15 @@ func (c *ACPAuthCoordinator) resolveAuthLaunchTarget(ctx context.Context, pid st
 				acpArgs:        append([]string(nil), m.Args...),
 				authBaseCmd:    m.EntryCmd,
 				authPrefixArgs: deriveAntigravityAuthPrefixArgs(m.Args),
-				env:            enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnv(cfgEntry, nil), m.Env), filepath.Dir(m.EntryCmd)),
+				env:            netproxy.FinalizeChildEnv(enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnvWithProxy(c.networkProxy(), cfgEntry, nil), m.Env), filepath.Dir(m.EntryCmd))),
 				workDir:        workDir,
 			}, nil, nil
 		}
-		agyEnv := enrichedProcessEnv(buildProcessEnv(cfgEntry, nil), filepath.Dir(resolved.binaryPath))
+		agyEnv := enrichedProcessEnv(buildProcessEnvWithProxy(c.networkProxy(), cfgEntry, nil), filepath.Dir(resolved.binaryPath))
 		if strings.TrimSpace(workDir) != "" && strings.TrimSpace(optionValueFromEnvSlice(agyEnv, "GEMINI_DIR")) == "" {
 			agyEnv = setProcessEnvKey(agyEnv, "GEMINI_DIR", filepath.Join(workDir, ".gemini"))
 		}
+		agyEnv = netproxy.FinalizeChildEnv(agyEnv)
 		return authLaunchTarget{
 			providerID:     pid,
 			binaryPath:     resolved.binaryPath,

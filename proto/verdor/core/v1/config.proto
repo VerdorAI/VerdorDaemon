@@ -44,6 +44,8 @@ service ConfigService {
   rpc ListModelRegistryOverview(ListModelRegistryOverviewRequest) returns (ListModelRegistryOverviewResponse);
   rpc UpsertModelCatalogBinding(UpsertModelCatalogBindingRequest) returns (UpsertModelCatalogBindingResponse);
   rpc DeleteModelCatalogBinding(DeleteModelCatalogBindingRequest) returns (DeleteModelCatalogBindingResponse);
+  rpc DetectSystemProxy(DetectSystemProxyRequest) returns (DetectSystemProxyResponse);
+  rpc TestNetworkProxy(TestNetworkProxyRequest) returns (TestNetworkProxyResponse);
 }
 
 message ModelCostConfig {
@@ -290,6 +292,7 @@ message GetConfigSummaryResponse {
   repeated string direct_advertise_addrs = 45;
   string direct_effective_listen_addr = 46;
   MarketplaceSettingsSummary marketplace = 47;
+  NetworkProxySettingsSummary network_proxy = 48;
 }
 
 message UpdateSettingsRequest {
@@ -327,6 +330,7 @@ message UpdateSettingsRequest {
   optional bool direct_lan_beacon_enabled = 32;
   DirectAdvertiseAddrs direct_advertise_addrs = 33;
   MarketplaceSettingsPatch marketplace = 34;
+  NetworkProxySettingsPatch network_proxy = 35;
 }
 
 message UpdateSettingsResponse {
@@ -911,4 +915,91 @@ message DeleteModelCatalogBindingRequest {
 
 message DeleteModelCatalogBindingResponse {
   bool deleted = 1;
+}
+
+// ProxyEndpoint describes a single non-secret proxy server address (design/0089).
+message ProxyEndpoint {
+  string protocol = 1; // "http" | "https" | "socks5"
+  string host = 2;
+  uint32 port = 3; // 1..65535
+}
+
+// ProxyBypassList wraps repeated bypass rules for explicit clear semantics on Settings updates (design/0089).
+message ProxyBypassList {
+  repeated string entries = 1;
+}
+
+// DetectedSystemProxySnapshot reports the detected OS/environment proxy state on this host (design/0089).
+message DetectedSystemProxySnapshot {
+  string source = 1; // "none" | "env" | "macos_scutil" | "windows_registry" | "linux_gsettings" | "linux_kde"
+  bool active = 2;
+  ProxyEndpoint http = 3;
+  ProxyEndpoint https = 4;
+  ProxyEndpoint socks5 = 5;
+  repeated string bypass_entries = 6;
+  bool pac_detected = 7;
+  string pac_url_redacted = 8;
+  int64 detected_at_unix_ms = 9;
+}
+
+// NetworkProxySettingsSummary exposes redacted network proxy settings and effective state (design/0089).
+message NetworkProxySettingsSummary {
+  string mode = 1; // "system" | "manual" | "direct"
+  bool use_per_protocol = 2;
+  ProxyEndpoint unified = 3;
+  ProxyEndpoint http = 4;
+  ProxyEndpoint https = 5;
+  ProxyEndpoint socks5 = 6;
+  bool auth_configured = 7;
+  string username = 8;
+  bool bypass_private_ranges = 9;
+  repeated string bypass_list = 10;
+  bool apply_to_harnesses = 11;
+  bool apply_to_terminal = 12;
+  bool local_bridge_active = 13;
+  uint64 generation = 14;
+  DetectedSystemProxySnapshot detected_system = 15;
+  int64 updated_at_unix_ms = 16;
+}
+
+// NetworkProxySettingsPatch partially updates network proxy settings without zero-value overwrite (design/0089).
+message NetworkProxySettingsPatch {
+  optional string mode = 1;
+  optional bool use_per_protocol = 2;
+  ProxyEndpoint unified = 3;
+  ProxyEndpoint http = 4;
+  ProxyEndpoint https = 5;
+  ProxyEndpoint socks5 = 6;
+  optional string username = 7;
+  optional string password = 8;
+  optional bool clear_auth = 9;
+  optional bool bypass_private_ranges = 10;
+  ProxyBypassList bypass_list = 11;
+  optional bool apply_to_harnesses = 12;
+  optional bool apply_to_terminal = 13;
+}
+
+message DetectSystemProxyRequest {
+  bool force_refresh = 1;
+}
+
+message DetectSystemProxyResponse {
+  DetectedSystemProxySnapshot detected = 1;
+}
+
+message TestNetworkProxyRequest {
+  string target_url = 1;
+  NetworkProxySettingsPatch draft_override = 2;
+  uint32 timeout_ms = 3;
+}
+
+message TestNetworkProxyResponse {
+  bool ok = 1;
+  int64 latency_ms = 2;
+  int32 http_status = 3;
+  string effective_mode = 4;
+  string resolved_route = 5;
+  string error_reason = 6;
+  string message = 7;
+  string detail = 8;
 }

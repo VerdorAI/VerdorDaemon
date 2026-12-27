@@ -64,3 +64,6 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 )
+
+// 本地联调指向尚未打 Tag 发布的 bamboo-messages v1.2.2 源码；发版前移除并升至 v1.2.2。
+replace github.com/bamboo-services/bamboo-messages => ../../bamboo-services/bamboo-messages

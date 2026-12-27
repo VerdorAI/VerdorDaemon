@@ -16,6 +16,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
@@ -318,12 +319,16 @@ func newACPMuxConnection(
 		label = "acp"
 	}
 
+	poolEnv := cfg.Env
+	if len(poolEnv) > 0 {
+		poolEnv = netproxy.FinalizeChildEnv(poolEnv)
+	}
 	// 共享进程归属 Scope="harness_pool" 且不绑定单个 SessionID，避免任意单会话清理或 KillBySession 误杀同桶共享父进程。
 	mp, err := sup.StartCommand(context.Background(), supervisor.ProcessSpec{
 		Name:      cfg.Command,
 		Args:      cfg.Args,
 		Dir:       procDir,
-		Env:       cfg.Env,
+		Env:       poolEnv,
 		Stdin:     stdinR,
 		Stdout:    stdoutW,
 		Stderr:    stderrBuf,

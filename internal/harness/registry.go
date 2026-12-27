@@ -232,6 +232,29 @@ func (r *Registry) InvalidateKind(kind corev1.HarnessKind) {
 	}
 }
 
+// InvalidateAll 清除所有已注册驱动的探测与预热缓存，并标记全部共享连接池为 draining（供网络代理切换热更新使用，design/0089）。
+func (r *Registry) InvalidateAll() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	matched := make([]Driver, 0, len(r.drivers))
+	for _, drv := range r.drivers {
+		if drv != nil {
+			matched = append(matched, drv)
+		}
+	}
+	clear(r.probeCache)
+	clear(r.warmupCache)
+	r.mu.Unlock()
+
+	for _, drv := range matched {
+		if inv, ok := drv.(PoolInvalidatableDriver); ok {
+			inv.InvalidatePool()
+		}
+	}
+}
+
 // LivePooledProcessCount 汇总所有已注册且实现 [PoolStatsDriver] 的驱动当前存活的共享池外部 OS 进程总数。
 func (r *Registry) LivePooledProcessCount() int {
 	if r == nil {
@@ -675,7 +698,7 @@ func (r *Registry) UninstallHarnessWithOptions(ctx context.Context, req *corev1.
 	return inst.UninstallHarness(ctx, req.GetProviderId())
 }
 
-// CheckHarnessCatalogUpdates 委托已挂载的托管安装器刷新/查询 24 款精选最新版本号。
+// CheckHarnessCatalogUpdates 委托已挂载的托管安装器刷新/查询 25 款精选最新版本号。
 func (r *Registry) CheckHarnessCatalogUpdates(ctx context.Context, forceRefresh bool) (*corev1.CheckHarnessCatalogUpdatesResponse, error) {
 	if r == nil {
 		return nil, contracts.ErrUnsupported

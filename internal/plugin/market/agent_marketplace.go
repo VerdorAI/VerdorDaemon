@@ -360,13 +360,13 @@ func (s *Service) loadGitAgentMarketplace(ctx context.Context, src contracts.Mar
 	gitDir := filepath.Join(mirrorBase, ".git")
 	if _, err := os.Stat(gitDir); err != nil {
 		_ = os.RemoveAll(mirrorBase)
-		if err := runHiddenGit(ctx, "", "clone", "--depth", "1", "--", src.URL, mirrorBase); err != nil {
+		if err := s.runHiddenGit(ctx, "", "clone", "--depth", "1", "--", src.URL, mirrorBase); err != nil {
 			_ = os.RemoveAll(mirrorBase)
 			return nil, fmt.Errorf("clone agent marketplace %q: %w", src.URL, err)
 		}
 	} else if forceRefresh {
-		if err := runHiddenGit(ctx, mirrorBase, "fetch", "--depth", "1", "origin"); err == nil {
-			_ = runHiddenGit(ctx, mirrorBase, "reset", "--hard", "FETCH_HEAD")
+		if err := s.runHiddenGit(ctx, mirrorBase, "fetch", "--depth", "1", "origin"); err == nil {
+			_ = s.runHiddenGit(ctx, mirrorBase, "reset", "--hard", "FETCH_HEAD")
 		}
 	}
 
@@ -386,7 +386,7 @@ func (s *Service) loadURLAgentMarketplace(ctx context.Context, src contracts.Mar
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.httpClient.Do(req)
+	resp, err := s.currentHTTPClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -718,15 +718,17 @@ func (s *Service) resolveAgentItemForInstall(
 
 	selector := utility.FirstNonBlank(matched.AgentSelector, listingID)
 	stagingRoot := s.resolveStagingRoot()
+	fetchOpts := s.importerFetchOptions()
 
 	// 1. 已有明确物化的本地目录（Codex 缓存或本地/Git 市场内的相对路径）
 	if matched.AgentPluginSource != "" {
-		res, rErr := importer.ResolveSource(
+		res, rErr := importer.ResolveSourceWithOptions(
 			ctx,
 			corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_LOCAL_PATH,
 			matched.AgentPluginSource,
 			"",
 			stagingRoot,
+			fetchOpts,
 		)
 		if rErr != nil {
 			return nil, nil, rErr
@@ -745,7 +747,7 @@ func (s *Service) resolveAgentItemForInstall(
 	case SourceKindAgentMarketplaceLocal:
 		if st, sErr := os.Lstat(src.URL); sErr == nil && st.Mode().IsRegular() {
 			// 单文件本地 JSON 缓存：先解析该文件直接展开其条目 source
-			res, rErr := resolveFromLocalMarketplaceJSONFile(ctx, src.URL, selector, stagingRoot)
+			res, rErr := resolveFromLocalMarketplaceJSONFile(ctx, src.URL, selector, stagingRoot, fetchOpts)
 			if rErr != nil {
 				return nil, nil, rErr
 			}
@@ -761,7 +763,7 @@ func (s *Service) resolveAgentItemForInstall(
 		impLocation = src.URL
 	}
 
-	res, rErr := importer.ResolveSource(ctx, impSrcKind, impLocation, selector, stagingRoot)
+	res, rErr := importer.ResolveSourceWithOptions(ctx, impSrcKind, impLocation, selector, stagingRoot, fetchOpts)
 	if rErr != nil {
 		return nil, nil, rErr
 	}
@@ -1096,6 +1098,7 @@ func resolveFromLocalMarketplaceJSONFile(
 	jsonPath string,
 	selector string,
 	stagingRoot string,
+	fetchOpts importer.FetchOptions,
 ) (*importer.ResolvedSource, error) {
 	raw, err := os.ReadFile(jsonPath)
 	if err != nil {
@@ -1129,7 +1132,7 @@ func resolveFromLocalMarketplaceJSONFile(
 	switch strings.ToLower(strings.TrimSpace(srcObj.Source)) {
 	case "github":
 		repoURL := "https://github.com/" + strings.TrimPrefix(strings.TrimSpace(srcObj.Repo), "/") + ".git"
-		res, rErr := importer.ResolveSource(ctx, corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_GIT_REPO, repoURL, "", stagingRoot)
+		res, rErr := importer.ResolveSourceWithOptions(ctx, corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_GIT_REPO, repoURL, "", stagingRoot, fetchOpts)
 		if rErr != nil {
 			return nil, rErr
 		}
@@ -1137,7 +1140,7 @@ func resolveFromLocalMarketplaceJSONFile(
 		res.FallbackEntry = found
 		return res, nil
 	case "url":
-		res, rErr := importer.ResolveSource(ctx, corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_GIT_REPO, strings.TrimSpace(srcObj.URL), "", stagingRoot)
+		res, rErr := importer.ResolveSourceWithOptions(ctx, corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_GIT_REPO, strings.TrimSpace(srcObj.URL), "", stagingRoot, fetchOpts)
 		if rErr != nil {
 			return nil, rErr
 		}
@@ -1149,14 +1152,14 @@ func resolveFromLocalMarketplaceJSONFile(
 	}
 }
 
-func runHiddenGit(ctx context.Context, workDir string, args ...string) error {
+func (s *Service) runHiddenGit(ctx context.Context, workDir string, args ...string) error {
 	runCtx, cancel := context.WithTimeout(ctx, agentGitSyncTimeout)
 	defer cancel()
 	cmd := utility.NewHiddenCommandContext(runCtx, "git", args...)
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = s.gitProcessEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(string(out)))

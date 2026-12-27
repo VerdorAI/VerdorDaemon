@@ -204,7 +204,7 @@ func (s *Service) postUpdatesCheckAPI(
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
-	resp, err := s.httpClient.Do(req)
+	resp, err := s.currentHTTPClient().Do(req)
 	if err != nil {
 		return nil, err
 	}

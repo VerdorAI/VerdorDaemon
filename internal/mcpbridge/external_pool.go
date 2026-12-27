@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -41,6 +43,7 @@ type ExternalPoolOptions struct {
 	Configs          []contracts.McpServerConfig // 可选：静态外部 MCP 配置列表
 	ConfigProvider   ExternalMCPConfigProvider   // 可选：动态配置拉取函数（优先于静态配置）
 	ClientFactory    ExternalClientFactory       // 可选：外部客户端构造工厂（默认 DefaultExternalClientFactory）
+	NetworkProxy     *netproxy.Manager           // 可选：统一网络代理管理器（未设 ClientFactory 时按 ScopeApp/ProfileApp 生效）
 	ApprovalHook     ToolApprovalHook            // 可选：池级别调用外部 MCP 工具前的审批拦截钩子（直接拦截 CallTool，不触发 Router 二次拦截）
 	RequiresApproval bool                        // 可选：向 Router 声明全部外部 MCP 工具需走 Router 级统一审批（建议与 ApprovalHook 二选一）
 	IdleTTL          time.Duration               // 可选：闲置回收阈值（<=0 时使用默认 10 分钟）
@@ -82,11 +85,13 @@ func ValidateServerID(serverID string) error {
 // ==============================
 
 type pooledExternalClient struct {
-	serverID    string
-	fingerprint string
-	client      ExternalMCPClient
-	lastUsed    time.Time
-	inFlight    int
+	serverID     string
+	fingerprint  string
+	transport    string
+	client       ExternalMCPClient
+	lastUsed     time.Time
+	inFlight     int
+	retireOnIdle bool
 }
 
 type serverRuntimeState struct {
@@ -108,22 +113,27 @@ type initCall struct {
 type ExternalMCPPool struct {
 	configProvider   ExternalMCPConfigProvider
 	factory          ExternalClientFactory
+	customFactory    bool
 	idleTTL          time.Duration
 	listTimeout      time.Duration
 	nowFunc          func() time.Time
 	requiresApproval bool
 
-	mu           sync.RWMutex
-	configs      map[string]contracts.McpServerConfig
-	clients      map[string]*pooledExternalClient
-	states       map[string]serverRuntimeState
-	inflight     map[string]*initCall
-	approvalHook ToolApprovalHook
-	closed       bool
+	mu             sync.RWMutex
+	proxyMgr       *netproxy.Manager
+	proxyTransport http.RoundTripper
+	proxyEpoch     uint64
+	configs        map[string]contracts.McpServerConfig
+	clients        map[string]*pooledExternalClient
+	states         map[string]serverRuntimeState
+	inflight       map[string]*initCall
+	approvalHook   ToolApprovalHook
+	closed         bool
 }
 
 // NewExternalMCPPool 创建守护进程级外部 MCP 客户端复用池。
 func NewExternalMCPPool(opts ExternalPoolOptions) *ExternalMCPPool {
+	customFactory := opts.ClientFactory != nil
 	factory := opts.ClientFactory
 	if factory == nil {
 		factory = DefaultExternalClientFactory
@@ -151,19 +161,90 @@ func NewExternalMCPPool(opts ExternalPoolOptions) *ExternalMCPPool {
 		cfgMap[name] = cloneMcpServerConfig(cfg)
 	}
 
+	var proxyTr http.RoundTripper
+	if opts.NetworkProxy != nil {
+		proxyTr = opts.NetworkProxy.Transport(netproxy.ProfileApp, 0)
+	}
+
 	return &ExternalMCPPool{
 		configProvider:   opts.ConfigProvider,
 		factory:          factory,
+		customFactory:    customFactory,
 		idleTTL:          idleTTL,
 		listTimeout:      listTimeout,
 		nowFunc:          nowFunc,
 		requiresApproval: opts.RequiresApproval,
+		proxyMgr:         opts.NetworkProxy,
+		proxyTransport:   proxyTr,
 		configs:          cfgMap,
 		clients:          make(map[string]*pooledExternalClient),
 		states:           make(map[string]serverRuntimeState),
 		inflight:         make(map[string]*initCall),
 		approvalHook:     opts.ApprovalHook,
 	}
+}
+
+// SetNetworkProxy 动态注入或替换守护进程统一网络代理管理器（nil-safe）。
+// 后续新建的外部 stdio/HTTP MCP 客户端将自动按 ScopeApp / ProfileApp 代理策略运行。
+func (p *ExternalMCPPool) SetNetworkProxy(mgr *netproxy.Manager) {
+	if p == nil {
+		return
+	}
+	var tr http.RoundTripper
+	if mgr != nil {
+		tr = mgr.Transport(netproxy.ProfileApp, 0)
+	}
+	p.mu.Lock()
+	p.proxyMgr = mgr
+	p.proxyTransport = tr
+	p.mu.Unlock()
+}
+
+// OnNetworkProxyChanged 在全局网络代理配置变更时淘汰并优雅关闭池中已缓存的外部 MCP 客户端（尤其是 stdio 子进程），
+// 刷新动态 HTTP 传输层空闲连接；对正在执行工具调用的客户端从活跃池摘除并标记 retireOnIdle，
+// 待在途调用结束后立即关闭回收，既不中断进行中调用也避免残留旧代理环境变量子进程。
+func (p *ExternalMCPPool) OnNetworkProxyChanged(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var (
+		toClose    []ExternalMCPClient
+		idleCloser interface{ CloseIdleConnections() }
+	)
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.proxyEpoch++
+	if c, ok := p.proxyTransport.(interface{ CloseIdleConnections() }); ok {
+		idleCloser = c
+	}
+	for serverID, entry := range p.clients {
+		delete(p.clients, serverID)
+		if entry.inFlight == 0 {
+			toClose = append(toClose, entry.client)
+		} else {
+			entry.retireOnIdle = true
+		}
+		if st, exists := p.states[serverID]; exists && st.connected {
+			st.connected = false
+			st.status = "disconnected"
+			st.tools = nil
+			p.states[serverID] = st
+		}
+	}
+	p.mu.Unlock()
+
+	if idleCloser != nil {
+		idleCloser.CloseIdleConnections()
+	}
+	return closeExternalClients(ctx, toClose)
 }
 
 // SetApprovalHook 动态注册或替换外部 MCP 工具调用前的统一审批钩子。
@@ -682,9 +763,20 @@ func (p *ExternalMCPPool) acquireClient(ctx context.Context, cfg contracts.McpSe
 
 		call := &initCall{done: make(chan struct{})}
 		p.inflight[cfg.Name] = call
+		startEpoch := p.proxyEpoch
+		proxyMgr := p.proxyMgr
+		proxyTransport := p.proxyTransport
 		p.mu.Unlock()
 
-		client, err := p.factory(ctx, cloneMcpServerConfig(cfg))
+		var (
+			client ExternalMCPClient
+			err    error
+		)
+		if p.customFactory {
+			client, err = p.factory(ctx, cloneMcpServerConfig(cfg))
+		} else {
+			client, err = newDefaultExternalClientWithProxy(ctx, cloneMcpServerConfig(cfg), proxyMgr, proxyTransport)
+		}
 
 		p.mu.Lock()
 		delete(p.inflight, cfg.Name)
@@ -698,9 +790,20 @@ func (p *ExternalMCPPool) acquireClient(ctx context.Context, cfg contracts.McpSe
 				close(call.done)
 				return nil, nil, call.err
 			}
+			if p.proxyEpoch != startEpoch {
+				// 初始化期间全局网络代理发生切换，丢弃旧代理环境客户端并立即按最新代理重试。
+				p.mu.Unlock()
+				_ = client.Close(context.Background())
+				close(call.done)
+				if ctx.Err() != nil {
+					return nil, nil, ctx.Err()
+				}
+				continue
+			}
 			entry := &pooledExternalClient{
 				serverID:    cfg.Name,
 				fingerprint: fp,
+				transport:   strings.ToLower(strings.TrimSpace(cfg.Transport)),
 				client:      client,
 				lastUsed:    p.nowFunc(),
 				inFlight:    1,
@@ -745,12 +848,20 @@ func (p *ExternalMCPPool) makeReleaseFunc(entry *pooledExternalClient) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
+			var toClose ExternalMCPClient
 			p.mu.Lock()
 			if entry.inFlight > 0 {
 				entry.inFlight--
 			}
 			entry.lastUsed = p.nowFunc()
+			if entry.inFlight == 0 && entry.retireOnIdle {
+				entry.retireOnIdle = false
+				toClose = entry.client
+			}
 			p.mu.Unlock()
+			if toClose != nil {
+				_ = toClose.Close(context.Background())
+			}
 		})
 	}
 }

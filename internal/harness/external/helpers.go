@@ -17,8 +17,48 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
+
+// ==============================
+// 导出网络代理注入契约与批量接线助手
+// ==============================
+
+// NetworkProxyConfigurable 表示支持在运行期动态注入统一网络代理管理器的外部驱动、认证或安装协调器。
+type NetworkProxyConfigurable interface {
+	// SetNetworkProxy 注入或替换统一网络代理管理器；传入 nil 时退化为仅执行 FinalizeChildEnv 的兼容模式。
+	SetNetworkProxy(mgr *netproxy.Manager)
+}
+
+// ApplyRegistryNetworkProxy 将统一网络代理管理器批量注入注册表中全部已注册且实现 [NetworkProxyConfigurable] 的精选/内置外部驱动。
+// 对于经 [harness.StrategyDriver] 包装的原生策略驱动（如 Claude Code、Codex），装配层应在构造策略实例时直接调用其 SetNetworkProxy。
+func ApplyRegistryNetworkProxy(reg *harness.Registry, mgr *netproxy.Manager) {
+	if reg == nil {
+		return
+	}
+	ids := []string{"antigravity", "pi", "acp", "claude-code", "codex", "custom:legacy-acp"}
+	for _, p := range CuratedACPProfiles() {
+		ids = append(ids, p.ProviderID)
+	}
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		pid := contracts.NormalizeProviderID(id)
+		if pid == "" {
+			continue
+		}
+		if _, dup := seen[pid]; dup {
+			continue
+		}
+		seen[pid] = struct{}{}
+		if drv, ok := reg.DriverByProviderID(pid); ok && drv != nil {
+			if cfgable, ok := drv.(NetworkProxyConfigurable); ok {
+				cfgable.SetNetworkProxy(mgr)
+			}
+		}
+	}
+}
 
 // ==============================
 // 私有默认缓冲与超时常量
@@ -93,56 +133,102 @@ func parseListOption(raw string) []string {
 	return []string{}
 }
 
-func buildProcessEnv(cfg *contracts.HarnessConfigEntry, opts map[string]string) []string {
-	extra := make(map[string]string)
-	addEnvMap := func(m map[string]string) {
-		for k, v := range m {
-			if strings.HasPrefix(k, "env.") {
-				key := strings.TrimSpace(strings.TrimPrefix(k, "env."))
-				if key != "" {
-					extra[key] = v
-				}
-			} else if strings.HasPrefix(k, "env_") {
-				key := strings.TrimSpace(strings.TrimPrefix(k, "env_"))
-				if key != "" {
-					extra[key] = v
-				}
-			}
-		}
-		if rawJSON := strings.TrimSpace(m["env"]); rawJSON != "" && strings.HasPrefix(rawJSON, "{") {
-			var parsed map[string]string
-			if err := json.Unmarshal([]byte(rawJSON), &parsed); err == nil {
-				for k, v := range parsed {
-					if strings.TrimSpace(k) != "" {
-						extra[k] = v
-					}
-				}
-			}
-		}
+func applyHarnessProxyBaseEnv(proxyMgr *netproxy.Manager) []string {
+	if proxyMgr == nil {
+		return os.Environ()
 	}
-	if cfg != nil && len(cfg.Options) > 0 {
-		addEnvMap(cfg.Options)
-	}
-	if len(opts) > 0 {
-		addEnvMap(opts)
-	}
-	if len(extra) == 0 {
-		return nil
-	}
+	return proxyMgr.ApplyProcessEnv(os.Environ(), netproxy.ScopeHarness)
+}
 
-	base := os.Environ()
-	merged := make([]string, 0, len(base)+len(extra))
+func isCaseInsensitiveProxyEnvKey(key string) bool {
+	return strings.EqualFold(key, "HTTP_PROXY") ||
+		strings.EqualFold(key, "HTTPS_PROXY") ||
+		strings.EqualFold(key, "ALL_PROXY") ||
+		strings.EqualFold(key, "NO_PROXY")
+}
+
+// overlayProcessEnvKey 返回新切片，在尾部覆盖写入 key=val；
+// 当 key 为代理环境变量（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY）或在 Windows 上时，
+// 同步剥离大小写配对旧键后再追加到尾部，确保后续 FinalizeChildEnv 以高优先级覆写值为准而不被底层残留小写键遮蔽。
+func overlayProcessEnvKey(env []string, key, val string) []string {
+	base := ensureBaseProcessEnv(env)
+	fold := runtime.GOOS == "windows" || isCaseInsensitiveProxyEnvKey(key)
+	out := make([]string, 0, len(base)+1)
 	for _, kv := range base {
-		k, _, _ := strings.Cut(kv, "=")
-		if _, overridden := extra[k]; overridden {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
 			continue
 		}
-		merged = append(merged, kv)
+		if k == key || (fold && strings.EqualFold(k, key)) {
+			continue
+		}
+		out = append(out, kv)
 	}
-	for k, v := range extra {
-		merged = append(merged, k+"="+v)
+	out = append(out, key+"="+val)
+	return out
+}
+
+func buildProcessEnv(cfg *contracts.HarnessConfigEntry, opts map[string]string) []string {
+	return buildProcessEnvWithProxy(nil, cfg, opts)
+}
+
+func extractHarnessEnvMap(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
 	}
-	return merged
+	extra := make(map[string]string)
+	for k, v := range m {
+		if strings.HasPrefix(k, "env.") {
+			key := strings.TrimSpace(strings.TrimPrefix(k, "env."))
+			if key != "" {
+				extra[key] = v
+			}
+		} else if strings.HasPrefix(k, "env_") {
+			key := strings.TrimSpace(strings.TrimPrefix(k, "env_"))
+			if key != "" {
+				extra[key] = v
+			}
+		}
+	}
+	if rawJSON := strings.TrimSpace(m["env"]); rawJSON != "" && strings.HasPrefix(rawJSON, "{") {
+		var parsed map[string]string
+		if err := json.Unmarshal([]byte(rawJSON), &parsed); err == nil {
+			for k, v := range parsed {
+				if strings.TrimSpace(k) != "" {
+					extra[k] = v
+				}
+			}
+		}
+	}
+	return extra
+}
+
+func overlayHarnessEnvMap(env []string, extra map[string]string) []string {
+	if len(extra) == 0 {
+		return env
+	}
+	keys := make([]string, 0, len(extra))
+	for k := range extra {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		env = overlayProcessEnvKey(env, k, extra[k])
+	}
+	return env
+}
+
+// buildProcessEnvWithProxy 按 design/0089 §4.1 严格分层构造外部 Harness 子进程基础环境：
+// os.Environ() -> proxyMgr.ApplyProcessEnv(ScopeHarness) -> cfg.Options["env.*"] -> opts["env.*"] -> FinalizeChildEnv。
+func buildProcessEnvWithProxy(proxyMgr *netproxy.Manager, cfg *contracts.HarnessConfigEntry, opts map[string]string) []string {
+	env := applyHarnessProxyBaseEnv(proxyMgr)
+	if cfg != nil && len(cfg.Options) > 0 {
+		env = overlayHarnessEnvMap(env, extractHarnessEnvMap(cfg.Options))
+	}
+	if len(opts) > 0 {
+		env = overlayHarnessEnvMap(env, extractHarnessEnvMap(opts))
+	}
+	return netproxy.FinalizeChildEnv(env)
 }
 
 func optionValue(m map[string]string, key string) string {
@@ -221,6 +307,7 @@ type activeTurnState struct {
 	cancel                 context.CancelFunc // 取消当前回合 RPC 上下文的回调函数
 	cancelCh               chan struct{}      // 向等待审批协程广播回合已取消的关闭通道
 	interrupted            bool               // 标记该回合是否已收到中断或关闭取消请求
+	sawVisibleOutput       bool               // 标记本回合是否已向事件流发射过任何非结算事件（用于零输出前置降级重试判定）
 	sawContextWindowUpdate bool               // 标记本回合是否已收到引擎实时上下文水位更新（如 ACP UsageUpdate）
 	sawCompactionUpdate    bool               // 标记本回合是否已收到结构化 compaction_update（避免旧 Notice 关键词二次触发）
 	turnEmittedStepUsage   bool               // 标记本回合是否已逐单步上报过用量与上下文水位，防止轮末 result 重复累加或覆盖

@@ -758,7 +758,10 @@ func runMCPBridgeCmd(ctx context.Context, args []string, factory DependencyFacto
 		return err
 	}
 
-	client := &http.Client{Timeout: mcpBridgeHTTPTimeout}
+	client := &http.Client{
+		Timeout:   mcpBridgeHTTPTimeout,
+		Transport: &http.Transport{Proxy: nil}, // 本机回环 MCP 网关永久免疫代理设置（design/0089）。
+	}
 	reader := bufio.NewReaderSize(factory.stdin(), mcpBridgeReaderBufSize)
 	stdout := factory.stdout()
 	stderr := factory.stderr()

@@ -481,14 +481,19 @@ func (m *Manager) readAuthUnlocked() (*contracts.AuthConfig, map[string]json.Raw
 			}
 		}
 	}
+	if cfg.Proxy != nil {
+		if strings.HasPrefix(strings.TrimSpace(cfg.Proxy.Password), "!") {
+			return nil, nil, fmt.Errorf("%w: proxy shell command credentials (!command) are forbidden", contracts.ErrConfigInvalid)
+		}
+	}
 	return &cfg, rawTop, nil
 }
 
 func (m *Manager) writeAuthUnlocked(cfg *contracts.AuthConfig, rawTop map[string]json.RawMessage) error {
 	m.assistanceRevision.Add(1)
-	envelope := make(map[string]any, len(rawTop)+4)
+	envelope := make(map[string]any, len(rawTop)+5)
 	for k, v := range rawTop {
-		if k == "relay" || k == "direct" || k == "models_provider" || k == "harness_accounts" {
+		if k == "relay" || k == "direct" || k == "proxy" || k == "models_provider" || k == "harness_accounts" {
 			continue
 		}
 		var decoded any
@@ -501,6 +506,9 @@ func (m *Manager) writeAuthUnlocked(cfg *contracts.AuthConfig, rawTop map[string
 	}
 	if cfg.Direct != nil {
 		envelope["direct"] = cfg.Direct
+	}
+	if cfg.Proxy != nil {
+		envelope["proxy"] = cfg.Proxy
 	}
 	if len(cfg.ModelsProvider) > 0 {
 		envelope["models_provider"] = cfg.ModelsProvider

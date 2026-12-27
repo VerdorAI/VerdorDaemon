@@ -13,6 +13,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -326,11 +327,11 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 		}
 	}
 
-	env := enrichedProcessEnv(buildProcessEnv(cfgEntry, nil), filepath.Dir(binPath))
+	env := enrichedProcessEnv(buildProcessEnvWithProxy(c.networkProxy(), cfgEntry, nil), filepath.Dir(binPath))
 	if homeEnvKey != "" {
 		env = setProcessEnvKey(env, homeEnvKey, checkDir)
 	}
-	env = applyAccountEnv(env, account)
+	env = netproxy.FinalizeChildEnv(applyAccountEnv(env, account))
 
 	workDir := ""
 	if c.cfg != nil {
@@ -433,7 +434,7 @@ func (c *ACPAuthCoordinator) postAuthObserveAccount(
 		maskedIdentity, _ = inspectAntigravityObservedIdentity(checkDir)
 		if maskedIdentity == "" {
 			if target, _, err := c.resolveAuthLaunchTarget(ctx, pid); err == nil && target.binaryPath != "" {
-				if loggedIn, statusIdentity, checked := inspectAntigravityLoginStatus(ctx, target.binaryPath, account); checked && loggedIn {
+				if loggedIn, statusIdentity, checked := inspectAntigravityLoginStatusWithProxy(ctx, target.binaryPath, account, c.networkProxy()); checked && loggedIn {
 					maskedIdentity = statusIdentity
 				}
 			}
@@ -497,7 +498,7 @@ func (c *ACPAuthCoordinator) logoutAntigravityAccount(
 	if binPath, err := resolveAgyBinary(nil, nil); err == nil && binPath != "" {
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		cmd := utility.NewHiddenCommandContext(runCtx, binPath, "logout")
-		cmd.Env = buildAntigravityShortLivedEnv(nil, account)
+		cmd.Env = buildAntigravityShortLivedEnv(applyHarnessProxyBaseEnv(c.networkProxy()), account)
 		_ = cmd.Run()
 		cancel()
 	}
@@ -532,7 +533,7 @@ func (c *ACPAuthCoordinator) logoutCodexAccount(
 		if binPath, err := resolveCodexBinary(nil); err == nil && binPath != "" {
 			runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			cmd := utility.NewHiddenCommandContext(runCtx, binPath, "logout")
-			cmd.Env = setProcessEnvKey(enrichedProcessEnv(nil, filepath.Dir(binPath)), "CODEX_HOME", isoDir)
+			cmd.Env = netproxy.FinalizeChildEnv(applyAccountEnv(setProcessEnvKey(enrichedProcessEnv(applyHarnessProxyBaseEnv(c.networkProxy()), filepath.Dir(binPath)), "CODEX_HOME", isoDir), account))
 			_ = cmd.Run()
 			cancel()
 		}
@@ -548,7 +549,7 @@ func (c *ACPAuthCoordinator) logoutCodexAccount(
 	if binPath, err := resolveCodexBinary(nil); err == nil && binPath != "" {
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		cmd := utility.NewHiddenCommandContext(runCtx, binPath, "logout")
-		cmd.Env = enrichedProcessEnv(nil, filepath.Dir(binPath))
+		cmd.Env = netproxy.FinalizeChildEnv(enrichedProcessEnv(applyHarnessProxyBaseEnv(c.networkProxy()), filepath.Dir(binPath)))
 		_ = cmd.Run()
 		cancel()
 	}
@@ -566,12 +567,13 @@ func (c *ACPAuthCoordinator) logoutClaudeAccount(
 	aid string,
 	account *contracts.ResolvedHarnessAccount,
 ) (*corev1.LogoutHarnessResponse, error) {
-	env := os.Environ()
+	env := applyHarnessProxyBaseEnv(c.networkProxy())
 	if binPath, err := resolveClaudeBinary(nil); err == nil && binPath != "" {
 		env = enrichedProcessEnv(env, filepath.Dir(binPath))
 		if isManagedNonDefaultAccount(account) {
 			env = setProcessEnvKey(env, "CLAUDE_CONFIG_DIR", strings.TrimSpace(account.IsolatedDir))
 		}
+		env = netproxy.FinalizeChildEnv(applyAccountEnv(env, account))
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		cmd := utility.NewHiddenCommandContext(runCtx, binPath, "auth", "logout")
 		cmd.Env = env

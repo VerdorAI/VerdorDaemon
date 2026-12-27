@@ -260,6 +260,7 @@ type SessionActor struct {
 	redoCh                chan redoSessionRequest          // 串行执行零损原位重做的通道
 	attachHarnessCh       chan attachHarnessReq            // 懒唤醒完成后在主循环内原子挂载 HarnessSession 的通道
 	hibernateCh           chan hibernateReq                // 闲置巡检与 LRU 淘汰请求在主循环内检验安全不变式并休眠的通道
+	hibernateAfterTurn    atomic.Bool                      // 活跃回合期间网络代理变更时置位，回合结算后立即休眠换用新代理（design/0089）
 	evictActorCh          chan evictActorReq               // 冷 Actor 卸载请求在主循环内原子置位 evicting 的通道
 	sessionSnapshotCh     chan sessionSnapshotReq          // 供 EnsureHarness 无竞态拷贝最新 SessionRecord 快照的通道
 	refreshConfigCh       chan refreshConfigOptionsReq     // 配置变更后串行刷新底层动态配置项并广播的通道

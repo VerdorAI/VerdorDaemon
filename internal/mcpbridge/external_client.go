@@ -11,12 +11,15 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -46,12 +49,33 @@ type ExternalClientFactory func(ctx context.Context, cfg contracts.McpServerConf
 
 // DefaultExternalClientFactory 根据 cfg.Transport 创建标准的 stdio 或 http/sse 外部 MCP 客户端。
 func DefaultExternalClientFactory(ctx context.Context, cfg contracts.McpServerConfig) (ExternalMCPClient, error) {
+	return newDefaultExternalClientWithProxy(ctx, cfg, nil, nil)
+}
+
+// NewExternalClientFactoryWithProxy 返回绑定统一网络代理管理器的外部 MCP 客户端工厂（nil-safe）。
+// 工厂内部复用单份 ProfileApp 动态传输层，避免每次重连向 netproxy.Manager 重复注册变更监听。
+func NewExternalClientFactoryWithProxy(proxyMgr *netproxy.Manager) ExternalClientFactory {
+	var sharedTr http.RoundTripper
+	if proxyMgr != nil {
+		sharedTr = proxyMgr.Transport(netproxy.ProfileApp, 0)
+	}
+	return func(ctx context.Context, cfg contracts.McpServerConfig) (ExternalMCPClient, error) {
+		return newDefaultExternalClientWithProxy(ctx, cfg, proxyMgr, sharedTr)
+	}
+}
+
+func newDefaultExternalClientWithProxy(
+	ctx context.Context,
+	cfg contracts.McpServerConfig,
+	proxyMgr *netproxy.Manager,
+	sharedTransport http.RoundTripper,
+) (ExternalMCPClient, error) {
 	transport := strings.ToLower(strings.TrimSpace(cfg.Transport))
 	switch transport {
 	case "", "stdio":
-		return NewStdioMCPClient(ctx, cfg)
+		return NewStdioMCPClientWithProxy(ctx, cfg, proxyMgr)
 	case "http", "sse", "streamable_http":
-		return NewHTTPMCPClient(ctx, cfg)
+		return newHTTPMCPClientWithTransport(ctx, cfg, proxyMgr, sharedTransport)
 	default:
 		return nil, fmt.Errorf("%w: unsupported external mcp transport %q for server %q", contracts.ErrInvalidArgument, cfg.Transport, cfg.Name)
 	}
@@ -80,6 +104,12 @@ type stdioMCPClient struct {
 
 // NewStdioMCPClient 启动外部 stdio MCP 子进程并完成 JSON-RPC 2.0 initialize 握手。
 func NewStdioMCPClient(ctx context.Context, cfg contracts.McpServerConfig) (ExternalMCPClient, error) {
+	return NewStdioMCPClientWithProxy(ctx, cfg, nil)
+}
+
+// NewStdioMCPClientWithProxy 按 ScopeApp 网络代理策略启动外部 stdio MCP 子进程并完成 JSON-RPC 2.0 握手（nil-safe）。
+// 无论 cfg.Env 是否为空，均强制经 ApplyProcessEnv(ScopeApp) -> cfg.Env -> FinalizeChildEnv 构造子进程环境。
+func NewStdioMCPClientWithProxy(ctx context.Context, cfg contracts.McpServerConfig, proxyMgr *netproxy.Manager) (ExternalMCPClient, error) {
 	command := strings.TrimSpace(cfg.Command)
 	if command == "" {
 		return nil, fmt.Errorf("%w: stdio mcp server %q requires non-empty command", contracts.ErrInvalidArgument, cfg.Name)
@@ -95,13 +125,7 @@ func NewStdioMCPClient(ctx context.Context, cfg contracts.McpServerConfig) (Exte
 		}
 		cmd.Dir = cwd
 	}
-	if len(cfg.Env) > 0 {
-		env := append([]string(nil), os.Environ()...)
-		for k, v := range cfg.Env {
-			env = append(env, k+"="+v)
-		}
-		cmd.Env = env
-	}
+	cmd.Env = buildStdioMCPEnv(proxyMgr, cfg.Env)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -358,6 +382,20 @@ type httpMCPClient struct {
 
 // NewHTTPMCPClient 构造指向远端或本地 Streamable HTTP / SSE MCP Server 的常驻客户端并完成握手。
 func NewHTTPMCPClient(ctx context.Context, cfg contracts.McpServerConfig) (ExternalMCPClient, error) {
+	return newHTTPMCPClientWithTransport(ctx, cfg, nil, nil)
+}
+
+// NewHTTPMCPClientWithProxy 使用 ProfileApp 动态代理 HTTP 客户端构造外部 HTTP / SSE MCP 客户端（nil-safe）。
+func NewHTTPMCPClientWithProxy(ctx context.Context, cfg contracts.McpServerConfig, proxyMgr *netproxy.Manager) (ExternalMCPClient, error) {
+	return newHTTPMCPClientWithTransport(ctx, cfg, proxyMgr, nil)
+}
+
+func newHTTPMCPClientWithTransport(
+	ctx context.Context,
+	cfg contracts.McpServerConfig,
+	proxyMgr *netproxy.Manager,
+	sharedTransport http.RoundTripper,
+) (ExternalMCPClient, error) {
 	endpoint := strings.TrimSpace(cfg.URL)
 	if endpoint == "" {
 		return nil, fmt.Errorf("%w: http mcp server %q requires non-empty url", contracts.ErrInvalidArgument, cfg.Name)
@@ -384,12 +422,25 @@ func NewHTTPMCPClient(ctx context.Context, cfg contracts.McpServerConfig) (Exter
 		}
 	}
 
-	c := &httpMCPClient{
-		endpoint: endpoint,
-		headers:  customHeaders,
-		httpClient: &http.Client{
+	var httpClient *http.Client
+	switch {
+	case sharedTransport != nil:
+		httpClient = &http.Client{
+			Timeout:   timeout,
+			Transport: sharedTransport,
+		}
+	case proxyMgr != nil:
+		httpClient = proxyMgr.HTTPClient(netproxy.ProfileApp, timeout)
+	default:
+		httpClient = &http.Client{
 			Timeout: timeout,
-		},
+		}
+	}
+
+	c := &httpMCPClient{
+		endpoint:   endpoint,
+		headers:    customHeaders,
+		httpClient: httpClient,
 	}
 
 	initParams := map[string]any{
@@ -535,8 +586,51 @@ func (c *httpMCPClient) notify(ctx context.Context, method string, params any) e
 }
 
 // ==============================
-// 私有响应解码与工具结果规整助手
+// 私有响应解码、子进程代理环境与工具结果规整助手
 // ==============================
+
+func isMCPProxyEnvKeyFold(k string) bool {
+	return strings.EqualFold(k, "HTTP_PROXY") ||
+		strings.EqualFold(k, "HTTPS_PROXY") ||
+		strings.EqualFold(k, "ALL_PROXY") ||
+		strings.EqualFold(k, "NO_PROXY")
+}
+
+// buildStdioMCPEnv 按 design/0089 §4.1 构造外置 stdio MCP 子进程环境变量：
+// os.Environ() -> proxyMgr.ApplyProcessEnv(ScopeApp) -> cfg.Env 覆写 -> FinalizeChildEnv。
+func buildStdioMCPEnv(proxyMgr *netproxy.Manager, cfgEnv map[string]string) []string {
+	env := os.Environ()
+	if proxyMgr != nil {
+		env = proxyMgr.ApplyProcessEnv(env, netproxy.ScopeApp)
+	}
+	if len(cfgEnv) > 0 {
+		keys := make([]string, 0, len(cfgEnv))
+		for k := range cfgEnv {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			trimmed := strings.TrimSpace(k)
+			if trimmed == "" {
+				continue
+			}
+			fold := runtime.GOOS == "windows" || isMCPProxyEnvKeyFold(trimmed)
+			filtered := make([]string, 0, len(env)+1)
+			for _, kv := range env {
+				ek, _, ok := strings.Cut(kv, "=")
+				if !ok {
+					continue
+				}
+				if ek == trimmed || (fold && strings.EqualFold(ek, trimmed)) {
+					continue
+				}
+				filtered = append(filtered, kv)
+			}
+			env = append(filtered, trimmed+"="+cfgEnv[k])
+		}
+	}
+	return netproxy.FinalizeChildEnv(env)
+}
 
 const maxToolsListPages = 20
 

@@ -43,7 +43,10 @@ func DialHostCallback(endpoint, token string) (*HostClient, error) {
 		target string
 		opts   []grpc.DialOption
 	)
-	opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	opts = append(opts,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithNoProxy(),
+	)
 
 	switch {
 	case strings.HasPrefix(ep, "unix://"):

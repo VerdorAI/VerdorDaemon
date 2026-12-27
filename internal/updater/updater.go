@@ -17,7 +17,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
+	"weak"
+
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 )
 
 // ==============================
@@ -88,6 +92,34 @@ type Options struct {
 	PublicKeyBase64 string
 	TargetBinary    string
 	HTTPClient      *http.Client
+	NetworkProxy    *netproxy.Manager
+}
+
+// WithNetworkProxy 返回绑定指定全链路网络代理中枢（ProfileApp）的 [Options] 副本。
+func (o Options) WithNetworkProxy(mgr *netproxy.Manager) Options {
+	o.NetworkProxy = mgr
+	return o
+}
+
+// SetNetworkProxy 设置自更新检查与多源下载默认使用的全链路网络代理中枢（ProfileApp）；
+// 传入 nil 时清除注入并恢复默认直连行为（design/0089 §4.1）。
+func SetNetworkProxy(mgr *netproxy.Manager) {
+	defaultUpdaterProxyMu.Lock()
+	defaultUpdaterProxyMgr = mgr
+	defaultUpdaterProxyMu.Unlock()
+}
+
+// DownloadHTTPClient 返回绑定到 mgr（ProfileApp）的多源下载 [http.Client]；
+// 当 mgr 为 nil 时返回 nil，调用方回退默认直连客户端。
+func DownloadHTTPClient(mgr *netproxy.Manager) *http.Client {
+	tr := cachedUpdaterDownloadTransport(mgr)
+	if tr == nil {
+		return nil
+	}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   5 * time.Minute,
+	}
 }
 
 // SelfUpdateOutcome 描述一次完整 `SelfUpdate` 执行结果。
@@ -149,8 +181,13 @@ func CheckUpdate(ctx context.Context, opts Options) (CheckResponse, error) {
 	client := opts.HTTPClient
 	if client == nil {
 		allowLoopback := isLoopbackOrigin(origin)
+		proxyMgr := opts.NetworkProxy
+		if proxyMgr == nil {
+			proxyMgr = currentDefaultUpdaterProxy()
+		}
 		client = &http.Client{
-			Timeout: DefaultCheckTimeout,
+			Timeout:   DefaultCheckTimeout,
+			Transport: cachedUpdaterCheckTransport(proxyMgr),
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 5 {
 					return errors.New("updater: too many check redirects")
@@ -240,11 +277,18 @@ func DownloadWithFallbackProgressForOrigin(
 	allowLoopback := isLoopbackOrigin(resolveUpdateOrigin(baseURL))
 
 	if client == nil {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.ResponseHeaderTimeout = DefaultDownloadHeaderTimeout
-		client = &http.Client{
-			Transport: tr,
-			Timeout:   5 * time.Minute,
+		if tr := cachedUpdaterDownloadTransport(currentDefaultUpdaterProxy()); tr != nil {
+			client = &http.Client{
+				Transport: tr,
+				Timeout:   5 * time.Minute,
+			}
+		} else {
+			tr := http.DefaultTransport.(*http.Transport).Clone()
+			tr.ResponseHeaderTimeout = DefaultDownloadHeaderTimeout
+			client = &http.Client{
+				Transport: tr,
+				Timeout:   5 * time.Minute,
+			}
 		}
 	}
 
@@ -428,7 +472,11 @@ func SelfUpdate(ctx context.Context, opts Options) (SelfUpdateOutcome, error) {
 
 	safeBinaryBase := strings.TrimSpace(checked.Asset.Filename)
 	downloadedPath := filepath.Join(tmpDir, safeBinaryBase)
-	usedURL, err := DownloadWithFallbackForOrigin(ctx, opts.BaseURL, sources, downloadedPath, opts.HTTPClient)
+	dlClient := opts.HTTPClient
+	if dlClient == nil && opts.NetworkProxy != nil {
+		dlClient = DownloadHTTPClient(opts.NetworkProxy)
+	}
+	usedURL, err := DownloadWithFallbackForOrigin(ctx, opts.BaseURL, sources, downloadedPath, dlClient)
 	if err != nil {
 		return SelfUpdateOutcome{}, err
 	}
@@ -485,8 +533,66 @@ func ResolvePublicKey(rawB64 string) (ed25519.PublicKey, error) {
 }
 
 // ==============================
-// 私有 URL 校验与网络下载辅助
+// 私有代理传输缓存、URL 校验与网络下载辅助
 // ==============================
+
+type updaterProxyTransports struct {
+	check    http.RoundTripper
+	download http.RoundTripper
+}
+
+var (
+	defaultUpdaterProxyMu  sync.RWMutex
+	defaultUpdaterProxyMgr *netproxy.Manager
+
+	updaterTransportsMu sync.Mutex
+	updaterTransports   = make(map[weak.Pointer[netproxy.Manager]]*updaterProxyTransports)
+)
+
+func currentDefaultUpdaterProxy() *netproxy.Manager {
+	defaultUpdaterProxyMu.RLock()
+	mgr := defaultUpdaterProxyMgr
+	defaultUpdaterProxyMu.RUnlock()
+	return mgr
+}
+
+func cachedUpdaterTransports(mgr *netproxy.Manager) *updaterProxyTransports {
+	if mgr == nil {
+		return nil
+	}
+	wp := weak.Make(mgr)
+	updaterTransportsMu.Lock()
+	if trs, ok := updaterTransports[wp]; ok {
+		updaterTransportsMu.Unlock()
+		return trs
+	}
+	trs := &updaterProxyTransports{
+		check:    mgr.Transport(netproxy.ProfileApp, DefaultCheckTimeout),
+		download: mgr.Transport(netproxy.ProfileApp, DefaultDownloadHeaderTimeout),
+	}
+	updaterTransports[wp] = trs
+	updaterTransportsMu.Unlock()
+	runtime.AddCleanup(mgr, func(key weak.Pointer[netproxy.Manager]) {
+		updaterTransportsMu.Lock()
+		delete(updaterTransports, key)
+		updaterTransportsMu.Unlock()
+	}, wp)
+	return trs
+}
+
+func cachedUpdaterCheckTransport(mgr *netproxy.Manager) http.RoundTripper {
+	if trs := cachedUpdaterTransports(mgr); trs != nil {
+		return trs.check
+	}
+	return nil
+}
+
+func cachedUpdaterDownloadTransport(mgr *netproxy.Manager) http.RoundTripper {
+	if trs := cachedUpdaterTransports(mgr); trs != nil {
+		return trs.download
+	}
+	return nil
+}
 
 func resolveUpdateOrigin(explicit string) string {
 	if s := strings.TrimSpace(explicit); s != "" {

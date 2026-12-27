@@ -31,9 +31,10 @@ const (
 
 // 测试可注入的端点、钥匙串读取器与 HTTP 客户端（生产态保持默认常量值）。
 var (
-	claudeOAuthUsageURL   = defaultClaudeOAuthUsageURL
-	claudeKeychainReader  = readClaudeKeychainCredentials
-	claudeQuotaHTTPClient = &http.Client{Timeout: claudeQuotaHTTPTimeout}
+	defaultClaudeQuotaHTTPClient = &http.Client{Timeout: claudeQuotaHTTPTimeout}
+	claudeOAuthUsageURL          = defaultClaudeOAuthUsageURL
+	claudeKeychainReader         = readClaudeKeychainCredentials
+	claudeQuotaHTTPClient        = defaultClaudeQuotaHTTPClient
 )
 
 // ProbeQuota 实现 [harness.QuotaProbeDriver]：
@@ -171,6 +172,11 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 	accessToken = ""
 
 	client := claudeQuotaHTTPClient
+	if client == defaultClaudeQuotaHTTPClient || client == nil {
+		if proxyClient := d.quotaClient(); proxyClient != nil {
+			client = proxyClient
+		}
+	}
 	if client == nil {
 		client = &http.Client{Timeout: claudeQuotaHTTPTimeout}
 	}

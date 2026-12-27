@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -29,6 +30,15 @@ type ResolvedModelTarget struct {
 	Provider   contracts.ModelProviderConfig
 	Model      *contracts.ModelEntryConfig
 	Auth       *contracts.ModelProviderAuthConfig
+	HTTPClient *http.Client // 可选自定义 HTTP 客户端（如动态代理客户端；nil 时沿用底层适配器默认配置）
+}
+
+// BuildBambooClientWithHTTPClient 在 [BuildBambooClient] 基础上显式绑定自定义 [http.Client]（如动态代理客户端）。
+func BuildBambooClientWithHTTPClient(target ResolvedModelTarget, httpClient *http.Client) (bamboo.BambooClient, error) {
+	if httpClient != nil {
+		target.HTTPClient = httpClient
+	}
+	return BuildBambooClient(target)
 }
 
 // BuildBambooClient 根据提供商协议方言、基础地址、自定义请求头与已解析凭据构造 [bamboo.BambooClient]。
@@ -51,6 +61,9 @@ func BuildBambooClient(target ResolvedModelTarget) (bamboo.BambooClient, error) 
 		if baseURL != "" {
 			opts = append(opts, anthropicprov.WithBaseURL(baseURL))
 		}
+		if target.HTTPClient != nil {
+			opts = append(opts, anthropicprov.WithHTTPClient(target.HTTPClient))
+		}
 		for k, v := range headers {
 			opts = append(opts, anthropicprov.WithHeader(k, v))
 		}
@@ -61,6 +74,9 @@ func BuildBambooClient(target ResolvedModelTarget) (bamboo.BambooClient, error) 
 		if baseURL != "" {
 			opts = append(opts, geminiprov.WithBaseURL(baseURL))
 		}
+		if target.HTTPClient != nil {
+			opts = append(opts, geminiprov.WithHTTPClient(target.HTTPClient))
+		}
 		for k, v := range headers {
 			opts = append(opts, geminiprov.WithHeader(k, v))
 		}
@@ -70,6 +86,9 @@ func BuildBambooClient(target ResolvedModelTarget) (bamboo.BambooClient, error) 
 		opts := []openairesp.Option{openairesp.WithAPIKey(secret)}
 		if baseURL != "" {
 			opts = append(opts, openairesp.WithBaseURL(baseURL))
+		}
+		if target.HTTPClient != nil {
+			opts = append(opts, openairesp.WithHTTPClient(target.HTTPClient))
 		}
 		for k, v := range headers {
 			opts = append(opts, openairesp.WithHeader(k, v))
@@ -83,6 +102,9 @@ func BuildBambooClient(target ResolvedModelTarget) (bamboo.BambooClient, error) 
 		}
 		if baseURL != "" {
 			opts = append(opts, openaicomp.WithBaseURL(baseURL))
+		}
+		if target.HTTPClient != nil {
+			opts = append(opts, openaicomp.WithHTTPClient(target.HTTPClient))
 		}
 		for k, v := range headers {
 			opts = append(opts, openaicomp.WithHeader(k, v))

@@ -323,7 +323,7 @@ func (s *Service) downloadSingleFile(ctx context.Context, src contracts.MarketSo
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
-	resp, err := s.downloadClient.Do(req)
+	resp, err := s.currentDownloadClient().Do(req)
 	if err != nil {
 		return err
 	}

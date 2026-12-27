@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	bambooagent "github.com/bamboo-services/bamboo-agent/agent"
 	"github.com/bamboo-services/bamboo-messages/bamboo"
@@ -31,6 +33,8 @@ type BambooSession struct {
 	clientBuilder  platformai.ClientBuilder
 	platformRunner *platformai.Runner
 	modelCatalog   *modelcatalog.Catalog
+	proxyClientFn  func() *http.Client
+	proxyMgrFn     func() *netproxy.Manager
 	opts           contracts.OpenSessionOptions
 	sessionStore   *bambooagent.MemoryStore
 	storeKey       string
@@ -218,7 +222,11 @@ func (s *BambooSession) startTurn(ctx context.Context, input contracts.TurnInput
 	s.wg.Add(1)
 	s.mu.Unlock()
 
-	client, err := s.clientBuilder(*target)
+	targetCopy := *target
+	if targetCopy.HTTPClient == nil && s.proxyClientFn != nil {
+		targetCopy.HTTPClient = s.proxyClientFn()
+	}
+	client, err := s.clientBuilder(targetCopy)
 	if err != nil {
 		s.clearActiveTurn(turnID, cancel)
 		s.wg.Done()

@@ -15,6 +15,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -34,12 +35,13 @@ const (
 
 // Options 配置 [Catalog] 的本地缓存路径、远端端点与刷新策略。
 type Options struct {
-	StateDir         string           // 宿主机私有状态目录（如 ~/.verdor/daemon/hosts/<hash>/state）
-	EndpointURL      string           // 可选覆盖模型目录拉取地址，默认 [DefaultEndpointURL]
-	TTL              time.Duration    // 缓存有效期，默认 24 小时
-	HTTPClient       *http.Client     // 可选自定义 HTTP 客户端（测试或代理注入）
-	DisableAutoFetch bool             // 禁用后台自动拉取（单测纯离线场景使用）
-	Now              func() time.Time // 可选时钟源注入
+	StateDir         string            // 宿主机私有状态目录（如 ~/.verdor/daemon/hosts/<hash>/state）
+	EndpointURL      string            // 可选覆盖模型目录拉取地址，默认 [DefaultEndpointURL]
+	TTL              time.Duration     // 缓存有效期，默认 24 小时
+	HTTPClient       *http.Client      // 可选自定义 HTTP 客户端（测试或代理注入）
+	NetworkProxy     *netproxy.Manager // 可选全链路网络代理中枢（ProfileApp；未显式传入 HTTPClient 时生效）
+	DisableAutoFetch bool              // 禁用后台自动拉取（单测纯离线场景使用）
+	Now              func() time.Time  // 可选时钟源注入
 }
 
 // ModelCost 表示从 models.dev 提取的每百万 Token 美元计费单价。
@@ -170,6 +172,9 @@ func New(opts Options) *Catalog {
 		ttl = DefaultTTL
 	}
 	client := opts.HTTPClient
+	if client == nil && opts.NetworkProxy != nil {
+		client = opts.NetworkProxy.HTTPClient(netproxy.ProfileApp, defaultHTTPTimeout)
+	}
 	if client == nil {
 		client = &http.Client{Timeout: defaultHTTPTimeout}
 	}
@@ -195,6 +200,39 @@ func New(opts Options) *Catalog {
 		now:              nowFn,
 	}
 	c.loadDiskCacheBestEffort()
+	return c
+}
+
+// WithHTTPClient 替换目录刷新使用的 [http.Client]（供单元测试或自定义传输注入）。
+func (c *Catalog) WithHTTPClient(client *http.Client) *Catalog {
+	if c == nil || client == nil {
+		return c
+	}
+	c.mu.Lock()
+	c.httpClient = client
+	c.mu.Unlock()
+	return c
+}
+
+// SetNetworkProxy 注入或更新全链路网络代理中枢（ProfileApp），使模型目录刷新实时走动态代理（design/0089 §4.1）。
+func (c *Catalog) SetNetworkProxy(mgr *netproxy.Manager) {
+	if c == nil {
+		return
+	}
+	var cli *http.Client
+	if mgr != nil {
+		cli = mgr.HTTPClient(netproxy.ProfileApp, defaultHTTPTimeout)
+	} else {
+		cli = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+	c.mu.Lock()
+	c.httpClient = cli
+	c.mu.Unlock()
+}
+
+// WithNetworkProxy 以链式调用注入全链路网络代理中枢。
+func (c *Catalog) WithNetworkProxy(mgr *netproxy.Manager) *Catalog {
+	c.SetNetworkProxy(mgr)
 	return c
 }
 
@@ -324,7 +362,13 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 		req.Header.Set("If-None-Match", prevETag)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	c.mu.RLock()
+	client := c.httpClient
+	c.mu.RUnlock()
+	if client == nil {
+		client = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("modelcatalog: fetch %s: %w", c.endpointURL, err)
 	}

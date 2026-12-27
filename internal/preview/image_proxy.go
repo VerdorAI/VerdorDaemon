@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -43,6 +45,14 @@ type ImageProxyOption func(*CardImageProxy)
 func WithImageHTTPClientForTest(client *http.Client) ImageProxyOption {
 	return func(p *CardImageProxy) {
 		p.client = client
+		p.customClient = client != nil
+	}
+}
+
+// WithImageNetworkProxy 为卡片图片代理注入全链路网络代理中枢（ProfileApp + 双路径 SSRF）。
+func WithImageNetworkProxy(mgr *netproxy.Manager) ImageProxyOption {
+	return func(p *CardImageProxy) {
+		p.proxyMgr = mgr
 	}
 }
 
@@ -63,7 +73,10 @@ func WithImageCookieProvider(provider InternalCookieProvider) ImageProxyOption {
 // CardImageProxy 在严格的 SSRF、大小（512 KiB）、二进制魔数与尺寸（4096px）
 // 校验下抓取远端卡片图片，并将合法的 PNG/JPEG/WebP 字节流编码为 base64 data URL。
 type CardImageProxy struct {
+	clientMu            sync.RWMutex
 	client              *http.Client                  // 执行图片抓取的 HTTP 客户端
+	customClient        bool                          // 标记是否由测试显式注入自定义客户端
+	proxyMgr            *netproxy.Manager             // 可选全链路网络代理中枢（ProfileApp）
 	cache               *ttlLRU[string, ProxiedImage] // 15 分钟过期的并发安全 LRU 图片缓存
 	timeout             time.Duration                 // 单次图片抓取请求超时时间
 	cacheTTL            time.Duration                 // 成功图片在 LRU 中的缓存有效期
@@ -93,11 +106,32 @@ func NewCardImageProxy(opts ...ImageProxyOption) *CardImageProxy {
 			timeout:             p.timeout,
 			maxRedirects:        maxImageRedirects,
 			allowPrivateForTest: p.allowPrivateForTest,
+			proxyMgr:            p.proxyMgr,
 			resolver:            p.resolver,
 			dialRaw:             p.dialRaw,
 		})
 	}
 	return p
+}
+
+// SetNetworkProxy 动态注入或更新图片代理使用的全链路网络代理中枢（ProfileApp + 双路径 SSRF）。
+func (p *CardImageProxy) SetNetworkProxy(mgr *netproxy.Manager) {
+	if p == nil {
+		return
+	}
+	p.clientMu.Lock()
+	p.proxyMgr = mgr
+	if !p.customClient {
+		p.client = newSafeHTTPClient(safeClientConfig{
+			timeout:             p.timeout,
+			maxRedirects:        maxImageRedirects,
+			allowPrivateForTest: p.allowPrivateForTest,
+			proxyMgr:            mgr,
+			resolver:            p.resolver,
+			dialRaw:             p.dialRaw,
+		})
+	}
+	p.clientMu.Unlock()
 }
 
 // Fetch 抓取 rawURL 指向的远端图片，校验其 PNG/JPEG/WebP 魔数与像素尺寸上限，
@@ -159,7 +193,11 @@ func (p *CardImageProxy) Fetch(ctx context.Context, rawURL string) (ProxiedImage
 		}
 	}
 
-	resp, err := p.client.Do(req)
+	p.clientMu.RLock()
+	client := p.client
+	p.clientMu.RUnlock()
+
+	resp, err := client.Do(req)
 	if err != nil {
 		return ProxiedImage{}, err
 	}

@@ -27,6 +27,12 @@ const (
 	defaultFetchTimeout      = 45 * time.Second
 )
 
+// FetchOptions 配置外部插件来源解析与拉取所使用的代理感知 HTTP 客户端与 Git 子进程环境变量。
+type FetchOptions struct {
+	HTTPClient *http.Client // 可选：远程 marketplace.json 拉取使用的 HTTP 客户端（nil 时回退默认 20s 客户端）
+	GitEnv     []string     // 可选：远程 git clone / fetch 使用的环境变量切片（nil 时回退 os.Environ()）
+}
+
 // ResolvedSource 描述拉取并解析完毕的外部插件源码目录（含清理函数）。
 type ResolvedSource struct {
 	Ecosystem       corev1.ExternalPluginEcosystem
@@ -49,6 +55,19 @@ func ResolveSource(
 	location string,
 	pluginSelector string,
 	stagingRoot string,
+) (*ResolvedSource, error) {
+	return ResolveSourceWithOptions(ctx, sourceKind, location, pluginSelector, stagingRoot, FetchOptions{})
+}
+
+// ResolveSourceWithOptions 在 [ResolveSource] 基础上允许注入自定义 HTTP 客户端与 Git 代理环境变量（design/0089 §4.1）。
+// 调用方务必在结束后调用返回结构中的 `Cleanup()`（如非 nil）。
+func ResolveSourceWithOptions(
+	ctx context.Context,
+	sourceKind corev1.ExternalPluginSourceKind,
+	location string,
+	pluginSelector string,
+	stagingRoot string,
+	opts FetchOptions,
 ) (*ResolvedSource, error) {
 	locale := i18n.LocaleFromContext(ctx)
 	loc := strings.TrimSpace(location)
@@ -79,7 +98,7 @@ func ResolveSource(
 			return nil, errors.New(i18n.T(locale, "plugin.importer_err_local_missing", map[string]string{"path": absLoc}))
 		}
 		rev := readGitHeadRevision(ctx, absLoc)
-		return resolveFromDir(ctx, sourceKind, absLoc, loc, selector, rev, stagingRoot, cleanup)
+		return resolveFromDir(ctx, sourceKind, absLoc, loc, selector, rev, stagingRoot, cleanup, opts)
 
 	case corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_GIT_REPO:
 		if err := validateGitOrHTTPURL(loc, true); err != nil {
@@ -90,18 +109,18 @@ func ResolveSource(
 		if err != nil {
 			return nil, err
 		}
-		if err := gitCloneShallow(ctx, loc, "", tempDir); err != nil {
+		if err := gitCloneShallowWithEnv(ctx, loc, "", tempDir, opts.GitEnv); err != nil {
 			cleanup()
 			return nil, err
 		}
 		rev := readGitHeadRevision(ctx, tempDir)
-		return resolveFromDir(ctx, sourceKind, tempDir, loc, selector, rev, stagingRoot, cleanup)
+		return resolveFromDir(ctx, sourceKind, tempDir, loc, selector, rev, stagingRoot, cleanup, opts)
 
 	case corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_MARKETPLACE_URL:
 		if err := validateGitOrHTTPURL(loc, false); err != nil {
 			return nil, err
 		}
-		raw, err := fetchMarketplaceJSON(ctx, loc)
+		raw, err := fetchMarketplaceJSON(ctx, loc, opts.HTTPClient)
 		if err != nil {
 			return nil, err
 		}
@@ -128,7 +147,7 @@ func ResolveSource(
 		if errFetch != nil {
 			return nil, errFetch
 		}
-		plugDir, rev, fErr := materializeMarketplaceSource(ctx, "", entry.SourceRaw, tempDir)
+		plugDir, rev, fErr := materializeMarketplaceSource(ctx, "", entry.SourceRaw, tempDir, opts)
 		if fErr != nil {
 			cleanup()
 			return nil, fErr
@@ -164,6 +183,7 @@ func resolveFromDir(
 	rev string,
 	stagingRoot string,
 	parentCleanup func(),
+	opts FetchOptions,
 ) (*ResolvedSource, error) {
 	cat, err := DetectMarketplace(dir)
 	if err != nil {
@@ -196,7 +216,7 @@ func resolveFromDir(
 			_ = os.RemoveAll(subTemp)
 			parentCleanup()
 		}
-		plugDir, subRev, mErr := materializeMarketplaceSource(ctx, dir, entry.SourceRaw, subTemp)
+		plugDir, subRev, mErr := materializeMarketplaceSource(ctx, dir, entry.SourceRaw, subTemp, opts)
 		if mErr != nil {
 			combinedCleanup()
 			return nil, mErr
@@ -233,6 +253,7 @@ func materializeMarketplaceSource(
 	marketplaceRoot string,
 	sourceRaw json.RawMessage,
 	tempDir string,
+	opts FetchOptions,
 ) (pluginDir string, revision string, err error) {
 	locale := i18n.LocaleFromContext(ctx)
 	trimmed := strings.TrimSpace(string(sourceRaw))
@@ -284,7 +305,7 @@ func materializeMarketplaceSource(
 		}
 		repoURL := "https://github.com/" + strings.TrimPrefix(repo, "/") + ".git"
 		ref := utility.FirstNonBlank(obj.SHA, obj.Ref)
-		if cErr := gitCloneShallow(ctx, repoURL, ref, tempDir); cErr != nil {
+		if cErr := gitCloneShallowWithEnv(ctx, repoURL, ref, tempDir, opts.GitEnv); cErr != nil {
 			return "", "", cErr
 		}
 		return tempDir, readGitHeadRevision(ctx, tempDir), nil
@@ -294,7 +315,7 @@ func materializeMarketplaceSource(
 			return "", "", vErr
 		}
 		ref := utility.FirstNonBlank(obj.SHA, obj.Ref)
-		if cErr := gitCloneShallow(ctx, obj.URL, ref, tempDir); cErr != nil {
+		if cErr := gitCloneShallowWithEnv(ctx, obj.URL, ref, tempDir, opts.GitEnv); cErr != nil {
 			return "", "", cErr
 		}
 		return tempDir, readGitHeadRevision(ctx, tempDir), nil
@@ -304,7 +325,7 @@ func materializeMarketplaceSource(
 			return "", "", vErr
 		}
 		ref := utility.FirstNonBlank(obj.SHA, obj.Ref)
-		if cErr := gitCloneShallow(ctx, obj.URL, ref, tempDir); cErr != nil {
+		if cErr := gitCloneShallowWithEnv(ctx, obj.URL, ref, tempDir, opts.GitEnv); cErr != nil {
 			return "", "", cErr
 		}
 		resolved, rErr := resolveSafeSubdir(tempDir, obj.Path)
@@ -370,7 +391,7 @@ func validateGitOrHTTPURL(raw string, allowGit bool) error {
 	return fmt.Errorf("不支持的 URL 协议 %q", u.Scheme)
 }
 
-func fetchMarketplaceJSON(ctx context.Context, rawURL string) ([]byte, error) {
+func fetchMarketplaceJSON(ctx context.Context, rawURL string, httpClient *http.Client) ([]byte, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
@@ -379,7 +400,11 @@ func fetchMarketplaceJSON(ctx context.Context, rawURL string) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	client := httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("请求市场清单失败: %w", err)
 	}
@@ -390,7 +415,21 @@ func fetchMarketplaceJSON(ctx context.Context, rawURL string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, maxMarketplaceFetchBytes))
 }
 
+func gitCommandEnv(baseEnv []string) []string {
+	var env []string
+	if len(baseEnv) > 0 {
+		env = append(make([]string, 0, len(baseEnv)+2), baseEnv...)
+	} else {
+		env = os.Environ()
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+}
+
 func gitCloneShallow(ctx context.Context, repoURL, ref, destDir string) error {
+	return gitCloneShallowWithEnv(ctx, repoURL, ref, destDir, nil)
+}
+
+func gitCloneShallowWithEnv(ctx context.Context, repoURL, ref, destDir string, gitEnv []string) error {
 	cloneCtx, cancel := context.WithTimeout(ctx, defaultFetchTimeout)
 	defer cancel()
 
@@ -403,46 +442,46 @@ func gitCloneShallow(ctx context.Context, repoURL, ref, destDir string) error {
 	}
 	args = append(args, "--", repoURL, destDir)
 	cmd := utility.NewHiddenCommandContext(cloneCtx, "git", args...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	cmd.Env = gitCommandEnv(gitEnv)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		// 若指定了 SHA，克隆默认分支后再尝试 fetch/checkout 指定 SHA。
 		if isFullGitSHA(ref) {
-			if errFallback := gitCloneAndCheckoutSHA(cloneCtx, repoURL, ref, destDir); errFallback == nil {
+			if errFallback := gitCloneAndCheckoutSHAWithEnv(cloneCtx, repoURL, ref, destDir, gitEnv); errFallback == nil {
 				return nil
 			}
 		}
 		return fmt.Errorf("git clone %q 失败: %v (%s)", repoURL, err, strings.TrimSpace(string(out)))
 	}
 	if isFullGitSHA(ref) {
-		_ = gitCheckoutSHA(cloneCtx, destDir, ref)
+		_ = gitCheckoutSHAWithEnv(cloneCtx, destDir, ref, gitEnv)
 	}
 	return nil
 }
 
-func gitCloneAndCheckoutSHA(ctx context.Context, repoURL, sha, destDir string) error {
+func gitCloneAndCheckoutSHAWithEnv(ctx context.Context, repoURL, sha, destDir string, gitEnv []string) error {
 	_ = os.RemoveAll(destDir)
 	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return err
 	}
 	cmd := utility.NewHiddenCommandContext(ctx, "git", "clone", "--depth", "1", "--", repoURL, destDir)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	cmd.Env = gitCommandEnv(gitEnv)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
-	return gitCheckoutSHA(ctx, destDir, sha)
+	return gitCheckoutSHAWithEnv(ctx, destDir, sha, gitEnv)
 }
 
-func gitCheckoutSHA(ctx context.Context, dir, sha string) error {
+func gitCheckoutSHAWithEnv(ctx context.Context, dir, sha string, gitEnv []string) error {
 	if !isFullGitSHA(sha) {
 		return fmt.Errorf("非法 Git commit SHA %q", sha)
 	}
 	fetchCmd := utility.NewHiddenCommandContext(ctx, "git", "-C", dir, "fetch", "--depth", "1", "origin", sha)
-	fetchCmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	fetchCmd.Env = gitCommandEnv(gitEnv)
 	_ = fetchCmd.Run()
 
 	chkCmd := utility.NewHiddenCommandContext(ctx, "git", "-C", dir, "checkout", "--detach", sha)
-	chkCmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	chkCmd.Env = gitCommandEnv(nil)
 	return chkCmd.Run()
 }
 

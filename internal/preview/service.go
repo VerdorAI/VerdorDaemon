@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
@@ -63,12 +64,20 @@ func WithCookieProvider(provider InternalCookieProvider) ServiceOption {
 	}
 }
 
+// WithNetworkProxy 为链接预览编排服务注入全链路网络代理中枢（ProfileApp + 双路径 SSRF 防护，design/0089 §5.2）。
+func WithNetworkProxy(mgr *netproxy.Manager) ServiceOption {
+	return func(s *Service) {
+		s.proxyMgr = mgr
+	}
+}
+
 // Service 编排插件解析器、内置实体提供方与公开网页 OG 抓取服务，提供统一且安全的链接预览入口。
 type Service struct {
 	pluginResolver      PluginLinkCardResolver // 可选的插件级链接卡片解析钩子
 	builtin             *BuiltinProvider       // 内置实体解析器（GitHub PR/Issue 与内部引用）
 	web                 *WebPreviewService     // 具备 SSRF 防护的网页 OG 抓取服务
 	cookieProvider      InternalCookieProvider // 可选的受控内置浏览器精确域名 Cookie 提供者
+	proxyMgr            *netproxy.Manager      // 可选全链路网络代理中枢（ProfileApp）
 	pluginTimeout       time.Duration          // 插件解析单次调用超时上限（默认 3 秒）
 	enableBuiltinEnrich bool                   // 是否允许内置 GitHub 卡片联网补充标题与摘要
 }
@@ -89,7 +98,12 @@ func NewService(opts ...ServiceOption) *Service {
 		if s.cookieProvider != nil {
 			webOpts = append(webOpts, WithInternalCookieProvider(s.cookieProvider))
 		}
+		if s.proxyMgr != nil {
+			webOpts = append(webOpts, WithWebNetworkProxy(s.proxyMgr))
+		}
 		s.web = NewWebPreviewService(webOpts...)
+	} else if s.proxyMgr != nil {
+		s.web.SetNetworkProxy(s.proxyMgr)
 	}
 	if s.builtin == nil {
 		var enrich BuiltinEnricher
@@ -205,6 +219,17 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 	resp := s.web.Preview(ctx, rawURL)
 	SanitizeResponse(resp)
 	return resp, nil
+}
+
+// SetNetworkProxy 动态注入或更新链接预览服务与图片代理使用的全链路网络代理中枢（ProfileApp + 双路径 SSRF）。
+func (s *Service) SetNetworkProxy(mgr *netproxy.Manager) {
+	if s == nil {
+		return
+	}
+	s.proxyMgr = mgr
+	if s.web != nil {
+		s.web.SetNetworkProxy(mgr)
+	}
 }
 
 // InvalidateAuthCache 立即清除受内部浏览器 Cookie 授权影响的网页与图片缓存条目。

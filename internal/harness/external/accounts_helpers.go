@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -39,6 +40,9 @@ func buildAntigravityAccountRuntimeEnv(base []string, account *contracts.Resolve
 		env = setProcessEnvKey(env, agyEnvForceFileTokenStorage, "1")
 		env = setProcessEnvKey(env, "GEMINI_DIR", gemDir)
 	}
+	if len(env) > 0 {
+		return netproxy.FinalizeChildEnv(env)
+	}
 	return env
 }
 
@@ -50,6 +54,7 @@ func effectiveAccountID(accountID string, account *contracts.ResolvedHarnessAcco
 }
 
 // applyAccountEnv 将已解析的非默认/环境变量账号凭据安全合并进子进程 env 切片（仅在内存中传递，绝不落盘或打印）。
+// 对代理键使用大小写对齐覆写，确保账号级代理覆盖不被底层残留配对大小写键遮蔽。
 func applyAccountEnv(env []string, account *contracts.ResolvedHarnessAccount) []string {
 	if account == nil || len(account.Env) == 0 {
 		return env
@@ -65,7 +70,7 @@ func applyAccountEnv(env []string, account *contracts.ResolvedHarnessAccount) []
 		if trimmedKey == "" {
 			continue
 		}
-		out = setProcessEnvKey(out, trimmedKey, account.Env[k])
+		out = overlayProcessEnvKey(out, trimmedKey, account.Env[k])
 	}
 	return out
 }
@@ -83,7 +88,7 @@ func buildAntigravityShortLivedEnv(base []string, account *contracts.ResolvedHar
 		env = setProcessEnvKey(env, "GEMINI_DIR", gemDir)
 		env = setProcessEnvKey(env, agyEnvForceFileTokenStorage, "1")
 	}
-	return applyAccountEnv(env, account)
+	return netproxy.FinalizeChildEnv(applyAccountEnv(env, account))
 }
 
 // inspectAntigravityObservedIdentity 只读提取指定 .gemini 目录下已登录的脱敏邮箱身份及脱敏前主体哈希（拒绝符号链接，绝不泄露 Token）。
@@ -172,6 +177,15 @@ func inspectAntigravityLoginStatus(
 	binaryPath string,
 	account *contracts.ResolvedHarnessAccount,
 ) (loggedIn bool, maskedIdentity string, checked bool) {
+	return inspectAntigravityLoginStatusWithProxy(ctx, binaryPath, account, nil)
+}
+
+func inspectAntigravityLoginStatusWithProxy(
+	ctx context.Context,
+	binaryPath string,
+	account *contracts.ResolvedHarnessAccount,
+	proxyMgr *netproxy.Manager,
+) (loggedIn bool, maskedIdentity string, checked bool) {
 	trimmed := strings.TrimSpace(binaryPath)
 	if !isLikelyRealAgyBinary(trimmed) {
 		return false, "", false
@@ -183,7 +197,7 @@ func inspectAntigravityLoginStatus(
 	defer cancel()
 
 	cmd := utility.NewHiddenCommandContext(runCtx, trimmed, "login", "--status")
-	cmd.Env = buildAntigravityShortLivedEnv(nil, account)
+	cmd.Env = buildAntigravityShortLivedEnv(applyHarnessProxyBaseEnv(proxyMgr), account)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &stdout, max: agyLoginStatusMaxBytes}
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: agyLoginStatusMaxBytes}
@@ -210,6 +224,14 @@ func cachedInspectAntigravityHostLoginStatus(
 	ctx context.Context,
 	binaryPath string,
 ) (loggedIn bool, maskedIdentity string, checked bool) {
+	return cachedInspectAntigravityHostLoginStatusWithProxy(ctx, binaryPath, nil)
+}
+
+func cachedInspectAntigravityHostLoginStatusWithProxy(
+	ctx context.Context,
+	binaryPath string,
+	proxyMgr *netproxy.Manager,
+) (loggedIn bool, maskedIdentity string, checked bool) {
 	trimmed := strings.TrimSpace(binaryPath)
 	if !isLikelyRealAgyBinary(trimmed) {
 		return false, "", false
@@ -224,7 +246,7 @@ func cachedInspectAntigravityHostLoginStatus(
 		return entry.loggedIn, entry.maskedIdentity, true
 	}
 
-	loggedIn, maskedIdentity, checked = inspectAntigravityLoginStatus(ctx, trimmed, nil)
+	loggedIn, maskedIdentity, checked = inspectAntigravityLoginStatusWithProxy(ctx, trimmed, nil, proxyMgr)
 	if checked {
 		agyHostLoginStatusMu.Lock()
 		agyHostLoginStatusCache[cacheKey] = agyHostLoginStatusEntry{

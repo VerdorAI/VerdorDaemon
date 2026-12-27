@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 )
 
 // ValidateDirectAdvertiseAddrs 校验并规范化 settings.json direct.advertise_addrs 列表：
@@ -499,6 +500,14 @@ var forbiddenCamelCaseKeys = map[string]struct{}{
 	"autoCheckUpdates":              {},
 	"customDiscoveryDirs":           {},
 	"disabledPlugins":               {},
+	"networkProxy":                  {},
+	"usePerProtocol":                {},
+	"bypassPrivateRanges":           {},
+	"bypassList":                    {},
+	"applyToHarnesses":              {},
+	"applyToTerminal":               {},
+	"updatedAtUnixMs":               {},
+	"endpointKey":                   {},
 }
 
 func isForbiddenCamelKey(key string) bool {
@@ -528,7 +537,7 @@ func validateSettingsRawJSON(raw map[string]any) error {
 			return fmt.Errorf("%w: settings.json key %q must be snake_case", contracts.ErrConfigInvalid, k)
 		}
 		switch k {
-		case "direct", "hub", "bamboo_capabilities", "harness_pool", "update", "rollback", "browser", "computer_use", "automation", "plugins":
+		case "direct", "hub", "bamboo_capabilities", "harness_pool", "update", "rollback", "browser", "computer_use", "automation", "plugins", "network_proxy":
 			if obj, ok := v.(map[string]any); ok {
 				if err := validateNoForbiddenCamelCase(obj, k, nil); err != nil {
 					return err
@@ -689,6 +698,12 @@ func validateAuthRawJSON(raw map[string]any) error {
 					return err
 				}
 			}
+		case "proxy":
+			if obj, ok := v.(map[string]any); ok {
+				if err := validateNoForbiddenCamelCase(obj, k, nil); err != nil {
+					return err
+				}
+			}
 		case "models_provider":
 			if pmap, ok := v.(map[string]any); ok {
 				for pid, pval := range pmap {
@@ -782,4 +797,119 @@ func validateDefaultModelReference(settingsCfg *contracts.SettingsConfig, models
 			"model_id":    settingsCfg.DefaultModel,
 		},
 	).WithViolations(contracts.NewFieldViolation("default_model", contracts.ReasonConfigInvalid, nil))
+}
+
+// ValidateNetworkProxyConfig 校验并规范化 settings.json 中的 network_proxy 分区（design/0089）。
+func ValidateNetworkProxyConfig(cfg *contracts.NetworkProxyConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	mode, ok := contracts.NormalizeProxyMode(cfg.Mode)
+	if !ok {
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonProxyInvalidMode,
+			fmt.Sprintf("unsupported network_proxy.mode %q", cfg.Mode),
+			nil,
+		).WithViolations(contracts.NewFieldViolation("network_proxy.mode", contracts.ReasonProxyInvalidMode, nil))
+	}
+	cfg.Mode = mode
+
+	if cfg.Unified != nil {
+		if err := ValidateProxyEndpointConfig("network_proxy.unified", cfg.Unified); err != nil {
+			return err
+		}
+	}
+	if cfg.HTTP != nil {
+		if err := ValidateProxyEndpointConfig("network_proxy.http", cfg.HTTP); err != nil {
+			return err
+		}
+	}
+	if cfg.HTTPS != nil {
+		if err := ValidateProxyEndpointConfig("network_proxy.https", cfg.HTTPS); err != nil {
+			return err
+		}
+	}
+	if cfg.SOCKS5 != nil {
+		if err := ValidateProxyEndpointConfig("network_proxy.socks5", cfg.SOCKS5); err != nil {
+			return err
+		}
+	}
+
+	if mode == contracts.ProxyModeManual {
+		if contracts.ResolveProxyUsePerProtocol(cfg) {
+			if cfg.HTTP == nil && cfg.HTTPS == nil && cfg.SOCKS5 == nil {
+				return contracts.NewCodedError(
+					contracts.ErrInvalidArgument,
+					contracts.ReasonProxyInvalidHost,
+					"manual per-protocol proxy requires at least one proxy endpoint",
+					nil,
+				).WithViolations(contracts.NewFieldViolation("network_proxy.http.host", contracts.ReasonProxyInvalidHost, nil))
+			}
+		} else if cfg.Unified == nil {
+			return contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonProxyInvalidHost,
+				"manual proxy requires a unified proxy endpoint",
+				nil,
+			).WithViolations(contracts.NewFieldViolation("network_proxy.unified.host", contracts.ReasonProxyInvalidHost, nil))
+		}
+	}
+
+	if cfg.BypassList != nil {
+		cleaned, err := netproxy.ValidateBypassList(*cfg.BypassList)
+		if err != nil {
+			return err
+		}
+		cfg.BypassList = &cleaned
+	}
+	return nil
+}
+
+// ValidateProxyEndpointConfig 校验单个代理服务器端点配置（协议、主机、端口，严禁 userinfo 与控制字符）。
+func ValidateProxyEndpointConfig(fieldPrefix string, ep *contracts.ProxyEndpointConfig) error {
+	if ep == nil {
+		return nil
+	}
+	proto, ok := contracts.NormalizeProxyProtocol(ep.Protocol)
+	if !ok {
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonProxyInvalidProtocol,
+			fmt.Sprintf("unsupported proxy protocol %q", ep.Protocol),
+			nil,
+		).WithViolations(contracts.NewFieldViolation(fieldPrefix+".protocol", contracts.ReasonProxyInvalidProtocol, nil))
+	}
+	ep.Protocol = proto
+
+	host := strings.TrimSpace(ep.Host)
+	if host == "" || len(host) > 255 || strings.Contains(host, "@") || strings.Contains(host, "://") || strings.ContainsAny(host, "/\\?#") {
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonProxyInvalidHost,
+			fmt.Sprintf("invalid proxy host %q", ep.Host),
+			nil,
+		).WithViolations(contracts.NewFieldViolation(fieldPrefix+".host", contracts.ReasonProxyInvalidHost, nil))
+	}
+	for _, r := range host {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonProxyInvalidHost,
+				fmt.Sprintf("proxy host %q contains illegal whitespace or control character", ep.Host),
+				nil,
+			).WithViolations(contracts.NewFieldViolation(fieldPrefix+".host", contracts.ReasonProxyInvalidHost, nil))
+		}
+	}
+	ep.Host = host
+
+	if ep.Port == 0 {
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonProxyInvalidPort,
+			"proxy port must be between 1 and 65535",
+			nil,
+		).WithViolations(contracts.NewFieldViolation(fieldPrefix+".port", contracts.ReasonProxyInvalidPort, nil))
+	}
+	return nil
 }

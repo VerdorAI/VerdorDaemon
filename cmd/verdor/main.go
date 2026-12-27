@@ -11,6 +11,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/storage"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
@@ -23,6 +24,7 @@ import (
 var daemonVersion = "0.1.0-phase1" // 首期二进制发布版本号（支持构建期 -ldflags -X 注入）
 
 func main() {
+	netproxy.CaptureInitialProxyEnv()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

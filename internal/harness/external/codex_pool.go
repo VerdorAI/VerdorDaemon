@@ -17,6 +17,7 @@ import (
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -594,12 +595,16 @@ func startAndInitializeCodexMuxConn(
 		return nil, fmt.Errorf("codex create stderr pipe: %w", err)
 	}
 
+	launchEnv := spec.Env
+	if len(launchEnv) > 0 {
+		launchEnv = netproxy.FinalizeChildEnv(launchEnv)
+	}
 	cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(spec.BinaryPath, spec.Args)
 	mp, err := sup.StartCommand(nil, supervisor.ProcessSpec{
 		Name:      cmdPath,
 		Args:      wrappedArgs,
 		Dir:       spec.WorkDir,
-		Env:       spec.Env,
+		Env:       launchEnv,
 		Stdin:     stdinR,
 		Stdout:    stdoutW,
 		Stderr:    stderrW,

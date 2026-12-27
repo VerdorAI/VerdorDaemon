@@ -148,7 +148,17 @@
     "DISCOVERY_DIR_NOT_DIRECTORY": "所选路径不是有效文件夹，请选择一个目录后重试",
     "DISCOVERY_DIR_LIMIT_EXCEEDED": "自定义扫描目录数量已达上限（最多 16 个），请移除不需要的目录后再添加",
     "EXTERNAL_CAPABILITY_HASH_MISMATCH": "该外部扩展的内容自上次扫描后已发生变化，请重新扫描核对后再确认启用",
-    "EXTERNAL_CAPABILITY_READONLY_UNINSTALL_FORBIDDEN": "外部自动发现的扩展以只读方式接入，不会删除原目录文件；如需停用请选择「在幽篁中停用」"
+    "EXTERNAL_CAPABILITY_READONLY_UNINSTALL_FORBIDDEN": "外部自动发现的扩展以只读方式接入，不会删除原目录文件；如需停用请选择「在幽篁中停用」",
+    "PROXY_INVALID_MODE": "不支持的代理方式，请选择自动遵循系统、手动配置或不使用代理",
+    "PROXY_INVALID_PROTOCOL": "不支持的代理协议，仅支持 HTTP、HTTPS 或 SOCKS5",
+    "PROXY_INVALID_HOST": "代理地址格式无效，请填写主机名或 IP 地址，且不要包含用户名、密码或路径",
+    "PROXY_INVALID_PORT": "代理端口必须在 1 到 65535 之间",
+    "PROXY_INVALID_BYPASS_RULE": "直连名单规则格式无效或超出上限（最多 128 条）",
+    "PROXY_AUTH_REENTER_REQUIRED": "代理地址、协议或端口已变更，为保护凭据安全请重新输入密码或清除认证",
+    "PROXY_AUTH_REQUIRED": "代理服务器拒绝认证，请检查用户名与密码后重试",
+    "PROXY_UNREACHABLE": "无法连接到代理服务器，请确认代理服务已启动且地址端口正确",
+    "PROXY_TIMEOUT": "经代理连接测试目标超时，请检查代理节点或网络状况",
+    "PROXY_TARGET_REJECTED": "测试目标地址不受支持，仅允许探测公网 HTTP 或 HTTPS 地址"
   },
   "session": {
     "new_chat": "新对话",

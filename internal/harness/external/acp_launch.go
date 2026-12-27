@@ -17,6 +17,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -104,13 +105,17 @@ func OpenACPSession(
 		label = "acp"
 	}
 
+	launchEnv := cfg.Env
+	if len(launchEnv) > 0 {
+		launchEnv = netproxy.FinalizeChildEnv(launchEnv)
+	}
 	// 使用 context.Background() 启动子进程，避免短超时的 OpenSession RPC 上下文提前终止长生命周期会话；
 	// 后续资源释放统一由 Close() 与 ProcessSupervisor 接管。
 	mp, err := sup.StartCommand(context.Background(), supervisor.ProcessSpec{
 		Name:      cfg.Command,
 		Args:      cfg.Args,
 		Dir:       effectiveCWD,
-		Env:       cfg.Env,
+		Env:       launchEnv,
 		Stdin:     stdinR,
 		Stdout:    stdoutW,
 		Stderr:    stderrBuf,

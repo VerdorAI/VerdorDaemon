@@ -153,6 +153,174 @@ type SettingsConfig struct {
 	Browser              *BrowserConfig                   `json:"browser,omitempty"`                // 内置浏览器共享 Cookie 复用开关配置（见 design/0013、design/0015）
 	ComputerUse          *ComputerUseConfig               `json:"computer_use,omitempty"`           // 本机单窗口桌面控制与单窗截图开关配置（见 design/0062，默认关闭）
 	Automation           *AutomationConfig                `json:"automation,omitempty"`             // 节点级周期核对与自动化运行总控配置（见 design/0065，Webhook 严格默认关闭）
+	NetworkProxy         *NetworkProxyConfig              `json:"network_proxy,omitempty"`          // 全链路网络代理配置（见 design/0089，缺省按 system 自动遵循系统）
+}
+
+// ==============================
+// 全链路网络代理配置（design/0089）
+// ==============================
+
+// 网络代理模式、协议与绕过规则上限常量。
+const (
+	ProxyModeSystem = "system"
+	ProxyModeManual = "manual"
+	ProxyModeDirect = "direct"
+
+	ProxyProtocolHTTP   = "http"
+	ProxyProtocolHTTPS  = "https"
+	ProxyProtocolSOCKS5 = "socks5"
+
+	MaxProxyBypassEntries = 128
+)
+
+// ProxyEndpointConfig 描述单个非密代理服务器地址（严禁包含 scheme/userinfo/路径）。
+type ProxyEndpointConfig struct {
+	Protocol string `json:"protocol,omitempty"` // "http" | "https" | "socks5"
+	Host     string `json:"host,omitempty"`     // 主机名或 IP
+	Port     uint16 `json:"port,omitempty"`     // 1..65535
+}
+
+// NetworkProxyConfig 定义 ~/.verdor/daemon/settings.json 中 network_proxy 分区的非密代理配置。
+//
+// 所有布尔与切片开关均采用指针语义，严格区分「未配置（nil -> 默认值）」与显式值，
+// 防止局部更新其余设置时发生零值覆写（参见 incidents/0008）。
+type NetworkProxyConfig struct {
+	Mode                string               `json:"mode,omitempty"`                  // "" | "system" | "manual" | "direct"
+	UsePerProtocol      *bool                `json:"use_per_protocol,omitempty"`      // nil/false 使用 Unified；true 分协议
+	Unified             *ProxyEndpointConfig `json:"unified,omitempty"`               // 统一代理地址
+	HTTP                *ProxyEndpointConfig `json:"http,omitempty"`                  // 分协议 HTTP 代理
+	HTTPS               *ProxyEndpointConfig `json:"https,omitempty"`                 // 分协议 HTTPS 代理
+	SOCKS5              *ProxyEndpointConfig `json:"socks5,omitempty"`                // 分协议 SOCKS5 代理
+	BypassPrivateRanges *bool                `json:"bypass_private_ranges,omitempty"` // nil -> true
+	BypassList          *[]string            `json:"bypass_list,omitempty"`           // nil 未配置 / 空切片显式清空
+	ApplyToHarnesses    *bool                `json:"apply_to_harnesses,omitempty"`    // nil -> true
+	ApplyToTerminal     *bool                `json:"apply_to_terminal,omitempty"`     // nil -> true
+	UpdatedAtUnixMs     int64                `json:"updated_at_unix_ms,omitempty"`    // 双端收敛水位时间戳
+}
+
+// ProxyAuthConfig 存储在 ~/.verdor/daemon/auth.json 的代理凭据分区（0600 权限，支持 ${ENV_VAR}）。
+// EndpointKey 强绑定规范化代理端点签名，变更协议/主机/端口时严禁跨端点复用旧密码。
+type ProxyAuthConfig struct {
+	EndpointKey string `json:"endpoint_key,omitempty"`
+	Username    string `json:"username,omitempty"`
+	Password    string `json:"password,omitempty"`
+}
+
+// NetworkProxyPatch 对 settings.json.network_proxy 与 auth.json.proxy 执行原子局部更新。
+type NetworkProxyPatch struct {
+	Mode                *string
+	UsePerProtocol      *bool
+	Unified             *ProxyEndpointConfig
+	HTTP                *ProxyEndpointConfig
+	HTTPS               *ProxyEndpointConfig
+	SOCKS5              *ProxyEndpointConfig
+	Username            *string
+	Password            *string
+	ClearAuth           *bool
+	BypassPrivateRanges *bool
+	BypassList          *[]string
+	ApplyToHarnesses    *bool
+	ApplyToTerminal     *bool
+}
+
+// NormalizeProxyMode 将代理模式字符串归一化为 system | manual | direct；空串默认 system，未知值返回 false。
+func NormalizeProxyMode(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", ProxyModeSystem:
+		return ProxyModeSystem, true
+	case ProxyModeManual:
+		return ProxyModeManual, true
+	case ProxyModeDirect:
+		return ProxyModeDirect, true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeProxyProtocol 将代理协议归一化为 http | https | socks5；未知值返回 false。
+func NormalizeProxyProtocol(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ProxyProtocolHTTP:
+		return ProxyProtocolHTTP, true
+	case ProxyProtocolHTTPS:
+		return ProxyProtocolHTTPS, true
+	case ProxyProtocolSOCKS5, "socks5h":
+		return ProxyProtocolSOCKS5, true
+	default:
+		return "", false
+	}
+}
+
+// ResolveNetworkProxyMode 解析生效代理模式（缺省返回 "system"）。
+func ResolveNetworkProxyMode(cfg *NetworkProxyConfig) string {
+	if cfg == nil {
+		return ProxyModeSystem
+	}
+	if mode, ok := NormalizeProxyMode(cfg.Mode); ok {
+		return mode
+	}
+	return ProxyModeSystem
+}
+
+// ResolveProxyUsePerProtocol 解析是否启用按协议分别配置（默认 false）。
+func ResolveProxyUsePerProtocol(cfg *NetworkProxyConfig) bool {
+	if cfg == nil || cfg.UsePerProtocol == nil {
+		return false
+	}
+	return *cfg.UsePerProtocol
+}
+
+// ResolveProxyBypassPrivateRanges 解析是否默认绕过局域网与私有网段（默认 true）。
+func ResolveProxyBypassPrivateRanges(cfg *NetworkProxyConfig) bool {
+	if cfg == nil || cfg.BypassPrivateRanges == nil {
+		return true
+	}
+	return *cfg.BypassPrivateRanges
+}
+
+// ResolveProxyApplyToHarnesses 解析是否应用于智能体引擎（默认 true）。
+func ResolveProxyApplyToHarnesses(cfg *NetworkProxyConfig) bool {
+	if cfg == nil || cfg.ApplyToHarnesses == nil {
+		return true
+	}
+	return *cfg.ApplyToHarnesses
+}
+
+// ResolveProxyApplyToTerminal 解析是否应用于终端与后台命令（默认 true）。
+func ResolveProxyApplyToTerminal(cfg *NetworkProxyConfig) bool {
+	if cfg == nil || cfg.ApplyToTerminal == nil {
+		return true
+	}
+	return *cfg.ApplyToTerminal
+}
+
+// BuildProxyEndpointKey 计算规范化端点签名键，供 auth.json 强绑定凭据防止跨主机窃密（design/0089 §5.1）。
+func BuildProxyEndpointKey(cfg *NetworkProxyConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	fmtEP := func(ep *ProxyEndpointConfig) string {
+		if ep == nil {
+			return ""
+		}
+		host := strings.ToLower(strings.TrimSpace(ep.Host))
+		if host == "" || ep.Port == 0 {
+			return ""
+		}
+		proto, ok := NormalizeProxyProtocol(ep.Protocol)
+		if !ok {
+			proto = ProxyProtocolHTTP
+		}
+		return fmt.Sprintf("%s://%s:%d", proto, host, ep.Port)
+	}
+	if ResolveProxyUsePerProtocol(cfg) {
+		return fmt.Sprintf("per|http=%s|https=%s|socks5=%s", fmtEP(cfg.HTTP), fmtEP(cfg.HTTPS), fmtEP(cfg.SOCKS5))
+	}
+	u := fmtEP(cfg.Unified)
+	if u == "" {
+		return ""
+	}
+	return "unified|" + u
 }
 
 // ==============================
@@ -844,6 +1012,7 @@ type ModelCostEntry struct {
 type AuthConfig struct {
 	Relay           *RelayAuthConfig                               `json:"relay,omitempty"`            // VerdorHub 中继节点凭据分区
 	Direct          *DirectAuthConfig                              `json:"direct,omitempty"`           // 直连 TLS TCP 访问令牌分区
+	Proxy           *ProxyAuthConfig                               `json:"proxy,omitempty"`            // 网络代理认证凭据分区（强绑定 endpoint_key，design/0089）
 	ModelsProvider  map[string]ModelProviderAuthConfig             `json:"models_provider,omitempty"`  // 按 provider_id 分区存储的模型认证凭据
 	HarnessAccounts map[string]map[string]HarnessAccountAuthConfig `json:"harness_accounts,omitempty"` // 按 provider_id -> account_id 分区存储的外部引擎 API 凭据（design/0068）
 }
@@ -934,6 +1103,7 @@ type SettingsPatch struct {
 	AutomationWebhookListenAddr *string                   // 非 nil 时更新独立 Webhook HTTP 监听器绑定地址
 	AutomationMaxConcurrentRuns *uint32                   // 非 nil 时更新节点全局活跃自动化运行数上限（1..16，默认 2）
 	Marketplace                 *MarketplaceSettingsPatch // 非 nil 时局部更新应用市场与全局发现设置（design/0087）
+	NetworkProxy                *NetworkProxyPatch        // 非 nil 时原子更新网络代理设置与受保护凭据（design/0089）
 }
 
 // HarnessConfigPatch 对 settings.json 中指定执行引擎的配置条目执行选择性局部更新。

@@ -3,14 +3,17 @@ package bamboo
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 )
 
@@ -25,6 +28,10 @@ type Driver struct {
 	platformRunner *platformai.Runner       // 可选共享平台高阶能力执行器（供 /compact 记录统一调用台账）
 	historyStore   contracts.Store          // 可选会话持久化仓储（用于冷恢复注入压缩摘要与后续历史消息）
 	modelCatalog   *modelcatalog.Catalog    // 可选模型目录缓存，用于统一解析推荐上下文窗口上限（design/0069）
+
+	proxyMu     sync.RWMutex
+	proxyMgr    *netproxy.Manager
+	proxyClient *http.Client
 }
 
 // NewDriver 创建由 cfgMgr 驱动的内置 [Driver] 实例。
@@ -65,6 +72,47 @@ func (d *Driver) WithModelCatalog(cat *modelcatalog.Catalog) *Driver {
 		d.modelCatalog = cat
 	}
 	return d
+}
+
+// SetNetworkProxy 注入或更新全链路网络代理中枢（ProfileHarness），使全部 Bamboo 推理回合按最新代理配置实时热切换（design/0089 §4.1）。
+func (d *Driver) SetNetworkProxy(mgr *netproxy.Manager) {
+	if d == nil {
+		return
+	}
+	var cli *http.Client
+	if mgr != nil {
+		cli = mgr.HTTPClient(netproxy.ProfileHarness, 0)
+	}
+	d.proxyMu.Lock()
+	d.proxyMgr = mgr
+	d.proxyClient = cli
+	d.proxyMu.Unlock()
+}
+
+// WithNetworkProxy 以链式调用注入全链路网络代理中枢。
+func (d *Driver) WithNetworkProxy(mgr *netproxy.Manager) *Driver {
+	d.SetNetworkProxy(mgr)
+	return d
+}
+
+func (d *Driver) currentProxyClient() *http.Client {
+	if d == nil {
+		return nil
+	}
+	d.proxyMu.RLock()
+	cli := d.proxyClient
+	d.proxyMu.RUnlock()
+	return cli
+}
+
+func (d *Driver) currentNetworkProxy() *netproxy.Manager {
+	if d == nil {
+		return nil
+	}
+	d.proxyMu.RLock()
+	mgr := d.proxyMgr
+	d.proxyMu.RUnlock()
+	return mgr
 }
 
 // Kind 返回 [corev1.HarnessKind_HARNESS_KIND_BAMBOO]。
@@ -234,6 +282,8 @@ func (d *Driver) Open(
 	)
 	sess.platformRunner = d.platformRunner
 	sess.modelCatalog = d.modelCatalog
+	sess.proxyClientFn = d.currentProxyClient
+	sess.proxyMgrFn = d.currentNetworkProxy
 	sess.locale = i18n.LocaleFromContext(ctx)
 	if opts.Restoring || strings.TrimSpace(opts.HarnessOptions[HarnessOptionCompactionSummary]) != "" {
 		d.hydrateRestoredHistory(ctx, sess, opts)

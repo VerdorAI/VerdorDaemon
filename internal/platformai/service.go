@@ -3,11 +3,14 @@ package platformai
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/bamboo-services/bamboo-messages/bamboo"
 	"github.com/bamboo-services/bamboo-messages/provider"
 )
@@ -80,6 +83,10 @@ type Runner struct {
 	cfgMgr        contracts.ConfigManager
 	clientBuilder ClientBuilder
 	activity      *activityLog
+
+	proxyMu     sync.RWMutex
+	proxyMgr    *netproxy.Manager
+	proxyClient *http.Client
 }
 
 // NewRunner 创建平台内置高阶能力执行器；当 cfgMgr 为 nil 时所有调用均返回 [contracts.ErrCapabilityDisabled]。
@@ -97,6 +104,36 @@ func (r *Runner) WithClientBuilder(fn ClientBuilder) *Runner {
 		r.clientBuilder = fn
 	}
 	return r
+}
+
+// SetNetworkProxy 注入或更新全链路网络代理中枢（ProfileHarness），使全部平台高阶能力推理请求自动热切换代理路由（design/0089 §4.1）。
+func (r *Runner) SetNetworkProxy(mgr *netproxy.Manager) {
+	if r == nil {
+		return
+	}
+	var cli *http.Client
+	if mgr != nil {
+		cli = mgr.HTTPClient(netproxy.ProfileHarness, 0)
+	}
+	r.proxyMu.Lock()
+	r.proxyMgr = mgr
+	r.proxyClient = cli
+	r.proxyMu.Unlock()
+}
+
+// WithNetworkProxy 以链式调用注入全链路网络代理中枢。
+func (r *Runner) WithNetworkProxy(mgr *netproxy.Manager) *Runner {
+	r.SetNetworkProxy(mgr)
+	return r
+}
+
+func (r *Runner) buildClient(target ResolvedModelTarget) (bamboo.BambooClient, error) {
+	if target.HTTPClient == nil && r != nil {
+		r.proxyMu.RLock()
+		target.HTTPClient = r.proxyClient
+		r.proxyMu.RUnlock()
+	}
+	return r.clientBuilder(target)
 }
 
 // IsFeatureEnabled 判断目标内置高阶子能力当前是否已开启且具备可解析的模型与凭据。
@@ -168,7 +205,7 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 		return true
 	}
 
-	client, err := r.clientBuilder(*target)
+	client, err := r.buildClient(*target)
 	if hasManagedGrant && err != nil {
 		return nil, contracts.ErrCapabilityDisabled
 	}

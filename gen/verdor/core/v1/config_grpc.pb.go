@@ -55,6 +55,8 @@ const (
 	ConfigService_ListModelRegistryOverview_FullMethodName     = "/verdor.core.v1.ConfigService/ListModelRegistryOverview"
 	ConfigService_UpsertModelCatalogBinding_FullMethodName     = "/verdor.core.v1.ConfigService/UpsertModelCatalogBinding"
 	ConfigService_DeleteModelCatalogBinding_FullMethodName     = "/verdor.core.v1.ConfigService/DeleteModelCatalogBinding"
+	ConfigService_DetectSystemProxy_FullMethodName             = "/verdor.core.v1.ConfigService/DetectSystemProxy"
+	ConfigService_TestNetworkProxy_FullMethodName              = "/verdor.core.v1.ConfigService/TestNetworkProxy"
 )
 
 // ConfigServiceClient is the client API for ConfigService service.
@@ -99,6 +101,8 @@ type ConfigServiceClient interface {
 	ListModelRegistryOverview(ctx context.Context, in *ListModelRegistryOverviewRequest, opts ...grpc.CallOption) (*ListModelRegistryOverviewResponse, error)
 	UpsertModelCatalogBinding(ctx context.Context, in *UpsertModelCatalogBindingRequest, opts ...grpc.CallOption) (*UpsertModelCatalogBindingResponse, error)
 	DeleteModelCatalogBinding(ctx context.Context, in *DeleteModelCatalogBindingRequest, opts ...grpc.CallOption) (*DeleteModelCatalogBindingResponse, error)
+	DetectSystemProxy(ctx context.Context, in *DetectSystemProxyRequest, opts ...grpc.CallOption) (*DetectSystemProxyResponse, error)
+	TestNetworkProxy(ctx context.Context, in *TestNetworkProxyRequest, opts ...grpc.CallOption) (*TestNetworkProxyResponse, error)
 }
 
 type configServiceClient struct {
@@ -469,6 +473,26 @@ func (c *configServiceClient) DeleteModelCatalogBinding(ctx context.Context, in 
 	return out, nil
 }
 
+func (c *configServiceClient) DetectSystemProxy(ctx context.Context, in *DetectSystemProxyRequest, opts ...grpc.CallOption) (*DetectSystemProxyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DetectSystemProxyResponse)
+	err := c.cc.Invoke(ctx, ConfigService_DetectSystemProxy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) TestNetworkProxy(ctx context.Context, in *TestNetworkProxyRequest, opts ...grpc.CallOption) (*TestNetworkProxyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TestNetworkProxyResponse)
+	err := c.cc.Invoke(ctx, ConfigService_TestNetworkProxy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ConfigServiceServer is the server API for ConfigService service.
 // All implementations must embed UnimplementedConfigServiceServer
 // for forward compatibility.
@@ -511,6 +535,8 @@ type ConfigServiceServer interface {
 	ListModelRegistryOverview(context.Context, *ListModelRegistryOverviewRequest) (*ListModelRegistryOverviewResponse, error)
 	UpsertModelCatalogBinding(context.Context, *UpsertModelCatalogBindingRequest) (*UpsertModelCatalogBindingResponse, error)
 	DeleteModelCatalogBinding(context.Context, *DeleteModelCatalogBindingRequest) (*DeleteModelCatalogBindingResponse, error)
+	DetectSystemProxy(context.Context, *DetectSystemProxyRequest) (*DetectSystemProxyResponse, error)
+	TestNetworkProxy(context.Context, *TestNetworkProxyRequest) (*TestNetworkProxyResponse, error)
 	mustEmbedUnimplementedConfigServiceServer()
 }
 
@@ -628,6 +654,12 @@ func (UnimplementedConfigServiceServer) UpsertModelCatalogBinding(context.Contex
 }
 func (UnimplementedConfigServiceServer) DeleteModelCatalogBinding(context.Context, *DeleteModelCatalogBindingRequest) (*DeleteModelCatalogBindingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteModelCatalogBinding not implemented")
+}
+func (UnimplementedConfigServiceServer) DetectSystemProxy(context.Context, *DetectSystemProxyRequest) (*DetectSystemProxyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DetectSystemProxy not implemented")
+}
+func (UnimplementedConfigServiceServer) TestNetworkProxy(context.Context, *TestNetworkProxyRequest) (*TestNetworkProxyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TestNetworkProxy not implemented")
 }
 func (UnimplementedConfigServiceServer) mustEmbedUnimplementedConfigServiceServer() {}
 func (UnimplementedConfigServiceServer) testEmbeddedByValue()                       {}
@@ -1298,6 +1330,42 @@ func _ConfigService_DeleteModelCatalogBinding_Handler(srv interface{}, ctx conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ConfigService_DetectSystemProxy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DetectSystemProxyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).DetectSystemProxy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_DetectSystemProxy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).DetectSystemProxy(ctx, req.(*DetectSystemProxyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_TestNetworkProxy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TestNetworkProxyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).TestNetworkProxy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_TestNetworkProxy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).TestNetworkProxy(ctx, req.(*TestNetworkProxyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ConfigService_ServiceDesc is the grpc.ServiceDesc for ConfigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1448,6 +1516,14 @@ var ConfigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteModelCatalogBinding",
 			Handler:    _ConfigService_DeleteModelCatalogBinding_Handler,
+		},
+		{
+			MethodName: "DetectSystemProxy",
+			Handler:    _ConfigService_DetectSystemProxy_Handler,
+		},
+		{
+			MethodName: "TestNetworkProxy",
+			Handler:    _ConfigService_TestNetworkProxy_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

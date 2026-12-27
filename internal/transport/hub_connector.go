@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
 	"github.com/bamboo-services/bamboo-base-go/foundation/v2/apperr"
@@ -78,6 +80,11 @@ type HubEndpointsPusher interface {
 	PushEndpointsUpdated(meta *contracts.SignedDirectMetadata)
 }
 
+// HubProxyNotifier 是支持响应网络代理配置变更并触发控制通道平滑重拨的可选扩展接口（design/0089 §4.1）。
+type HubProxyNotifier interface {
+	OnNetworkProxyChanged(ctx context.Context) bool
+}
+
 // HubConnectorConfig 描述构造 [HubConnector] 所需的端点、身份、凭据、虚拟监听器与超时参数。
 type HubConnectorConfig struct {
 	Endpoint           string                                       // VerdorHub 服务基础地址（http(s):// 或 ws(s)://）
@@ -85,6 +92,7 @@ type HubConnectorConfig struct {
 	TokenProvider      TokenProvider                                // 必填，读取 auth.Relay.NodeCredential（支持原样、env:VAR 与 ${VAR}）
 	Listener           *HubVirtualListener                          // 必填，接收解密后 yamux 逻辑流的虚拟监听器
 	HTTPClient         *http.Client                                 // 可选自定义 HTTP 客户端
+	NetworkProxy       *netproxy.Manager                            // 可选全链路网络代理中枢（ProfileApp；未传 HTTPClient 时自动创建动态客户端）
 	Logger             *slog.Logger                                 // 可选结构化日志器；为空时回落至 slog.Default()
 	DialTimeout        time.Duration                                // 可选控制/数据 WS 拨号超时（默认 10s）
 	HandshakeTimeout   time.Duration                                // 可选 Noise NK 握手超时（默认 15s）
@@ -103,6 +111,7 @@ type HubRelayPluginConfig struct {
 	Services               Services                                     // 暴露给中继客户端的全套 verdor.core.v1 服务实现
 	Requires               []ctxkey.Key                                 // 前置依赖插件键列表
 	HTTPClient             *http.Client                                 // 可选自定义 HTTP 客户端
+	NetworkProxy           *netproxy.Manager                            // 可选全链路网络代理中枢（ProfileApp）
 	Logger                 *slog.Logger                                 // 可选结构化日志器
 	DialTimeout            time.Duration                                // 可选拨号超时
 	HandshakeTimeout       time.Duration                                // 可选 Noise 握手超时
@@ -217,6 +226,8 @@ type HubConnector struct {
 	tokenProvider      TokenProvider
 	listener           *HubVirtualListener
 	httpClient         *http.Client
+	proxyMgr           *netproxy.Manager
+	lastProxyRoute     string
 	logger             *slog.Logger
 	dialTimeout        time.Duration
 	handshakeTimeout   time.Duration
@@ -226,21 +237,23 @@ type HubConnector struct {
 	onStateChange      func(state HubConnectorState, reason string)
 
 	endpointsUpdateCh chan *contracts.SignedDirectMetadata
+	proxyWakeCh       chan struct{}
 
 	stateMu sync.RWMutex
 	state   HubConnectorState
 
-	runMu       sync.Mutex
-	started     bool
-	ctrlStopped bool
-	stopped     bool
-	ctrlCtx     context.Context
-	ctrlCancel  context.CancelFunc
-	dataCtx     context.Context
-	dataCancel  context.CancelFunc
-	activeCtrl  *websocket.Conn
-	ctrlWG      sync.WaitGroup
-	dataWG      sync.WaitGroup
+	runMu            sync.Mutex
+	started          bool
+	ctrlStopped      bool
+	stopped          bool
+	ctrlCtx          context.Context
+	ctrlCancel       context.CancelFunc
+	dataCtx          context.Context
+	dataCancel       context.CancelFunc
+	activeCtrl       *websocket.Conn
+	activeDialCancel context.CancelFunc
+	ctrlWG           sync.WaitGroup
+	dataWG           sync.WaitGroup
 }
 
 // NewHubConnector 校验参数并构造一个尚未开始网络拨号的 [HubConnector] 实例。
@@ -283,13 +296,25 @@ func NewHubConnector(cfg HubConnectorConfig) (*HubConnector, error) {
 		logger = slog.Default()
 	}
 
+	controlURL := wsBase + HubDaemonControlWSPath
+	httpClient := cfg.HTTPClient
+	if httpClient == nil && cfg.NetworkProxy != nil {
+		httpClient = cfg.NetworkProxy.HTTPClient(netproxy.ProfileApp, 0)
+	}
+	var lastRoute string
+	if cfg.NetworkProxy != nil {
+		lastRoute = effectiveHubRouteFingerprint(cfg.NetworkProxy.Snapshot(), controlURL)
+	}
+
 	return &HubConnector{
 		wsBaseURL:          wsBase,
-		controlURL:         wsBase + HubDaemonControlWSPath,
+		controlURL:         controlURL,
 		identityProvider:   cfg.IdentityProvider,
 		tokenProvider:      cfg.TokenProvider,
 		listener:           cfg.Listener,
-		httpClient:         cfg.HTTPClient,
+		httpClient:         httpClient,
+		proxyMgr:           cfg.NetworkProxy,
+		lastProxyRoute:     lastRoute,
 		logger:             logger,
 		dialTimeout:        dialTimeout,
 		handshakeTimeout:   handshakeTimeout,
@@ -298,6 +323,7 @@ func NewHubConnector(cfg HubConnectorConfig) (*HubConnector, error) {
 		directMetaProvider: cfg.DirectMetaProvider,
 		onStateChange:      cfg.OnStateChange,
 		endpointsUpdateCh:  make(chan *contracts.SignedDirectMetadata, 1),
+		proxyWakeCh:        make(chan struct{}, 1),
 		state:              HubStateDisconnected,
 	}, nil
 }
@@ -336,6 +362,77 @@ func (c *HubConnector) State() HubConnectorState {
 	c.stateMu.RLock()
 	defer c.stateMu.RUnlock()
 	return c.state
+}
+
+// SetNetworkProxy 动态注入或更新控制/数据 WebSocket 使用的全链路网络代理中枢（ProfileApp）；
+// 若连接器已启动且目标 Hub 端点的有效出口路由发生变化，将自动触发平滑重拨。
+func (c *HubConnector) SetNetworkProxy(mgr *netproxy.Manager) {
+	if c == nil {
+		return
+	}
+	var cli *http.Client
+	if mgr != nil {
+		cli = mgr.HTTPClient(netproxy.ProfileApp, 0)
+	}
+	c.runMu.Lock()
+	c.proxyMgr = mgr
+	c.httpClient = cli
+	started := c.started && !c.stopped && !c.ctrlStopped
+	c.runMu.Unlock()
+	if started {
+		c.NotifyProxyChanged()
+	}
+}
+
+// OnNetworkProxyChanged 响应网络代理配置热变更，在当前 Hub 端点有效代理路由变更时
+// 唤醒退避等待并平滑断开旧控制连接以立即重拨（design/0089 §4.1）。
+func (c *HubConnector) OnNetworkProxyChanged(_ context.Context) bool {
+	return c.NotifyProxyChanged()
+}
+
+// NotifyProxyChanged 检查当前 Hub 端点的有效代理出口是否变化（未绑定 proxyMgr 时无条件触发），
+// 并在连接器处于活跃或退避态时立即唤醒重连与平滑断开旧控制通道；已吊销或已停机时安全忽略。
+func (c *HubConnector) NotifyProxyChanged() bool {
+	if c == nil {
+		return false
+	}
+	if state := c.State(); state == HubStateRevoked || state == HubStateStopped {
+		return false
+	}
+
+	c.runMu.Lock()
+	if !c.started || c.stopped || c.ctrlStopped {
+		c.runMu.Unlock()
+		return false
+	}
+	if c.proxyMgr != nil {
+		newRoute := effectiveHubRouteFingerprint(c.proxyMgr.Snapshot(), c.controlURL)
+		if newRoute == c.lastProxyRoute {
+			c.runMu.Unlock()
+			return false
+		}
+		c.lastProxyRoute = newRoute
+	}
+	ws := c.activeCtrl
+	dialCancel := c.activeDialCancel
+	cli := c.httpClient
+	c.runMu.Unlock()
+
+	if cli != nil {
+		cli.CloseIdleConnections()
+	}
+	select {
+	case c.proxyWakeCh <- struct{}{}:
+	default:
+	}
+	if dialCancel != nil {
+		dialCancel()
+	}
+	if ws != nil {
+		_ = ws.Close(websocket.StatusGoingAway, "network proxy changed")
+		_ = ws.CloseNow()
+	}
+	return true
 }
 
 // PushEndpointsUpdated 以非阻塞方式向当前活跃的 VerdorHub 控制通道推送 endpoints_updated 帧（最新值覆盖合并）。
@@ -540,6 +637,11 @@ func (c *HubConnector) controlLoop() {
 		if c.ctrlCtx.Err() != nil {
 			return
 		}
+		// 新一轮拨号开始前排空残留唤醒信号，确保本轮使用最新动态代理传输层。
+		select {
+		case <-c.proxyWakeCh:
+		default:
+		}
 
 		outcome := c.runSingleControlSession()
 		if c.ctrlCtx.Err() != nil {
@@ -576,6 +678,11 @@ func (c *HubConnector) controlLoop() {
 		case <-c.ctrlCtx.Done():
 			timer.Stop()
 			return
+		case <-c.proxyWakeCh:
+			timer.Stop()
+			backoff = c.initialBackoff
+			wasReplaced = false
+			continue
 		case <-timer.C:
 		}
 
@@ -608,12 +715,14 @@ func (c *HubConnector) runSingleControlSession() controlRunOutcome {
 	}
 
 	dialCtx, dialCancel := context.WithTimeout(c.ctrlCtx, c.dialTimeout)
+	c.setActiveDialCancel(dialCancel)
 	wsConn, resp, dialErr := websocket.Dial(dialCtx, c.controlURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{
 			"Authorization": []string{"Bearer " + token},
 		},
-		HTTPClient: c.httpClient,
+		HTTPClient: c.currentHTTPClient(),
 	})
+	c.clearActiveDialCancel(dialCancel)
 	dialCancel()
 	if dialErr != nil {
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
@@ -883,7 +992,7 @@ func (c *HubConnector) serveDataTunnel(ctx context.Context, req hubConnectReques
 
 	dialCtx, dialCancel := context.WithTimeout(ctx, c.dialTimeout)
 	wsConn, _, err := websocket.Dial(dialCtx, dataURL, &websocket.DialOptions{
-		HTTPClient: c.httpClient,
+		HTTPClient: c.currentHTTPClient(),
 	})
 	dialCancel()
 	if err != nil {
@@ -929,6 +1038,51 @@ func (c *HubConnector) buildDataURL(relayWSPath, daemonTicket string) string {
 		sep = "&"
 	}
 	return c.wsBaseURL + path + sep + "ticket=" + url.QueryEscape(strings.TrimSpace(daemonTicket))
+}
+
+func (c *HubConnector) currentHTTPClient() *http.Client {
+	c.runMu.Lock()
+	cli := c.httpClient
+	c.runMu.Unlock()
+	return cli
+}
+
+func (c *HubConnector) setActiveDialCancel(fn context.CancelFunc) {
+	c.runMu.Lock()
+	c.activeDialCancel = fn
+	c.runMu.Unlock()
+}
+
+func (c *HubConnector) clearActiveDialCancel(fn context.CancelFunc) {
+	c.runMu.Lock()
+	if c.activeDialCancel != nil {
+		c.activeDialCancel = nil
+	}
+	c.runMu.Unlock()
+	_ = fn
+}
+
+func effectiveHubRouteFingerprint(snap *netproxy.ResolvedProxy, controlURL string) string {
+	if snap == nil || !snap.EffectiveForProfile(netproxy.ProfileApp) {
+		return "direct"
+	}
+	u, err := url.Parse(controlURL)
+	if err != nil || u == nil {
+		return snap.RouteFingerprint(netproxy.ProfileApp)
+	}
+	if snap.Matcher != nil && snap.Matcher.ShouldBypass(u.Host) {
+		return "direct"
+	}
+	ep := snap.SelectEndpointForScheme(u.Scheme)
+	if !ep.Valid() {
+		return "direct"
+	}
+	authDigest := ""
+	if snap.HasAuth {
+		sum := sha256.Sum256([]byte(snap.Username + "\x00" + snap.Password))
+		authDigest = hex.EncodeToString(sum[:8])
+	}
+	return fmt.Sprintf("proxy|%s|auth=%t|%s", ep.RedactedURL(), snap.HasAuth, authDigest)
 }
 
 func (c *HubConnector) setActiveControl(ws *websocket.Conn) {
@@ -979,7 +1133,25 @@ var (
 	_ application.RunnablePlugin = (*hubRelayPlugin)(nil)
 	_ application.Quiescer       = (*hubRelayPlugin)(nil)
 	_ HubEndpointsPusher         = (*hubRelayPlugin)(nil)
+	_ HubProxyNotifier           = (*hubRelayPlugin)(nil)
 )
+
+func (p *hubRelayPlugin) OnNetworkProxyChanged(ctx context.Context) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	conn := p.connector
+	p.mu.Unlock()
+	if conn != nil {
+		return conn.OnNetworkProxyChanged(ctx)
+	}
+	return false
+}
+
+func (p *hubRelayPlugin) NotifyProxyChanged() bool {
+	return p.OnNetworkProxyChanged(context.Background())
+}
 
 func (p *hubRelayPlugin) PushEndpointsUpdated(meta *contracts.SignedDirectMetadata) {
 	if p == nil {
@@ -1109,6 +1281,7 @@ func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 		TokenProvider:      p.cfg.TokenProvider,
 		Listener:           ln,
 		HTTPClient:         p.cfg.HTTPClient,
+		NetworkProxy:       p.cfg.NetworkProxy,
 		Logger:             logger,
 		DialTimeout:        p.cfg.DialTimeout,
 		HandshakeTimeout:   p.cfg.HandshakeTimeout,

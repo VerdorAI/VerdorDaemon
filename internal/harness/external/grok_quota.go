@@ -16,6 +16,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/protobuf/proto"
 )
@@ -190,7 +191,7 @@ func probeGrokQuota(
 	probeCtx, cancel := context.WithTimeout(probeCtx, grokQuotaProbeTimeout)
 	defer cancel()
 
-	authInfo, subInfo, billingRaw, billingErr, procErr := queryGrokACPQuota(probeCtx, target)
+	authInfo, subInfo, billingRaw, billingErr, procErr := queryGrokACPQuota(probeCtx, target, cfg, d.networkProxy())
 	if procErr != nil {
 		if hasAPIKey {
 			return buildGrokPayAsYouGoSnapshot(displayName, iconKey, now), nil
@@ -247,6 +248,8 @@ func probeGrokQuota(
 func queryGrokACPQuota(
 	ctx context.Context,
 	target resolvedACPLaunchTarget,
+	cfg *contracts.HarnessConfigEntry,
+	proxyMgr *netproxy.Manager,
 ) (grokAuthInfoPayload, grokCheckSubscriptionPayload, json.RawMessage, *grokRPCError, error) {
 	var (
 		authInfo grokAuthInfoPayload
@@ -263,7 +266,8 @@ func queryGrokACPQuota(
 			extraEnv[trimmed] = v
 		}
 	}
-	cmd.Env = enrichedProcessEnv(mergeProfileEnvSlice(nil, extraEnv), filepath.Dir(target.BinaryPath))
+	baseEnv := buildProcessEnvWithProxy(proxyMgr, cfg, nil)
+	cmd.Env = netproxy.FinalizeChildEnv(enrichedProcessEnv(mergeProfileEnvSlice(baseEnv, extraEnv), filepath.Dir(target.BinaryPath)))
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

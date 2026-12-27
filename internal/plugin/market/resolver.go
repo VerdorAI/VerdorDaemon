@@ -345,7 +345,7 @@ func (s *Service) fetchStaticSnapshot(
 		req.Header.Set("If-None-Match", cached.ETag)
 	}
 
-	resp, err := s.httpClient.Do(req)
+	resp, err := s.currentHTTPClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +392,7 @@ func (s *Service) doJSONGet(ctx context.Context, src contracts.MarketSourceConfi
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
-	resp, err := s.httpClient.Do(req)
+	resp, err := s.currentHTTPClient().Do(req)
 	if err != nil {
 		return err
 	}

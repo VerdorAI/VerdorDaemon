@@ -340,6 +340,7 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		AutomationWebhookListenAddr: &automationWebhookListenAddr,
 		AutomationMaxConcurrentRuns: &automationMaxConcurrentU32,
 		Marketplace:                 contracts.ResolveMarketplaceSettings(settingsCfg.Plugins).ToProto(nil),
+		NetworkProxy:                buildStaticNetworkProxySummary(settingsCfg.NetworkProxy, authCfg.Proxy),
 	}
 
 	resp.DirectAutoEnabled = settingsCfg.Direct.DirectAutoEnabled()

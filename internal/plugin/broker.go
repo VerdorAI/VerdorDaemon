@@ -14,6 +14,7 @@ import (
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/market"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
 	"github.com/VerdorAI/VerdorDaemon/internal/redact"
@@ -61,6 +62,7 @@ type BrokerConfig struct {
 	MarketSources        contracts.MarketSourceManager // 可选：市场源持久化管理器（为空时自动尝试从 ConfigManager 断言获取或退化为内存表）
 	MarketHTTPClient     *http.Client                  // 可选：市场目录与更新接口 HTTP 客户端（便于测试注入）
 	MarketDownloadClient *http.Client                  // 可选：市场包体下载 HTTP 客户端（便于测试注入）
+	NetworkProxy         *netproxy.Manager             // 可选：全链路网络代理中枢（下发至回调、gRPC 监督器、市场与导入器）
 	Domains              HostDomainProviders           // 可选：由 internal/app 装配的窄领域读写与事件监听适配接口
 }
 
@@ -75,6 +77,10 @@ type Broker struct {
 	grpcSup     *GrpcSupervisor             // 管理外部 go-grpc-plugins 子进程的监督器
 	wasmRT      *WasmRuntime                // 执行零信任 WASM 插件的进程内沙盒运行时
 	mcpAdapt    *McpAdapter                 // 映射并调度受管 MCP 服务器的适配器
+
+	proxyMu           sync.RWMutex      // 保护动态注入的 proxyMgr 与导入 HTTP 客户端
+	proxyMgr          *netproxy.Manager // 可选全链路网络代理中枢
+	proxyImportClient *http.Client      // 复用的外部插件导入 ProfileApp 动态 HTTP 客户端
 
 	mu                 sync.RWMutex                   // 保护内置插件注册表 builtins 与激活集 activeBuiltins 的读写锁
 	builtinLifecycleMu sync.Mutex                     // 串行化内置插件 OnActivate/OnDeactivate 生命周期收敛（绝不持 b.mu 调用钩子）
@@ -171,7 +177,49 @@ func NewBroker(cfg BrokerConfig) *Broker {
 		}
 	}
 	b.grpcSup = NewGrpcSupervisor(callback, grpcCfg)
+	if cfg.NetworkProxy != nil {
+		b.SetNetworkProxy(cfg.NetworkProxy)
+	}
 	return b
+}
+
+// SetNetworkProxy 注入或更新插件经纪人使用的全链路网络代理中枢，
+// 同步传播至 host.http@v1 回调中心、外部 gRPC 插件监督器、多源扩展市场引擎与外部插件导入器（design/0089 §4.1）。
+func (b *Broker) SetNetworkProxy(mgr *netproxy.Manager) {
+	if b == nil {
+		return
+	}
+	var importCli *http.Client
+	if mgr != nil {
+		importCli = mgr.HTTPClient(netproxy.ProfileApp, 0)
+	}
+	b.proxyMu.Lock()
+	b.proxyMgr = mgr
+	b.proxyImportClient = importCli
+	b.proxyMu.Unlock()
+
+	if b.callback != nil {
+		b.callback.SetNetworkProxy(mgr)
+	}
+	if b.grpcSup != nil {
+		b.grpcSup.SetNetworkProxy(mgr)
+	}
+	b.marketMu.Lock()
+	svc := b.marketSvc
+	b.marketMu.Unlock()
+	if svc != nil {
+		svc.SetNetworkProxy(mgr)
+	}
+}
+
+func (b *Broker) currentNetworkProxy() *netproxy.Manager {
+	if b == nil {
+		return nil
+	}
+	b.proxyMu.RLock()
+	mgr := b.proxyMgr
+	b.proxyMu.RUnlock()
+	return mgr
 }
 
 // ==============================

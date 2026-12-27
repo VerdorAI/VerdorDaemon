@@ -7,13 +7,17 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -36,6 +40,41 @@ type FetchModelsResult struct {
 	Models               []*corev1.ModelDefinition
 }
 
+// SetDefaultProviderProbeProxy 设置提供商连通探测与上游模型拉取默认使用的全链路网络代理中枢（ProfileApp）。
+// 传入 nil 时清除默认注入并回退至标准直连探测客户端。
+func SetDefaultProviderProbeProxy(proxyMgr *netproxy.Manager) {
+	defaultProbeProxyMu.Lock()
+	defaultProbeProxyMgr = proxyMgr
+	if proxyMgr != nil {
+		defaultProbeProxyClient = cachedSafeProviderHTTPClientForProxy(proxyMgr)
+	} else {
+		defaultProbeProxyClient = nil
+	}
+	defaultProbeProxyMu.Unlock()
+}
+
+// NewProviderConnectionTester 构造绑定至 proxyMgr（ProfileApp）的 [ProviderConnectionTester]；
+// 当 proxyMgr 为 nil 时保持既有默认直连探测行为。
+func NewProviderConnectionTester(proxyMgr *netproxy.Manager) ProviderConnectionTester {
+	var client *http.Client
+	if proxyMgr != nil {
+		client = cachedSafeProviderHTTPClientForProxy(proxyMgr)
+	}
+	return func(ctx context.Context, prov contracts.ModelProviderConfig, auth *contracts.ModelProviderAuthConfig, _ string) (string, error) {
+		res, err := FetchProviderModelsFromUpstreamWithClient(ctx, "", prov, auth, nil, client)
+		if err != nil {
+			return "", err
+		}
+		if res.OK {
+			return res.Message, nil
+		}
+		if !res.SupportsModelListing && (res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed) {
+			return fmt.Sprintf("endpoint reachable (HTTP %d, model listing unsupported)", res.StatusCode), nil
+		}
+		return "", fmt.Errorf("%s", res.Message)
+	}
+}
+
 // FetchProviderModelsFromUpstream 按协议方言向上游端点请求可用模型列表（兼作真实鉴权校验），
 // 并结合可选 modelcatalog.Catalog 自动补齐上下文窗口、推理与多模态元信息。
 //
@@ -49,6 +88,35 @@ func FetchProviderModelsFromUpstream(
 	prov contracts.ModelProviderConfig,
 	auth *contracts.ModelProviderAuthConfig,
 	cat *modelcatalog.Catalog,
+) (*FetchModelsResult, error) {
+	return FetchProviderModelsFromUpstreamWithClient(ctx, providerID, prov, auth, cat, currentDefaultProviderProbeClient())
+}
+
+// FetchProviderModelsFromUpstreamWithProxy 在 [FetchProviderModelsFromUpstream] 基础上显式经由 proxyMgr（ProfileApp）发起请求。
+func FetchProviderModelsFromUpstreamWithProxy(
+	ctx context.Context,
+	providerID string,
+	prov contracts.ModelProviderConfig,
+	auth *contracts.ModelProviderAuthConfig,
+	cat *modelcatalog.Catalog,
+	proxyMgr *netproxy.Manager,
+) (*FetchModelsResult, error) {
+	var client *http.Client
+	if proxyMgr != nil {
+		client = cachedSafeProviderHTTPClientForProxy(proxyMgr)
+	}
+	return FetchProviderModelsFromUpstreamWithClient(ctx, providerID, prov, auth, cat, client)
+}
+
+// FetchProviderModelsFromUpstreamWithClient 在 [FetchProviderModelsFromUpstream] 基础上允许注入自定义 [http.Client]；
+// 即使注入自定义客户端，仍会包裹跨主机重定向拦截器以防止鉴权头泄漏。
+func FetchProviderModelsFromUpstreamWithClient(
+	ctx context.Context,
+	providerID string,
+	prov contracts.ModelProviderConfig,
+	auth *contracts.ModelProviderAuthConfig,
+	cat *modelcatalog.Catalog,
+	httpClient *http.Client,
 ) (*FetchModelsResult, error) {
 	api := NormalizeProviderAPI(prov.API)
 	endpoint, err := buildModelsListURL(prov.BaseURL, api)
@@ -75,7 +143,7 @@ func FetchProviderModelsFromUpstream(
 	req.Header.Set("Accept", "application/json")
 	applyProviderHeaders(req, prov.Headers, api, secret)
 
-	client := newSafeProviderHTTPClient(providerProbeTimeout)
+	client := newSafeProviderHTTPClientWithBase(providerProbeTimeout, httpClient)
 	resp, err := client.Do(req)
 	if err != nil {
 		return &FetchModelsResult{
@@ -172,23 +240,71 @@ func defaultProviderConnectionTester(ctx context.Context, prov contracts.ModelPr
 	return "", fmt.Errorf("%s", res.Message)
 }
 
-func newSafeProviderHTTPClient(timeout time.Duration) *http.Client {
-	return &http.Client{
-		Timeout: timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) == 0 {
-				return nil
-			}
-			// 禁止重定向至不同主机，防止鉴权头被转发到第三方域名。
-			if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
-				return http.ErrUseLastResponse
-			}
-			if len(via) >= 3 {
-				return http.ErrUseLastResponse
-			}
-			return nil
-		},
+var (
+	defaultProbeProxyMu     sync.RWMutex
+	defaultProbeProxyMgr    *netproxy.Manager
+	defaultProbeProxyClient *http.Client
+
+	probeProxyClientsMu sync.Mutex
+	probeProxyClients   = make(map[weak.Pointer[netproxy.Manager]]*http.Client)
+)
+
+func currentDefaultProviderProbeClient() *http.Client {
+	defaultProbeProxyMu.RLock()
+	cli := defaultProbeProxyClient
+	defaultProbeProxyMu.RUnlock()
+	return cli
+}
+
+func cachedSafeProviderHTTPClientForProxy(mgr *netproxy.Manager) *http.Client {
+	if mgr == nil {
+		return nil
 	}
+	wp := weak.Make(mgr)
+	probeProxyClientsMu.Lock()
+	if cli, ok := probeProxyClients[wp]; ok {
+		probeProxyClientsMu.Unlock()
+		return cli
+	}
+	cli := newSafeProviderHTTPClientWithBase(providerProbeTimeout, mgr.HTTPClient(netproxy.ProfileApp, providerProbeTimeout))
+	probeProxyClients[wp] = cli
+	probeProxyClientsMu.Unlock()
+	runtime.AddCleanup(mgr, func(key weak.Pointer[netproxy.Manager]) {
+		probeProxyClientsMu.Lock()
+		delete(probeProxyClients, key)
+		probeProxyClientsMu.Unlock()
+	}, wp)
+	return cli
+}
+
+func newSafeProviderHTTPClient(timeout time.Duration) *http.Client {
+	return newSafeProviderHTTPClientWithBase(timeout, nil)
+}
+
+func newSafeProviderHTTPClientWithBase(timeout time.Duration, base *http.Client) *http.Client {
+	client := &http.Client{
+		Timeout: timeout,
+	}
+	if base != nil {
+		client.Transport = base.Transport
+		if base.Timeout > 0 && base.Timeout < timeout {
+			client.Timeout = base.Timeout
+		}
+	}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) == 0 {
+			return nil
+		}
+		// 禁止重定向至不同主机，防止鉴权头被转发到第三方域名。
+		if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			return http.ErrUseLastResponse
+		}
+		if len(via) >= 3 {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	return client
 }
 
 func buildModelsListURL(rawBaseURL, api string) (string, error) {

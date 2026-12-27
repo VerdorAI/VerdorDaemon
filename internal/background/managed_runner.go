@@ -13,6 +13,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -110,7 +111,7 @@ func (m *BackgroundManager) StartManagedCommand(_ context.Context, spec contract
 
 	cmd := exec.Command(cmdName, spec.Args...)
 	cmd.Dir = cwd
-	cmd.Env = mergeCommandEnv(os.Environ(), spec.ExtraEnv)
+	cmd.Env = m.buildManagedCommandEnv(spec.ExtraEnv)
 	cmd.Stdin = nil
 	cmd.Stdout = pw
 	cmd.Stderr = pw
@@ -516,6 +517,22 @@ func appendBoundedPrePromote(dst, chunk []byte) []byte {
 	return dst
 }
 
+// buildManagedCommandEnv 为 ACP 受管非交互命令注入 ScopeTerminal 代理环境并经 FinalizeChildEnv 后置收口。
+func (m *BackgroundManager) buildManagedCommandEnv(extra []string) []string {
+	base := os.Environ()
+	if proxyMgr := m.networkProxy(); proxyMgr != nil {
+		base = proxyMgr.ApplyProcessEnv(base, netproxy.ScopeTerminal)
+	}
+	return netproxy.FinalizeChildEnv(mergeCommandEnv(base, extra))
+}
+
+func isProxyEnvKeyFold(k string) bool {
+	return strings.EqualFold(k, "HTTP_PROXY") ||
+		strings.EqualFold(k, "HTTPS_PROXY") ||
+		strings.EqualFold(k, "ALL_PROXY") ||
+		strings.EqualFold(k, "NO_PROXY")
+}
+
 func mergeCommandEnv(base, extra []string) []string {
 	caseInsensitive := runtime.GOOS == "windows"
 	normKey := func(k string) string {
@@ -529,26 +546,51 @@ func mergeCommandEnv(base, extra []string) []string {
 	values := make(map[string]string, len(base)+len(extra))
 	origKeys := make(map[string]string, len(base)+len(extra))
 
-	apply := func(entries []string) {
+	apply := func(entries []string, overrideProxyFold bool) {
 		for _, kv := range entries {
 			eq := strings.IndexByte(kv, '=')
 			if eq <= 0 {
 				continue
 			}
 			k := kv[:eq]
+			v := kv[eq+1:]
+			if overrideProxyFold && isProxyEnvKeyFold(k) {
+				// 清除既有大小写配对代理键并追加到尾部，避免高优先级单侧覆写被底层残留配对键遮蔽。
+				for existingNK := range values {
+					if strings.EqualFold(origKeys[existingNK], k) {
+						delete(values, existingNK)
+						delete(origKeys, existingNK)
+					}
+				}
+				nk := normKey(k)
+				order = append(order, nk)
+				origKeys[nk] = k
+				values[nk] = v
+				continue
+			}
 			nk := normKey(k)
 			if _, exists := values[nk]; !exists {
 				order = append(order, nk)
 			}
 			origKeys[nk] = k
-			values[nk] = kv[eq+1:]
+			values[nk] = v
 		}
 	}
-	apply(base)
-	apply(extra)
+	apply(base, false)
+	apply(extra, true)
 
-	out := make([]string, 0, len(order))
-	for _, nk := range order {
+	out := make([]string, 0, len(values))
+	// 按最终去重顺序输出，保证被尾部覆写的代理键严格位于非代理键之后。
+	seenLast := make(map[string]int, len(values))
+	for idx, nk := range order {
+		if _, exists := values[nk]; exists {
+			seenLast[nk] = idx
+		}
+	}
+	for idx, nk := range order {
+		if seenLast[nk] != idx {
+			continue
+		}
 		out = append(out, origKeys[nk]+"="+values[nk])
 	}
 	return out

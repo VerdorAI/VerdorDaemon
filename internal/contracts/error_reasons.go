@@ -162,6 +162,18 @@ const (
 	ReasonDiscoveryDirLimitExceeded                 ErrorReason = "DISCOVERY_DIR_LIMIT_EXCEEDED"
 	ReasonExternalCapabilityHashMismatch            ErrorReason = "EXTERNAL_CAPABILITY_HASH_MISMATCH"
 	ReasonExternalCapabilityReadonlyUninstallForbid ErrorReason = "EXTERNAL_CAPABILITY_READONLY_UNINSTALL_FORBIDDEN"
+
+	// Proxy 网络代理与连通探测域（design/0089）。
+	ReasonProxyInvalidMode         ErrorReason = "PROXY_INVALID_MODE"
+	ReasonProxyInvalidProtocol     ErrorReason = "PROXY_INVALID_PROTOCOL"
+	ReasonProxyInvalidHost         ErrorReason = "PROXY_INVALID_HOST"
+	ReasonProxyInvalidPort         ErrorReason = "PROXY_INVALID_PORT"
+	ReasonProxyInvalidBypassRule   ErrorReason = "PROXY_INVALID_BYPASS_RULE"
+	ReasonProxyAuthReenterRequired ErrorReason = "PROXY_AUTH_REENTER_REQUIRED"
+	ReasonProxyAuthRequired        ErrorReason = "PROXY_AUTH_REQUIRED"
+	ReasonProxyUnreachable         ErrorReason = "PROXY_UNREACHABLE"
+	ReasonProxyTimeout             ErrorReason = "PROXY_TIMEOUT"
+	ReasonProxyTargetRejected      ErrorReason = "PROXY_TARGET_REJECTED"
 )
 
 // AllErrorReasons 返回本仓统一登记的全部结构化错误原因码副本，供 CI 与 i18n 词典对称性测试对账。
@@ -303,4 +315,14 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonDiscoveryDirLimitExceeded,
 	ReasonExternalCapabilityHashMismatch,
 	ReasonExternalCapabilityReadonlyUninstallForbid,
+	ReasonProxyInvalidMode,
+	ReasonProxyInvalidProtocol,
+	ReasonProxyInvalidHost,
+	ReasonProxyInvalidPort,
+	ReasonProxyInvalidBypassRule,
+	ReasonProxyAuthReenterRequired,
+	ReasonProxyAuthRequired,
+	ReasonProxyUnreachable,
+	ReasonProxyTimeout,
+	ReasonProxyTargetRejected,
 }

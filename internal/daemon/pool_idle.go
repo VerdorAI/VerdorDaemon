@@ -250,6 +250,46 @@ func (p *DaemonCorePool) resolvedHarnessFDWatermarks(gov contracts.HarnessPoolHe
 	return softMax, highMax, emergencyMax
 }
 
+// OnNetworkProxyChanged 在网络代理配置变更后平滑刷新所有外部 Harness 连接池与既有会话（design/0089）：
+//  1. 失效注册表探测/预热缓存并标记所有共享池（Codex / ACP）为 draining；
+//  2. 对所有持有活跃外部引擎句柄的 SessionActor（含无池 Claude Code / Pi / Antigravity 与有池 Codex / ACP）：
+//     空闲且可恢复会话立即休眠释放旧进程，活跃回合置位 hibernateAfterTurn 待本轮结束后自动休眠；
+//  3. 立即回收因此腾空的共享池空桶进程。
+func (p *DaemonCorePool) OnNetworkProxyChanged(ctx context.Context) {
+	if p == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if invalidator, ok := p.harnesses.(interface{ InvalidateAll() }); ok {
+		invalidator.InvalidateAll()
+	}
+
+	actors := p.snapshotActors()
+	for _, a := range actors {
+		if ctx.Err() != nil {
+			return
+		}
+		if a == nil {
+			continue
+		}
+		h := a.currentHarness()
+		if h == nil || h.Kind() == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+			continue
+		}
+		if !isAutoHibernatableHarness(h) {
+			continue
+		}
+		a.RequestProxyRefreshHibernate(ctx)
+	}
+
+	if ctrl, ok := p.harnesses.(contracts.HarnessPoolController); ok && ctx.Err() == nil {
+		_ = ctrl.EvictIdlePooledProcesses(ctx, 0, 0)
+	}
+}
+
 // governExternalProcessFDs 按三级水位巡检外部 Harness 子进程句柄占用，避免触发系统 maxfilesperproc。
 //  1. 软水位：摘除并关闭空闲超标共享进程；
 //  2. 高水位：温和休眠该进程上所有可恢复空闲会话并回收空桶；

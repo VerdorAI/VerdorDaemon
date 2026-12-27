@@ -154,6 +154,7 @@ func (b *Broker) marketService() *market.Service {
 		DaemonVersion:  b.cfg.HostVersion,
 		HTTPClient:     b.cfg.MarketHTTPClient,
 		DownloadClient: b.cfg.MarketDownloadClient,
+		NetworkProxy:   b.currentNetworkProxy(),
 		LoadSecrets:    b.loadSecretsByPluginID,
 		SaveSecrets:    SavePluginSecrets,
 		ValidateStaged: func(stagedDir string) (market.StagedValidationResult, error) {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -14,6 +15,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -29,13 +31,29 @@ const EnvACPCommand = "VERDOR_ACP_COMMAND"
 // 通过 `github.com/coder/acp-go-sdk` 基于 stdio JSON-RPC 2.0 管理会话通信，
 // 并持有实例私有的按隔离指纹桶复用的 ACP 共享连接池。
 type ACPDriver struct {
-	poolOnce sync.Once   // 懒初始化实例级连接池，确保并发测试零串扰
-	pool     *acpMuxPool // 实例级按隔离指纹桶复用的 ACP 多路复用连接池
+	proxyMgr atomic.Pointer[netproxy.Manager] // 可选守护进程统一网络代理管理器（nil-safe）
+	poolOnce sync.Once                        // 懒初始化实例级连接池，确保并发测试零串扰
+	pool     *acpMuxPool                      // 实例级按隔离指纹桶复用的 ACP 多路复用连接池
 }
 
 // NewACPDriver 创建通用 ACP 执行引擎驱动实例。
 func NewACPDriver() *ACPDriver {
 	return &ACPDriver{}
+}
+
+// SetNetworkProxy 注入或替换守护进程统一网络代理管理器（nil-safe）。
+func (d *ACPDriver) SetNetworkProxy(mgr *netproxy.Manager) {
+	if d == nil {
+		return
+	}
+	d.proxyMgr.Store(mgr)
+}
+
+func (d *ACPDriver) networkProxy() *netproxy.Manager {
+	if d == nil {
+		return nil
+	}
+	return d.proxyMgr.Load()
 }
 
 // InvalidatePool 标记当前驱动连接池中全部存量连接为 draining，停止接纳新会话并回收当下已空置的连接，
@@ -122,7 +140,7 @@ func (d *ACPDriver) Open(
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
 ) (contracts.HarnessSession, error) {
-	plan, err := prepareACPLaunchPlan(ctx, opts, cfg, deps)
+	plan, err := prepareACPLaunchPlanWithProxy(ctx, opts, cfg, deps, d.networkProxy())
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +181,16 @@ func prepareACPLaunchPlan(
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
 ) (*acpDriverLaunchPlan, error) {
+	return prepareACPLaunchPlanWithProxy(ctx, opts, cfg, deps, nil)
+}
+
+func prepareACPLaunchPlanWithProxy(
+	ctx context.Context,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+	proxyMgr *netproxy.Manager,
+) (*acpDriverLaunchPlan, error) {
 	if cfg != nil && !cfg.Enabled {
 		return nil, fmt.Errorf("%w: acp harness is disabled in settings", contracts.ErrPreconditionFailed)
 	}
@@ -177,7 +205,8 @@ func prepareACPLaunchPlan(
 	}
 
 	args := parseArgsOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "args"), configOption(cfg, "args")))
-	env := enrichedProcessEnv(buildProcessEnv(cfg, opts.HarnessOptions), filepath.Dir(binPath))
+	env := enrichedProcessEnv(buildProcessEnvWithProxy(proxyMgr, cfg, opts.HarnessOptions), filepath.Dir(binPath))
+	env = netproxy.FinalizeChildEnv(applyAccountEnv(env, opts.AccountRuntime))
 	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
 
 	explicitAddDirs := parseListOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "add_dir"), optionValue(opts.HarnessOptions, "add_dirs"), configOption(cfg, "add_dir"), configOption(cfg, "add_dirs")))

@@ -113,8 +113,8 @@ var (
 	reCookieHeader = regexp.MustCompile(`(?i)\b(?:Set-)?Cookie\s*:\s*[^\r\n]+`)
 	// Bearer / Basic 认证令牌片段。
 	reBearerOrBasic = regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+[^\s"',;)\]}]+`)
-	// URL 内嵌 user:pass@host 凭据（涵盖 HTTP/WS/代理/SSH/FTP 及常见数据库与消息队列连接串）。
-	reURLUserInfo = regexp.MustCompile(`(?i)\b((?:https?|wss?|socks5h?|ssh|ftp|postgres(?:ql)?|mysql|rediss?|mongodb(?:\+srv)?|amqps?)://)([^/\s@:]*):([^/\s@]+)@`)
+	// URL 内嵌 user:pass@host 或单令牌 token@host 凭据（涵盖 HTTP/WS/SOCKS4/4a/5/5h/SSH/FTP 及常见数据库与消息队列连接串）。
+	reURLUserInfo = regexp.MustCompile(`(?i)\b((?:https?|wss?|socks(?:4a?|5h?)?|ssh|ftp|postgres(?:ql)?|mysql|rediss?|mongodb(?:\+srv)?|amqps?)://)([^/\s@]+)@`)
 	// verdor://hub/pair 魔术链接中的敏感查询参数。
 	reVerdorPairParam = regexp.MustCompile(`(?i)(verdor://hub/pair[^\s"'<>]*?[?&](?:code|token|pairing_code)=)([^&\s"'<>]+)`)
 	// 通用 URL 查询串敏感参数（仅替换参数值部分，保留键名并显式匹配 [REDACTED] 保障幂等性）。
@@ -156,10 +156,11 @@ func sanitizeSecretsOnly(raw string) (string, int) {
 
 	out = reURLUserInfo.ReplaceAllStringFunc(out, func(match string) string {
 		parts := reURLUserInfo.FindStringSubmatch(match)
-		if len(parts) < 4 {
+		if len(parts) < 3 {
 			return match
 		}
-		if parts[2] == Placeholder && parts[3] == Placeholder {
+		userInfo := parts[2]
+		if userInfo == "" || userInfo == Placeholder || userInfo == Placeholder+":"+Placeholder {
 			return match
 		}
 		total++

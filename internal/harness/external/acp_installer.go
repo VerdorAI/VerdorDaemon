@@ -27,6 +27,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -62,6 +63,7 @@ type ACPManagedInstallerOptions struct {
 	DaemonDir                string                       // 可选守护进程目录覆写（为空时取 Config.Paths().DaemonDir）
 	RegistryURL              string                       // 可选官方 Registry URL 覆写（为空时走 DefaultACPRegistryURL）
 	HTTPClient               *http.Client                 // 可选自定义 HTTP 客户端（测试注入 TLS Client）
+	NetworkProxy             *netproxy.Manager            // 可选守护进程统一网络代理管理器（未传 HTTPClient 时按 ProfileHarness/ScopeHarness 生效）
 	HasActiveTurn            func() bool                  // 可选全局活跃对话回合检查回调（向后兼容旧单测）
 	HasActiveTurnForProvider func(providerID string) bool // 可选按目标 provider_id 精确检查活跃回合回调（优先使用）
 	AllowInsecureHTTPForTest bool                         // 仅供本仓单测启用，生产恒为 false
@@ -81,6 +83,9 @@ type ACPManagedInstaller struct {
 	cfg                      contracts.ConfigManager
 	daemonDir                string
 	registryURL              string
+	proxyMu                  sync.RWMutex
+	proxyMgr                 *netproxy.Manager
+	hasCustomHTTPClient      bool
 	httpClient               *http.Client
 	hasActiveTurn            func() bool
 	hasActiveTurnForProvider func(providerID string) bool
@@ -106,25 +111,79 @@ func NewACPManagedInstaller(opts ACPManagedInstallerOptions) *ACPManagedInstalle
 		cfg:                      opts.Config,
 		daemonDir:                daemonDir,
 		registryURL:              regURL,
+		proxyMgr:                 opts.NetworkProxy,
+		hasCustomHTTPClient:      opts.HTTPClient != nil,
 		hasActiveTurn:            opts.HasActiveTurn,
 		hasActiveTurnForProvider: opts.HasActiveTurnForProvider,
 		allowInsecureHTTPForTest: opts.AllowInsecureHTTPForTest,
 		goos:                     strings.TrimSpace(opts.GOOS),
 		goarch:                   strings.TrimSpace(opts.GOARCH),
 	}
-	// 复制 HTTPClient 并强制逐跳 CheckRedirect 校验 HTTPS，封堵 HTTPS -> HTTP 重定向降级。
-	var clientCopy http.Client
 	if opts.HTTPClient != nil {
-		clientCopy = *opts.HTTPClient
+		inst.httpClient = inst.wrapDownloadHTTPClient(*opts.HTTPClient)
 	} else {
-		clientCopy = http.Client{Timeout: 5 * time.Minute}
+		inst.httpClient = inst.buildManagedHTTPClient(opts.NetworkProxy)
 	}
+	return inst
+}
+
+// SetNetworkProxy 动态注入或替换守护进程统一网络代理管理器（nil-safe）。
+// 当构造期未显式传入自定义测试 HTTPClient 时，自动切换为 ProfileHarness 动态代理传输层并保留 HTTPS 重定向防降级校验。
+func (i *ACPManagedInstaller) SetNetworkProxy(mgr *netproxy.Manager) {
+	if i == nil {
+		return
+	}
+	var nextClient *http.Client
+	if !i.hasCustomHTTPClient {
+		nextClient = i.buildManagedHTTPClient(mgr)
+	}
+	i.proxyMu.Lock()
+	i.proxyMgr = mgr
+	if nextClient != nil {
+		i.httpClient = nextClient
+	}
+	i.proxyMu.Unlock()
+}
+
+func (i *ACPManagedInstaller) networkProxy() *netproxy.Manager {
+	if i == nil {
+		return nil
+	}
+	i.proxyMu.RLock()
+	mgr := i.proxyMgr
+	i.proxyMu.RUnlock()
+	return mgr
+}
+
+func (i *ACPManagedInstaller) currentHTTPClient() *http.Client {
+	if i == nil {
+		return &http.Client{Timeout: 5 * time.Minute}
+	}
+	i.proxyMu.RLock()
+	hc := i.httpClient
+	i.proxyMu.RUnlock()
+	if hc == nil {
+		return i.buildManagedHTTPClient(i.networkProxy())
+	}
+	return hc
+}
+
+func (i *ACPManagedInstaller) buildManagedHTTPClient(mgr *netproxy.Manager) *http.Client {
+	base := http.Client{Timeout: 5 * time.Minute}
+	if mgr != nil {
+		base.Transport = mgr.Transport(netproxy.ProfileHarness, 0)
+	}
+	return i.wrapDownloadHTTPClient(base)
+}
+
+func (i *ACPManagedInstaller) wrapDownloadHTTPClient(clientCopy http.Client) *http.Client {
+	// 复制 HTTPClient 并强制逐跳 CheckRedirect 校验 HTTPS，封堵 HTTPS -> HTTP 重定向降级。
 	prevCheck := clientCopy.CheckRedirect
 	clientCopy.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return fmt.Errorf("stopped after 10 redirects")
 		}
-		if err := inst.validateDownloadURL(req.URL.String()); err != nil {
+		if err := i.validateDownloadURL(req.URL.String()); err != nil {
 			return err
 		}
 		if prevCheck != nil {
@@ -132,8 +191,7 @@ func NewACPManagedInstaller(opts ACPManagedInstallerOptions) *ACPManagedInstalle
 		}
 		return nil
 	}
-	inst.httpClient = &clientCopy
-	return inst
+	return &clientCopy
 }
 
 // InstallHarness 实现 [contracts.HarnessInstallerProvider.InstallHarness]，按白名单流式安装或升级指定助手。
@@ -568,7 +626,7 @@ func (i *ACPManagedInstaller) loadRegistryDoc(ctx context.Context, forceRefresh 
 		return nil, fmt.Errorf("create registry request: %w", err)
 	}
 	req.Header.Set("User-Agent", "VerdorDaemon-ACP-Installer/1.0")
-	resp, err := i.httpClient.Do(req)
+	resp, err := i.currentHTTPClient().Do(req)
 	if err != nil {
 		// 离线兜底：若存在旧缓存则降级读取
 		if cachePath != "" {
@@ -827,7 +885,7 @@ func (i *ACPManagedInstaller) installNPMPrefix(
 	npmCmd, npmArgs := wrapWindowsCmdIfNeeded(npmPath, []string{"install", "--prefix", stagingDir, "--no-save", "--no-audit", "--no-fund", pkgSpec})
 	cmd := utility.NewHiddenCommandContext(ctx, npmCmd, npmArgs...)
 	cmd.Dir = stagingDir
-	cmd.Env = enrichedProcessEnv(nil, filepath.Dir(npmPath))
+	cmd.Env = netproxy.FinalizeChildEnv(enrichedProcessEnv(applyHarnessProxyBaseEnv(i.networkProxy()), filepath.Dir(npmPath)))
 	out, runErr := cmd.CombinedOutput()
 	if runErr != nil {
 		return nil, &installCodeError{
@@ -899,7 +957,10 @@ func (i *ACPManagedInstaller) installUVTool(
 
 	cmd := utility.NewHiddenCommandContext(ctx, uvPath, "tool", "install", "--force", pkgSpec)
 	cmd.Dir = stagingDir
-	cmd.Env = append(enrichedProcessEnv(nil, filepath.Dir(uvPath)), "UV_TOOL_DIR="+toolsDir, "UV_TOOL_BIN_DIR="+binDir)
+	uvEnv := enrichedProcessEnv(applyHarnessProxyBaseEnv(i.networkProxy()), filepath.Dir(uvPath))
+	uvEnv = setProcessEnvKey(uvEnv, "UV_TOOL_DIR", toolsDir)
+	uvEnv = setProcessEnvKey(uvEnv, "UV_TOOL_BIN_DIR", binDir)
+	cmd.Env = netproxy.FinalizeChildEnv(uvEnv)
 	out, runErr := cmd.CombinedOutput()
 	if runErr != nil {
 		return nil, &installCodeError{
@@ -966,7 +1027,7 @@ func (i *ACPManagedInstaller) downloadWithProgress(
 		return "", fmt.Errorf("create download request: %w", err)
 	}
 	req.Header.Set("User-Agent", "VerdorDaemon-ACP-Installer/1.0")
-	resp, err := i.httpClient.Do(req)
+	resp, err := i.currentHTTPClient().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("download %s: %w", rawURL, err)
 	}

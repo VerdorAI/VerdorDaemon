@@ -12,6 +12,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
 	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"google.golang.org/grpc/codes"
@@ -48,7 +49,7 @@ func (b *Broker) InspectExternalPlugin(ctx context.Context, req *corev1.InspectE
 	if req == nil || strings.TrimSpace(req.GetLocation()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "location is required")
 	}
-	resolved, err := importer.ResolveSource(ctx, req.GetSourceKind(), req.GetLocation(), req.GetPluginSelector(), b.resolveStagingDir())
+	resolved, err := importer.ResolveSourceWithOptions(ctx, req.GetSourceKind(), req.GetLocation(), req.GetPluginSelector(), b.resolveStagingDir(), b.importerFetchOptions())
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
@@ -76,7 +77,7 @@ func (b *Broker) InstallExternalPlugin(ctx context.Context, req *corev1.InstallE
 		return nil, status.Error(codes.FailedPrecondition, "global plugins directory is not configured")
 	}
 
-	resolved, err := importer.ResolveSource(ctx, req.GetSourceKind(), req.GetLocation(), req.GetPluginSelector(), b.resolveStagingDir())
+	resolved, err := importer.ResolveSourceWithOptions(ctx, req.GetSourceKind(), req.GetLocation(), req.GetPluginSelector(), b.resolveStagingDir(), b.importerFetchOptions())
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
@@ -207,7 +208,7 @@ func (b *Broker) UpdateImportedPlugin(ctx context.Context, req *corev1.UpdateImp
 	}
 
 	srcKind := importer.SourceKindFromString(origin.Source.Kind)
-	resolved, err := importer.ResolveSource(ctx, srcKind, origin.Source.Location, origin.Source.PluginSelector, b.resolveStagingDir())
+	resolved, err := importer.ResolveSourceWithOptions(ctx, srcKind, origin.Source.Location, origin.Source.PluginSelector, b.resolveStagingDir(), b.importerFetchOptions())
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "resolve upstream source for %q: %v", pluginID, err)
 	}
@@ -396,6 +397,23 @@ func (b *Broker) resolveStagingDir() string {
 
 func (b *Broker) loadSecretsByPluginID(pluginID string) (map[string]string, error) {
 	return LoadPluginSecrets(b.resolveDataDir(pluginID))
+}
+
+func (b *Broker) importerFetchOptions() importer.FetchOptions {
+	if b == nil {
+		return importer.FetchOptions{}
+	}
+	b.proxyMu.RLock()
+	mgr := b.proxyMgr
+	httpCli := b.proxyImportClient
+	b.proxyMu.RUnlock()
+	if mgr == nil {
+		return importer.FetchOptions{}
+	}
+	return importer.FetchOptions{
+		HTTPClient: httpCli,
+		GitEnv:     mgr.ApplyProcessEnv(os.Environ(), netproxy.ScopeApp),
+	}
 }
 
 func (b *Broker) notifyPluginsChanged() {

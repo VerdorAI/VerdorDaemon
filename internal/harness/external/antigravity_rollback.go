@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -79,11 +80,11 @@ func (d *AntigravityDriver) PurgeExternalSession(ctx context.Context, target con
 
 	args := []string{"conversations", "clean", "--yes", extID}
 	cmd := utility.NewHiddenCommandContext(ctx, binPath, args...)
-	env := enrichedProcessEnv(nil, filepath.Dir(binPath))
+	env := enrichedProcessEnv(applyHarnessProxyBaseEnv(d.networkProxy()), filepath.Dir(binPath))
 	if prof.GeminiDir != "" {
 		env = setEnvVar(env, "GEMINI_DIR", prof.GeminiDir)
 	}
-	cmd.Env = env
+	cmd.Env = netproxy.FinalizeChildEnv(env)
 
 	out, err := cmd.CombinedOutput()
 	if err == nil {

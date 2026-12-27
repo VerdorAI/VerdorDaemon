@@ -29,6 +29,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/external"
 	"github.com/VerdorAI/VerdorDaemon/internal/mcpbridge"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
@@ -36,6 +37,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/skills"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
+	"github.com/VerdorAI/VerdorDaemon/internal/updater"
 	"github.com/VerdorAI/VerdorDaemon/internal/usage"
 	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
 	builtinplugins "github.com/VerdorAI/VerdorDaemon/plugins"
@@ -157,6 +159,7 @@ type Runtime struct {
 	webhookCtrl     *transport.WebhookServerController // 可选独立通用 Webhook HTTP 监听控制器（默认关闭，仅非 --ephemeral 启用）
 	hubCtrl         *hubRelayController                // 可热重载的 VerdorHub 中继插件生命周期控制器
 	directCtrl      *DirectTLSController               // 按需热启停 Direct TLS 监听器与 15s 网卡巡检控制器（design/0082）
+	proxyMgr        *netproxy.Manager                  // 全链路网络代理中枢（design/0089）
 
 	mu         sync.RWMutex  // 保护运行时可变状态（directAddr、socketPath、app、hostLock）
 	directAddr string        // Direct TLS TCP 成功监听后的实际地址
@@ -362,6 +365,26 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	authCfg, _ := r.deps.Config.Auth(ctx)
 
+	// 早期初始化全链路网络代理中枢并冻结初始环境变量快照，在优雅停机时回收 LocalProxyBridge（design/0089）。
+	netproxy.CaptureInitialProxyEnv()
+	var initProxyCfg *contracts.NetworkProxyConfig
+	var initProxyAuth *contracts.ProxyAuthConfig
+	if settings != nil {
+		initProxyCfg = settings.NetworkProxy
+	}
+	if authCfg != nil {
+		initProxyAuth = authCfg.Proxy
+	}
+	r.proxyMgr = netproxy.NewManager(ctx, initProxyCfg, initProxyAuth)
+	defer func() {
+		_ = r.proxyMgr.Close()
+	}()
+	updater.SetNetworkProxy(r.proxyMgr)
+	config.SetDefaultProviderProbeProxy(r.proxyMgr)
+	if wsProxySetter, ok := r.deps.Workspace.(interface{ SetNetworkProxy(*netproxy.Manager) }); ok {
+		wsProxySetter.SetNetworkProxy(r.proxyMgr)
+	}
+
 	// 解析并严格校验目标 UDS 套接字路径字节上限。
 	sockPath := r.deps.SocketPath
 	if !r.deps.Ephemeral {
@@ -429,13 +452,18 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			NoticePublisher:   r.noticeBus,
 			DaemonEpoch:       r.daemonEpoch,
 			HeartbeatInterval: r.deps.HeartbeatInterval,
+			NetworkProxy:      r.proxyMgr,
 		})
+	} else {
+		bg.SetNetworkProxy(r.proxyMgr)
 	}
 	r.background = bg
 
 	projectMgr := r.deps.Projects
 	if projectMgr == nil && r.deps.Store != nil {
-		projectMgr = project.NewManager(r.deps.Store, paths, r.deps.Workspace)
+		projectMgr = project.NewManager(r.deps.Store, paths, r.deps.Workspace, project.WithNetworkProxy(r.proxyMgr))
+	} else if pmSetter, ok := projectMgr.(interface{ SetNetworkProxy(*netproxy.Manager) }); ok {
+		pmSetter.SetNetworkProxy(r.proxyMgr)
 	}
 	r.projects = projectMgr
 	if projectMgr != nil {
@@ -574,7 +602,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if r.deps.ShimBinaryPath != "" {
 		poolOpts = append(poolOpts, daemon.WithShimBinaryPath(r.deps.ShimBinaryPath))
 	}
-	platformRunner := platformai.NewRunner(r.deps.Config)
+	platformRunner := platformai.NewRunner(r.deps.Config).WithNetworkProxy(r.proxyMgr)
 	if mgr, ok := projectMgr.(*project.Manager); ok {
 		mgr.SetRepoAssistance(ctx, platformRunner, r.noticeBus.PublishRepoDescription)
 		mgr.SetRepoLibraryNotifier(ctx, r.noticeBus.PublishRepoLibraryChanged)
@@ -661,8 +689,11 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		modelCatalog = modelcatalog.New(modelcatalog.Options{
 			StateDir:         paths.StateDir,
 			DisableAutoFetch: r.deps.DisableModelCatalogFetch,
+			NetworkProxy:     r.proxyMgr,
 		})
 		defer modelCatalog.Close()
+	} else {
+		modelCatalog.SetNetworkProxy(r.proxyMgr)
 	}
 	if !r.deps.DisableModelCatalogFetch {
 		modelCatalog.EnsureFreshAsync(ctx)
@@ -704,9 +735,10 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if reg, ok := r.deps.Harnesses.(*harness.Registry); ok && reg != nil {
 		if drv, ok := reg.DriverByProviderID("bamboo"); ok {
 			if bDrv, ok := drv.(*bamboo.Driver); ok && bDrv != nil {
-				bDrv.WithHistoryStore(r.deps.Store).WithPlatformRunner(platformRunner).WithModelCatalog(modelCatalog)
+				bDrv.WithHistoryStore(r.deps.Store).WithPlatformRunner(platformRunner).WithModelCatalog(modelCatalog).WithNetworkProxy(r.proxyMgr)
 			}
 		}
+		external.ApplyRegistryNetworkProxy(reg, r.proxyMgr)
 		reg.SetAuthTerminalRunner(bg)
 		reg.SetManagedTerminalRunner(bg)
 		reg.SetAuthProvider(external.NewACPAuthCoordinator(external.ACPAuthCoordinatorOptions{
@@ -714,11 +746,13 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			Config:       r.deps.Config,
 			Supervisor:   r.supervisor,
 			AuthTerminal: bg,
+			NetworkProxy: r.proxyMgr,
 		}))
 		reg.SetInstallerProvider(external.NewACPManagedInstaller(external.ACPManagedInstallerOptions{
-			Registry:  reg,
-			Config:    r.deps.Config,
-			DaemonDir: paths.DaemonDir,
+			Registry:     reg,
+			Config:       r.deps.Config,
+			DaemonDir:    paths.DaemonDir,
+			NetworkProxy: r.proxyMgr,
 			HasActiveTurnForProvider: func(providerID string) bool {
 				return r.corePool != nil && r.corePool.HasActiveTurnForProvider(providerID)
 			},
@@ -733,6 +767,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if r.hubCtrl == nil {
 		r.hubCtrl = newHubRelayController(r.deps.Config, r.deps.Ephemeral)
 	}
+	r.hubCtrl.SetNetworkProxy(r.proxyMgr)
 	if r.directCtrl == nil {
 		r.directCtrl = newDirectTLSController(directTLSControllerConfig{
 			Config:    r.deps.Config,
@@ -968,6 +1003,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		AutoProjector:   autoProjector,
 		NoticePublisher: r.noticeBus,
 		DaemonEpoch:     r.daemonEpoch,
+		NetworkProxy:    r.proxyMgr,
 	})
 
 	defer func() {
@@ -979,6 +1015,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	cfgServer := r.deps.ConfigServer
 	if cfgServer == nil {
 		handler := config.NewConfigServiceHandler(r.deps.Config, r.deps.Store).
+			WithConnectionTester(config.NewProviderConnectionTester(r.proxyMgr)).
 			WithHubRelayHook(r.hubCtrl, r.deps.Ephemeral).
 			WithPlatformAIHook(platformRunner).
 			WithRuntimeMetadata(config.RuntimeLogMetadata{
@@ -1081,7 +1118,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 					return
 				}
 				slug := strings.TrimPrefix(pid, "custom:")
-				reg.Register(external.NewCustomACPProfileDriver(slug, *spec, paths.DaemonDir))
+				customDrv := external.NewCustomACPProfileDriver(slug, *spec, paths.DaemonDir)
+				customDrv.SetNetworkProxy(r.proxyMgr)
+				reg.Register(customDrv)
 				reg.InvalidateProvider(pid)
 				publishConfigChanged("harness")
 				if r.noticeBus != nil {
@@ -1124,6 +1163,37 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			setter.SetAutomationSettingsHook(&appAutomationSettingsListener{rt: r})
 		}
 	}
+	if setter, ok := cfgServer.(interface {
+		SetConfigChangedScopeHook(func(string, uint64))
+	}); ok {
+		setter.SetConfigChangedScopeHook(func(scope string, rev uint64) {
+			if r.noticeBus != nil {
+				r.noticeBus.PublishConfigChanged(scope, rev)
+			}
+		})
+	}
+	if setter, ok := cfgServer.(interface {
+		SetNetworkProxyManager(*netproxy.Manager)
+		AddNetworkProxyHook(func(context.Context))
+	}); ok {
+		setter.SetNetworkProxyManager(r.proxyMgr)
+		setter.AddNetworkProxyHook(func(c context.Context) {
+			if r.hubCtrl != nil {
+				r.hubCtrl.OnNetworkProxyChanged(c)
+			}
+			r.mu.RLock()
+			extPool := r.externalMCPPool
+			r.mu.RUnlock()
+			if extPool != nil {
+				go func() {
+					_ = extPool.OnNetworkProxyChanged(context.Background())
+				}()
+			}
+			if r.corePool != nil {
+				r.corePool.OnNetworkProxyChanged(c)
+			}
+		})
+	}
 	if r.directCtrl != nil {
 		if setter, ok := cfgServer.(interface {
 			SetDirectSettingsHook(func(context.Context))
@@ -1158,6 +1228,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			HomeDir:       paths.HomeDir,
 			StagingDir:    filepath.Join(paths.StateDir, "plugin-import-staging"),
 			HostVersion:   r.deps.DaemonVersion,
+			NetworkProxy:  r.proxyMgr,
 			Domains:       r.buildPluginDomainProviders(projectMgr, usageMgr, modelCatalog),
 			OnPluginsChanged: func() {
 				r.mu.RLock()
@@ -1389,6 +1460,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		previewSvc := preview.NewService(
 			preview.WithPluginResolver(broker),
 			preview.WithCookieProvider(browserMgr),
+			preview.WithNetworkProxy(r.proxyMgr),
 		)
 		browserMgr.SetOnCookiesMutated(previewSvc.InvalidateAuthCache)
 		pluginServer = daemon.NewPluginServerFull(previewSvc, broker, browserMgr)
@@ -1830,6 +1902,7 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 		},
 		// 遵守 ExternalPoolOptions 约定：仅使用池级 ApprovalHook 拦截 CallTool，不设 RequiresApproval=true 以避免与 Router 二次审批重复触发。
 		ApprovalHook: approvalHook,
+		NetworkProxy: r.proxyMgr,
 	})
 	if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
 		Name:     "external_mcp",

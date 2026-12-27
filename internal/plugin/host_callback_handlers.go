@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -19,6 +17,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
 	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
@@ -31,10 +30,11 @@ import (
 // 导出权限受控宿主回调处理器
 // ==============================
 
-// HttpFetchForAuth 强制校验 `host.http@v1`、`network:<host>` 白名单权限与 SSRF 防护后代理执行 HTTP 请求。
+// HttpFetchForAuth 强制校验 `host.http@v1`、`network:<host>` 白名单权限与双路径 SSRF 防护后代理执行 HTTP 请求。
 //
-// 除在请求发起前校验目标 URL 与主机权限外，若上游返回 3xx 重定向且跳转至不同主机，
-// 也会对最终主机再次验证 `network:<host>` 授权；响应体最多读取 4 MiB。
+// 除在初始请求发起前校验目标 URL 与主机权限外，若上游返回 3xx 重定向，
+// 会在 CheckRedirect 阶段发送跳转请求前预先校验目标 URL 合法性与 `network:<redirectHost>` 授权，
+// 并在跨源重定向时剥离 Authorization、Cookie 与 Proxy-Authorization 请求头；响应体最多读取 4 MiB。
 func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.HttpFetchRequest) (*pluginv1.HttpFetchResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
@@ -44,17 +44,22 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 	}
 	rawURL := strings.TrimSpace(req.GetUrl())
 
+	h.mu.RLock()
+	baseClient := h.httpClient
+	allowPrivate := h.allowPrivate
+	h.mu.RUnlock()
+
 	var (
 		parsed *url.URL
 		err    error
 	)
-	if h.allowPrivate {
+	if allowPrivate {
 		parsed, err = url.Parse(rawURL)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 			return nil, status.Error(codes.InvalidArgument, "invalid http url")
 		}
 	} else {
-		parsed, err = preview.ValidatePreviewableWebURL(rawURL)
+		parsed, err = netproxy.ValidatePublicWebURL(rawURL, true)
 		if err != nil {
 			return nil, status.Errorf(codes.PermissionDenied, "ssrf guard blocked url: %v", err)
 		}
@@ -98,8 +103,55 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 		httpReq.Header.Set(k, v)
 	}
 
-	resp, err := h.httpClient.Do(httpReq)
+	// 浅拷贝共享连接池的 http.Client，将重定向权限校验与跨源敏感头剥离前置到跳转请求发出之前（design/0089 §5.2）。
+	var redirectDeniedErr error
+	reqClient := *baseClient
+	baseCheck := baseClient.CheckRedirect
+	reqClient.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
+		if len(via) >= maxCallbackHTTPRedirects {
+			return preview.ErrTooManyRedirects
+		}
+		if nextReq == nil || nextReq.URL == nil {
+			return preview.ErrInvalidHost
+		}
+		if !allowPrivate {
+			if _, vErr := netproxy.ValidatePublicWebURL(nextReq.URL.String(), true); vErr != nil {
+				redirectDeniedErr = status.Errorf(codes.PermissionDenied, "ssrf guard blocked redirect url: %v", vErr)
+				return redirectDeniedErr
+			}
+		}
+		nextHost := strings.ToLower(nextReq.URL.Hostname())
+		nextPerm := "network:" + nextHost
+		if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostHTTP, nextPerm) {
+			redirectDeniedErr = pluginPermissionDeniedError(
+				ctx,
+				auth,
+				nextPerm,
+				fmt.Sprintf("redirect host %q is not in plugin network allowlist", nextHost),
+			)
+			return redirectDeniedErr
+		}
+		if len(via) > 0 {
+			first := via[0]
+			prev := via[len(via)-1]
+			if (first != nil && first.URL != nil && !sameOriginURL(first.URL, nextReq.URL)) ||
+				(prev != nil && prev.URL != nil && !sameOriginURL(prev.URL, nextReq.URL)) {
+				nextReq.Header.Del("Authorization")
+				nextReq.Header.Del("Cookie")
+				nextReq.Header.Del("Proxy-Authorization")
+			}
+		}
+		if baseCheck != nil {
+			return baseCheck(nextReq, via)
+		}
+		return nil
+	}
+
+	resp, err := reqClient.Do(httpReq)
 	if err != nil {
+		if redirectDeniedErr != nil {
+			return nil, redirectDeniedErr
+		}
 		return &pluginv1.HttpFetchResponse{
 			StatusCode:   0,
 			ErrorMessage: err.Error(),
@@ -107,13 +159,18 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 	}
 	defer resp.Body.Close()
 
-	// 对重定向后的最终目标主机再次校验 network:<host> 白名单，防止跨站权限绕过。
+	// 纵深防御：兜底核验最终响应请求主机仍在白名单内。
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalHost := strings.ToLower(resp.Request.URL.Hostname())
 		if finalHost != host {
 			finalPerm := "network:" + finalHost
 			if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostHTTP, finalPerm) {
-				return nil, status.Errorf(codes.PermissionDenied, "redirect host %q is not in plugin network allowlist", finalHost)
+				return nil, pluginPermissionDeniedError(
+					ctx,
+					auth,
+					finalPerm,
+					fmt.Sprintf("redirect host %q is not in plugin network allowlist", finalHost),
+				)
 			}
 		}
 	}
@@ -331,39 +388,29 @@ func readRegularFileNoSymlink(path string) ([]byte, error) {
 }
 
 func buildSafeCallbackHTTPClient(allowPrivate bool) *http.Client {
-	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
-	tr := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   8 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if allowPrivate {
-				return dialer.DialContext(ctx, network, addr)
+	return buildSafeCallbackHTTPClientWithOptions(allowPrivate, nil, nil)
+}
+
+func buildSafeCallbackHTTPClientWithOptions(allowPrivate bool, proxyMgr *netproxy.Manager, resolver netproxy.IPResolver) *http.Client {
+	var tr http.RoundTripper
+	if allowPrivate {
+		if proxyMgr != nil {
+			tr = proxyMgr.Transport(netproxy.ProfileApp, defaultCallbackHTTPTimeout)
+		} else {
+			tr = &http.Transport{
+				MaxIdleConns:          16,
+				IdleConnTimeout:       30 * time.Second,
+				TLSHandshakeTimeout:   8 * time.Second,
+				ExpectContinueTimeout: 1 * time.Second,
 			}
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil {
-				return nil, err
-			}
-			if len(ips) == 0 {
-				return nil, preview.ErrInvalidHost
-			}
-			var safeIP netip.Addr
-			for _, ip := range ips {
-				if preview.IsBlockedIP(ip) {
-					return nil, preview.ErrBlockedIP
-				}
-				if !safeIP.IsValid() {
-					safeIP = ip
-				}
-			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(safeIP.String(), port))
-		},
+		}
+	} else {
+		tr = netproxy.NewSSRFProtectedRoundTripper(proxyMgr, netproxy.ProfileApp, netproxy.SSRFTransportOptions{
+			Timeout:               defaultCallbackHTTPTimeout,
+			AllowNonStandardPorts: true,
+			IsBlockedIP:           preview.IsBlockedIP,
+			Resolver:              resolver,
+		})
 	}
 	return &http.Client{
 		Transport: tr,
@@ -373,13 +420,41 @@ func buildSafeCallbackHTTPClient(allowPrivate bool) *http.Client {
 				return preview.ErrTooManyRedirects
 			}
 			if !allowPrivate {
-				if _, err := preview.ValidatePreviewableWebURL(req.URL.String()); err != nil {
+				if _, err := netproxy.ValidatePublicWebURL(req.URL.String(), true); err != nil {
 					return err
 				}
 			}
 			return nil
 		},
 	}
+}
+
+func sameOriginURL(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	schemeA := strings.ToLower(a.Scheme)
+	schemeB := strings.ToLower(b.Scheme)
+	if schemeA != schemeB {
+		return false
+	}
+	if !strings.EqualFold(a.Hostname(), b.Hostname()) {
+		return false
+	}
+	return effectivePort(schemeA, a.Port()) == effectivePort(schemeB, b.Port())
+}
+
+func effectivePort(scheme, port string) string {
+	if port != "" {
+		return port
+	}
+	if scheme == "https" {
+		return "443"
+	}
+	if scheme == "http" {
+		return "80"
+	}
+	return ""
 }
 
 func validateAndConvertNavigateTarget(

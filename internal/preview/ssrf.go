@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -225,12 +226,31 @@ type ipResolver interface {
 type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 type safeClientConfig struct {
-	timeout             time.Duration // 单次 HTTP 请求总超时与响应头读取超时
-	maxRedirects        int           // 允许跟随的最大 HTTP 重定向跳数
-	disableCompression  bool          // 是否禁用传输层自动解压以便上层限流解压
-	allowPrivateForTest bool          // 是否豁免私网检查（仅限隔离单元测试）
-	resolver            ipResolver    // 可注入的 DNS 解析器（nil 时使用 net.DefaultResolver）
-	dialRaw             dialFunc      // 可注入的底层 TCP 拨号函数（nil 时使用 net.Dialer）
+	timeout             time.Duration     // 单次 HTTP 请求总超时与响应头读取超时
+	maxRedirects        int               // 允许跟随的最大 HTTP 重定向跳数
+	disableCompression  bool              // 是否禁用传输层自动解压以便上层限流解压
+	allowPrivateForTest bool              // 是否豁免私网检查（仅限隔离单元测试）
+	proxyMgr            *netproxy.Manager // 可选全链路网络代理中枢（ProfileApp；nil 时纯直连）
+	resolver            ipResolver        // 可注入的 DNS 解析器（nil 时使用 net.DefaultResolver）
+	dialRaw             dialFunc          // 可注入的底层 TCP 拨号函数（nil 时使用 net.Dialer）
+}
+
+type previewSSRFRoundTripper struct {
+	base http.RoundTripper
+}
+
+func (rt *previewSSRFRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := rt.base.RoundTrip(req)
+	if err == nil {
+		return resp, nil
+	}
+	if errors.Is(err, netproxy.ErrSSRFBlockedIP) && !errors.Is(err, ErrBlockedIP) {
+		return nil, fmt.Errorf("%w: %w", ErrBlockedIP, err)
+	}
+	if errors.Is(err, netproxy.ErrSSRFInvalidURL) && !errors.Is(err, ErrInvalidHost) {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidHost, err)
+	}
+	return nil, err
 }
 
 func newSafeHTTPClient(cfg safeClientConfig) *http.Client {
@@ -247,22 +267,23 @@ func newSafeHTTPClient(cfg safeClientConfig) *http.Client {
 		dialRaw = baseDialer.DialContext
 	}
 
-	transport := &http.Transport{
-		Proxy:                 nil, // 禁止读取环境变量代理以防止绕过拨号阶段 SSRF 校验。
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   3 * time.Second,
-		ResponseHeaderTimeout: cfg.timeout,
+	baseRT := netproxy.NewSSRFProtectedRoundTripper(cfg.proxyMgr, netproxy.ProfileApp, netproxy.SSRFTransportOptions{
+		Timeout:               cfg.timeout,
 		DisableCompression:    cfg.disableCompression,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return safeDialContext(ctx, network, addr, cfg.allowPrivateForTest, resolver, dialRaw)
+		AllowPrivateForTest:   cfg.allowPrivateForTest,
+		AllowNonStandardPorts: false,
+		ValidateURL: func(rawURL string) error {
+			_, err := ValidatePreviewableWebURL(rawURL)
+			return err
 		},
-	}
+		IsBlockedIP: IsBlockedIP,
+		Resolver:    resolver,
+		DialRaw:     netproxy.DialFunc(dialRaw),
+	})
 
 	return &http.Client{
 		Timeout:   cfg.timeout,
-		Transport: transport,
+		Transport: &previewSSRFRoundTripper{base: baseRT},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > cfg.maxRedirects {
 				return fmt.Errorf("%w: max %d", ErrTooManyRedirects, cfg.maxRedirects)
@@ -274,61 +295,8 @@ func newSafeHTTPClient(cfg safeClientConfig) *http.Client {
 			}
 			req.Header.Del("Authorization")
 			req.Header.Del("Cookie")
+			req.Header.Del("Proxy-Authorization")
 			return nil
 		},
 	}
-}
-
-func safeDialContext(
-	ctx context.Context,
-	network, addr string,
-	allowPrivateForTest bool,
-	resolver ipResolver,
-	dialRaw dialFunc,
-) (net.Conn, error) {
-	if allowPrivateForTest {
-		return dialRaw(ctx, network, addr)
-	}
-
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidHost, err)
-	}
-	cleanHost := strings.Trim(strings.TrimSuffix(host, "."), "[]")
-
-	// 纵深防御：若拨号目标本身为 IP 字面量，仍执行一次阻塞网段校验。
-	if ip, parseErr := netip.ParseAddr(cleanHost); parseErr == nil {
-		if IsBlockedIP(ip) {
-			return nil, fmt.Errorf("%w: %s", ErrBlockedIP, ip)
-		}
-		return dialRaw(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-	}
-
-	ips, err := resolver.LookupNetIP(ctx, "ip", cleanHost)
-	if err != nil {
-		return nil, err
-	}
-	if len(ips) == 0 {
-		return nil, fmt.Errorf("%w: no addresses resolved for %s", ErrInvalidHost, cleanHost)
-	}
-
-	// 只要任意一个解析地址落入非公网段即整批拒绝，阻断混合记录 DNS 重绑定。
-	safeIPs := make([]netip.Addr, 0, len(ips))
-	for _, ip := range ips {
-		unmapped := ip.Unmap()
-		if IsBlockedIP(unmapped) {
-			return nil, fmt.Errorf("%w: %s resolved to %s", ErrBlockedIP, cleanHost, unmapped)
-		}
-		safeIPs = append(safeIPs, unmapped)
-	}
-
-	var lastErr error
-	for _, ip := range safeIPs {
-		conn, dialErr := dialRaw(ctx, network, net.JoinHostPort(ip.String(), port))
-		if dialErr == nil {
-			return conn, nil
-		}
-		lastErr = dialErr
-	}
-	return nil, lastErr
 }
