@@ -726,6 +726,12 @@ func (c *HubConnector) runSingleControlSession() controlRunOutcome {
 	dialCancel()
 	if dialErr != nil {
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			if c.isProxiedPlainWSForbidden(resp) {
+				return controlRunOutcome{
+					permanentStop: false,
+					reason:        "proxied_ws_http_403",
+				}
+			}
 			return controlRunOutcome{
 				permanentStop: true,
 				reason:        fmt.Sprintf("http_%d", resp.StatusCode),
@@ -1045,6 +1051,56 @@ func (c *HubConnector) currentHTTPClient() *http.Client {
 	cli := c.httpClient
 	c.runMu.Unlock()
 	return cli
+}
+
+// isProxiedPlainWSForbidden 判定控制通道收到的 HTTP 403 是否属于明文 ws:// 经由 HTTP 代理转发被代理拒收的场景：
+// 此类 403 并非 Hub 吊销节点凭据，应按可恢复连接错误走退避重连，避免误入永久 HubStateRevoked 锁死。
+func (c *HubConnector) isProxiedPlainWSForbidden(resp *http.Response) bool {
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.controlURL)), "ws://") {
+		return false
+	}
+	if c.isControlRoutedViaProxy() {
+		return true
+	}
+	return hasProxyResponseHeader(resp.Header)
+}
+
+func (c *HubConnector) isControlRoutedViaProxy() bool {
+	c.runMu.Lock()
+	mgr := c.proxyMgr
+	cli := c.httpClient
+	c.runMu.Unlock()
+	if mgr != nil {
+		route := effectiveHubRouteFingerprint(mgr.Snapshot(), c.controlURL)
+		return strings.HasPrefix(route, "proxy|")
+	}
+	if cli != nil {
+		if tr, ok := cli.Transport.(*http.Transport); ok && tr.Proxy != nil {
+			if u, err := url.Parse(c.controlURL); err == nil && u != nil {
+				probeURL := *u
+				probeURL.Scheme = "http"
+				if pu, perr := tr.Proxy(&http.Request{Method: http.MethodGet, URL: &probeURL, Host: probeURL.Host}); perr == nil && pu != nil {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func hasProxyResponseHeader(h http.Header) bool {
+	if h == nil {
+		return false
+	}
+	for _, key := range []string{"Via", "X-Squid-Error", "Proxy-Agent", "Proxy-Connection", "X-Proxy-Error"} {
+		if strings.TrimSpace(h.Get(key)) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *HubConnector) setActiveDialCancel(fn context.CancelFunc) {

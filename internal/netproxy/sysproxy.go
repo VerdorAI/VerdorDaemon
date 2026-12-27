@@ -110,18 +110,29 @@ func (d *SystemProxyDetector) Detect(ctx context.Context, forceRefresh bool) Det
 }
 
 // DetectFromInitialEnv 从进程启动初始环境变量解析系统代理快照（纯函数，便于测试）。
+// 若原始环境变量内嵌 user:pass@ 凭据，仅保留在私有内存字段供 system 模式透传给传输层与按需桥接，
+// ToProto 与外部摘要仍 100% 脱敏。
 func DetectFromInitialEnv(env InitialEnvSnapshot, now time.Time) DetectedSystemProxy {
 	snap := DetectedSystemProxy{
 		Source:     "none",
 		DetectedAt: now,
 	}
-	if ep := parseProxyEnvURL(env.HTTPProxy, contracts.ProxyProtocolHTTP); ep.Valid() {
+	var httpUser, httpPass string
+	var httpAuth bool
+	if ep, u, p, hasAuth := parseProxyEnvURLWithAuth(env.HTTPProxy, contracts.ProxyProtocolHTTP); ep.Valid() {
 		snap.HTTP = ep
+		httpUser, httpPass, httpAuth = u, p, hasAuth
 	}
-	if ep := parseProxyEnvURL(env.HTTPSProxy, contracts.ProxyProtocolHTTP); ep.Valid() {
+	var httpsUser, httpsPass string
+	var httpsAuth bool
+	if ep, u, p, hasAuth := parseProxyEnvURLWithAuth(env.HTTPSProxy, contracts.ProxyProtocolHTTP); ep.Valid() {
 		snap.HTTPS = ep
+		httpsUser, httpsPass, httpsAuth = u, p, hasAuth
 	}
-	if ep := parseProxyEnvURL(env.AllProxy, contracts.ProxyProtocolSOCKS5); ep.Valid() {
+	var allUser, allPass string
+	var allAuth bool
+	if ep, u, p, hasAuth := parseProxyEnvURLWithAuth(env.AllProxy, contracts.ProxyProtocolSOCKS5); ep.Valid() {
+		allUser, allPass, allAuth = u, p, hasAuth
 		if ep.Protocol == contracts.ProxyProtocolSOCKS5 {
 			snap.SOCKS5 = ep
 		} else {
@@ -132,6 +143,14 @@ func DetectFromInitialEnv(env InitialEnvSnapshot, now time.Time) DetectedSystemP
 				snap.HTTPS = ep
 			}
 		}
+	}
+	switch {
+	case httpsAuth:
+		snap.envUsername, snap.envPassword, snap.envHasAuth = httpsUser, httpsPass, true
+	case httpAuth:
+		snap.envUsername, snap.envPassword, snap.envHasAuth = httpUser, httpPass, true
+	case allAuth:
+		snap.envUsername, snap.envPassword, snap.envHasAuth = allUser, allPass, true
 	}
 	if env.NoProxy != "" {
 		for _, item := range strings.Split(env.NoProxy, ",") {
@@ -152,38 +171,52 @@ func DetectFromInitialEnv(env InitialEnvSnapshot, now time.Time) DetectedSystemP
 // ==============================
 
 func parseProxyEnvURL(raw, defaultProto string) *Endpoint {
+	ep, _, _, _ := parseProxyEnvURLWithAuth(raw, defaultProto)
+	return ep
+}
+
+func parseProxyEnvURLWithAuth(raw, defaultProto string) (*Endpoint, string, string, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return nil
+		return nil, "", "", false
 	}
 	if !strings.Contains(s, "://") {
 		s = defaultProto + "://" + s
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return nil
+		return nil, "", "", false
 	}
 	proto, ok := contracts.NormalizeProxyProtocol(u.Scheme)
 	if !ok {
 		if strings.EqualFold(u.Scheme, "socks") {
 			proto = contracts.ProxyProtocolSOCKS5
 		} else {
-			return nil
+			return nil, "", "", false
 		}
 	}
 	host := strings.TrimSpace(u.Hostname())
 	if host == "" {
-		return nil
+		return nil, "", "", false
 	}
 	port := defaultPortForProto(proto)
 	if pStr := u.Port(); pStr != "" {
 		p, pErr := strconv.Atoi(pStr)
 		if pErr != nil || p < 1 || p > 65535 {
-			return nil
+			return nil, "", "", false
 		}
 		port = uint16(p)
 	}
-	return &Endpoint{Protocol: proto, Host: host, Port: port}
+	var user, pass string
+	var hasAuth bool
+	if u.User != nil {
+		user = u.User.Username()
+		pass, _ = u.User.Password()
+		if user != "" || pass != "" {
+			hasAuth = true
+		}
+	}
+	return &Endpoint{Protocol: proto, Host: host, Port: port}, user, pass, hasAuth
 }
 
 func defaultPortForProto(proto string) uint16 {
@@ -316,4 +349,125 @@ func ParseWindowsProxyValues(proxyEnable uint64, proxyServer, proxyOverride, aut
 		snap.Source = "windows_registry"
 	}
 	return snap
+}
+
+// ParseGSettingsIgnoreHosts 解析 GNOME `gsettings get org.gnome.system.proxy ignore-hosts`
+// 返回的 GVariant 字符串数组（如 `['localhost', '127.0.0.0/8', '*.corp.local']` 或 `@as []`），
+// 返回规范化去重后的绕过规则列表（导出纯函数，跨平台可测）。
+func ParseGSettingsIgnoreHosts(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	// 兼容空数组带 GVariant 类型标注（如 "@as []"）。
+	if strings.HasPrefix(s, "@as") {
+		s = strings.TrimSpace(strings.TrimPrefix(s, "@as"))
+	}
+	if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
+		return nil
+	}
+	inner := strings.TrimSpace(s[1 : len(s)-1])
+	if inner == "" {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	for _, token := range strings.Split(inner, ",") {
+		item := strings.Trim(strings.TrimSpace(token), "'\"")
+		norm, ok := NormalizeBypassEntry(item)
+		if !ok {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out
+}
+
+// ParseKDEProxyConfig 解析 Linux KDE `~/.config/kioslaverc` 中的 `[Proxy Settings]` 分区，
+// 兼容 KDE 空格分隔端口格式（如 `http://127.0.0.1 7890` / `socks://::1 1080`）与 `NoProxyFor` 绕过列表（导出纯函数，跨平台可测）。
+func ParseKDEProxyConfig(raw string) DetectedSystemProxy {
+	inProxySection := false
+	kv := make(map[string]string)
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			inProxySection = strings.HasPrefix(line, "[Proxy Settings")
+			continue
+		}
+		if !inProxySection || line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok {
+			kv[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+
+	var bypass []string
+	if !strings.EqualFold(kv["ReversedException"], "true") && kv["NoProxyFor"] != "" {
+		seen := make(map[string]struct{})
+		for _, part := range strings.FieldsFunc(kv["NoProxyFor"], func(r rune) bool {
+			return r == ',' || r == ';'
+		}) {
+			norm, ok := NormalizeBypassEntry(part)
+			if !ok {
+				continue
+			}
+			if _, dup := seen[norm]; dup {
+				continue
+			}
+			seen[norm] = struct{}{}
+			bypass = append(bypass, norm)
+		}
+	}
+
+	switch kv["ProxyType"] {
+	case "1": // Manual
+		snap := DetectedSystemProxy{
+			Source:        "linux_kde",
+			HTTP:          parseKDEProxyEndpoint(kv["httpProxy"], contracts.ProxyProtocolHTTP),
+			HTTPS:         parseKDEProxyEndpoint(kv["httpsProxy"], contracts.ProxyProtocolHTTP),
+			SOCKS5:        parseKDEProxyEndpoint(kv["socksProxy"], contracts.ProxyProtocolSOCKS5),
+			BypassEntries: bypass,
+		}
+		if snap.HTTP.Valid() || snap.HTTPS.Valid() || snap.SOCKS5.Valid() {
+			snap.Active = true
+			return snap
+		}
+	case "2": // PAC
+		if pac := kv["Proxy Config Script"]; pac != "" {
+			return DetectedSystemProxy{
+				Source:         "linux_kde",
+				BypassEntries:  bypass,
+				PACDetected:    true,
+				PACURLRedacted: redactPACURL(pac),
+			}
+		}
+	}
+	return DetectedSystemProxy{Source: "none"}
+}
+
+func parseKDEProxyEndpoint(raw, defaultProto string) *Endpoint {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	// KDE kioslaverc 常见以空格分隔主机与端口，如 "http://127.0.0.1 7890" 或 "socks://::1 1080"。
+	if fields := strings.Fields(s); len(fields) == 2 {
+		if portNum, err := strconv.Atoi(fields[1]); err == nil && portNum >= 1 && portNum <= 65535 {
+			hostPart := strings.TrimRight(fields[0], "/")
+			if scheme, rest, hasScheme := strings.Cut(hostPart, "://"); hasScheme {
+				if strings.Count(rest, ":") >= 2 && !strings.HasPrefix(rest, "[") {
+					hostPart = scheme + "://[" + rest + "]"
+				}
+			} else if strings.Count(hostPart, ":") >= 2 && !strings.HasPrefix(hostPart, "[") {
+				hostPart = "[" + hostPart + "]"
+			}
+			s = hostPart + ":" + fields[1]
+		}
+	}
+	return parseProxyEnvURL(s, defaultProto)
 }

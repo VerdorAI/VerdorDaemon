@@ -14,31 +14,34 @@ import (
 // ==============================
 
 // DynamicTransport 实现随 [Manager] 实时热切换代理路由的 [http.RoundTripper]。
-// 当代理配置或系统探测结果变更时，自动切换底层 *http.Transport 并调用旧实例 CloseIdleConnections()。
+// 当代理配置或系统探测结果变更时，[Manager] 通过弱指针集合回收旧 [*http.Transport] 的空闲连接，
+// 本传输层在后续请求按 Generation 懒重建底层实例，零闭包强引用泄漏。
 type DynamicTransport struct {
 	mgr     *Manager
 	profile HTTPProfile
 	timeout time.Duration
 
-	mu          sync.Mutex
-	cachedGen   uint64
-	cachedTr    *http.Transport
-	unsubscribe func()
+	mu        sync.Mutex
+	cachedGen uint64
+	cachedTr  *http.Transport
 }
 
 // NewDynamicTransport 创建绑定到指定 [HTTPProfile] 的动态代理传输层。
 func NewDynamicTransport(mgr *Manager, profile HTTPProfile, responseHeaderTimeout time.Duration) *DynamicTransport {
-	dt := &DynamicTransport{
+	return &DynamicTransport{
 		mgr:     mgr,
 		profile: profile,
 		timeout: responseHeaderTimeout,
 	}
-	if mgr != nil {
-		dt.unsubscribe = mgr.onChangeInternal(func() {
-			dt.invalidate()
-		})
+}
+
+// BaseTransport 返回当前生效代理代次对应的底层 [*http.Transport]，
+// 供上游 WebSocket 拨号器（如 bamboo-messages/pkg/ws）无反向依赖地复用 Proxy、DialContext 与 TLS 配置。
+func (dt *DynamicTransport) BaseTransport() *http.Transport {
+	if dt == nil {
+		return nil
 	}
-	return dt
+	return dt.currentTransport()
 }
 
 // RoundTrip 按当前生效快照执行 HTTP/HTTPS/WSS 握手请求。
@@ -48,22 +51,14 @@ func (dt *DynamicTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 // CloseIdleConnections 主动回收当前缓存传输层上的空闲连接。
 func (dt *DynamicTransport) CloseIdleConnections() {
+	if dt == nil {
+		return
+	}
 	dt.mu.Lock()
 	tr := dt.cachedTr
 	dt.mu.Unlock()
 	if tr != nil {
 		tr.CloseIdleConnections()
-	}
-}
-
-func (dt *DynamicTransport) invalidate() {
-	dt.mu.Lock()
-	old := dt.cachedTr
-	dt.cachedTr = nil
-	dt.cachedGen = 0
-	dt.mu.Unlock()
-	if old != nil {
-		old.CloseIdleConnections()
 	}
 }
 
@@ -78,16 +73,23 @@ func (dt *DynamicTransport) currentTransport() *http.Transport {
 	}
 
 	dt.mu.Lock()
-	defer dt.mu.Unlock()
 	if dt.cachedTr != nil && dt.cachedGen == gen {
-		return dt.cachedTr
+		tr := dt.cachedTr
+		dt.mu.Unlock()
+		return tr
 	}
-	if dt.cachedTr != nil {
-		dt.cachedTr.CloseIdleConnections()
-	}
+	old := dt.cachedTr
 	tr := buildTransportForSnapshot(snap, dt.profile, dt.timeout, false, nil)
 	dt.cachedTr = tr
 	dt.cachedGen = gen
+	dt.mu.Unlock()
+
+	if old != nil {
+		old.CloseIdleConnections()
+	}
+	if dt.mgr != nil {
+		dt.mgr.trackTransport(tr)
+	}
 	return tr
 }
 

@@ -32,32 +32,17 @@ type NetworkProxyConfigurable interface {
 	SetNetworkProxy(mgr *netproxy.Manager)
 }
 
-// ApplyRegistryNetworkProxy 将统一网络代理管理器批量注入注册表中全部已注册且实现 [NetworkProxyConfigurable] 的精选/内置外部驱动。
-// 对于经 [harness.StrategyDriver] 包装的原生策略驱动（如 Claude Code、Codex），装配层应在构造策略实例时直接调用其 SetNetworkProxy。
+// ApplyRegistryNetworkProxy 将统一网络代理管理器批量注入注册表中全部已注册且实现 [NetworkProxyConfigurable] 的驱动，
+// 一次性覆盖经 [harness.StrategyDriver] 包装的 Claude Code / Codex、所有精选 ACP 与全部启动期 custom:<slug> 驱动。
 func ApplyRegistryNetworkProxy(reg *harness.Registry, mgr *netproxy.Manager) {
 	if reg == nil {
 		return
 	}
-	ids := []string{"antigravity", "pi", "acp", "claude-code", "codex", "custom:legacy-acp"}
-	for _, p := range CuratedACPProfiles() {
-		ids = append(ids, p.ProviderID)
-	}
-	seen := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		pid := contracts.NormalizeProviderID(id)
-		if pid == "" {
-			continue
+	reg.ForEachDriver(func(drv harness.Driver) {
+		if cfgable, ok := drv.(NetworkProxyConfigurable); ok {
+			cfgable.SetNetworkProxy(mgr)
 		}
-		if _, dup := seen[pid]; dup {
-			continue
-		}
-		seen[pid] = struct{}{}
-		if drv, ok := reg.DriverByProviderID(pid); ok && drv != nil {
-			if cfgable, ok := drv.(NetworkProxyConfigurable); ok {
-				cfgable.SetNetworkProxy(mgr)
-			}
-		}
-	}
+	})
 }
 
 // ==============================

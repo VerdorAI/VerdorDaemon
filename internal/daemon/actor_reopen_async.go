@@ -57,16 +57,17 @@ type reopenHarnessSpec struct {
 }
 
 type reopenHarnessResult struct {
-	spec        reopenHarnessSpec
-	gen         uint64
-	harness     contracts.HarnessSession
-	mcpToken    string
-	recSnapshot contracts.SessionRecord
-	dirty       bool
-	savedMode   string
-	savedModel  string
-	savedEffort string
-	err         error
+	spec            reopenHarnessSpec
+	gen             uint64
+	proxyRefreshSeq uint64
+	harness         contracts.HarnessSession
+	mcpToken        string
+	recSnapshot     contracts.SessionRecord
+	dirty           bool
+	savedMode       string
+	savedModel      string
+	savedEffort     string
+	err             error
 }
 
 // withBoundedTimeout 返回不超过 timeout 且与 parent 绑定的可取消 Context；若 parent 已有更短截止期则保留更短者。
@@ -218,21 +219,23 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 			unregisterSinkSessionSecret(a.bgSink, a.sessionID, oldToken)
 		}
 
+		reopenProxySeq := a.proxyRefreshSeq.Load()
 		reopenCtx, reopenCancel := a.contextWithStop(defaultReopenHarnessTimeout)
 		newHarness, newToken, err := reopenFn(reopenCtx, recSnapshot, reopenOpts)
 		reopenCancel()
 
 		res := reopenHarnessResult{
-			spec:        spec,
-			gen:         gen,
-			harness:     newHarness,
-			mcpToken:    newToken,
-			recSnapshot: recSnapshot,
-			dirty:       dirty,
-			savedMode:   savedMode,
-			savedModel:  savedModel,
-			savedEffort: savedEffort,
-			err:         err,
+			spec:            spec,
+			gen:             gen,
+			proxyRefreshSeq: reopenProxySeq,
+			harness:         newHarness,
+			mcpToken:        newToken,
+			recSnapshot:     recSnapshot,
+			dirty:           dirty,
+			savedMode:       savedMode,
+			savedModel:      savedModel,
+			savedEffort:     savedEffort,
+			err:             err,
 		}
 		select {
 		case a.reopenResultCh <- res:
@@ -301,6 +304,13 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 
 	a.setHarness(res.harness)
 	a.activeMCPToken = res.mcpToken
+	// 若本次异步重建是在最新代理变更之后拉起的新进程，则清零陈旧的 hibernateAfterTurn 避免无谓二次休眠；
+	// 若重建期间又发生了新的代理变更，则保留 hibernateAfterTurn=true。
+	if a.proxyRefreshSeq.Load() == res.proxyRefreshSeq {
+		a.hibernateAfterTurn.Store(false)
+	} else if res.harness != nil && res.harness.Kind() != corev1.HarnessKind_HARNESS_KIND_BAMBOO && isAutoHibernatableHarness(res.harness) {
+		a.hibernateAfterTurn.Store(true)
+	}
 	if res.mcpToken != "" {
 		registerSinkSessionSecret(a.bgSink, a.sessionID, res.mcpToken)
 	}

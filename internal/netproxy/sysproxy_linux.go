@@ -29,14 +29,17 @@ func detectGSettingsProxy(ctx context.Context) DetectedSystemProxy {
 	if err != nil {
 		return DetectedSystemProxy{Source: "none"}
 	}
-	readKey := func(schema, key string) string {
+	readKeyRaw := func(schema, key string) string {
 		cctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 		defer cancel()
 		out, rerr := exec.CommandContext(cctx, bin, "get", schema, key).Output()
 		if rerr != nil {
 			return ""
 		}
-		return strings.Trim(strings.TrimSpace(string(out)), "'\"")
+		return strings.TrimSpace(string(out))
+	}
+	readKey := func(schema, key string) string {
+		return strings.Trim(readKeyRaw(schema, key), "'\"")
 	}
 	mode := readKey("org.gnome.system.proxy", "mode")
 	switch mode {
@@ -45,12 +48,16 @@ func detectGSettingsProxy(ctx context.Context) DetectedSystemProxy {
 		if pac != "" {
 			return DetectedSystemProxy{
 				Source:         "linux_gsettings",
+				BypassEntries:  ParseGSettingsIgnoreHosts(readKeyRaw("org.gnome.system.proxy", "ignore-hosts")),
 				PACDetected:    true,
 				PACURLRedacted: redactPACURL(pac),
 			}
 		}
 	case "manual":
-		snap := DetectedSystemProxy{Source: "linux_gsettings"}
+		snap := DetectedSystemProxy{
+			Source:        "linux_gsettings",
+			BypassEntries: ParseGSettingsIgnoreHosts(readKeyRaw("org.gnome.system.proxy", "ignore-hosts")),
+		}
 		readEP := func(sub, proto string) *Endpoint {
 			host := readKey("org.gnome.system.proxy."+sub, "host")
 			port, pErr := strconv.Atoi(readKey("org.gnome.system.proxy."+sub, "port"))
@@ -84,39 +91,5 @@ func detectKDEProxy() DetectedSystemProxy {
 	if err != nil {
 		return DetectedSystemProxy{Source: "none"}
 	}
-	inProxySection := false
-	kv := make(map[string]string)
-	for _, rawLine := range strings.Split(string(raw), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			inProxySection = strings.HasPrefix(line, "[Proxy Settings")
-			continue
-		}
-		if !inProxySection || line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if k, v, ok := strings.Cut(line, "="); ok {
-			kv[strings.TrimSpace(k)] = strings.TrimSpace(v)
-		}
-	}
-	switch kv["ProxyType"] {
-	case "1": // Manual
-		snap := DetectedSystemProxy{Source: "linux_kde"}
-		snap.HTTP = parseProxyEnvURL(kv["httpProxy"], contracts.ProxyProtocolHTTP)
-		snap.HTTPS = parseProxyEnvURL(kv["httpsProxy"], contracts.ProxyProtocolHTTP)
-		snap.SOCKS5 = parseProxyEnvURL(kv["socksProxy"], contracts.ProxyProtocolSOCKS5)
-		if snap.HTTP.Valid() || snap.HTTPS.Valid() || snap.SOCKS5.Valid() {
-			snap.Active = true
-			return snap
-		}
-	case "2": // PAC
-		if pac := kv["Proxy Config Script"]; pac != "" {
-			return DetectedSystemProxy{
-				Source:         "linux_kde",
-				PACDetected:    true,
-				PACURLRedacted: redactPACURL(pac),
-			}
-		}
-	}
-	return DetectedSystemProxy{Source: "none"}
+	return ParseKDEProxyConfig(string(raw))
 }

@@ -134,6 +134,11 @@ type DetectedSystemProxy struct {
 	PACDetected    bool      // 是否检测到自动代理配置脚本（PAC）
 	PACURLRedacted string    // 脱敏后的 PAC 地址
 	DetectedAt     time.Time // 本次探测完成时间
+
+	// 仅内存态保留的进程启动环境变量代理凭据（绝不序列化、不进入 ToProto 或日志）。
+	envUsername string
+	envPassword string
+	envHasAuth  bool
 }
 
 // ToProto 将系统代理快照转换为线协议 [corev1.DetectedSystemProxySnapshot]。

@@ -41,14 +41,15 @@ type wakeHarnessCall struct {
 }
 
 type attachHarnessReq struct {
-	harness       contracts.HarnessSession
-	mcpToken      string
-	topoEpoch     uint64
-	projectDirty  bool
-	projectID     string
-	workspaceRoot string
-	effectiveCWD  string
-	respCh        chan error
+	harness         contracts.HarnessSession
+	mcpToken        string
+	topoEpoch       uint64
+	proxyRefreshSeq uint64
+	projectDirty    bool
+	projectID       string
+	workspaceRoot   string
+	effectiveCWD    string
+	respCh          chan error
 }
 
 type hibernateReq struct {
@@ -230,18 +231,37 @@ func (a *SessionActor) HasLiveHarness() bool {
 }
 
 // RequestProxyRefreshHibernate 在网络代理变更后尝试平滑休眠外部引擎会话以切入新代理环境（design/0089）：
-// 若当前空闲则立即休眠释放旧进程；若当前存在运行中回合或待决审批，则置位 hibernateAfterTurn
-// 在本轮结算且队列空闲后自动休眠，绝不强杀正在生成的回复。
+// 若当前空闲则立即休眠释放旧进程；若当前存在运行中回合、待决审批或处于唤醒/重建窗口，
+// 则推进代理刷新代次并置位 hibernateAfterTurn 在本轮结算且队列空闲后自动休眠，绝不强杀正在生成的回复。
 func (a *SessionActor) RequestProxyRefreshHibernate(ctx context.Context) bool {
-	if a == nil || a.currentHarness() == nil {
+	if a == nil {
+		return false
+	}
+	seq := a.proxyRefreshSeq.Add(1)
+	if a.currentHarness() == nil {
+		if a.waking.Load() || a.reopeningFlag.Load() {
+			a.hibernateAfterTurn.Store(true)
+		}
 		return false
 	}
 	if a.HibernateIfIdle(ctx, 0, true) {
-		a.hibernateAfterTurn.Store(false)
+		if a.proxyRefreshSeq.Load() == seq {
+			a.hibernateAfterTurn.Store(false)
+		}
 		return true
 	}
 	a.hibernateAfterTurn.Store(true)
 	return false
+}
+
+// MarkProxyRefreshPending 在底层句柄尚未挂载但正处于懒唤醒或异步重建窗口时，
+// 推进代理刷新代次并置位 hibernateAfterTurn，防止旧代理下刚拉起的子进程漏过代理切换（design/0089）。
+func (a *SessionActor) MarkProxyRefreshPending() {
+	if a == nil {
+		return
+	}
+	a.proxyRefreshSeq.Add(1)
+	a.hibernateAfterTurn.Store(true)
 }
 
 // ==============================
@@ -470,7 +490,8 @@ func (a *SessionActor) runWakeHarness(wakeCtx context.Context, call *wakeHarness
 			return
 		}
 
-		// 3. 在 Actor 主循环之外、完全无锁地拉起或复用底层 HarnessSession。
+		// 3. 在 Actor 主循环之外、完全无锁地拉起或复用底层 HarnessSession；先拍代理代次快照以检测唤醒期代理变更。
+		wakeProxySeq := a.proxyRefreshSeq.Load()
 		hSess, mcpToken, openErr := a.onEnsureHarness(wakeCtx, snap.rec)
 		if openErr != nil {
 			call.err = mapDomainError(openErr)
@@ -501,14 +522,15 @@ func (a *SessionActor) runWakeHarness(wakeCtx context.Context, call *wakeHarness
 		attachRespCh := make(chan error, 1)
 		select {
 		case a.attachHarnessCh <- attachHarnessReq{
-			harness:       hSess,
-			mcpToken:      mcpToken,
-			topoEpoch:     snap.topoEpoch,
-			projectDirty:  snap.projectDirty,
-			projectID:     snap.rec.ProjectID,
-			workspaceRoot: snap.rec.WorkspaceRoot,
-			effectiveCWD:  snap.rec.EffectiveCWD,
-			respCh:        attachRespCh,
+			harness:         hSess,
+			mcpToken:        mcpToken,
+			topoEpoch:       snap.topoEpoch,
+			proxyRefreshSeq: wakeProxySeq,
+			projectDirty:    snap.projectDirty,
+			projectID:       snap.rec.ProjectID,
+			workspaceRoot:   snap.rec.WorkspaceRoot,
+			effectiveCWD:    snap.rec.EffectiveCWD,
+			respCh:          attachRespCh,
 		}:
 		case <-a.doneCh:
 			cleanupExcess()
@@ -605,6 +627,13 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 	}
 	a.setHarness(req.harness)
 	a.activeMCPToken = req.mcpToken
+	// 仅当本次唤醒是在最新一次网络代理变更之后拉起时才清零延后休眠标记；
+	// 若唤醒耗时期间再次发生代理变更，则保留 hibernateAfterTurn=true 待回合安全结束后切入新代理。
+	if a.proxyRefreshSeq.Load() == req.proxyRefreshSeq {
+		a.hibernateAfterTurn.Store(false)
+	} else if req.harness != nil && req.harness.Kind() != corev1.HarnessKind_HARNESS_KIND_BAMBOO && isAutoHibernatableHarness(req.harness) {
+		a.hibernateAfterTurn.Store(true)
+	}
 	if req.mcpToken != "" {
 		registerSinkSessionSecret(a.bgSink, a.sessionID, req.mcpToken)
 	}

@@ -7,12 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-	"weak"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -244,9 +242,6 @@ var (
 	defaultProbeProxyMu     sync.RWMutex
 	defaultProbeProxyMgr    *netproxy.Manager
 	defaultProbeProxyClient *http.Client
-
-	probeProxyClientsMu sync.Mutex
-	probeProxyClients   = make(map[weak.Pointer[netproxy.Manager]]*http.Client)
 )
 
 func currentDefaultProviderProbeClient() *http.Client {
@@ -260,21 +255,9 @@ func cachedSafeProviderHTTPClientForProxy(mgr *netproxy.Manager) *http.Client {
 	if mgr == nil {
 		return nil
 	}
-	wp := weak.Make(mgr)
-	probeProxyClientsMu.Lock()
-	if cli, ok := probeProxyClients[wp]; ok {
-		probeProxyClientsMu.Unlock()
-		return cli
-	}
-	cli := newSafeProviderHTTPClientWithBase(providerProbeTimeout, mgr.HTTPClient(netproxy.ProfileApp, providerProbeTimeout))
-	probeProxyClients[wp] = cli
-	probeProxyClientsMu.Unlock()
-	runtime.AddCleanup(mgr, func(key weak.Pointer[netproxy.Manager]) {
-		probeProxyClientsMu.Lock()
-		delete(probeProxyClients, key)
-		probeProxyClientsMu.Unlock()
-	}, wp)
-	return cli
+	// 直接复用 mgr.HTTPClient（内部按 (ProfileApp, 0) 共享缓存 DynamicTransport），
+	// 消除全局 weak.Pointer map 强引用环与重复 Transport 创建。
+	return newSafeProviderHTTPClientWithBase(providerProbeTimeout, mgr.HTTPClient(netproxy.ProfileApp, providerProbeTimeout))
 }
 
 func newSafeProviderHTTPClient(timeout time.Duration) *http.Client {

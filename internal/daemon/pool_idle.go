@@ -276,7 +276,15 @@ func (p *DaemonCorePool) OnNetworkProxyChanged(ctx context.Context) {
 			continue
 		}
 		h := a.currentHarness()
-		if h == nil || h.Kind() == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+		if h == nil {
+			// 若外部引擎 Actor 正处于懒唤醒或异步重建窗口，记录代理刷新代次与延后休眠标记，
+			// 避免旧代理下刚拉起的子进程逃逸本次热切（design/0089）。
+			if (a.waking.Load() || a.reopeningFlag.Load()) && a.HarnessKind() != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+				a.MarkProxyRefreshPending()
+			}
+			continue
+		}
+		if h.Kind() == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
 			continue
 		}
 		if !isAutoHibernatableHarness(h) {

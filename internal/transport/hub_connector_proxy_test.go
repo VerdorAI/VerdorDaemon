@@ -152,3 +152,76 @@ func TestHubConnector_ProxyRouteFingerprintSkipsUnchangedBypass(t *testing.T) {
 		t.Fatalf("expected public hub route fingerprint to change from direct to manual: %q", pubManual)
 	}
 }
+
+func TestHubConnector_ProxiedPlainWS403RetriesInsteadOfRevoked(t *testing.T) {
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHits.Add(1)
+		w.Header().Set("Via", "1.1 corp-squid")
+		http.Error(w, "plain websocket upgrade denied by corporate proxy", http.StatusForbidden)
+	}))
+	defer proxySrv.Close()
+
+	pu, err := url.Parse(proxySrv.URL)
+	if err != nil {
+		t.Fatalf("parse proxy url: %v", err)
+	}
+	pPort, _ := strconv.Atoi(pu.Port())
+	bypassPriv := false
+	mgr := netproxy.NewManager(context.Background(), &contracts.NetworkProxyConfig{
+		Mode: contracts.ProxyModeManual,
+		Unified: &contracts.ProxyEndpointConfig{
+			Protocol: contracts.ProxyProtocolHTTP,
+			Host:     "127.0.0.1",
+			Port:     uint16(pPort),
+		},
+		BypassPrivateRanges: &bypassPriv,
+	}, nil)
+	defer func() { _ = mgr.Close() }()
+
+	ident, _, _ := generateTestX25519Identity(t, "daemon-ws403-test", "test-host")
+	ln := NewHubVirtualListener()
+	defer func() { _ = ln.Close() }()
+
+	var sawRevoked atomic.Bool
+	conn, err := NewHubConnector(HubConnectorConfig{
+		Endpoint: "http://hub.corp.example",
+		IdentityProvider: func(context.Context) (*contracts.HostIdentity, error) {
+			return ident, nil
+		},
+		TokenProvider: func(context.Context) (string, error) {
+			return "vhub_test_token", nil
+		},
+		Listener:       ln,
+		NetworkProxy:   mgr,
+		InitialBackoff: 40 * time.Millisecond,
+		MaxBackoff:     80 * time.Millisecond,
+		OnStateChange: func(state HubConnectorState, _ string) {
+			if state == HubStateRevoked {
+				sawRevoked.Store(true)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewHubConnector: %v", err)
+	}
+	if err := conn.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = conn.Stop(context.Background()) }()
+
+	// 等待至少 2 次重试命中代理，证明收到明文 ws:// 代理 403 后走退避重连且绝不误入 HubStateRevoked。
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if proxyHits.Load() >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if proxyHits.Load() < 2 {
+		t.Fatalf("expected connector to retry after proxied ws:// 403, hits=%d state=%s", proxyHits.Load(), conn.State())
+	}
+	if sawRevoked.Load() || conn.State() == HubStateRevoked {
+		t.Fatalf("proxied plain ws:// 403 must NOT enter HubStateRevoked (state=%s)", conn.State())
+	}
+}

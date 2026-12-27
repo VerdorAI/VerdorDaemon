@@ -121,3 +121,11 @@ func TestPreview_LocalLoopbackProxyAllowsPublicBlocksPrivateAndSplitHorizon(t *t
 		t.Fatalf("expected errors.Is(err, preview.ErrBlockedIP) for split-horizon target, got %v", err)
 	}
 }
+
+func TestPreview_IsBlockedIPStripsIPv6ZoneID(t *testing.T) {
+	for _, raw := range []string{"fe80::1%en0", "64:ff9b::1%en0", "::1%lo0", "2001:db8::1%eth0"} {
+		if !IsBlockedIP(netip.MustParseAddr(raw)) {
+			t.Fatalf("expected preview.IsBlockedIP(%q) == true", raw)
+		}
+	}
+}

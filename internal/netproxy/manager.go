@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -17,6 +18,11 @@ import (
 // ==============================
 // 导出代理总控管理器（Manager）
 // ==============================
+
+type transportCacheKey struct {
+	profile HTTPProfile
+	timeout time.Duration
+}
 
 // Manager 是 VerdorDaemon 唯一的网络代理运行时中枢：
 // 维护当前生效的不可变 [ResolvedProxy] 快照、跨平台系统代理探测器、按需 [LocalProxyBridge]
@@ -31,7 +37,8 @@ type Manager struct {
 	lastSettings     *contracts.NetworkProxyConfig
 	lastAuth         *contracts.ProxyAuthConfig
 	subscribers      map[uint64]func(snap *ResolvedProxy)
-	internalHandlers map[uint64]func()
+	activeTransports []weak.Pointer[http.Transport]
+	cachedTransports map[transportCacheKey]*DynamicTransport
 	nextSubID        uint64
 }
 
@@ -40,7 +47,7 @@ func NewManager(ctx context.Context, settings *contracts.NetworkProxyConfig, aut
 	m := &Manager{
 		detector:         NewSystemProxyDetector(),
 		subscribers:      make(map[uint64]func(snap *ResolvedProxy)),
-		internalHandlers: make(map[uint64]func()),
+		cachedTransports: make(map[transportCacheKey]*DynamicTransport),
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -127,39 +134,61 @@ func (m *Manager) Subscribe(fn func(snap *ResolvedProxy)) func() {
 	}
 }
 
-func (m *Manager) onChangeInternal(fn func()) func() {
-	if m == nil || fn == nil {
-		return func() {}
+func (m *Manager) trackTransport(tr *http.Transport) {
+	if m == nil || tr == nil {
+		return
 	}
+	wp := weak.Make(tr)
 	m.mu.Lock()
-	if m.internalHandlers == nil {
-		m.internalHandlers = make(map[uint64]func())
+	if len(m.activeTransports) >= 16 {
+		m.compactActiveTransportsLocked()
 	}
-	m.nextSubID++
-	id := m.nextSubID
-	m.internalHandlers[id] = fn
+	m.activeTransports = append(m.activeTransports, wp)
 	m.mu.Unlock()
-	return func() {
-		m.mu.Lock()
-		delete(m.internalHandlers, id)
-		m.mu.Unlock()
+}
+
+func (m *Manager) compactActiveTransportsLocked() {
+	dst := m.activeTransports[:0]
+	for _, wp := range m.activeTransports {
+		if wp.Value() != nil {
+			dst = append(dst, wp)
+		}
 	}
+	for i := len(dst); i < len(m.activeTransports); i++ {
+		m.activeTransports[i] = weak.Pointer[http.Transport]{}
+	}
+	m.activeTransports = dst
 }
 
-// Transport 返回绑定到指定内部通道（app / harness / terminal）的动态热切换 [http.RoundTripper]。
+// Transport 返回按 (profile, responseHeaderTimeout) 缓存复用的动态热切换 [http.RoundTripper]。
 func (m *Manager) Transport(profile HTTPProfile, responseHeaderTimeout time.Duration) http.RoundTripper {
-	return NewDynamicTransport(m, profile, responseHeaderTimeout)
+	if m == nil {
+		return NewDynamicTransport(nil, profile, responseHeaderTimeout)
+	}
+	key := transportCacheKey{profile: profile, timeout: responseHeaderTimeout}
+	m.mu.Lock()
+	if m.cachedTransports == nil {
+		m.cachedTransports = make(map[transportCacheKey]*DynamicTransport)
+	}
+	if dt, ok := m.cachedTransports[key]; ok {
+		m.mu.Unlock()
+		return dt
+	}
+	dt := NewDynamicTransport(m, profile, responseHeaderTimeout)
+	m.cachedTransports[key] = dt
+	m.mu.Unlock()
+	return dt
 }
 
-// HTTPClient 返回由动态代理传输层驱动的 *http.Client（timeout<=0 时不设全局总超时以兼容 SSE 长流）。
+// HTTPClient 返回由共享动态代理传输层驱动的 *http.Client（timeout<=0 时不设全局总超时以兼容 SSE 长流）。
 func (m *Manager) HTTPClient(profile HTTPProfile, timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: NewDynamicTransport(m, profile, 0),
+		Transport: m.Transport(profile, 0),
 	}
 }
 
-// Close 优雅停止按需启动的 LocalProxyBridge，释放本地监听套接字。
+// Close 优雅停止按需启动的 LocalProxyBridge，并主动回收已追踪的空闲连接。
 func (m *Manager) Close() error {
 	if m == nil {
 		return nil
@@ -167,7 +196,18 @@ func (m *Manager) Close() error {
 	m.mu.Lock()
 	b := m.bridge
 	m.bridge = nil
+	liveTransports := make([]*http.Transport, 0, len(m.activeTransports))
+	for _, wp := range m.activeTransports {
+		if tr := wp.Value(); tr != nil {
+			liveTransports = append(liveTransports, tr)
+		}
+	}
+	m.activeTransports = nil
 	m.mu.Unlock()
+
+	for _, tr := range liveTransports {
+		tr.CloseIdleConnections()
+	}
 	if b != nil {
 		return b.Close()
 	}
@@ -204,7 +244,7 @@ func (m *Manager) Summary(settings *contracts.NetworkProxyConfig, auth *contract
 	authConfigured := false
 	username := ""
 	if auth != nil && strings.TrimSpace(auth.Password) != "" && endpointKey != "" {
-		if auth.EndpointKey == "" || auth.EndpointKey == endpointKey {
+		if strings.TrimSpace(auth.EndpointKey) == endpointKey {
 			authConfigured = true
 			username = strings.TrimSpace(auth.Username)
 		}
@@ -265,10 +305,20 @@ func (m *Manager) applyResolved(
 		}
 	}
 
-	internalFns := make([]func(), 0, len(m.internalHandlers))
-	for _, fn := range m.internalHandlers {
-		internalFns = append(internalFns, fn)
+	// 遍历弱指针集合回收旧代理下的空闲连接，并同步剔除已被 GC 回收的弱指针槽位（零闭包强引用泄漏）。
+	liveTransports := make([]*http.Transport, 0, len(m.activeTransports))
+	dst := m.activeTransports[:0]
+	for _, wp := range m.activeTransports {
+		if tr := wp.Value(); tr != nil {
+			liveTransports = append(liveTransports, tr)
+			dst = append(dst, wp)
+		}
 	}
+	for i := len(dst); i < len(m.activeTransports); i++ {
+		m.activeTransports[i] = weak.Pointer[http.Transport]{}
+	}
+	m.activeTransports = dst
+
 	subFns := make([]func(*ResolvedProxy), 0, len(m.subscribers))
 	for _, fn := range m.subscribers {
 		subFns = append(subFns, fn)
@@ -278,8 +328,8 @@ func (m *Manager) applyResolved(
 	if bridgeToClose != nil {
 		_ = bridgeToClose.Close()
 	}
-	for _, fn := range internalFns {
-		fn()
+	for _, tr := range liveTransports {
+		tr.CloseIdleConnections()
 	}
 	for _, fn := range subFns {
 		fn(snap)
@@ -340,6 +390,11 @@ func ResolveConfigSnapshot(
 		snap.HTTP = detected.HTTP
 		snap.HTTPS = detected.HTTPS
 		snap.SOCKS5 = detected.SOCKS5
+		if detected.Source == "env" && detected.envHasAuth {
+			snap.Username = detected.envUsername
+			snap.Password = detected.envPassword
+			snap.HasAuth = true
+		}
 		mergedBypass := make([]string, 0, len(detected.BypassEntries)+len(customBypass))
 		mergedBypass = append(mergedBypass, detected.BypassEntries...)
 		mergedBypass = append(mergedBypass, customBypass...)
@@ -366,10 +421,10 @@ func ResolveConfigSnapshot(
 				}
 			}
 
-			// 仅当凭据端点键与当前端点严格一致时才加载密码，彻底阻断跨主机密码复用。
+			// 仅当凭据端点键非空且与当前端点严格一致时才加载密码，彻底阻断未绑定或跨主机密码复用。
 			endpointKey := contracts.BuildProxyEndpointKey(settings)
 			if auth != nil && endpointKey != "" && strings.TrimSpace(auth.Password) != "" {
-				if auth.EndpointKey == "" || auth.EndpointKey == endpointKey {
+				if strings.TrimSpace(auth.EndpointKey) == endpointKey {
 					if resolvedPwd, ok := expandProxyEnvVar(auth.Password); ok && resolvedPwd != "" {
 						snap.Username = strings.TrimSpace(auth.Username)
 						snap.Password = resolvedPwd

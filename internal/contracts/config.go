@@ -303,7 +303,7 @@ func BuildProxyEndpointKey(cfg *NetworkProxyConfig) string {
 		if ep == nil {
 			return ""
 		}
-		host := strings.ToLower(strings.TrimSpace(ep.Host))
+		host := strings.ToLower(strings.Trim(strings.TrimSpace(ep.Host), "[]"))
 		if host == "" || ep.Port == 0 {
 			return ""
 		}
@@ -314,7 +314,11 @@ func BuildProxyEndpointKey(cfg *NetworkProxyConfig) string {
 		return fmt.Sprintf("%s://%s:%d", proto, host, ep.Port)
 	}
 	if ResolveProxyUsePerProtocol(cfg) {
-		return fmt.Sprintf("per|http=%s|https=%s|socks5=%s", fmtEP(cfg.HTTP), fmtEP(cfg.HTTPS), fmtEP(cfg.SOCKS5))
+		h, hs, s5 := fmtEP(cfg.HTTP), fmtEP(cfg.HTTPS), fmtEP(cfg.SOCKS5)
+		if h == "" && hs == "" && s5 == "" {
+			return ""
+		}
+		return fmt.Sprintf("per|http=%s|https=%s|socks5=%s", h, hs, s5)
 	}
 	u := fmtEP(cfg.Unified)
 	if u == "" {

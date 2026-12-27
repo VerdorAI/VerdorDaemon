@@ -19,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"weak"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 )
@@ -536,17 +535,9 @@ func ResolvePublicKey(rawB64 string) (ed25519.PublicKey, error) {
 // 私有代理传输缓存、URL 校验与网络下载辅助
 // ==============================
 
-type updaterProxyTransports struct {
-	check    http.RoundTripper
-	download http.RoundTripper
-}
-
 var (
 	defaultUpdaterProxyMu  sync.RWMutex
 	defaultUpdaterProxyMgr *netproxy.Manager
-
-	updaterTransportsMu sync.Mutex
-	updaterTransports   = make(map[weak.Pointer[netproxy.Manager]]*updaterProxyTransports)
 )
 
 func currentDefaultUpdaterProxy() *netproxy.Manager {
@@ -556,42 +547,18 @@ func currentDefaultUpdaterProxy() *netproxy.Manager {
 	return mgr
 }
 
-func cachedUpdaterTransports(mgr *netproxy.Manager) *updaterProxyTransports {
+func cachedUpdaterCheckTransport(mgr *netproxy.Manager) http.RoundTripper {
 	if mgr == nil {
 		return nil
 	}
-	wp := weak.Make(mgr)
-	updaterTransportsMu.Lock()
-	if trs, ok := updaterTransports[wp]; ok {
-		updaterTransportsMu.Unlock()
-		return trs
-	}
-	trs := &updaterProxyTransports{
-		check:    mgr.Transport(netproxy.ProfileApp, DefaultCheckTimeout),
-		download: mgr.Transport(netproxy.ProfileApp, DefaultDownloadHeaderTimeout),
-	}
-	updaterTransports[wp] = trs
-	updaterTransportsMu.Unlock()
-	runtime.AddCleanup(mgr, func(key weak.Pointer[netproxy.Manager]) {
-		updaterTransportsMu.Lock()
-		delete(updaterTransports, key)
-		updaterTransportsMu.Unlock()
-	}, wp)
-	return trs
-}
-
-func cachedUpdaterCheckTransport(mgr *netproxy.Manager) http.RoundTripper {
-	if trs := cachedUpdaterTransports(mgr); trs != nil {
-		return trs.check
-	}
-	return nil
+	return mgr.Transport(netproxy.ProfileApp, DefaultCheckTimeout)
 }
 
 func cachedUpdaterDownloadTransport(mgr *netproxy.Manager) http.RoundTripper {
-	if trs := cachedUpdaterTransports(mgr); trs != nil {
-		return trs.download
+	if mgr == nil {
+		return nil
 	}
-	return nil
+	return mgr.Transport(netproxy.ProfileApp, DefaultDownloadHeaderTimeout)
 }
 
 func resolveUpdateOrigin(explicit string) string {

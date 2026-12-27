@@ -22,8 +22,13 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"golang.org/x/net/proxy"
 )
+
+var errBridgeSelfLoop = errors.New("loopback bridge target forbidden")
+
+const bridgeHalfCloseFallbackWait = 5 * time.Second
 
 // ==============================
 // 导出本地透明安全代理桥接器（LocalProxyBridge，design/0089 §3）
@@ -38,15 +43,21 @@ import (
 //   - 转发与直连前强制剥离 Proxy-Authorization 与 Proxy-Connection 头；
 //   - 硬拦截目标指向自身监听端口的回环/未指定地址，直接返回 403 防止递归自环耗尽 FD。
 type LocalProxyBridge struct {
-	listener   net.Listener
-	addr       string
-	port       uint16
-	user       string
-	token      string
+	listener    net.Listener
+	addr        string
+	port        uint16
+	user        string
+	token       string
 	expectedB64 string
-	server     *http.Server
+	server      *http.Server
+	resolver    IPResolver // 可选 DNS 解析器（仅单测注入；nil 回落 net.DefaultResolver）
 
 	upstream atomic.Pointer[ResolvedProxy]
+
+	fwdMu   sync.Mutex
+	fwdSnap *ResolvedProxy
+	fwdGen  uint64
+	fwdTr   *http.Transport
 
 	closeOnce sync.Once
 	closed    atomic.Bool
@@ -94,12 +105,21 @@ func StartLocalProxyBridge(initial *ResolvedProxy) (*LocalProxyBridge, error) {
 	return b, nil
 }
 
-// UpdateUpstream 热更新上游代理快照，无需重启监听或轮换既有本地端口。
+// UpdateUpstream 热更新上游代理快照，无需重启监听或轮换既有本地端口，并主动回收旧转发连接池。
 func (b *LocalProxyBridge) UpdateUpstream(snap *ResolvedProxy) {
 	if b == nil || snap == nil {
 		return
 	}
 	b.upstream.Store(snap)
+	b.fwdMu.Lock()
+	old := b.fwdTr
+	b.fwdTr = nil
+	b.fwdSnap = nil
+	b.fwdGen = 0
+	b.fwdMu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
+	}
 }
 
 // ProxyURL 返回供受控子进程注入环境变量的本地代理 URL（形如 "http://vprx:<32hex>@127.0.0.1:<port>"）。
@@ -126,6 +146,15 @@ func (b *LocalProxyBridge) Close() error {
 	var err error
 	b.closeOnce.Do(func() {
 		b.closed.Store(true)
+		b.fwdMu.Lock()
+		oldTr := b.fwdTr
+		b.fwdTr = nil
+		b.fwdSnap = nil
+		b.fwdGen = 0
+		b.fwdMu.Unlock()
+		if oldTr != nil {
+			oldTr.CloseIdleConnections()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		err = b.server.Shutdown(ctx)
@@ -160,10 +189,126 @@ func (b *LocalProxyBridge) isSelfLoopTarget(hostPort string) bool {
 		return true
 	}
 	if addr, parseErr := netip.ParseAddr(clean); parseErr == nil {
-		u := addr.Unmap()
+		u := addr.Unmap().WithZone("")
 		return u.IsLoopback() || u.IsUnspecified()
 	}
 	return false
+}
+
+func (b *LocalProxyBridge) checkSelfLoopDNS(ctx context.Context, hostPort string) error {
+	if b.isSelfLoopTarget(hostPort) {
+		return errBridgeSelfLoop
+	}
+	host, portStr, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		return nil
+	}
+	p, pErr := strconv.Atoi(portStr)
+	if pErr != nil || p != int(b.port) {
+		return nil
+	}
+	cleanHost := strings.Trim(strings.TrimSuffix(host, "."), "[]")
+	if cleanHost == "" {
+		return nil
+	}
+	if addr, parseErr := netip.ParseAddr(cleanHost); parseErr == nil {
+		u := addr.Unmap().WithZone("")
+		if u.IsLoopback() || u.IsUnspecified() {
+			return errBridgeSelfLoop
+		}
+		return nil
+	}
+	resolver := b.resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	dnsCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	ips, lookupErr := resolver.LookupNetIP(dnsCtx, "ip", cleanHost)
+	if lookupErr != nil {
+		return nil
+	}
+	for _, ip := range ips {
+		u := ip.Unmap().WithZone("")
+		if u.IsLoopback() || u.IsUnspecified() {
+			return errBridgeSelfLoop
+		}
+	}
+	return nil
+}
+
+func (b *LocalProxyBridge) dialChecked(ctx context.Context, network, addr string) (net.Conn, error) {
+	baseDialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return baseDialer.DialContext(ctx, network, addr)
+	}
+	p, pErr := strconv.Atoi(portStr)
+	if pErr != nil || p != int(b.port) {
+		return baseDialer.DialContext(ctx, network, addr)
+	}
+	if b.isSelfLoopTarget(addr) {
+		return nil, errBridgeSelfLoop
+	}
+	cleanHost := strings.Trim(strings.TrimSuffix(host, "."), "[]")
+	if ip, parseErr := netip.ParseAddr(cleanHost); parseErr == nil {
+		u := ip.Unmap().WithZone("")
+		if u.IsLoopback() || u.IsUnspecified() {
+			return nil, errBridgeSelfLoop
+		}
+		return baseDialer.DialContext(ctx, network, net.JoinHostPort(u.String(), portStr))
+	}
+	resolver := b.resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	ips, lookupErr := resolver.LookupNetIP(ctx, "ip", cleanHost)
+	if lookupErr != nil {
+		return nil, lookupErr
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no addresses resolved for %s", cleanHost)
+	}
+	safeIPs := make([]netip.Addr, 0, len(ips))
+	for _, ip := range ips {
+		u := ip.Unmap().WithZone("")
+		if u.IsLoopback() || u.IsUnspecified() {
+			return nil, errBridgeSelfLoop
+		}
+		safeIPs = append(safeIPs, u)
+	}
+	var lastErr error
+	for _, ip := range safeIPs {
+		conn, dialErr := baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), portStr))
+		if dialErr == nil {
+			return conn, nil
+		}
+		lastErr = dialErr
+	}
+	return nil, lastErr
+}
+
+func (b *LocalProxyBridge) forwardTransport(snap *ResolvedProxy) *http.Transport {
+	var gen uint64
+	if snap != nil {
+		gen = snap.Generation
+	}
+	b.fwdMu.Lock()
+	if b.fwdTr != nil && b.fwdSnap == snap && b.fwdGen == gen {
+		tr := b.fwdTr
+		b.fwdMu.Unlock()
+		return tr
+	}
+	old := b.fwdTr
+	tr := buildTransportForSnapshot(snap, ProfileApp, 30*time.Second, false, b.dialChecked)
+	b.fwdTr = tr
+	b.fwdSnap = snap
+	b.fwdGen = gen
+	b.fwdMu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
+	}
+	return tr
 }
 
 func (b *LocalProxyBridge) serveHTTP(w http.ResponseWriter, req *http.Request) {
@@ -182,11 +327,8 @@ func (b *LocalProxyBridge) serveHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (b *LocalProxyBridge) handleConnect(w http.ResponseWriter, req *http.Request) {
-	targetAddr := req.Host
-	if !strings.Contains(targetAddr, ":") {
-		targetAddr = net.JoinHostPort(targetAddr, "443")
-	}
-	if b.isSelfLoopTarget(targetAddr) {
+	targetAddr := ensureTargetPort(req.Host, "443")
+	if err := b.checkSelfLoopDNS(req.Context(), targetAddr); errors.Is(err, errBridgeSelfLoop) {
 		http.Error(w, "loopback bridge target forbidden", http.StatusForbidden)
 		return
 	}
@@ -194,7 +336,11 @@ func (b *LocalProxyBridge) handleConnect(w http.ResponseWriter, req *http.Reques
 	snap := b.upstream.Load()
 	upstreamConn, err := b.dialTarget(req.Context(), snap, "https", targetAddr)
 	if err != nil {
-		http.Error(w, "bad gateway: "+err.Error(), http.StatusBadGateway)
+		if errors.Is(err, errBridgeSelfLoop) {
+			http.Error(w, "loopback bridge target forbidden", http.StatusForbidden)
+			return
+		}
+		http.Error(w, "bad gateway: "+redact.SanitizeText(err.Error()), http.StatusBadGateway)
 		return
 	}
 
@@ -224,22 +370,23 @@ func (b *LocalProxyBridge) handleConnect(w http.ResponseWriter, req *http.Reques
 		clientReader = io.MultiReader(bufRW.Reader, clientConn)
 	}
 
-	done := make(chan struct{}, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
+		defer wg.Done()
 		_, _ = io.Copy(upstreamConn, clientReader)
-		if tc, ok := upstreamConn.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+		if !closeWrite(upstreamConn) {
+			_ = upstreamConn.SetReadDeadline(time.Now().Add(bridgeHalfCloseFallbackWait))
 		}
-		done <- struct{}{}
 	}()
 	go func() {
+		defer wg.Done()
 		_, _ = io.Copy(clientConn, upstreamConn)
-		if tc, ok := clientConn.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+		if !closeWrite(clientConn) {
+			_ = clientConn.SetReadDeadline(time.Now().Add(bridgeHalfCloseFallbackWait))
 		}
-		done <- struct{}{}
 	}()
-	<-done
+	wg.Wait()
 }
 
 func (b *LocalProxyBridge) handleHTTPForward(w http.ResponseWriter, req *http.Request) {
@@ -250,15 +397,13 @@ func (b *LocalProxyBridge) handleHTTPForward(w http.ResponseWriter, req *http.Re
 	if targetURL.Host == "" {
 		targetURL.Host = req.Host
 	}
-	targetAddr := targetURL.Host
-	if !strings.Contains(targetAddr, ":") {
-		port := "80"
-		if strings.EqualFold(targetURL.Scheme, "https") {
-			port = "443"
-		}
-		targetAddr = net.JoinHostPort(targetAddr, port)
+	defaultPort := "80"
+	if strings.EqualFold(targetURL.Scheme, "https") {
+		defaultPort = "443"
 	}
-	if b.isSelfLoopTarget(targetAddr) {
+	targetAddr := ensureTargetPort(targetURL.Host, defaultPort)
+	targetURL.Host = targetAddr
+	if err := b.checkSelfLoopDNS(req.Context(), targetAddr); errors.Is(err, errBridgeSelfLoop) {
 		http.Error(w, "loopback bridge target forbidden", http.StatusForbidden)
 		return
 	}
@@ -269,12 +414,15 @@ func (b *LocalProxyBridge) handleHTTPForward(w http.ResponseWriter, req *http.Re
 	stripProxyHopHeaders(outReq.Header)
 
 	snap := b.upstream.Load()
-	tr := buildTransportForSnapshot(snap, ProfileApp, 30*time.Second, false, nil)
-	defer tr.CloseIdleConnections()
+	tr := b.forwardTransport(snap)
 
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
-		http.Error(w, "bad gateway: "+err.Error(), http.StatusBadGateway)
+		if errors.Is(err, errBridgeSelfLoop) {
+			http.Error(w, "loopback bridge target forbidden", http.StatusForbidden)
+			return
+		}
+		http.Error(w, "bad gateway: "+redact.SanitizeText(err.Error()), http.StatusBadGateway)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -290,17 +438,16 @@ func (b *LocalProxyBridge) handleHTTPForward(w http.ResponseWriter, req *http.Re
 }
 
 func (b *LocalProxyBridge) dialTarget(ctx context.Context, snap *ResolvedProxy, scheme, targetAddr string) (net.Conn, error) {
-	baseDialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
-
 	if snap == nil || !snap.HasAnyProxy() || (snap.Matcher != nil && snap.Matcher.ShouldBypass(targetAddr)) {
-		return baseDialer.DialContext(ctx, "tcp", targetAddr)
+		return b.dialChecked(ctx, "tcp", targetAddr)
 	}
 
 	ep := snap.SelectEndpointForScheme(scheme)
 	if !ep.Valid() {
-		return baseDialer.DialContext(ctx, "tcp", targetAddr)
+		return b.dialChecked(ctx, "tcp", targetAddr)
 	}
 
+	checkedDialer := bridgeContextDialer{fn: b.dialChecked}
 	switch ep.Protocol {
 	case contracts.ProxyProtocolSOCKS5:
 		var auth *proxy.Auth
@@ -308,7 +455,7 @@ func (b *LocalProxyBridge) dialTarget(ctx context.Context, snap *ResolvedProxy, 
 			auth = &proxy.Auth{User: snap.Username, Password: snap.Password}
 		}
 		s5Addr := net.JoinHostPort(ep.Host, strconv.Itoa(int(ep.Port)))
-		dialer, err := proxy.SOCKS5("tcp", s5Addr, auth, baseDialer)
+		dialer, err := proxy.SOCKS5("tcp", s5Addr, auth, checkedDialer)
 		if err != nil {
 			return nil, err
 		}
@@ -318,21 +465,33 @@ func (b *LocalProxyBridge) dialTarget(ctx context.Context, snap *ResolvedProxy, 
 		return dialer.Dial("tcp", targetAddr)
 
 	case contracts.ProxyProtocolHTTP, contracts.ProxyProtocolHTTPS:
-		return dialViaHTTPConnect(ctx, baseDialer, ep, snap.Username, snap.Password, targetAddr)
+		return dialViaHTTPConnect(ctx, b.dialChecked, ep, snap.Username, snap.Password, targetAddr)
 
 	default:
-		return baseDialer.DialContext(ctx, "tcp", targetAddr)
+		return b.dialChecked(ctx, "tcp", targetAddr)
 	}
+}
+
+type bridgeContextDialer struct {
+	fn DialFunc
+}
+
+func (d bridgeContextDialer) Dial(network, addr string) (net.Conn, error) {
+	return d.fn(context.Background(), network, addr)
+}
+
+func (d bridgeContextDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return d.fn(ctx, network, addr)
 }
 
 func dialViaHTTPConnect(
 	ctx context.Context,
-	baseDialer *net.Dialer,
+	dialFn DialFunc,
 	ep *Endpoint,
 	username, password, targetAddr string,
 ) (net.Conn, error) {
 	proxyAddr := net.JoinHostPort(ep.Host, strconv.Itoa(int(ep.Port)))
-	rawConn, err := baseDialer.DialContext(ctx, "tcp", proxyAddr)
+	rawConn, err := dialFn(ctx, "tcp", proxyAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -393,9 +552,44 @@ func (c *bufferedConn) Read(p []byte) (int, error) {
 	return c.reader.Read(p)
 }
 
+func ensureTargetPort(raw, defaultPort string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return trimmed
+	}
+	if host, port, err := net.SplitHostPort(trimmed); err == nil {
+		if port == "" {
+			return net.JoinHostPort(strings.Trim(host, "[]"), defaultPort)
+		}
+		return net.JoinHostPort(strings.Trim(host, "[]"), port)
+	}
+	return net.JoinHostPort(strings.Trim(trimmed, "[]"), defaultPort)
+}
+
+func closeWrite(conn net.Conn) bool {
+	if conn == nil {
+		return false
+	}
+	if bc, ok := conn.(*bufferedConn); ok {
+		conn = bc.Conn
+	}
+	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite() == nil
+	}
+	return false
+}
+
 func stripProxyHopHeaders(h http.Header) {
 	if h == nil {
 		return
+	}
+	// 严格按 RFC 7230 §6.1 先移除 Connection 头动态声明的全部逐跳头，再剥离标准逐跳头。
+	for _, connVal := range h.Values("Connection") {
+		for _, field := range strings.Split(connVal, ",") {
+			if name := strings.TrimSpace(field); name != "" {
+				h.Del(name)
+			}
+		}
 	}
 	h.Del("Proxy-Authorization")
 	h.Del("Proxy-Connection")

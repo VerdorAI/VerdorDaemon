@@ -50,12 +50,12 @@ type SSRFTransportOptions struct {
 	DNSPrecheckTimeout    time.Duration              // 走代理前本地 DNS 防 Split-Horizon 检查超时（默认 1500ms）
 }
 
-// IsBlockedIP 报告 addr 是否命中回环、私网、链路本地、云元数据或保留地址段。
+// IsBlockedIP 报告 addr 是否命中回环、私网、链路本地、云元数据或保留地址段（统一剥离 IPv4-mapped 与 IPv6 Zone ID）。
 func IsBlockedIP(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return true
 	}
-	addr = addr.Unmap()
+	addr = addr.Unmap().WithZone("")
 	if addr.IsLoopback() ||
 		addr.IsPrivate() ||
 		addr.IsLinkLocalUnicast() ||
@@ -183,11 +183,6 @@ func NewSSRFProtectedRoundTripper(mgr *Manager, profile HTTPProfile, opts SSRFTr
 		opts:            opts,
 		directTransport: directTransport,
 	}
-	if mgr != nil {
-		rt.unsubscribe = mgr.onChangeInternal(func() {
-			rt.resetProxiedTransport()
-		})
-	}
 	return rt
 }
 
@@ -200,22 +195,10 @@ type ssrfDualPathRoundTripper struct {
 	profile         HTTPProfile
 	opts            SSRFTransportOptions
 	directTransport *http.Transport
-	unsubscribe     func()
 
 	mu              sync.Mutex
 	cachedGen       uint64
 	cachedProxiedTr *http.Transport
-}
-
-func (r *ssrfDualPathRoundTripper) resetProxiedTransport() {
-	r.mu.Lock()
-	old := r.cachedProxiedTr
-	r.cachedProxiedTr = nil
-	r.cachedGen = 0
-	r.mu.Unlock()
-	if old != nil {
-		old.CloseIdleConnections()
-	}
 }
 
 func (r *ssrfDualPathRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -255,7 +238,7 @@ func (r *ssrfDualPathRoundTripper) precheckProxiedTarget(ctx context.Context, ta
 		return ErrSSRFInvalidURL
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
-		if r.opts.IsBlockedIP(ip) {
+		if r.opts.IsBlockedIP(ip.Unmap().WithZone("")) {
 			return fmt.Errorf("%w: %s", ErrSSRFBlockedIP, ip)
 		}
 		return nil
@@ -267,7 +250,7 @@ func (r *ssrfDualPathRoundTripper) precheckProxiedTarget(ctx context.Context, ta
 	ips, err := r.opts.Resolver.LookupNetIP(dnsCtx, "ip", host)
 	if err == nil && len(ips) > 0 {
 		for _, ip := range ips {
-			unmapped := ip.Unmap()
+			unmapped := ip.Unmap().WithZone("")
 			if r.opts.IsBlockedIP(unmapped) {
 				return fmt.Errorf("%w: %s resolved to %s", ErrSSRFBlockedIP, host, unmapped)
 			}
@@ -278,16 +261,23 @@ func (r *ssrfDualPathRoundTripper) precheckProxiedTarget(ctx context.Context, ta
 
 func (r *ssrfDualPathRoundTripper) getOrBuildProxiedTransport(snap *ResolvedProxy) *http.Transport {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.cachedProxiedTr != nil && r.cachedGen == snap.Generation {
-		return r.cachedProxiedTr
+		tr := r.cachedProxiedTr
+		r.mu.Unlock()
+		return tr
 	}
-	if r.cachedProxiedTr != nil {
-		r.cachedProxiedTr.CloseIdleConnections()
-	}
+	old := r.cachedProxiedTr
 	tr := buildTransportForSnapshot(snap, r.profile, r.opts.Timeout, r.opts.DisableCompression, r.opts.DialRaw)
 	r.cachedProxiedTr = tr
 	r.cachedGen = snap.Generation
+	r.mu.Unlock()
+
+	if old != nil {
+		old.CloseIdleConnections()
+	}
+	if r.mgr != nil {
+		r.mgr.trackTransport(tr)
+	}
 	return tr
 }
 
@@ -308,10 +298,11 @@ func safeDialContext(
 	}
 	cleanHost := strings.Trim(strings.TrimSuffix(host, "."), "[]")
 	if ip, parseErr := netip.ParseAddr(cleanHost); parseErr == nil {
-		if isBlocked(ip) {
+		unmapped := ip.Unmap().WithZone("")
+		if isBlocked(unmapped) {
 			return nil, fmt.Errorf("%w: %s", ErrSSRFBlockedIP, ip)
 		}
-		return dialRaw(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		return dialRaw(ctx, network, net.JoinHostPort(unmapped.String(), port))
 	}
 	ips, err := resolver.LookupNetIP(ctx, "ip", cleanHost)
 	if err != nil {
@@ -322,7 +313,7 @@ func safeDialContext(
 	}
 	safeIPs := make([]netip.Addr, 0, len(ips))
 	for _, ip := range ips {
-		unmapped := ip.Unmap()
+		unmapped := ip.Unmap().WithZone("")
 		if isBlocked(unmapped) {
 			return nil, fmt.Errorf("%w: %s resolved to %s", ErrSSRFBlockedIP, cleanHost, unmapped)
 		}

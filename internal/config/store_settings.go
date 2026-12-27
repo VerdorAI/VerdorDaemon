@@ -567,10 +567,12 @@ func (m *Manager) applyNetworkProxyPatchUnlocked(
 	newEndpointKey := contracts.BuildProxyEndpointKey(cfg.NetworkProxy)
 	hasExistingAuth := authCfg != nil && authCfg.Proxy != nil && strings.TrimSpace(authCfg.Proxy.Password) != ""
 	existingKey := ""
+	legacyEmptyEndpointKey := false
 	if hasExistingAuth {
 		existingKey = strings.TrimSpace(authCfg.Proxy.EndpointKey)
-		if existingKey == "" {
+		if existingKey == "" && oldEndpointKey != "" {
 			existingKey = oldEndpointKey
+			legacyEmptyEndpointKey = true
 		}
 	}
 
@@ -611,8 +613,9 @@ func (m *Manager) applyNetworkProxyPatchUnlocked(
 		}
 		authDirty = true
 	default:
-		endpointChanged := existingKey != "" && newEndpointKey != "" && existingKey != newEndpointKey
-		if hasExistingAuth && endpointChanged && contracts.ResolveNetworkProxyMode(cfg.NetworkProxy) == contracts.ProxyModeManual {
+		// 无论当前处于 system/direct/manual 何种模式，只要存在已保存密码且端点签名键发生变化，
+		// 在未显式重输密码且未 clear_auth 时一律拒绝，彻底封堵非 manual 静默重绑跨主机窃密与 UI 幽灵死锁。
+		if hasExistingAuth && existingKey != newEndpointKey {
 			return false, contracts.NewCodedError(
 				contracts.ErrInvalidArgument,
 				contracts.ReasonProxyAuthReenterRequired,
@@ -620,12 +623,17 @@ func (m *Manager) applyNetworkProxyPatchUnlocked(
 				nil,
 			).WithViolations(contracts.NewFieldViolation("network_proxy.password", contracts.ReasonProxyAuthReenterRequired, nil))
 		}
-		if hasExistingAuth && patch.Username != nil {
-			nextUser := strings.TrimSpace(*patch.Username)
-			if authCfg.Proxy.Username != nextUser || authCfg.Proxy.EndpointKey != newEndpointKey {
-				authCfg.Proxy.Username = nextUser
-				authCfg.Proxy.EndpointKey = newEndpointKey
+		if hasExistingAuth {
+			if legacyEmptyEndpointKey && existingKey != "" {
+				authCfg.Proxy.EndpointKey = existingKey
 				authDirty = true
+			}
+			if patch.Username != nil {
+				nextUser := strings.TrimSpace(*patch.Username)
+				if authCfg.Proxy.Username != nextUser {
+					authCfg.Proxy.Username = nextUser
+					authDirty = true
+				}
 			}
 		}
 	}

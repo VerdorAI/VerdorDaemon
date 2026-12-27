@@ -118,6 +118,18 @@ func (r *Registry) DriverByProviderID(providerID string) (Driver, bool) {
 	return drv, ok
 }
 
+// ForEachDriver 在读锁外按确定性顺序遍历当前已注册的全部驱动快照。
+func (r *Registry) ForEachDriver(fn func(Driver)) {
+	if r == nil || fn == nil {
+		return
+	}
+	for _, drv := range r.snapshotDriversSorted() {
+		if drv != nil {
+			fn(drv)
+		}
+	}
+}
+
 // Register 注册或替换与驱动 provider_id 对应的执行引擎驱动，并立即清除该标识的探测与预热缓存。
 func (r *Registry) Register(d Driver) {
 	if r == nil || d == nil {

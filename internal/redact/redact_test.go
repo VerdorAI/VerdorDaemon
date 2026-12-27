@@ -106,3 +106,40 @@ func TestSanitizeSecretsWithoutEmail_MasksMCPTokenAndPreservesEmail(t *testing.T
 		t.Fatalf("expected idempotent second pass (hits=0), got hits=%d out=%q", secondHits, again)
 	}
 }
+
+func TestSanitizeURLUserInfo_PasswordWithAtSignAndMultipleURLs(t *testing.T) {
+	t.Parallel()
+
+	raw := strings.Join([]string{
+		"proxy=http://alice:P@ssw0rd!@proxy.corp:8080/v1",
+		"pair=http://u:p@a@h1:8080 and https://u2:p2@h2:443/path",
+		"socks=socks5://u:p@@1@127.0.0.1:1080",
+		"plain=http://proxy.corp:8080/v1 mail=bob@example.com",
+	}, "\n")
+
+	cleaned, hits := SanitizeSecretsWithoutEmail(raw)
+	if hits < 4 {
+		t.Fatalf("expected at least 4 URL userinfo hits, got %d in:\n%s", hits, cleaned)
+	}
+	for _, leaked := range []string{"P@ssw0rd!", "ssw0rd!", "u:p@a", "p@a", "u2:p2", "p@@1"} {
+		if strings.Contains(cleaned, leaked) {
+			t.Fatalf("URL userinfo redaction leaked %q in:\n%s", leaked, cleaned)
+		}
+	}
+	for _, want := range []string{
+		"proxy=http://[REDACTED]@proxy.corp:8080/v1",
+		"pair=http://[REDACTED]@h1:8080 and https://[REDACTED]@h2:443/path",
+		"socks=socks5://[REDACTED]@127.0.0.1:1080",
+		"plain=http://proxy.corp:8080/v1 mail=bob@example.com",
+	} {
+		if !strings.Contains(cleaned, want) {
+			t.Fatalf("expected %q in cleaned output:\n%s", want, cleaned)
+		}
+	}
+
+	// 二次清洗严格幂等且不再计命中。
+	again, secondHits := SanitizeSecretsWithoutEmail(cleaned)
+	if again != cleaned || secondHits != 0 {
+		t.Fatalf("expected idempotent second pass (hits=0), got hits=%d out=%q", secondHits, again)
+	}
+}

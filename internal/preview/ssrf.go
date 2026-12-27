@@ -134,8 +134,8 @@ func IsBlockedIP(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return true
 	}
-	// 还原 IPv4-mapped IPv6 地址（如 ::ffff:127.0.0.1），确保 IPv4 封禁规则统一生效。
-	addr = addr.Unmap()
+	// 还原 IPv4-mapped IPv6 地址（如 ::ffff:127.0.0.1）并剥离 IPv6 Zone ID，确保 CIDR 与封禁规则统一生效。
+	addr = addr.Unmap().WithZone("")
 
 	if addr.IsLoopback() ||
 		addr.IsPrivate() ||

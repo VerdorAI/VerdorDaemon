@@ -172,3 +172,124 @@ func TestDaemonCorePool_OnNetworkProxyChanged_HibernatesIdleAndDefersActiveTurn(
 		t.Fatal("expected hibernateAfterTurn flag cleared after hibernation")
 	}
 }
+
+func TestDaemonCorePool_OnNetworkProxyChanged_WakingRaceAndFreshWakeNoDoubleHibernate(t *testing.T) {
+	ctx := context.Background()
+	prov := &spyInvalidatableProvider{}
+	pool := NewDaemonCorePool(CorePoolConfig{Harnesses: prov})
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = pool.Close(cctx)
+	}()
+
+	wakeStarted := make(chan struct{})
+	releaseWake := make(chan struct{})
+	var wakeCount atomic.Int32
+	var firstHarness, secondHarness *proxyTestHarness
+
+	actor := NewSessionActor(SessionActorConfig{
+		Session: &contracts.SessionRecord{
+			SessionID:   "sess-proxy-waking-race",
+			HarnessKind: corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+			ProviderID:  "claude-code",
+		},
+		OnEnsureHarness: func(_ context.Context, _ contracts.SessionRecord) (contracts.HarnessSession, string, error) {
+			n := wakeCount.Add(1)
+			h := &proxyTestHarness{
+				kind:   corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+				events: make(chan contracts.CanonicalEvent, 8),
+			}
+			if n == 1 {
+				firstHarness = h
+				close(wakeStarted)
+				<-releaseWake
+			} else {
+				secondHarness = h
+			}
+			return h, "", nil
+		},
+	})
+
+	pool.mu.Lock()
+	pool.actors[actor.sessionID] = actor
+	pool.mu.Unlock()
+
+	// 1. 触发首次懒唤醒，在 onEnsureHarness 阻塞期间（h==nil && waking==true）触发 OnNetworkProxyChanged。
+	wakeDone := make(chan error, 1)
+	go func() {
+		wakeDone <- actor.EnsureHarness(ctx)
+	}()
+	<-wakeStarted
+
+	pool.OnNetworkProxyChanged(ctx)
+	if !actor.hibernateAfterTurn.Load() {
+		t.Fatal("expected OnNetworkProxyChanged during waking to mark hibernateAfterTurn=true")
+	}
+
+	close(releaseWake)
+	if err := <-wakeDone; err != nil {
+		t.Fatalf("first EnsureHarness failed: %v", err)
+	}
+	if !actor.HasLiveHarness() || !actor.hibernateAfterTurn.Load() {
+		t.Fatalf("expected stale-proxy woken handle to retain hibernateAfterTurn=true, live=%v flag=%v",
+			actor.HasLiveHarness(), actor.hibernateAfterTurn.Load())
+	}
+
+	// 提交并结算首轮后，旧代理下刚拉起的句柄必须自动休眠。
+	ack1, err := actor.SendCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   actor.sessionID,
+		ClientCmdId: "cmd-wake-turn-1",
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "turn1"},
+		},
+	}, ClientIdentity{})
+	if err != nil {
+		t.Fatalf("SubmitTurn 1 failed: %v", err)
+	}
+	firstHarness.events <- contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventTurnSettled,
+		TurnID:     ack1.GetTurnId(),
+		TurnStatus: corev1.TurnStatus_TURN_STATUS_COMPLETED,
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !actor.HasLiveHarness() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if actor.HasLiveHarness() {
+		t.Fatal("expected stale woken harness to auto-hibernate after turn settled")
+	}
+
+	// 2. 模拟最新代理变更之后重新拉起新进程（即便期间曾残留 hibernateAfterTurn=true），
+	// 新句柄在最新 proxyRefreshSeq 下挂载后必须清零 hibernateAfterTurn，绝不误触发二次休眠。
+	actor.hibernateAfterTurn.Store(true)
+	if err := actor.EnsureHarness(ctx); err != nil {
+		t.Fatalf("second EnsureHarness failed: %v", err)
+	}
+	if actor.hibernateAfterTurn.Load() {
+		t.Fatal("expected fresh handle woken after latest proxy change to clear hibernateAfterTurn")
+	}
+	ack2, err := actor.SendCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   actor.sessionID,
+		ClientCmdId: "cmd-wake-turn-2",
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "turn2"},
+		},
+	}, ClientIdentity{})
+	if err != nil {
+		t.Fatalf("SubmitTurn 2 failed: %v", err)
+	}
+	secondHarness.events <- contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventTurnSettled,
+		TurnID:     ack2.GetTurnId(),
+		TurnStatus: corev1.TurnStatus_TURN_STATUS_COMPLETED,
+	}
+	time.Sleep(80 * time.Millisecond)
+	if !actor.HasLiveHarness() {
+		t.Fatal("freshly reopened harness must NOT spuriously double-hibernate after turn settled")
+	}
+}

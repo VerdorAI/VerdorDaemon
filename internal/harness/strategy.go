@@ -10,6 +10,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 )
 
 // ==============================
@@ -249,6 +250,18 @@ func (d *StrategyDriver) StrategyNames() []string {
 		return nil
 	}
 	return append([]string(nil), d.strategyKeys...)
+}
+
+// SetNetworkProxy 向内部所有实现动态代理注入的子策略广播守护进程统一网络代理管理器（design/0089）。
+func (d *StrategyDriver) SetNetworkProxy(mgr *netproxy.Manager) {
+	if d == nil {
+		return
+	}
+	for _, key := range d.strategyKeys {
+		if cfgable, ok := d.strategies[key].(interface{ SetNetworkProxy(*netproxy.Manager) }); ok {
+			cfgable.SetNetworkProxy(mgr)
+		}
+	}
 }
 
 // Probe 按全局配置 cfg 选出当前生效策略并委派探测，诚实上报协议名、可用性与真实能力位图。

@@ -84,7 +84,7 @@ func NewBypassMatcher(bypassPrivate bool, entries []string) *BypassMatcher {
 			continue
 		}
 		if addr, err := netip.ParseAddr(strings.Trim(norm, "[]")); err == nil {
-			m.exactHosts[addr.Unmap().String()] = struct{}{}
+			m.exactHosts[addr.Unmap().WithZone("").String()] = struct{}{}
 			continue
 		}
 		if strings.HasPrefix(norm, ".") {
@@ -109,7 +109,7 @@ func (m *BypassMatcher) ShouldBypass(hostPortOrHost string) bool {
 		return true
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		addr = addr.Unmap()
+		addr = addr.Unmap().WithZone("")
 		if addr.IsLoopback() || addr.IsUnspecified() {
 			return true
 		}
@@ -253,10 +253,10 @@ func NormalizeBypassEntry(raw string) (string, bool) {
 		}
 		return pfx.Masked().String(), true
 	}
-	// 裸 IPv4 / IPv6（兼容 [::1]）。
+	// 裸 IPv4 / IPv6（兼容 [::1] 并剥离 Zone ID）。
 	unbracket := strings.Trim(s, "[]")
 	if addr, err := netip.ParseAddr(unbracket); err == nil {
-		return addr.Unmap().String(), true
+		return addr.Unmap().WithZone("").String(), true
 	}
 	// "*.example.com" -> ".example.com"
 	if strings.HasPrefix(s, "*.") {
