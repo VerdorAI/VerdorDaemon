@@ -19,14 +19,14 @@ const (
 
 type searchCatalogEntry struct {
 	catalogRef string
-	entry      catalogEntry
+	entry      *catalogEntry
 	tokens     []string
 	tokenSet   map[string]struct{}
 	haystack   string
 	baseScore  int
 }
 
-func buildSearchCatalogEntry(ref string, ce catalogEntry) searchCatalogEntry {
+func buildSearchCatalogEntry(ref string, ce *catalogEntry) searchCatalogEntry {
 	idLower := strings.ToLower(strings.TrimSpace(ce.spec.ID))
 	nameLower := strings.ToLower(strings.TrimSpace(ce.spec.Name))
 	provLower := strings.ToLower(strings.TrimSpace(ce.provider))
@@ -140,7 +140,7 @@ func (idx *catalogIndex) recommend(hintProvider, hintModel string, limit int) []
 	}
 	ranked := make([]scored, 0, 32)
 	for _, se := range idx.searchEntries {
-		if se.entry.spec.ContextWindow == 0 {
+		if se.entry == nil || se.entry.spec.ContextWindow == 0 {
 			continue
 		}
 		sc := 0
@@ -234,7 +234,7 @@ func (idx *catalogIndex) searchItems(query, hintProvider string, limit int) []*c
 	}
 	matches := make([]scored, 0, limit)
 	for _, se := range idx.searchEntries {
-		if se.entry.spec.ContextWindow == 0 {
+		if se.entry == nil || se.entry.spec.ContextWindow == 0 {
 			continue
 		}
 		sc := se.baseScore

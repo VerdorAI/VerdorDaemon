@@ -274,7 +274,7 @@ const (
 	maxWebRawBytes           = 262144           // 原始 HTTP 响应体读取上限（256 KiB）
 	maxWebDecompressedBytes  = 524288           // 解压后 HTML 字节上限（512 KiB）
 	maxWebRedirects          = 3                // 网页抓取允许跟随的最大重定向跳数
-	defaultWebCacheCap       = 200              // 网页预览 LRU 缓存容量
+	defaultWebCacheCap       = 96               // 网页预览 LRU 缓存容量（收敛内联 Base64 副本占用，BUG 0202）
 	defaultWebSuccessTTL     = 30 * time.Minute // 匿名成功预览结果缓存时间
 	defaultAuthWebSuccessTTL = 5 * time.Minute  // 携带内置浏览器 Cookie 的成功预览缓存时间
 	defaultWebFailureTTL     = 5 * time.Minute  // 失败预览结果负缓存时间

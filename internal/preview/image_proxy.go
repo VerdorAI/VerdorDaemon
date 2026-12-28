@@ -283,7 +283,7 @@ const (
 	maxImageBytes        = 512 * 1024              // 允许代理的最大图片字节数（512 KiB）
 	maxImageRedirects    = 2                       // 图片抓取允许跟随的最大重定向跳数
 	maxImageDimension    = 4096                    // 允许的单个维度（宽或高）最大像素值
-	defaultImageCacheCap = 128                     // 图片 LRU 缓存容量上限
+	defaultImageCacheCap = 64                      // 图片 LRU 缓存容量上限（收敛内存占用，BUG 0202）
 	defaultImageCacheTTL = 15 * time.Minute        // 成功代理图片的缓存有效期
 	defaultPreviewUA     = "VerdorPreview/1.0"     // 预览服务统一使用的 User-Agent 标识
 )

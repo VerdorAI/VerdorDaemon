@@ -134,7 +134,6 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.handleObservedBackgroundTaskEvent(ev)
 		return
 	}
-	a.touchActivity()
 
 	ctx, cancel := a.contextWithStop(defaultControlRPCTimeout)
 	defer cancel()
@@ -159,6 +158,12 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	}
 	if ev.TurnID != "" && a.session.ActiveTurnID != "" && ev.TurnID != a.session.ActiveTurnID {
 		return // 同一连接上迟到的上一轮事件不能改写下一轮。
+	}
+	// BUG 0202: 陈旧回合事件已提前拦截；空闲态（无活跃回合）下收到引擎后台被动推送的元数据事件
+	// （usage / available_commands / config_options / session_info / prompt_suggestion）不得刷新
+	// lastActivityUnixMs，防止把闲置或 draining 超龄 ACP 进程无限续命钉死；BUG 0195 子代理事件正常续期。
+	if a.session.ActiveTurnID != "" || !isPassiveMetadataEvent(ev.Kind) {
+		a.touchActivity()
 	}
 	if ev.ExternalSessionID != "" {
 		a.session.ExternalSessionID = ev.ExternalSessionID
@@ -2246,4 +2251,19 @@ func isNativeCodexModel(modelID string) bool {
 		}
 	}
 	return false
+}
+
+// isPassiveMetadataEvent 判定给定事件是否为底层引擎在空闲期后台被动推送的元数据事件（BUG 0202）。
+// 在无活跃回合时，此类事件不得调用 touchActivity() 延长会话活跃时间，防止钉死 draining 超龄 ACP 进程。
+func isPassiveMetadataEvent(kind contracts.CanonicalEventKind) bool {
+	switch kind {
+	case contracts.CanonicalEventUsageUpdated,
+		contracts.CanonicalEventAvailableCommandsUpdated,
+		contracts.CanonicalEventConfigOptionsUpdated,
+		contracts.CanonicalEventSessionInfoUpdated,
+		contracts.CanonicalEventPromptSuggestionUpdated:
+		return true
+	default:
+		return false
+	}
 }

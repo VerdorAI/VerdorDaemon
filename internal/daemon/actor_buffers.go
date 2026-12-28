@@ -55,15 +55,14 @@ func newIdempotencyTable(capacity int) *idempotencyTable {
 	if capacity <= 0 {
 		capacity = IdempotencyTableCapacity
 	}
+	// BUG 0202: 懒分配底层切片与映射，避免只读休眠恢复历史会话时预分配 1,024 槽位浪费堆内存。
 	return &idempotencyTable{
-		cap:   capacity,
-		order: make([]string, capacity),
-		items: make(map[string]cmdAckRecord, capacity),
+		cap: capacity,
 	}
 }
 
 func (t *idempotencyTable) Get(cmdID string) (cmdAckRecord, bool) {
-	if cmdID == "" {
+	if cmdID == "" || len(t.items) == 0 {
 		return cmdAckRecord{}, false
 	}
 	rec, ok := t.items[cmdID]
@@ -73,6 +72,10 @@ func (t *idempotencyTable) Get(cmdID string) (cmdAckRecord, bool) {
 func (t *idempotencyTable) Put(cmdID string, rec cmdAckRecord) {
 	if cmdID == "" {
 		return
+	}
+	if t.items == nil {
+		t.items = make(map[string]cmdAckRecord, min(t.cap, 16))
+		t.order = make([]string, t.cap)
 	}
 	if _, exists := t.items[cmdID]; exists {
 		t.items[cmdID] = rec
@@ -121,6 +124,16 @@ func (r *frameRing) Push(frame *corev1.SessionServerFrame) {
 		r.buf[idx] = frame
 		r.count++
 	}
+}
+
+// Reset 清空环形缓冲中的所有历史帧指针以便 Go GC 及时回收大体积工具输出与文本帧（BUG 0202）。
+func (r *frameRing) Reset() {
+	if r == nil || r.count == 0 {
+		return
+	}
+	clear(r.buf)
+	r.head = 0
+	r.count = 0
 }
 
 func (r *frameRing) EarliestSeq() uint64 {

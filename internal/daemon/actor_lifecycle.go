@@ -795,8 +795,8 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 	if a.delivery.hasActiveSteer() || len(a.delivery.steerDeferred) > 0 || a.delivery.boundary.stopping != "" || len(a.delivery.engineSteer) > 0 || len(a.delivery.engineFollow) > 0 {
 		return false
 	}
-	// 严格验证 4 项安全不变式，任一不满足立即拒绝休眠。
-	if a.evicting || a.harness == nil || a.waking.Load() || a.pendingWakeTurn != nil {
+	// 严格验证安全不变式，任一不满足立即拒绝休眠。
+	if a.evicting || a.harness == nil || a.waking.Load() || a.pendingWakeTurn != nil || a.reopeningHarness {
 		return false
 	}
 	if a.session.ActiveTurnID != "" || a.activeComputerTurnID != "" {
@@ -812,6 +812,10 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 		return false
 	}
 	if !req.forceLRU {
+		// 纯内存无持久化存储的内生 Bamboo 会话仅依赖内存 MemoryStore 保存上下文，拒绝非强制 TTL 休眠（BUG 0202）。
+		if a.store == nil && a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+			return false
+		}
 		if a.hasLiveExternalTasks() || a.hasRunningExternalSubagents() {
 			return false
 		}
@@ -834,6 +838,11 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 	a.pauseDeliveries()
 	a.scheduleReconcileHarnessClosed("harness_closed", true)
 	a.convergeExternalSubagentsOnHarnessClosed(context.Background(), "harness_closed")
+	// BUG 0202: 在收敛外部子代理落库广播之后清空内存帧环形缓冲，释放滞留的大体积工具输出与历史帧引用
+	// （仅当存在持久化存储时清空，重连时自动从 SQLite 读取）。
+	if a.store != nil {
+		a.ring.Reset()
+	}
 
 	done := make(chan struct{})
 	var releasePoolBarrier func()
@@ -892,7 +901,7 @@ func (a *SessionActor) tryMarkEvicting(ctx context.Context, idleActorTTL time.Du
 }
 
 func (a *SessionActor) handleTryMarkEvicting(req evictActorReq) bool {
-	if a.evicting || a.harness != nil || a.waking.Load() || a.pendingWakeTurn != nil {
+	if a.evicting || a.harness != nil || a.waking.Load() || a.pendingWakeTurn != nil || a.reopeningHarness {
 		return false
 	}
 	if prevDone := a.currentHibernateDone(); prevDone != nil {

@@ -140,12 +140,12 @@ type catalogEntry struct {
 }
 
 type catalogIndex struct {
-	byProviderExact  map[string]map[string]catalogEntry
-	byProviderNorm   map[string]map[string][]catalogEntry
-	byCanonicalExact map[string][]catalogEntry
-	byGlobalExact    map[string][]catalogEntry
-	byGlobalNorm     map[string][]catalogEntry
-	byGlobalBaseNorm map[string][]catalogEntry
+	byProviderExact  map[string]map[string]*catalogEntry
+	byProviderNorm   map[string]map[string][]*catalogEntry
+	byCanonicalExact map[string][]*catalogEntry
+	byGlobalExact    map[string][]*catalogEntry
+	byGlobalNorm     map[string][]*catalogEntry
+	byGlobalBaseNorm map[string][]*catalogEntry
 	searchEntries    []searchCatalogEntry
 	providerOrder    []string
 	modelCount       int
@@ -153,12 +153,12 @@ type catalogIndex struct {
 
 func buildCatalogIndex(providers map[string][]CompactModelSpec) *catalogIndex {
 	idx := &catalogIndex{
-		byProviderExact:  make(map[string]map[string]catalogEntry, len(providers)),
-		byProviderNorm:   make(map[string]map[string][]catalogEntry, len(providers)),
-		byCanonicalExact: make(map[string][]catalogEntry),
-		byGlobalExact:    make(map[string][]catalogEntry),
-		byGlobalNorm:     make(map[string][]catalogEntry),
-		byGlobalBaseNorm: make(map[string][]catalogEntry),
+		byProviderExact:  make(map[string]map[string]*catalogEntry, len(providers)),
+		byProviderNorm:   make(map[string]map[string][]*catalogEntry, len(providers)),
+		byCanonicalExact: make(map[string][]*catalogEntry),
+		byGlobalExact:    make(map[string][]*catalogEntry),
+		byGlobalNorm:     make(map[string][]*catalogEntry),
+		byGlobalBaseNorm: make(map[string][]*catalogEntry),
 	}
 
 	keys := make([]string, 0, len(providers))
@@ -177,12 +177,12 @@ func buildCatalogIndex(providers map[string][]CompactModelSpec) *catalogIndex {
 		}
 		exactMap := idx.byProviderExact[pLower]
 		if exactMap == nil {
-			exactMap = make(map[string]catalogEntry, len(models))
+			exactMap = make(map[string]*catalogEntry, len(models))
 			idx.byProviderExact[pLower] = exactMap
 		}
 		normMap := idx.byProviderNorm[pLower]
 		if normMap == nil {
-			normMap = make(map[string][]catalogEntry, len(models))
+			normMap = make(map[string][]*catalogEntry, len(models))
 			idx.byProviderNorm[pLower] = normMap
 		}
 
@@ -192,7 +192,8 @@ func buildCatalogIndex(providers map[string][]CompactModelSpec) *catalogIndex {
 				continue
 			}
 			idx.modelCount++
-			ce := catalogEntry{provider: pid, spec: mdl}
+			// BUG 0202: 6 张索引 Map 与 searchEntries 共享同一只读 *catalogEntry 指针，消除每个模型 7 倍值复制。
+			ce := &catalogEntry{provider: pid, spec: mdl}
 			exactMap[idLower] = ce
 
 			ref := buildCatalogRef(pid, mdl.ID)
@@ -223,7 +224,7 @@ func buildCatalogIndex(providers map[string][]CompactModelSpec) *catalogIndex {
 	return idx
 }
 
-func indexNormalizedEntry(idx *catalogIndex, normMap map[string][]catalogEntry, rawID string, ce catalogEntry) {
+func indexNormalizedEntry(idx *catalogIndex, normMap map[string][]*catalogEntry, rawID string, ce *catalogEntry) {
 	for _, norm := range utility.UniqueTrimmed(normalizeModelKey(rawID), normalizeModelKeyWithCamel(rawID)) {
 		normMap[norm] = append(normMap[norm], ce)
 		idx.byGlobalNorm[norm] = append(idx.byGlobalNorm[norm], ce)
@@ -525,7 +526,10 @@ func buildCatalogRef(providerID, modelID string) string {
 	return p + "/" + m
 }
 
-func toMatchResult(ce catalogEntry) *MatchResult {
+func toMatchResult(ce *catalogEntry) *MatchResult {
+	if ce == nil {
+		return nil
+	}
 	specCopy := ce.spec
 	specCopy.InputModalities = append([]string(nil), ce.spec.InputModalities...)
 	specCopy.OutputModalities = append([]string(nil), ce.spec.OutputModalities...)
@@ -537,9 +541,9 @@ func toMatchResult(ce catalogEntry) *MatchResult {
 	}
 }
 
-func pickBestEntry(entries []catalogEntry, preferredProvider string) (catalogEntry, bool) {
+func pickBestEntry(entries []*catalogEntry, preferredProvider string) (*catalogEntry, bool) {
 	if len(entries) == 0 {
-		return catalogEntry{}, false
+		return nil, false
 	}
 	best := entries[0]
 	bestScore := scoreEntry(best, preferredProvider)
@@ -552,7 +556,10 @@ func pickBestEntry(entries []catalogEntry, preferredProvider string) (catalogEnt
 	return best, true
 }
 
-func scoreEntry(ce catalogEntry, preferredProvider string) int {
+func scoreEntry(ce *catalogEntry, preferredProvider string) int {
+	if ce == nil {
+		return 0
+	}
 	score := 0
 	pLower := strings.ToLower(ce.provider)
 	if preferredProvider != "" && pLower == preferredProvider {

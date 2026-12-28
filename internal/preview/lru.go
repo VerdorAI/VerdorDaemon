@@ -65,15 +65,18 @@ func (c *ttlLRU[K, V]) Set(key K, val V, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	expiresAt := c.now().Add(ttl)
+	now := c.now()
+	expiresAt := now.Add(ttl)
 	if elem, ok := c.items[key]; ok {
 		entry := elem.Value.(*lruEntry[K, V])
 		entry.value = val
 		entry.expiresAt = expiresAt
 		c.order.MoveToFront(elem)
+		c.purgeExpiredTailLocked(now, 8)
 		return
 	}
 
+	c.purgeExpiredTailLocked(now, 8)
 	for c.order.Len() >= c.capacity {
 		back := c.order.Back()
 		if back == nil {
@@ -124,4 +127,20 @@ func (c *ttlLRU[K, V]) removeElementLocked(elem *list.Element) {
 	entry := elem.Value.(*lruEntry[K, V])
 	delete(c.items, entry.key)
 	c.order.Remove(elem)
+}
+
+// purgeExpiredTailLocked 从最久未使用的队尾顺带清理最多 maxScan 个已过期条目，
+// 避免大体积 Base64 图片或网页卡片在无人再读时长期滞留堆内存（BUG 0202）。
+func (c *ttlLRU[K, V]) purgeExpiredTailLocked(now time.Time, maxScan int) {
+	for scanned := 0; scanned < maxScan; scanned++ {
+		back := c.order.Back()
+		if back == nil {
+			return
+		}
+		entry := back.Value.(*lruEntry[K, V])
+		if now.Before(entry.expiresAt) {
+			return
+		}
+		c.removeElementLocked(back)
+	}
 }

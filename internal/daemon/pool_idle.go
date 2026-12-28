@@ -77,7 +77,8 @@ func (p *DaemonCorePool) reapIdleOnce(ctx context.Context) {
 
 	actors := p.snapshotActors()
 
-	// 1. 热体休眠：仅卸载外部引擎且支持会话恢复的活跃句柄，避免把不支持 load/resume 的会话静默重置丢失上下文。
+	// 1. 热体休眠：对空闲超 idle_harness_ttl 且支持会话恢复的活跃句柄执行安全休眠，
+	// 同时覆盖外部引擎与内生 Bamboo（释放 MemoryStore 与 frameRing 后方可进入第 4 步冷 Actor 卸载，BUG 0202）。
 	if cfg.IdleHarnessTTL > 0 {
 		for _, a := range actors {
 			if ctx.Err() != nil {
@@ -87,7 +88,7 @@ func (p *DaemonCorePool) reapIdleOnce(ctx context.Context) {
 				continue
 			}
 			h := a.currentHarness()
-			if h == nil || !isAutoHibernatableHarness(h) {
+			if h == nil || !isTTLAutoHibernatableHarness(h) {
 				continue
 			}
 			_ = a.HibernateIfIdle(ctx, cfg.IdleHarnessTTL, false)
@@ -558,10 +559,28 @@ func isExternalProcessHarness(h contracts.HarnessSession) bool {
 	return h.Kind() != corev1.HarnessKind_HARNESS_KIND_BAMBOO
 }
 
-// isAutoHibernatableHarness 判定给定外部引擎句柄是否允许进入自动 TTL / LRU 休眠候选。
+// isAutoHibernatableHarness 判定给定外部引擎句柄是否允许进入外部进程 LRU / 软上限休眠与代理热切换候选。
 // 若底层引擎明确声明不支持会话恢复（SupportsSessionResume == false），则严禁自动休眠，避免唤醒时静默开启无历史新会话丢失上下文。
 func isAutoHibernatableHarness(h contracts.HarnessSession) bool {
 	if !isExternalProcessHarness(h) {
+		return false
+	}
+	if caps := h.Capabilities(); caps != nil && !caps.GetSupportsSessionResume() {
+		return false
+	}
+	return true
+}
+
+// isTTLAutoHibernatableHarness 判定给定句柄是否允许按 IdleHarnessTTL 自动休眠（BUG 0202）。
+// 除所有可恢复外部引擎外，内生 Bamboo 亦支持无损从 SQLite 恢复上下文，纳入闲置休眠以释放堆内存并解锁冷 Actor 驱逐。
+func isTTLAutoHibernatableHarness(h contracts.HarnessSession) bool {
+	if h == nil {
+		return false
+	}
+	if isAutoHibernatableHarness(h) {
+		return true
+	}
+	if h.Kind() != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
 		return false
 	}
 	if caps := h.Capabilities(); caps != nil && !caps.GetSupportsSessionResume() {
