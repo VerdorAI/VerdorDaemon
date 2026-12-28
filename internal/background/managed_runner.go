@@ -606,14 +606,28 @@ func mergeCommandEnv(base, extra []string) []string {
 // 外部观测任务汇入与会话级生命周期实现（contracts.SessionBackgroundSink）
 // ==============================
 
+type recordObservedOptions struct {
+	fromDB          bool   // 来自 SQLite 历史回载：刷新 updatedUnixMs、保留已持久化偏移并跳过 Compact/淘汰与重复写库
+	overrideRelPath string // 从 SQLite 读出的历史日志相对路径（非空时优先复用）
+}
+
 // RecordObservedTask 记录或更新外部引擎观测到的异步命令/定时任务，强制覆写服务端权威能力位、
 // 维护内存订阅槽、持久化至 SQLite 并广播全局通知。
 func (m *BackgroundManager) RecordObservedTask(ctx context.Context, task *corev1.BackgroundTaskSummary) (*corev1.BackgroundTaskSummary, error) {
+	summary, _, err := m.recordObservedTaskInternal(ctx, task, recordObservedOptions{})
+	return summary, err
+}
+
+func (m *BackgroundManager) recordObservedTaskInternal(
+	ctx context.Context,
+	task *corev1.BackgroundTaskSummary,
+	opts recordObservedOptions,
+) (*corev1.BackgroundTaskSummary, *managedTask, error) {
 	if m == nil {
-		return nil, fmt.Errorf("%w: background manager is nil", contracts.ErrInvalidArgument)
+		return nil, nil, fmt.Errorf("%w: background manager is nil", contracts.ErrInvalidArgument)
 	}
 	if task == nil || strings.TrimSpace(task.GetTaskId()) == "" {
-		return nil, fmt.Errorf("%w: task_id is required", contracts.ErrInvalidArgument)
+		return nil, nil, fmt.Errorf("%w: task_id is required", contracts.ErrInvalidArgument)
 	}
 
 	taskID := strings.TrimSpace(task.GetTaskId())
@@ -665,6 +679,10 @@ func (m *BackgroundManager) RecordObservedTask(ctx context.Context, task *corev1
 	if updatedMs <= 0 {
 		updatedMs = nowMs
 	}
+	if opts.fromDB && updatedMs < nowMs {
+		// 回载历史槽位时至少将 updatedUnixMs 刷新为当前时间，防止超 TTL 老终态槽被后续淘汰误逐。
+		updatedMs = nowMs
+	}
 	finishedMs := task.GetFinishedUnixMs()
 	if !IsTaskStatusActive(status) && finishedMs <= 0 {
 		finishedMs = updatedMs
@@ -684,8 +702,8 @@ func (m *BackgroundManager) RecordObservedTask(ctx context.Context, task *corev1
 	cleanCmd := m.sanitizePlainText(sessionID, task.GetCommand())
 
 	var (
-		slot                *managedTask
-		transitionedToEnd   bool
+		slot              *managedTask
+		transitionedToEnd bool
 	)
 
 	m.mu.Lock()
@@ -701,14 +719,21 @@ func (m *BackgroundManager) RecordObservedTask(ctx context.Context, task *corev1
 		if logFormat != corev1.TaskLogFormat_TASK_LOG_FORMAT_STRUCTURED_TIMELINE {
 			ring = NewByteRingBuffer(m.ringBufferBytes)
 			sanitizer = NewStreamSanitizer(sessionID, m.lookupSessionSecrets, m.sanitizer)
-			if m.logStore != nil {
+			if rel := strings.TrimSpace(opts.overrideRelPath); rel != "" {
+				logRelPath = rel
+			} else if m.logStore != nil {
 				if rel, err := RelPathForTask(sessionID, workspaceRoot, taskID); err == nil {
 					logRelPath = rel
 				}
 			}
 		}
 		var initialLogSize uint64
-		if ring != nil {
+		if opts.fromDB {
+			initialLogSize = task.GetLogSizeBytes()
+			if ring != nil && initialLogSize > 0 {
+				ring.setInitialOffset(initialLogSize)
+			}
+		} else if ring != nil {
 			initialLogSize = ring.LatestOffset()
 		}
 		slot = &managedTask{
@@ -750,6 +775,19 @@ func (m *BackgroundManager) RecordObservedTask(ctx context.Context, task *corev1
 		m.tasks[taskID] = slot
 	}
 	m.mu.Unlock()
+
+	if opts.fromDB {
+		if existing != nil {
+			slot.mu.Lock()
+			if slot.updatedUnixMs < nowMs {
+				slot.updatedUnixMs = nowMs
+			}
+			summary := slot.summaryLocked()
+			slot.mu.Unlock()
+			return summary, slot, nil
+		}
+		return slot.summary(), slot, nil
+	}
 
 	if existing != nil {
 		slot.mu.Lock()
@@ -807,14 +845,24 @@ func (m *BackgroundManager) RecordObservedTask(ctx context.Context, task *corev1
 			slot.logTruncated = true
 		}
 		slot.updatedUnixMs = updatedMs
-		if finishedMs > 0 {
+		if !wasActive && IsTaskStatusActive(slot.status) {
+			slot.finishedUnixMs = 0
+		} else if finishedMs > 0 {
 			slot.finishedUnixMs = finishedMs
 		}
-		transitionedToEnd = wasActive && !IsTaskStatusActive(status)
+		transitionedToEnd = wasActive && !IsTaskStatusActive(slot.status)
+		reopenedFromEnd := !wasActive && IsTaskStatusActive(slot.status)
 		slot.mu.Unlock()
 
 		if transitionedToEnd {
 			m.flushAndCloseTaskOutput(slot)
+		} else if reopenedFromEnd {
+			// 复用既有槽位从终态重新切回活跃态时，清理已关闭的旧 logWriter 引用以便后续按追加模式重新打开。
+			slot.ioMu.Lock()
+			if slot.logWriter != nil && slot.logWriter.isClosed() {
+				slot.logWriter = nil
+			}
+			slot.ioMu.Unlock()
 		}
 	}
 
@@ -824,7 +872,7 @@ func (m *BackgroundManager) RecordObservedTask(ctx context.Context, task *corev1
 		relPath := slot.logRelPath
 		slot.ioMu.Unlock()
 		if err := repo.UpsertBackgroundTask(ctx, summary, relPath, m.getDaemonEpoch()); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !IsTaskStatusActive(summary.GetStatus()) {
 			m.pruneExcessTasks(ctx, summary.GetSessionId(), summary.GetWorkspaceRoot())
@@ -863,7 +911,34 @@ func (m *BackgroundManager) RecordObservedTask(ctx context.Context, task *corev1
 	}
 
 	m.publishNotice(summary)
-	return summary, nil
+	return summary, slot, nil
+}
+
+// loadOrReloadObservedTask 返回内存中的观测任务槽位；内存未命中但 SQLite 存在历史记录时，
+// 以刷新后的 updatedUnixMs 直接回载并返回该槽位，绝不在返回前触发 pruneExitedTasks 自驱逐。
+func (m *BackgroundManager) loadOrReloadObservedTask(ctx context.Context, taskID string) (*managedTask, error) {
+	if task := m.getTask(taskID); task != nil {
+		return task, nil
+	}
+	repo := m.getRepo()
+	if repo == nil {
+		return nil, contracts.ErrNotFound
+	}
+	rec, relPath, err := repo.GetBackgroundTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	_, slot, err := m.recordObservedTaskInternal(ctx, rec, recordObservedOptions{
+		fromDB:          true,
+		overrideRelPath: relPath,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if slot == nil {
+		return nil, contracts.ErrNotFound
+	}
+	return slot, nil
 }
 
 // AppendObservedLog 将外部观测任务原始字节经独立 StreamSanitizer 脱敏后，
@@ -880,24 +955,9 @@ func (m *BackgroundManager) AppendObservedLog(ctx context.Context, sessionID, ta
 		return nil
 	}
 
-	task := m.getTask(tid)
-	if task == nil {
-		// 若仅存在于 SQLite（如重启后外部流补推），尝试回载轻量观测槽。
-		repo := m.getRepo()
-		if repo == nil {
-			return contracts.ErrNotFound
-		}
-		rec, _, err := repo.GetBackgroundTask(ctx, tid)
-		if err != nil {
-			return err
-		}
-		if _, err := m.RecordObservedTask(ctx, rec); err != nil {
-			return err
-		}
-		task = m.getTask(tid)
-		if task == nil {
-			return contracts.ErrNotFound
-		}
+	task, err := m.loadOrReloadObservedTask(ctx, tid)
+	if err != nil {
+		return err
 	}
 
 	task.ioMu.Lock()
@@ -915,6 +975,12 @@ func (m *BackgroundManager) AppendObservedLog(ctx context.Context, sessionID, ta
 	}
 	sanitized := task.sanitizer.Write(chunk)
 	m.ingestSanitizedOutputLocked(task, sanitized)
+	// 若目标任务已处于终态（如回载历史终态任务补推尾日志），立即排空并关闭临时追加写盘器，
+	// 既确保新字节即刻落盘并刷新 SQLite 字节数，又杜绝后台写盘协程泄漏且下次补写可安全重开。
+	if !IsTaskStatusActive(task.currentStatus()) && task.logWriter != nil {
+		task.logWriter.closeAndWait()
+		task.logWriter = nil
+	}
 	task.ioMu.Unlock()
 	return nil
 }

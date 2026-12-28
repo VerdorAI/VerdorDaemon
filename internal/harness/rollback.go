@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -1104,7 +1106,8 @@ func (c *RollbackCoordinator) ListCheckpoints(ctx context.Context, includeFileLi
 	resp := &corev1.ListTurnCheckpointsResponse{
 		Checkpoints: make([]*corev1.TurnCheckpointSummary, 0, len(turns)),
 	}
-	// BUG 0199: 同一请求内多个轮次共享完全一致的 WorkspaceSnapshotJSON 时复用单次 DiffToCurrent 结果，减少重复 git fork。
+	// BUG 0199: 同一请求内多个轮次共享等价挂载工作树快照（忽略每轮唯一的 pinned_ref / captured_at_ms 等非差异字段）
+	// 时复用单次 DiffToCurrent 结果，减少重复 git fork；复用 Files 时深拷贝 Protobuf 元素杜绝跨轮共享指针。
 	diffMemo := make(map[string]*contracts.CheckpointDiffResult, len(turns))
 
 	for idx, t := range turns {
@@ -1125,23 +1128,23 @@ func (c *RollbackCoordinator) ListCheckpoints(ctx context.Context, includeFileLi
 			SkippedLargeFiles:       collectSkippedLargeFiles(wsSnap),
 		}
 		if canFiles && ws != nil {
-			memoKey := anchor.WorkspaceSnapshotJSON
-			diffRes, cached := diffMemo[memoKey]
-			if !cached {
-				if computed, dErr := ws.DiffToCurrent(ctx, wsScope, wsSnap, contracts.CheckpointDiffOptions{
-					IncludeFileList: includeFileList,
-					IncludePatch:    false,
-				}); dErr == nil {
-					diffRes = computed
+			memoKey := checkpointDiffMemoKey(wsSnap, includeFileList)
+			if memoKey != "" {
+				diffRes, cached := diffMemo[memoKey]
+				if !cached {
+					if computed, dErr := ws.DiffToCurrent(ctx, wsScope, wsSnap, contracts.CheckpointDiffOptions{
+						IncludeFileList: includeFileList,
+						IncludePatch:    false,
+					}); dErr == nil {
+						diffRes = computed
+					}
+					diffMemo[memoKey] = diffRes
 				}
-				diffMemo[memoKey] = diffRes
-			}
-			if diffRes != nil {
-				summary.CumulativeFilesChanged = diffRes.FilesChanged
-				summary.CumulativeAdditions = diffRes.Additions
-				summary.CumulativeDeletions = diffRes.Deletions
-				if len(diffRes.Files) > 0 {
-					summary.Files = append([]*corev1.CheckpointFileChange(nil), diffRes.Files...)
+				if diffRes != nil {
+					summary.CumulativeFilesChanged = diffRes.FilesChanged
+					summary.CumulativeAdditions = diffRes.Additions
+					summary.CumulativeDeletions = diffRes.Deletions
+					summary.Files = cloneCheckpointFileChanges(diffRes.Files)
 				}
 			}
 		}
@@ -1830,6 +1833,54 @@ func buildPendingPurges(
 			NextRetryUnixMs:     nowUnixMs,
 			CreatedUnixMs:       nowUnixMs,
 		})
+	}
+	return out
+}
+
+// checkpointDiffMemoKey 基于 DiffToCurrent(IncludePatch=false) 真实依赖的挂载等价元组构造确定性缓存键，
+// 剔除每轮唯一的 pinned_ref / captured_at_ms / settled_at_ms 等非差异字段，并用长度前缀防止分隔符注入（BUG 0199）。
+func checkpointDiffMemoKey(wsSnap *contracts.WorkspaceTurnSnapshot, includeFileList bool) string {
+	if wsSnap == nil || len(wsSnap.Mounts) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	if includeFileList {
+		b.WriteString("1:")
+	} else {
+		b.WriteString("0:")
+	}
+	b.WriteString(strconv.Itoa(len(wsSnap.Mounts)))
+	writeField := func(s string) {
+		b.WriteByte('|')
+		b.WriteString(strconv.Itoa(len(s)))
+		b.WriteByte(':')
+		b.WriteString(s)
+	}
+	for _, ms := range wsSnap.Mounts {
+		writeField(ms.MountKey)
+		writeField(ms.MountAlias)
+		writeField(string(ms.Kind))
+		writeField(ms.GitDir)
+		writeField(ms.GitCommonDir)
+		writeField(ms.TargetPath)
+		writeField(ms.WorktreeTreeSHA)
+	}
+	return b.String()
+}
+
+// cloneCheckpointFileChanges 逐项深拷贝 Protobuf 文件变更切片，避免 diffMemo 跨轮共享指针。
+func cloneCheckpointFileChanges(src []*corev1.CheckpointFileChange) []*corev1.CheckpointFileChange {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]*corev1.CheckpointFileChange, len(src))
+	for i, f := range src {
+		if f == nil {
+			continue
+		}
+		if cloned, ok := proto.Clone(f).(*corev1.CheckpointFileChange); ok {
+			out[i] = cloned
+		}
 	}
 	return out
 }

@@ -29,11 +29,13 @@ import (
 type SQLiteStore struct {
 	path   string   // 数据库路径或内存 DSN 标识
 	gormDB *gorm.DB // 经 bamboo-base 适配器打开的 GORM 写实例
-	sqlDB  *sql.DB  // 单连接受管的标准库 SQLite 写连接池
-	readDB *sql.DB  // WAL 并发只读连接池（BUG 0199：解除单连接读阻塞；内存库复用 sqlDB）
+	sqlDB  *sql.DB  // 单连接受管的标准库 SQLite 写连接池（Open 返回后永不置空）
+	readDB *sql.DB  // WAL 并发只读连接池（BUG 0199：解除单连接读阻塞；内存库复用 sqlDB；Open 返回后永不置空）
 	// 批量挂载期间冻结会话与投影的归属；必须先于 writeMu 获取。
 	bindingMu sync.RWMutex
 	writeMu   sync.Mutex // 串行化全部写入与写事务的互斥锁
+	closeOnce sync.Once  // 保障并发多次 Close 幂等执行且零数据竞争
+	closeErr  error      // 首次 Close 合并后的错误结果
 }
 
 // Open 在 dbPath 打开或首次初始化 SQLite 数据库（通常为 ~/.verdor/daemon/database.sqlite3）。
@@ -154,41 +156,44 @@ func (s *SQLiteStore) IntegrityCheck(ctx context.Context) error {
 	return nil
 }
 
-// Close 关闭底层 SQLite 读写连接池；先释放只读连接池，再在写锁保护下尽力执行
-// WAL TRUNCATE checkpoint 避免 WAL 长期膨胀，最后关闭主写连接池。
+// Close 关闭底层 SQLite 读写连接池；经 closeOnce 保障并发多次调用幂等，
+// 且永不将 s.readDB 或 s.sqlDB 置空（迟到或并发查询由标准库 *sql.DB 原子关闭态安全返回 sql.ErrConnDone）。
+// 关闭时先释放独立只读连接池，再在写锁保护下以 2 秒超时尽力执行 WAL TRUNCATE checkpoint 避免 WAL 长期膨胀，
+// 最后关闭主写连接池并返回合并后的错误。
 func (s *SQLiteStore) Close() error {
 	if s == nil {
 		return nil
 	}
-	var firstErr error
-	if s.readDB != nil && s.readDB != s.sqlDB {
-		if err := s.readDB.Close(); err != nil {
-			firstErr = err
+	s.closeOnce.Do(func() {
+		var errs []error
+		if s.readDB != nil && s.readDB != s.sqlDB {
+			if err := s.readDB.Close(); err != nil {
+				errs = append(errs, err)
+			}
 		}
-		s.readDB = nil
-	}
 
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
 
-	if s.sqlDB == nil {
-		s.readDB = nil
-		return firstErr
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	_, _ = s.sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
-	cancel()
-	if err := s.sqlDB.Close(); err != nil && firstErr == nil {
-		firstErr = err
-	}
-	s.sqlDB = nil
-	s.readDB = nil
-	return firstErr
+		if s.sqlDB != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = s.sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
+			cancel()
+			if err := s.sqlDB.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		s.closeErr = errors.Join(errs...)
+	})
+	return s.closeErr
 }
 
 // readPool 返回只读查询应使用的连接池；非内存库返回并发只读连接池以释放 WAL 读写并发，内存库复用单连接。
 func (s *SQLiteStore) readPool() *sql.DB {
-	if s != nil && s.readDB != nil {
+	if s == nil {
+		return nil
+	}
+	if s.readDB != nil {
 		return s.readDB
 	}
 	return s.sqlDB

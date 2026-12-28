@@ -123,6 +123,13 @@ func (d *Driver) Kind() corev1.HarnessKind {
 // ProviderID 返回 Bamboo 的全局唯一逻辑助手标识。
 func (d *Driver) ProviderID() string { return "bamboo" }
 
+// Capabilities 返回当前 Bamboo 驱动的有效能力声明。
+// 仅当通过 [Driver.WithHistoryStore] 注入了持久化存储时才声明 SupportsSessionResume=true，
+// 防止纯内存（无持久化）装配下空闲 TTL 休眠销毁 MemoryStore 后唤醒失忆（BUG 0202）。
+func (d *Driver) Capabilities() *corev1.HarnessCapabilities {
+	return bambooCapabilities(d != nil && d.historyStore != nil)
+}
+
 // Probe 实时检查宿主机是否已配置至少一个可用模型服务商（存在模型且已配置有效凭据或为免鉴权本地端点）。
 func (d *Driver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
 	info := &corev1.HarnessInfo{
@@ -136,7 +143,7 @@ func (d *Driver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *
 		IconKey:         "bamboo",
 		InstallState:    corev1.HarnessInstallState_HARNESS_INSTALL_STATE_SYSTEM_INSTALLED,
 		InstalledSource: "builtin",
-		Capabilities:    bambooCapabilities(),
+		Capabilities:    d.Capabilities(),
 	}
 
 	loc := i18n.LocaleFromContext(ctx)
@@ -284,6 +291,7 @@ func (d *Driver) Open(
 	sess.modelCatalog = d.modelCatalog
 	sess.proxyClientFn = d.currentProxyClient
 	sess.proxyMgrFn = d.currentNetworkProxy
+	sess.supportsSessionResume = d.historyStore != nil
 	sess.locale = i18n.LocaleFromContext(ctx)
 	if opts.Restoring || strings.TrimSpace(opts.HarnessOptions[HarnessOptionCompactionSummary]) != "" {
 		d.hydrateRestoredHistory(ctx, sess, opts)
@@ -378,7 +386,7 @@ func (d *Driver) hydrateRestoredHistory(ctx context.Context, sess *BambooSession
 	_ = sess.RestoreHistoryWithCompaction(ctx, nil, compactedSeq, summary)
 }
 
-func bambooCapabilities() *corev1.HarnessCapabilities {
+func bambooCapabilities(supportsSessionResume bool) *corev1.HarnessCapabilities {
 	return &corev1.HarnessCapabilities{
 		// 插入和追问由宿主排队，不是驱动原生的同轮投递能力。
 		SupportsSteer:                     false,
@@ -387,7 +395,7 @@ func bambooCapabilities() *corev1.HarnessCapabilities {
 		SupportsApprovalRewrite:           false,
 		SupportsCheckpointUndo:            false,
 		UsesCoreModelCatalog:              true,
-		SupportsSessionResume:             true,
+		SupportsSessionResume:             supportsSessionResume,
 		SupportsStreaming:                 true,
 		SupportsToolApproval:              true,
 		SupportsSkillIsolation:            true,

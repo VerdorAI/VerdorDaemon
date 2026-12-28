@@ -63,18 +63,38 @@ func (c *countingDiffCheckpointer) DetectExternalDrift(_ context.Context, _ cont
 	return nil, nil
 }
 
-func TestBug0199_ListCheckpointsUsesHeaderListerAndDiffMemoShallowCopy(t *testing.T) {
-	snapRaw, err := json.Marshal(&contracts.WorkspaceTurnSnapshot{
-		Version:      1,
-		CapturedAtMs: 1000,
-		Mounts: []contracts.MountTreeSnapshot{
-			{MountKey: "primary", WorktreeTreeSHA: "tree-shared-abc"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("marshal snapshot: %v", err)
+func TestBug0199_ListCheckpointsUsesHeaderListerAndDiffMemoDeepClone(t *testing.T) {
+	marshalSnap := func(capturedAt, settledAt int64, pinnedRef, postTurnTree, worktreeTree string) string {
+		t.Helper()
+		raw, err := json.Marshal(&contracts.WorkspaceTurnSnapshot{
+			Version:      1,
+			CapturedAtMs: capturedAt,
+			SettledAtMs:  settledAt,
+			Mounts: []contracts.MountTreeSnapshot{
+				{
+					MountKey:                "primary",
+					MountAlias:              "repo-a",
+					Kind:                    contracts.MountCheckpointGitCommon,
+					TargetPath:              "/tmp/ws/repo-a",
+					GitDir:                  "/tmp/ws/repo-a/.git",
+					GitCommonDir:            "/tmp/ws/repo-a/.git",
+					WorktreeTreeSHA:         worktreeTree,
+					PostTurnWorktreeTreeSHA: postTurnTree,
+					PinnedRef:               pinnedRef,
+					TurnFilesChanged:        1,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal snapshot: %v", err)
+		}
+		return string(raw)
 	}
-	sharedSnap := string(snapRaw)
+
+	// 真实多轮快照：每轮拥有唯一 PinnedRef 与不同 CapturedAtMs/SettledAtMs，但 WorktreeTreeSHA 等差异元组完全等价。
+	snapTurn1 := marshalSnap(1000, 1500, "refs/verdor/checkpoints/sess-1/turn-1/primary", "post-1", "tree-shared-abc")
+	snapTurn2 := marshalSnap(2000, 2500, "refs/verdor/checkpoints/sess-1/turn-2/primary", "post-2", "tree-shared-abc")
+	snapTurn3 := marshalSnap(3000, 3500, "refs/verdor/checkpoints/sess-1/turn-3/primary", "post-3", "tree-shared-abc")
 
 	store := &headerOnlyRollbackStore{
 		headers: []contracts.ActiveUserTurnHeader{
@@ -83,9 +103,9 @@ func TestBug0199_ListCheckpointsUsesHeaderListerAndDiffMemoShallowCopy(t *testin
 			{TurnID: "turn-3", FirstSeq: 9},
 		},
 		anchors: []contracts.TurnRollbackAnchor{
-			{SessionID: "sess-1", TurnID: "turn-1", TurnSeq: 1, WorkspaceSnapshotJSON: sharedSnap, Status: contracts.TurnCheckpointStatusActive},
-			{SessionID: "sess-1", TurnID: "turn-2", TurnSeq: 5, WorkspaceSnapshotJSON: sharedSnap, Status: contracts.TurnCheckpointStatusActive},
-			{SessionID: "sess-1", TurnID: "turn-3", TurnSeq: 9, WorkspaceSnapshotJSON: sharedSnap, Status: contracts.TurnCheckpointStatusActive},
+			{SessionID: "sess-1", TurnID: "turn-1", TurnSeq: 1, WorkspaceSnapshotJSON: snapTurn1, Status: contracts.TurnCheckpointStatusActive},
+			{SessionID: "sess-1", TurnID: "turn-2", TurnSeq: 5, WorkspaceSnapshotJSON: snapTurn2, Status: contracts.TurnCheckpointStatusActive},
+			{SessionID: "sess-1", TurnID: "turn-3", TurnSeq: 9, WorkspaceSnapshotJSON: snapTurn3, Status: contracts.TurnCheckpointStatusActive},
 		},
 	}
 
@@ -104,18 +124,36 @@ func TestBug0199_ListCheckpointsUsesHeaderListerAndDiffMemoShallowCopy(t *testin
 		t.Fatalf("expected ListAllActiveMessages NOT called when ActiveUserTurnHeaderLister is supported, got %d", store.listAllMsgCalled.Load())
 	}
 	if wsCP.diffCalls.Load() != 1 {
-		t.Fatalf("expected diffMemo to deduplicate identical WorkspaceSnapshotJSON into 1 DiffToCurrent call, got %d", wsCP.diffCalls.Load())
+		t.Fatalf("expected diffMemo to deduplicate equivalent mount tuples across distinct PinnedRef/CapturedAtMs into 1 DiffToCurrent call, got %d", wsCP.diffCalls.Load())
 	}
 	if len(resp.Checkpoints) != 3 {
 		t.Fatalf("expected 3 checkpoints, got %d", len(resp.Checkpoints))
 	}
-	if len(resp.Checkpoints[0].Files) != 1 || len(resp.Checkpoints[1].Files) != 1 {
+	if len(resp.Checkpoints[0].Files) != 1 || len(resp.Checkpoints[1].Files) != 1 || len(resp.Checkpoints[2].Files) != 1 {
 		t.Fatalf("expected Files populated on all memoized checkpoints")
 	}
 
-	// 验证 summary.Files 浅拷贝隔离：修改第 0 个检查点切片元素引用绝不污染第 1 个检查点。
-	resp.Checkpoints[0].Files[0] = &corev1.CheckpointFileChange{Path: "mutated.go"}
-	if resp.Checkpoints[1].Files[0].GetPath() != "main.go" {
-		t.Fatalf("expected shallow-copied Files slice isolation, got %q", resp.Checkpoints[1].Files[0].GetPath())
+	// 验证 Protobuf 元素深拷贝隔离：指针地址互不共享，且原位修改字段绝不污染其它轮次。
+	if resp.Checkpoints[0].Files[0] == resp.Checkpoints[1].Files[0] || resp.Checkpoints[1].Files[0] == resp.Checkpoints[2].Files[0] {
+		t.Fatal("expected deep-cloned CheckpointFileChange pointers across memoized checkpoints")
+	}
+	resp.Checkpoints[0].Files[0].Path = "mutated-in-place.go"
+	resp.Checkpoints[0].Files[0].Additions = 999
+	if resp.Checkpoints[1].Files[0].GetPath() != "main.go" || resp.Checkpoints[1].Files[0].GetAdditions() != 3 {
+		t.Fatalf("expected proto.Clone deep isolation, got %+v", resp.Checkpoints[1].Files[0])
+	}
+
+	// 追加一轮不同 WorktreeTreeSHA 的快照，验证等价元组键不会发生误碰撞。
+	snapTurn4 := marshalSnap(4000, 4500, "refs/verdor/checkpoints/sess-1/turn-4/primary", "post-4", "tree-distinct-xyz")
+	store.headers = append(store.headers, contracts.ActiveUserTurnHeader{TurnID: "turn-4", FirstSeq: 13})
+	store.anchors = append(store.anchors, contracts.TurnRollbackAnchor{
+		SessionID: "sess-1", TurnID: "turn-4", TurnSeq: 13, WorkspaceSnapshotJSON: snapTurn4, Status: contracts.TurnCheckpointStatusActive,
+	})
+	wsCP.diffCalls.Store(0)
+	if _, err := coord.ListCheckpoints(context.Background(), true); err != nil {
+		t.Fatalf("ListCheckpoints with distinct tree: %v", err)
+	}
+	if wsCP.diffCalls.Load() != 2 {
+		t.Fatalf("expected 2 DiffToCurrent calls (1 shared + 1 distinct tree), got %d", wsCP.diffCalls.Load())
 	}
 }

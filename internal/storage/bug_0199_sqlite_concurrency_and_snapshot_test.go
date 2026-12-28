@@ -3,8 +3,10 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -289,5 +291,88 @@ func assertCoveringIndexPlan(t *testing.T, ctx context.Context, db *sql.DB, expl
 	}
 	if !matchedCovering {
 		t.Fatalf("expected COVERING INDEX %s in query plan, got %v", wantIndex, details)
+	}
+}
+
+func TestBug0199_ConcurrentCloseWithReadsAndWritesNoRace(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "bug0199_close_race.sqlite3"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	now := time.Now().UnixMilli()
+	if err := store.CreateProject(ctx, &contracts.ProjectRecord{
+		ProjectID: "proj-close", ProjectHash: "fedcba9876543210", DisplayName: "并发关闭项目",
+		LayoutMode: contracts.ProjectLayoutSingle, ProjectionDir: "/tmp/p/fedcba9876543210",
+		CreatedUnixMs: now, UpdatedUnixMs: now,
+	}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if err := store.CreateSession(ctx, &contracts.SessionRecord{
+		SessionID: "sess-close", ProjectID: "proj-close", Title: "并发关闭会话",
+		WorkspaceRoot: "/tmp/ws", EffectiveCWD: "/tmp/ws", CreatedUnixMs: now, UpdatedUnixMs: now,
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	// 并发只读（readDB）、并发写入（sqlDB+writeMu）与并发多次 Close 同时竞争，零 data race / 零 nil panic。
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 20; j++ {
+				_, _ = store.GetSnapshotDataWindow(ctx, "sess-close", 10, 20)
+				_, _, _ = store.ListProjects(ctx, false, 10, 0)
+				_, _ = store.ListEventsAfter(ctx, "sess-close", 0, 10)
+			}
+		}()
+	}
+	for i := 0; i < 4; i++ {
+		workerID := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 10; j++ {
+				tid := fmt.Sprintf("turn-%d-%d", workerID, j)
+				_, _ = store.AppendEventTx(ctx, "sess-close", &contracts.StoredEvent{
+					SessionID: "sess-close", TurnID: tid, EventType: "user_turn_committed", TimestampUnixMs: now + int64(j),
+					Frame: &corev1.SessionServerFrame{SessionId: "sess-close", TurnId: tid},
+				}, nil, nil)
+			}
+		}()
+	}
+	closeErrs := make([]error, 6)
+	for i := range closeErrs {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			closeErrs[idx] = store.Close()
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for i, cerr := range closeErrs {
+		if cerr != nil {
+			t.Fatalf("concurrent Close #%d error: %v", i, cerr)
+		}
+	}
+	if store.sqlDB == nil || store.readDB == nil {
+		t.Fatal("expected sqlDB and readDB to remain non-nil after Close")
+	}
+	if _, _, err := store.ListProjects(ctx, false, 10, 0); err == nil {
+		t.Fatal("expected post-close read to return closed DB error")
+	}
+	if err := store.CreateSession(ctx, &contracts.SessionRecord{
+		SessionID: "sess-after-close", Title: "after", WorkspaceRoot: "/tmp/ws", EffectiveCWD: "/tmp/ws",
+		CreatedUnixMs: now, UpdatedUnixMs: now,
+	}); err == nil {
+		t.Fatal("expected post-close write to return closed DB error")
 	}
 }

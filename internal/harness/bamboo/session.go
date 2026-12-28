@@ -36,9 +36,10 @@ type BambooSession struct {
 	clientBuilder  platformai.ClientBuilder
 	platformRunner *platformai.Runner
 	modelCatalog   *modelcatalog.Catalog
-	proxyClientFn  func() *http.Client
-	proxyMgrFn     func() *netproxy.Manager
-	opts           contracts.OpenSessionOptions
+	proxyClientFn         func() *http.Client
+	proxyMgrFn            func() *netproxy.Manager
+	supportsSessionResume bool
+	opts                  contracts.OpenSessionOptions
 	sessionStore   *bambooagent.MemoryStore
 	storeKey       string
 	planTracker    *plan.Tracker
@@ -102,7 +103,7 @@ func (s *BambooSession) Kind() corev1.HarnessKind {
 }
 
 func (s *BambooSession) Capabilities() *corev1.HarnessCapabilities {
-	return bambooCapabilities()
+	return bambooCapabilities(s != nil && s.supportsSessionResume)
 }
 
 func (s *BambooSession) ExternalSessionID() string {

@@ -65,14 +65,16 @@ func (m *BackgroundManager) WatchBackground(req *corev1.WatchBackgroundRequest, 
 	if task.ring != nil {
 		replayData, endOff, truncated := task.ring.ReadSince(req.GetAfterOffset())
 		// BUG 0202: 已终态任务在内存中缩容为 64 KiB 尾部缓冲；若客户端请求的 afterOffset 已被截断且存在磁盘滚存，
-		// 立即转走磁盘历史回放，确保 >64 KiB 已落盘日志完整重放零丢失。
-		if !IsTaskStatusActive(summary.Status) && truncated {
+		// 实时重判当前终态（避免沿用 ReadSince 之前拍下的陈旧 RUNNING 摘要）并先排空写盘器再取最新摘要，
+		// 转交磁盘历史回放确保 >64 KiB 已落盘日志完整重放零丢失。
+		if truncated && !IsTaskStatusActive(task.currentStatus()) {
 			task.ioMu.Lock()
 			logRelPath := task.logRelPath
 			task.ioMu.Unlock()
 			if m.getLogStore() != nil && logRelPath != "" {
 				m.flushTaskLogWriter(ctx, task)
-				return m.watchHistoricalFallbackWithRecord(req, stream, summary, logRelPath)
+				latestSummary := task.summary()
+				return m.watchHistoricalFallbackWithRecord(req, stream, latestSummary, logRelPath)
 			}
 		}
 		replayEndOffset = endOff

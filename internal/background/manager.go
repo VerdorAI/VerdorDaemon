@@ -782,14 +782,21 @@ func (m *BackgroundManager) persistTaskMeta(ctx context.Context, task *managedTa
 	if task == nil || task.kind == authPtyTaskKind {
 		return
 	}
+	task.ioMu.Lock()
+	relPath := task.logRelPath
+	task.ioMu.Unlock()
+	m.persistTaskMetaWithRelPath(ctx, task, relPath)
+}
+
+func (m *BackgroundManager) persistTaskMetaWithRelPath(ctx context.Context, task *managedTask, relPath string) {
+	if task == nil || task.kind == authPtyTaskKind {
+		return
+	}
 	repo := m.getRepo()
 	if repo == nil {
 		return
 	}
 	summary := task.summary()
-	task.ioMu.Lock()
-	relPath := task.logRelPath
-	task.ioMu.Unlock()
 	_ = repo.UpsertBackgroundTask(ctx, summary, relPath, m.getDaemonEpoch())
 }
 

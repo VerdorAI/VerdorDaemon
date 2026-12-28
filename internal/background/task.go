@@ -201,6 +201,16 @@ func (w *taskLogWriter) flush(ctx context.Context) {
 	}
 }
 
+func (w *taskLogWriter) isClosed() bool {
+	if w == nil {
+		return true
+	}
+	w.mu.Lock()
+	closed := w.closed
+	w.mu.Unlock()
+	return closed
+}
+
 func (w *taskLogWriter) closeAndWait() {
 	if w == nil {
 		return
@@ -490,8 +500,9 @@ func (t *managedTask) listInMemoryEvents(limit int) []*corev1.TaskTimelineEvent 
 }
 
 // ensureLogWriterLocked 必须在持有 task.ioMu 时调用。
+// 若此前写盘器已关闭或被置空，将按原 logRelPath 重新以追加模式启动新写盘器，保证复用槽持续落盘。
 func (m *BackgroundManager) ensureLogWriterLocked(task *managedTask) *taskLogWriter {
-	if task.logWriter != nil {
+	if task.logWriter != nil && !task.logWriter.isClosed() {
 		return task.logWriter
 	}
 	logStore := m.getLogStore()
@@ -505,7 +516,8 @@ func (m *BackgroundManager) ensureLogWriterLocked(task *managedTask) *taskLogWri
 		}
 		task.logRelPath = rel
 	}
-	task.logWriter = newTaskLogWriter(logStore, task.logRelPath, func(res LogAppendResult, forcePersist bool) {
+	relPath := task.logRelPath
+	task.logWriter = newTaskLogWriter(logStore, relPath, func(res LogAppendResult, forcePersist bool) {
 		task.mu.Lock()
 		if res.TotalOffset > task.logSizeBytes {
 			task.logSizeBytes = res.TotalOffset
@@ -517,7 +529,7 @@ func (m *BackgroundManager) ensureLogWriterLocked(task *managedTask) *taskLogWri
 		task.mu.Unlock()
 
 		if forcePersist {
-			m.persistTaskMeta(context.Background(), task)
+			m.persistTaskMetaWithRelPath(context.Background(), task, relPath)
 		}
 	})
 	return task.logWriter
@@ -546,7 +558,9 @@ func (m *BackgroundManager) ingestSanitizedOutputLocked(task *managedTask, sanit
 	nowMs := time.Now().UnixMilli()
 
 	task.mu.Lock()
-	task.logSizeBytes = offset
+	if offset > task.logSizeBytes {
+		task.logSizeBytes = offset
+	}
 	task.updatedUnixMs = nowMs
 	if detected != "" && task.detectedLocalURL == "" {
 		task.detectedLocalURL = detected
@@ -585,21 +599,22 @@ func (m *BackgroundManager) ingestTaskOutput(task *managedTask, raw []byte) {
 }
 
 // flushAndCloseTaskOutput 冲刷流式脱敏器残片并同步等待异步滚存写盘器排空关闭。
+// 关闭完成后在 ioMu 保护下置空 task.logWriter，确保复用槽重新切回活跃态或补写观测日志时可安全重新打开追加写盘器。
 func (m *BackgroundManager) flushAndCloseTaskOutput(task *managedTask) {
 	if task == nil {
 		return
 	}
 	task.ioMu.Lock()
+	defer task.ioMu.Unlock()
+
 	if task.sanitizer != nil && task.isPromoted() {
 		if tail := task.sanitizer.Flush(); len(tail) > 0 {
 			m.ingestSanitizedOutputLocked(task, tail)
 		}
 	}
-	w := task.logWriter
-	task.ioMu.Unlock()
-
-	if w != nil {
+	if w := task.logWriter; w != nil {
 		w.closeAndWait()
+		task.logWriter = nil
 	}
 }
 

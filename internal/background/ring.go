@@ -16,8 +16,9 @@ const (
 // 所有导出方法均通过读写锁保障并发安全。
 type ByteRingBuffer struct {
 	mu          sync.RWMutex // 保护环形缓冲区内部状态与偏移量的读写锁
-	buf         []byte       // 固定容量的底层字节存储切片
-	capacity    int          // 环形缓冲区最大可保留字节数
+	buf         []byte       // 底层字节存储切片（Compact 缩容后再次写入可按需扩容回 maxCapacity）
+	capacity    int          // 当前底层切片容量
+	maxCapacity int          // 创建时约定的最大可保留字节数上限（Compact 绝不清零）
 	start       int          // 当前最早保留字节在 buf 中的起始索引
 	size        int          // 当前缓冲区内有效字节数（不超过 capacity）
 	totalOffset uint64       // 累计写入的总字节数（单调递增）
@@ -31,8 +32,9 @@ func NewByteRingBuffer(capacity int) *ByteRingBuffer {
 		capacity = DefaultRingBufferBytes
 	}
 	return &ByteRingBuffer{
-		buf:      make([]byte, capacity),
-		capacity: capacity,
+		buf:         make([]byte, capacity),
+		capacity:    capacity,
+		maxCapacity: capacity,
 	}
 }
 
@@ -52,6 +54,33 @@ func (r *ByteRingBuffer) Write(p []byte) uint64 {
 	defer r.mu.Unlock()
 
 	r.totalOffset += uint64(len(p))
+
+	// 兼容零值/结构体字面量初始化：maxCapacity 未显式设置时回退到当前 capacity。
+	maxCap := r.maxCapacity
+	if maxCap <= 0 {
+		maxCap = r.capacity
+	}
+	if maxCap <= 0 {
+		return r.totalOffset
+	}
+
+	// 若此前经 Compact 缩容导致当前 capacity < maxCap，且新写入超出缩容后容量（含空环 buf==nil/capacity==0），
+	// 按需扩容至 [min(max(r.size+len(p), 64KiB), maxCap)] 并保序拷贝既有字节，消除空环缩容后黑洞吞字节。
+	if r.capacity < maxCap && (len(r.buf) == 0 || r.capacity <= 0 || r.size+len(p) > r.capacity) {
+		targetCap := min(max(r.size+len(p), exitedTaskRingKeepBytes), maxCap)
+		grown := make([]byte, targetCap)
+		if r.size > 0 && r.capacity > 0 && len(r.buf) > 0 {
+			firstPart := min(r.size, r.capacity-r.start)
+			copy(grown, r.buf[r.start:r.start+firstPart])
+			if remaining := r.size - firstPart; remaining > 0 {
+				copy(grown[firstPart:], r.buf[:remaining])
+			}
+		}
+		r.buf = grown
+		r.capacity = targetCap
+		r.start = 0
+	}
+
 	if r.capacity <= 0 || len(r.buf) == 0 {
 		return r.totalOffset
 	}
@@ -127,7 +156,8 @@ func (r *ByteRingBuffer) ReadSince(afterOffset uint64) ([]byte, uint64, bool) {
 }
 
 // Compact 将底层缓冲区缩容为仅保留末尾不超过 maxKeep 字节的紧凑切片，
-// 严格保持 totalOffset 单调性与 ReadSince 语义不变，立即向 Go GC 归还终态任务的多余环形缓冲堆内存（BUG 0202）。
+// 严格保持 totalOffset 单调性、maxCapacity 上限与 ReadSince 语义不变，
+// 立即向 Go GC 归还终态任务的多余环形缓冲堆内存；若后续再次写入，Write 会按需扩容至 maxCapacity（BUG 0202）。
 func (r *ByteRingBuffer) Compact(maxKeep int) {
 	if r == nil {
 		return
@@ -158,4 +188,17 @@ func (r *ByteRingBuffer) Compact(maxKeep int) {
 	r.capacity = keep
 	r.start = 0
 	r.size = keep
+}
+
+// setInitialOffset 在从持久化存储回载历史任务槽位时初始化累计逻辑偏移量，
+// 保持内存环形缓冲与磁盘滚存日志的逻辑偏移 1:1 对齐。
+func (r *ByteRingBuffer) setInitialOffset(offset uint64) {
+	if r == nil || offset == 0 {
+		return
+	}
+	r.mu.Lock()
+	if r.totalOffset < offset && r.size == 0 {
+		r.totalOffset = offset
+	}
+	r.mu.Unlock()
 }
