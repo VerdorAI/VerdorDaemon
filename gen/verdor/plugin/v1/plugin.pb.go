@@ -1903,6 +1903,110 @@ func (x *LinkCardField) GetMono() bool {
 	return false
 }
 
+type LinkCardAuthor struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	AvatarDataUrl string                 `protobuf:"bytes,2,opt,name=avatar_data_url,json=avatarDataUrl,proto3" json:"avatar_data_url,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LinkCardAuthor) Reset() {
+	*x = LinkCardAuthor{}
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LinkCardAuthor) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LinkCardAuthor) ProtoMessage() {}
+
+func (x *LinkCardAuthor) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LinkCardAuthor.ProtoReflect.Descriptor instead.
+func (*LinkCardAuthor) Descriptor() ([]byte, []int) {
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *LinkCardAuthor) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *LinkCardAuthor) GetAvatarDataUrl() string {
+	if x != nil {
+		return x.AvatarDataUrl
+	}
+	return ""
+}
+
+type LinkCardDiffStats struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Additions     uint32                 `protobuf:"varint,1,opt,name=additions,proto3" json:"additions,omitempty"`
+	Deletions     uint32                 `protobuf:"varint,2,opt,name=deletions,proto3" json:"deletions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LinkCardDiffStats) Reset() {
+	*x = LinkCardDiffStats{}
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LinkCardDiffStats) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LinkCardDiffStats) ProtoMessage() {}
+
+func (x *LinkCardDiffStats) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LinkCardDiffStats.ProtoReflect.Descriptor instead.
+func (*LinkCardDiffStats) Descriptor() ([]byte, []int) {
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *LinkCardDiffStats) GetAdditions() uint32 {
+	if x != nil {
+		return x.Additions
+	}
+	return 0
+}
+
+func (x *LinkCardDiffStats) GetDeletions() uint32 {
+	if x != nil {
+		return x.Deletions
+	}
+	return 0
+}
+
 type LinkCard struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Template          string                 `protobuf:"bytes,1,opt,name=template,proto3" json:"template,omitempty"`
@@ -1921,13 +2025,15 @@ type LinkCard struct {
 	CanonicalUrl      string                 `protobuf:"bytes,14,opt,name=canonical_url,json=canonicalUrl,proto3" json:"canonical_url,omitempty"`
 	OpenViewId        string                 `protobuf:"bytes,15,opt,name=open_view_id,json=openViewId,proto3" json:"open_view_id,omitempty"`
 	OpenSheet         bool                   `protobuf:"varint,16,opt,name=open_sheet,json=openSheet,proto3" json:"open_sheet,omitempty"`
+	Author            *LinkCardAuthor        `protobuf:"bytes,17,opt,name=author,proto3" json:"author,omitempty"`
+	DiffStats         *LinkCardDiffStats     `protobuf:"bytes,18,opt,name=diff_stats,json=diffStats,proto3" json:"diff_stats,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
 
 func (x *LinkCard) Reset() {
 	*x = LinkCard{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[22]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1939,7 +2045,7 @@ func (x *LinkCard) String() string {
 func (*LinkCard) ProtoMessage() {}
 
 func (x *LinkCard) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[22]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1952,7 +2058,7 @@ func (x *LinkCard) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LinkCard.ProtoReflect.Descriptor instead.
 func (*LinkCard) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{22}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *LinkCard) GetTemplate() string {
@@ -2067,6 +2173,20 @@ func (x *LinkCard) GetOpenSheet() bool {
 	return false
 }
 
+func (x *LinkCard) GetAuthor() *LinkCardAuthor {
+	if x != nil {
+		return x.Author
+	}
+	return nil
+}
+
+func (x *LinkCard) GetDiffStats() *LinkCardDiffStats {
+	if x != nil {
+		return x.DiffStats
+	}
+	return nil
+}
+
 type ResolveLinkCardRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Url           string                 `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`
@@ -2078,7 +2198,7 @@ type ResolveLinkCardRequest struct {
 
 func (x *ResolveLinkCardRequest) Reset() {
 	*x = ResolveLinkCardRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[23]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2090,7 +2210,7 @@ func (x *ResolveLinkCardRequest) String() string {
 func (*ResolveLinkCardRequest) ProtoMessage() {}
 
 func (x *ResolveLinkCardRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[23]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2103,7 +2223,7 @@ func (x *ResolveLinkCardRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveLinkCardRequest.ProtoReflect.Descriptor instead.
 func (*ResolveLinkCardRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{23}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ResolveLinkCardRequest) GetUrl() string {
@@ -2139,7 +2259,7 @@ type ResolveLinkCardResponse struct {
 
 func (x *ResolveLinkCardResponse) Reset() {
 	*x = ResolveLinkCardResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[24]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2151,7 +2271,7 @@ func (x *ResolveLinkCardResponse) String() string {
 func (*ResolveLinkCardResponse) ProtoMessage() {}
 
 func (x *ResolveLinkCardResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[24]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2164,7 +2284,7 @@ func (x *ResolveLinkCardResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveLinkCardResponse.ProtoReflect.Descriptor instead.
 func (*ResolveLinkCardResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{24}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ResolveLinkCardResponse) GetMatched() bool {
@@ -2217,7 +2337,7 @@ type BoardStatusItem struct {
 
 func (x *BoardStatusItem) Reset() {
 	*x = BoardStatusItem{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[25]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2229,7 +2349,7 @@ func (x *BoardStatusItem) String() string {
 func (*BoardStatusItem) ProtoMessage() {}
 
 func (x *BoardStatusItem) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[25]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2242,7 +2362,7 @@ func (x *BoardStatusItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BoardStatusItem.ProtoReflect.Descriptor instead.
 func (*BoardStatusItem) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{25}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *BoardStatusItem) GetId() string {
@@ -2354,7 +2474,7 @@ type GetBoardStatusRequest struct {
 
 func (x *GetBoardStatusRequest) Reset() {
 	*x = GetBoardStatusRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[26]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2366,7 +2486,7 @@ func (x *GetBoardStatusRequest) String() string {
 func (*GetBoardStatusRequest) ProtoMessage() {}
 
 func (x *GetBoardStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[26]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2379,7 +2499,7 @@ func (x *GetBoardStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBoardStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetBoardStatusRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{26}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *GetBoardStatusRequest) GetWorkspaceRoot() string {
@@ -2412,7 +2532,7 @@ type GetBoardStatusResponse struct {
 
 func (x *GetBoardStatusResponse) Reset() {
 	*x = GetBoardStatusResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[27]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2424,7 +2544,7 @@ func (x *GetBoardStatusResponse) String() string {
 func (*GetBoardStatusResponse) ProtoMessage() {}
 
 func (x *GetBoardStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[27]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2437,7 +2557,7 @@ func (x *GetBoardStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBoardStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetBoardStatusResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{27}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *GetBoardStatusResponse) GetItems() []*BoardStatusItem {
@@ -2464,7 +2584,7 @@ type TrackBoardStatusRequest struct {
 
 func (x *TrackBoardStatusRequest) Reset() {
 	*x = TrackBoardStatusRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[28]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2476,7 +2596,7 @@ func (x *TrackBoardStatusRequest) String() string {
 func (*TrackBoardStatusRequest) ProtoMessage() {}
 
 func (x *TrackBoardStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[28]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2489,7 +2609,7 @@ func (x *TrackBoardStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrackBoardStatusRequest.ProtoReflect.Descriptor instead.
 func (*TrackBoardStatusRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{28}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *TrackBoardStatusRequest) GetWorkspaceRoot() string {
@@ -2567,7 +2687,7 @@ type TrackBoardStatusResponse struct {
 
 func (x *TrackBoardStatusResponse) Reset() {
 	*x = TrackBoardStatusResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[29]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2579,7 +2699,7 @@ func (x *TrackBoardStatusResponse) String() string {
 func (*TrackBoardStatusResponse) ProtoMessage() {}
 
 func (x *TrackBoardStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[29]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2592,7 +2712,7 @@ func (x *TrackBoardStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrackBoardStatusResponse.ProtoReflect.Descriptor instead.
 func (*TrackBoardStatusResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{29}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *TrackBoardStatusResponse) GetOk() bool {
@@ -2635,7 +2755,7 @@ type UntrackBoardStatusRequest struct {
 
 func (x *UntrackBoardStatusRequest) Reset() {
 	*x = UntrackBoardStatusRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[30]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2647,7 +2767,7 @@ func (x *UntrackBoardStatusRequest) String() string {
 func (*UntrackBoardStatusRequest) ProtoMessage() {}
 
 func (x *UntrackBoardStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[30]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2660,7 +2780,7 @@ func (x *UntrackBoardStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UntrackBoardStatusRequest.ProtoReflect.Descriptor instead.
 func (*UntrackBoardStatusRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{30}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *UntrackBoardStatusRequest) GetWorkspaceRoot() string {
@@ -2702,7 +2822,7 @@ type UntrackBoardStatusResponse struct {
 
 func (x *UntrackBoardStatusResponse) Reset() {
 	*x = UntrackBoardStatusResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[31]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2714,7 +2834,7 @@ func (x *UntrackBoardStatusResponse) String() string {
 func (*UntrackBoardStatusResponse) ProtoMessage() {}
 
 func (x *UntrackBoardStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[31]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2727,7 +2847,7 @@ func (x *UntrackBoardStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UntrackBoardStatusResponse.ProtoReflect.Descriptor instead.
 func (*UntrackBoardStatusResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{31}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *UntrackBoardStatusResponse) GetOk() bool {
@@ -2764,7 +2884,7 @@ type HttpFetchRequest struct {
 
 func (x *HttpFetchRequest) Reset() {
 	*x = HttpFetchRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[32]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2776,7 +2896,7 @@ func (x *HttpFetchRequest) String() string {
 func (*HttpFetchRequest) ProtoMessage() {}
 
 func (x *HttpFetchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[32]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2789,7 +2909,7 @@ func (x *HttpFetchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HttpFetchRequest.ProtoReflect.Descriptor instead.
 func (*HttpFetchRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{32}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *HttpFetchRequest) GetMethod() string {
@@ -2839,7 +2959,7 @@ type HttpFetchResponse struct {
 
 func (x *HttpFetchResponse) Reset() {
 	*x = HttpFetchResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[33]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2851,7 +2971,7 @@ func (x *HttpFetchResponse) String() string {
 func (*HttpFetchResponse) ProtoMessage() {}
 
 func (x *HttpFetchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[33]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2864,7 +2984,7 @@ func (x *HttpFetchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HttpFetchResponse.ProtoReflect.Descriptor instead.
 func (*HttpFetchResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{33}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *HttpFetchResponse) GetStatusCode() int32 {
@@ -2904,7 +3024,7 @@ type GetSecretRequest struct {
 
 func (x *GetSecretRequest) Reset() {
 	*x = GetSecretRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[34]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2916,7 +3036,7 @@ func (x *GetSecretRequest) String() string {
 func (*GetSecretRequest) ProtoMessage() {}
 
 func (x *GetSecretRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[34]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2929,7 +3049,7 @@ func (x *GetSecretRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSecretRequest.ProtoReflect.Descriptor instead.
 func (*GetSecretRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{34}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *GetSecretRequest) GetKey() string {
@@ -2949,7 +3069,7 @@ type GetSecretResponse struct {
 
 func (x *GetSecretResponse) Reset() {
 	*x = GetSecretResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[35]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2961,7 +3081,7 @@ func (x *GetSecretResponse) String() string {
 func (*GetSecretResponse) ProtoMessage() {}
 
 func (x *GetSecretResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[35]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2974,7 +3094,7 @@ func (x *GetSecretResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSecretResponse.ProtoReflect.Descriptor instead.
 func (*GetSecretResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{35}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *GetSecretResponse) GetFound() bool {
@@ -3000,7 +3120,7 @@ type GetSettingRequest struct {
 
 func (x *GetSettingRequest) Reset() {
 	*x = GetSettingRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[36]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3012,7 +3132,7 @@ func (x *GetSettingRequest) String() string {
 func (*GetSettingRequest) ProtoMessage() {}
 
 func (x *GetSettingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[36]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3025,7 +3145,7 @@ func (x *GetSettingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSettingRequest.ProtoReflect.Descriptor instead.
 func (*GetSettingRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{36}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *GetSettingRequest) GetKey() string {
@@ -3045,7 +3165,7 @@ type GetSettingResponse struct {
 
 func (x *GetSettingResponse) Reset() {
 	*x = GetSettingResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[37]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3057,7 +3177,7 @@ func (x *GetSettingResponse) String() string {
 func (*GetSettingResponse) ProtoMessage() {}
 
 func (x *GetSettingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[37]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3070,7 +3190,7 @@ func (x *GetSettingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSettingResponse.ProtoReflect.Descriptor instead.
 func (*GetSettingResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{37}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *GetSettingResponse) GetFound() bool {
@@ -3107,7 +3227,7 @@ type EmitUiEffectRequest struct {
 
 func (x *EmitUiEffectRequest) Reset() {
 	*x = EmitUiEffectRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[38]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3119,7 +3239,7 @@ func (x *EmitUiEffectRequest) String() string {
 func (*EmitUiEffectRequest) ProtoMessage() {}
 
 func (x *EmitUiEffectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[38]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3132,7 +3252,7 @@ func (x *EmitUiEffectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EmitUiEffectRequest.ProtoReflect.Descriptor instead.
 func (*EmitUiEffectRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{38}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *EmitUiEffectRequest) GetViewId() string {
@@ -3228,7 +3348,7 @@ type EmitUiEffectResponse struct {
 
 func (x *EmitUiEffectResponse) Reset() {
 	*x = EmitUiEffectResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[39]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3240,7 +3360,7 @@ func (x *EmitUiEffectResponse) String() string {
 func (*EmitUiEffectResponse) ProtoMessage() {}
 
 func (x *EmitUiEffectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[39]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3253,7 +3373,7 @@ func (x *EmitUiEffectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EmitUiEffectResponse.ProtoReflect.Descriptor instead.
 func (*EmitUiEffectResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{39}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *EmitUiEffectResponse) GetOk() bool {
@@ -3279,7 +3399,7 @@ type PluginAuthAccountMeta struct {
 
 func (x *PluginAuthAccountMeta) Reset() {
 	*x = PluginAuthAccountMeta{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[40]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3291,7 +3411,7 @@ func (x *PluginAuthAccountMeta) String() string {
 func (*PluginAuthAccountMeta) ProtoMessage() {}
 
 func (x *PluginAuthAccountMeta) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[40]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3304,7 +3424,7 @@ func (x *PluginAuthAccountMeta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginAuthAccountMeta.ProtoReflect.Descriptor instead.
 func (*PluginAuthAccountMeta) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{40}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *PluginAuthAccountMeta) GetProvider() string {
@@ -3372,7 +3492,7 @@ type GetAuthAccountRequest struct {
 
 func (x *GetAuthAccountRequest) Reset() {
 	*x = GetAuthAccountRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[41]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3384,7 +3504,7 @@ func (x *GetAuthAccountRequest) String() string {
 func (*GetAuthAccountRequest) ProtoMessage() {}
 
 func (x *GetAuthAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[41]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3397,7 +3517,7 @@ func (x *GetAuthAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAuthAccountRequest.ProtoReflect.Descriptor instead.
 func (*GetAuthAccountRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{41}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *GetAuthAccountRequest) GetSecretKey() string {
@@ -3418,7 +3538,7 @@ type GetAuthAccountResponse struct {
 
 func (x *GetAuthAccountResponse) Reset() {
 	*x = GetAuthAccountResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[42]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3430,7 +3550,7 @@ func (x *GetAuthAccountResponse) String() string {
 func (*GetAuthAccountResponse) ProtoMessage() {}
 
 func (x *GetAuthAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[42]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3443,7 +3563,7 @@ func (x *GetAuthAccountResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAuthAccountResponse.ProtoReflect.Descriptor instead.
 func (*GetAuthAccountResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{42}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *GetAuthAccountResponse) GetConfigured() bool {
@@ -3478,7 +3598,7 @@ type SaveAuthAccountRequest struct {
 
 func (x *SaveAuthAccountRequest) Reset() {
 	*x = SaveAuthAccountRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[43]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3490,7 +3610,7 @@ func (x *SaveAuthAccountRequest) String() string {
 func (*SaveAuthAccountRequest) ProtoMessage() {}
 
 func (x *SaveAuthAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[43]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3503,7 +3623,7 @@ func (x *SaveAuthAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveAuthAccountRequest.ProtoReflect.Descriptor instead.
 func (*SaveAuthAccountRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{43}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *SaveAuthAccountRequest) GetSecretKey() string {
@@ -3538,7 +3658,7 @@ type SaveAuthAccountResponse struct {
 
 func (x *SaveAuthAccountResponse) Reset() {
 	*x = SaveAuthAccountResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[44]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3550,7 +3670,7 @@ func (x *SaveAuthAccountResponse) String() string {
 func (*SaveAuthAccountResponse) ProtoMessage() {}
 
 func (x *SaveAuthAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[44]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3563,7 +3683,7 @@ func (x *SaveAuthAccountResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveAuthAccountResponse.ProtoReflect.Descriptor instead.
 func (*SaveAuthAccountResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{44}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *SaveAuthAccountResponse) GetOk() bool {
@@ -3596,7 +3716,7 @@ type ClearAuthAccountRequest struct {
 
 func (x *ClearAuthAccountRequest) Reset() {
 	*x = ClearAuthAccountRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[45]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3608,7 +3728,7 @@ func (x *ClearAuthAccountRequest) String() string {
 func (*ClearAuthAccountRequest) ProtoMessage() {}
 
 func (x *ClearAuthAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[45]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3621,7 +3741,7 @@ func (x *ClearAuthAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearAuthAccountRequest.ProtoReflect.Descriptor instead.
 func (*ClearAuthAccountRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{45}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ClearAuthAccountRequest) GetSecretKey() string {
@@ -3641,7 +3761,7 @@ type ClearAuthAccountResponse struct {
 
 func (x *ClearAuthAccountResponse) Reset() {
 	*x = ClearAuthAccountResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[46]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3653,7 +3773,7 @@ func (x *ClearAuthAccountResponse) String() string {
 func (*ClearAuthAccountResponse) ProtoMessage() {}
 
 func (x *ClearAuthAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[46]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3666,7 +3786,7 @@ func (x *ClearAuthAccountResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearAuthAccountResponse.ProtoReflect.Descriptor instead.
 func (*ClearAuthAccountResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{46}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ClearAuthAccountResponse) GetOk() bool {
@@ -3695,7 +3815,7 @@ type SendSessionPromptRequest struct {
 
 func (x *SendSessionPromptRequest) Reset() {
 	*x = SendSessionPromptRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[47]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3707,7 +3827,7 @@ func (x *SendSessionPromptRequest) String() string {
 func (*SendSessionPromptRequest) ProtoMessage() {}
 
 func (x *SendSessionPromptRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[47]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3720,7 +3840,7 @@ func (x *SendSessionPromptRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendSessionPromptRequest.ProtoReflect.Descriptor instead.
 func (*SendSessionPromptRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{47}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *SendSessionPromptRequest) GetSessionId() string {
@@ -3762,7 +3882,7 @@ type SendSessionPromptResponse struct {
 
 func (x *SendSessionPromptResponse) Reset() {
 	*x = SendSessionPromptResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[48]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3774,7 +3894,7 @@ func (x *SendSessionPromptResponse) String() string {
 func (*SendSessionPromptResponse) ProtoMessage() {}
 
 func (x *SendSessionPromptResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[48]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3787,7 +3907,7 @@ func (x *SendSessionPromptResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendSessionPromptResponse.ProtoReflect.Descriptor instead.
 func (*SendSessionPromptResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{48}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *SendSessionPromptResponse) GetOk() bool {
@@ -3824,7 +3944,7 @@ type PluginWindowSummary struct {
 
 func (x *PluginWindowSummary) Reset() {
 	*x = PluginWindowSummary{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[49]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3836,7 +3956,7 @@ func (x *PluginWindowSummary) String() string {
 func (*PluginWindowSummary) ProtoMessage() {}
 
 func (x *PluginWindowSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[49]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3849,7 +3969,7 @@ func (x *PluginWindowSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginWindowSummary.ProtoReflect.Descriptor instead.
 func (*PluginWindowSummary) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{49}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *PluginWindowSummary) GetTone() string {
@@ -3903,7 +4023,7 @@ type PluginOpenWindowSnapshot struct {
 
 func (x *PluginOpenWindowSnapshot) Reset() {
 	*x = PluginOpenWindowSnapshot{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[50]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3915,7 +4035,7 @@ func (x *PluginOpenWindowSnapshot) String() string {
 func (*PluginOpenWindowSnapshot) ProtoMessage() {}
 
 func (x *PluginOpenWindowSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[50]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3928,7 +4048,7 @@ func (x *PluginOpenWindowSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginOpenWindowSnapshot.ProtoReflect.Descriptor instead.
 func (*PluginOpenWindowSnapshot) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{50}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *PluginOpenWindowSnapshot) GetWindowKey() string {
@@ -4008,7 +4128,7 @@ type OpenPluginWindowRequest struct {
 
 func (x *OpenPluginWindowRequest) Reset() {
 	*x = OpenPluginWindowRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[51]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4020,7 +4140,7 @@ func (x *OpenPluginWindowRequest) String() string {
 func (*OpenPluginWindowRequest) ProtoMessage() {}
 
 func (x *OpenPluginWindowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[51]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4033,7 +4153,7 @@ func (x *OpenPluginWindowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenPluginWindowRequest.ProtoReflect.Descriptor instead.
 func (*OpenPluginWindowRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{51}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *OpenPluginWindowRequest) GetWindowKey() string {
@@ -4138,7 +4258,7 @@ type OpenPluginWindowResponse struct {
 
 func (x *OpenPluginWindowResponse) Reset() {
 	*x = OpenPluginWindowResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[52]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4150,7 +4270,7 @@ func (x *OpenPluginWindowResponse) String() string {
 func (*OpenPluginWindowResponse) ProtoMessage() {}
 
 func (x *OpenPluginWindowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[52]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4163,7 +4283,7 @@ func (x *OpenPluginWindowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenPluginWindowResponse.ProtoReflect.Descriptor instead.
 func (*OpenPluginWindowResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{52}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *OpenPluginWindowResponse) GetOk() bool {
@@ -4203,7 +4323,7 @@ type UpdatePluginWindowRequest struct {
 
 func (x *UpdatePluginWindowRequest) Reset() {
 	*x = UpdatePluginWindowRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[53]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4215,7 +4335,7 @@ func (x *UpdatePluginWindowRequest) String() string {
 func (*UpdatePluginWindowRequest) ProtoMessage() {}
 
 func (x *UpdatePluginWindowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[53]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4228,7 +4348,7 @@ func (x *UpdatePluginWindowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdatePluginWindowRequest.ProtoReflect.Descriptor instead.
 func (*UpdatePluginWindowRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{53}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *UpdatePluginWindowRequest) GetWindowKey() string {
@@ -4297,7 +4417,7 @@ type UpdatePluginWindowResponse struct {
 
 func (x *UpdatePluginWindowResponse) Reset() {
 	*x = UpdatePluginWindowResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[54]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4309,7 +4429,7 @@ func (x *UpdatePluginWindowResponse) String() string {
 func (*UpdatePluginWindowResponse) ProtoMessage() {}
 
 func (x *UpdatePluginWindowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[54]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4322,7 +4442,7 @@ func (x *UpdatePluginWindowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdatePluginWindowResponse.ProtoReflect.Descriptor instead.
 func (*UpdatePluginWindowResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{54}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *UpdatePluginWindowResponse) GetOk() bool {
@@ -4348,7 +4468,7 @@ type ClosePluginWindowRequest struct {
 
 func (x *ClosePluginWindowRequest) Reset() {
 	*x = ClosePluginWindowRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[55]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4360,7 +4480,7 @@ func (x *ClosePluginWindowRequest) String() string {
 func (*ClosePluginWindowRequest) ProtoMessage() {}
 
 func (x *ClosePluginWindowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[55]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4373,7 +4493,7 @@ func (x *ClosePluginWindowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClosePluginWindowRequest.ProtoReflect.Descriptor instead.
 func (*ClosePluginWindowRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{55}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *ClosePluginWindowRequest) GetWindowKey() string {
@@ -4393,7 +4513,7 @@ type ClosePluginWindowResponse struct {
 
 func (x *ClosePluginWindowResponse) Reset() {
 	*x = ClosePluginWindowResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[56]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4405,7 +4525,7 @@ func (x *ClosePluginWindowResponse) String() string {
 func (*ClosePluginWindowResponse) ProtoMessage() {}
 
 func (x *ClosePluginWindowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[56]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4418,7 +4538,7 @@ func (x *ClosePluginWindowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClosePluginWindowResponse.ProtoReflect.Descriptor instead.
 func (*ClosePluginWindowResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{56}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *ClosePluginWindowResponse) GetOk() bool {
@@ -4443,7 +4563,7 @@ type ListPluginWindowsRequest struct {
 
 func (x *ListPluginWindowsRequest) Reset() {
 	*x = ListPluginWindowsRequest{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[57]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4455,7 +4575,7 @@ func (x *ListPluginWindowsRequest) String() string {
 func (*ListPluginWindowsRequest) ProtoMessage() {}
 
 func (x *ListPluginWindowsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[57]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4468,7 +4588,7 @@ func (x *ListPluginWindowsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPluginWindowsRequest.ProtoReflect.Descriptor instead.
 func (*ListPluginWindowsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{57}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{59}
 }
 
 type ListPluginWindowsResponse struct {
@@ -4481,7 +4601,7 @@ type ListPluginWindowsResponse struct {
 
 func (x *ListPluginWindowsResponse) Reset() {
 	*x = ListPluginWindowsResponse{}
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[58]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4493,7 +4613,7 @@ func (x *ListPluginWindowsResponse) String() string {
 func (*ListPluginWindowsResponse) ProtoMessage() {}
 
 func (x *ListPluginWindowsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[58]
+	mi := &file_verdor_plugin_v1_plugin_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4506,7 +4626,7 @@ func (x *ListPluginWindowsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPluginWindowsResponse.ProtoReflect.Descriptor instead.
 func (*ListPluginWindowsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{58}
+	return file_verdor_plugin_v1_plugin_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *ListPluginWindowsResponse) GetWindows() []*PluginOpenWindowSnapshot {
@@ -4713,7 +4833,13 @@ const file_verdor_plugin_v1_plugin_proto_rawDesc = "" +
 	"\rLinkCardField\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value\x12\x12\n" +
-	"\x04mono\x18\x03 \x01(\bR\x04mono\"\xa8\x04\n" +
+	"\x04mono\x18\x03 \x01(\bR\x04mono\"L\n" +
+	"\x0eLinkCardAuthor\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12&\n" +
+	"\x0favatar_data_url\x18\x02 \x01(\tR\ravatarDataUrl\"O\n" +
+	"\x11LinkCardDiffStats\x12\x1c\n" +
+	"\tadditions\x18\x01 \x01(\rR\tadditions\x12\x1c\n" +
+	"\tdeletions\x18\x02 \x01(\rR\tdeletions\"\xa6\x05\n" +
 	"\bLinkCard\x12\x1a\n" +
 	"\btemplate\x18\x01 \x01(\tR\btemplate\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x10\n" +
@@ -4735,7 +4861,10 @@ const file_verdor_plugin_v1_plugin_proto_rawDesc = "" +
 	"\fopen_view_id\x18\x0f \x01(\tR\n" +
 	"openViewId\x12\x1d\n" +
 	"\n" +
-	"open_sheet\x18\x10 \x01(\bR\topenSheet\"i\n" +
+	"open_sheet\x18\x10 \x01(\bR\topenSheet\x128\n" +
+	"\x06author\x18\x11 \x01(\v2 .verdor.plugin.v1.LinkCardAuthorR\x06author\x12B\n" +
+	"\n" +
+	"diff_stats\x18\x12 \x01(\v2#.verdor.plugin.v1.LinkCardDiffStatsR\tdiffStats\"i\n" +
 	"\x16ResolveLinkCardRequest\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12%\n" +
 	"\x0eworkspace_root\x18\x02 \x01(\tR\rworkspaceRoot\x12\x16\n" +
@@ -5066,7 +5195,7 @@ func file_verdor_plugin_v1_plugin_proto_rawDescGZIP() []byte {
 	return file_verdor_plugin_v1_plugin_proto_rawDescData
 }
 
-var file_verdor_plugin_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 62)
+var file_verdor_plugin_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 64)
 var file_verdor_plugin_v1_plugin_proto_goTypes = []any{
 	(*HandshakeRequest)(nil),                      // 0: verdor.plugin.v1.HandshakeRequest
 	(*HandshakeResponse)(nil),                     // 1: verdor.plugin.v1.HandshakeResponse
@@ -5090,172 +5219,174 @@ var file_verdor_plugin_v1_plugin_proto_goTypes = []any{
 	(*RenderTuiResponse)(nil),                     // 19: verdor.plugin.v1.RenderTuiResponse
 	(*LinkCardBadge)(nil),                         // 20: verdor.plugin.v1.LinkCardBadge
 	(*LinkCardField)(nil),                         // 21: verdor.plugin.v1.LinkCardField
-	(*LinkCard)(nil),                              // 22: verdor.plugin.v1.LinkCard
-	(*ResolveLinkCardRequest)(nil),                // 23: verdor.plugin.v1.ResolveLinkCardRequest
-	(*ResolveLinkCardResponse)(nil),               // 24: verdor.plugin.v1.ResolveLinkCardResponse
-	(*BoardStatusItem)(nil),                       // 25: verdor.plugin.v1.BoardStatusItem
-	(*GetBoardStatusRequest)(nil),                 // 26: verdor.plugin.v1.GetBoardStatusRequest
-	(*GetBoardStatusResponse)(nil),                // 27: verdor.plugin.v1.GetBoardStatusResponse
-	(*TrackBoardStatusRequest)(nil),               // 28: verdor.plugin.v1.TrackBoardStatusRequest
-	(*TrackBoardStatusResponse)(nil),              // 29: verdor.plugin.v1.TrackBoardStatusResponse
-	(*UntrackBoardStatusRequest)(nil),             // 30: verdor.plugin.v1.UntrackBoardStatusRequest
-	(*UntrackBoardStatusResponse)(nil),            // 31: verdor.plugin.v1.UntrackBoardStatusResponse
-	(*HttpFetchRequest)(nil),                      // 32: verdor.plugin.v1.HttpFetchRequest
-	(*HttpFetchResponse)(nil),                     // 33: verdor.plugin.v1.HttpFetchResponse
-	(*GetSecretRequest)(nil),                      // 34: verdor.plugin.v1.GetSecretRequest
-	(*GetSecretResponse)(nil),                     // 35: verdor.plugin.v1.GetSecretResponse
-	(*GetSettingRequest)(nil),                     // 36: verdor.plugin.v1.GetSettingRequest
-	(*GetSettingResponse)(nil),                    // 37: verdor.plugin.v1.GetSettingResponse
-	(*EmitUiEffectRequest)(nil),                   // 38: verdor.plugin.v1.EmitUiEffectRequest
-	(*EmitUiEffectResponse)(nil),                  // 39: verdor.plugin.v1.EmitUiEffectResponse
-	(*PluginAuthAccountMeta)(nil),                 // 40: verdor.plugin.v1.PluginAuthAccountMeta
-	(*GetAuthAccountRequest)(nil),                 // 41: verdor.plugin.v1.GetAuthAccountRequest
-	(*GetAuthAccountResponse)(nil),                // 42: verdor.plugin.v1.GetAuthAccountResponse
-	(*SaveAuthAccountRequest)(nil),                // 43: verdor.plugin.v1.SaveAuthAccountRequest
-	(*SaveAuthAccountResponse)(nil),               // 44: verdor.plugin.v1.SaveAuthAccountResponse
-	(*ClearAuthAccountRequest)(nil),               // 45: verdor.plugin.v1.ClearAuthAccountRequest
-	(*ClearAuthAccountResponse)(nil),              // 46: verdor.plugin.v1.ClearAuthAccountResponse
-	(*SendSessionPromptRequest)(nil),              // 47: verdor.plugin.v1.SendSessionPromptRequest
-	(*SendSessionPromptResponse)(nil),             // 48: verdor.plugin.v1.SendSessionPromptResponse
-	(*PluginWindowSummary)(nil),                   // 49: verdor.plugin.v1.PluginWindowSummary
-	(*PluginOpenWindowSnapshot)(nil),              // 50: verdor.plugin.v1.PluginOpenWindowSnapshot
-	(*OpenPluginWindowRequest)(nil),               // 51: verdor.plugin.v1.OpenPluginWindowRequest
-	(*OpenPluginWindowResponse)(nil),              // 52: verdor.plugin.v1.OpenPluginWindowResponse
-	(*UpdatePluginWindowRequest)(nil),             // 53: verdor.plugin.v1.UpdatePluginWindowRequest
-	(*UpdatePluginWindowResponse)(nil),            // 54: verdor.plugin.v1.UpdatePluginWindowResponse
-	(*ClosePluginWindowRequest)(nil),              // 55: verdor.plugin.v1.ClosePluginWindowRequest
-	(*ClosePluginWindowResponse)(nil),             // 56: verdor.plugin.v1.ClosePluginWindowResponse
-	(*ListPluginWindowsRequest)(nil),              // 57: verdor.plugin.v1.ListPluginWindowsRequest
-	(*ListPluginWindowsResponse)(nil),             // 58: verdor.plugin.v1.ListPluginWindowsResponse
-	nil,                                           // 59: verdor.plugin.v1.TrackBoardStatusRequest.ParamsEntry
-	nil,                                           // 60: verdor.plugin.v1.HttpFetchRequest.HeadersEntry
-	nil,                                           // 61: verdor.plugin.v1.HttpFetchResponse.HeadersEntry
-	(*PluginErrorInfo)(nil),                       // 62: verdor.plugin.v1.PluginErrorInfo
-	(*OnEventRequest)(nil),                        // 63: verdor.plugin.v1.OnEventRequest
-	(*ListSlashCommandsRequest)(nil),              // 64: verdor.plugin.v1.ListSlashCommandsRequest
-	(*InvokeSlashCommandRequest)(nil),             // 65: verdor.plugin.v1.InvokeSlashCommandRequest
-	(*CompletePluginMentionRequest)(nil),          // 66: verdor.plugin.v1.CompletePluginMentionRequest
-	(*ResolvePluginMentionRequest)(nil),           // 67: verdor.plugin.v1.ResolvePluginMentionRequest
-	(*SuggestCommitMessageRequest)(nil),           // 68: verdor.plugin.v1.SuggestCommitMessageRequest
-	(*GetArtifactTypeGuidanceRequest)(nil),        // 69: verdor.plugin.v1.GetArtifactTypeGuidanceRequest
-	(*ValidateArtifactRequest)(nil),               // 70: verdor.plugin.v1.ValidateArtifactRequest
-	(*DiffArtifactRequest)(nil),                   // 71: verdor.plugin.v1.DiffArtifactRequest
-	(*MigrateArtifactRequest)(nil),                // 72: verdor.plugin.v1.MigrateArtifactRequest
-	(*ExportArtifactRequest)(nil),                 // 73: verdor.plugin.v1.ExportArtifactRequest
-	(*SetSettingRequest)(nil),                     // 74: verdor.plugin.v1.SetSettingRequest
-	(*DeleteSettingRequest)(nil),                  // 75: verdor.plugin.v1.DeleteSettingRequest
-	(*ListSettingsRequest)(nil),                   // 76: verdor.plugin.v1.ListSettingsRequest
-	(*EmitPluginLogRequest)(nil),                  // 77: verdor.plugin.v1.EmitPluginLogRequest
-	(*GetSessionContextRequest)(nil),              // 78: verdor.plugin.v1.GetSessionContextRequest
-	(*GetSessionRuntimeStateRequest)(nil),         // 79: verdor.plugin.v1.GetSessionRuntimeStateRequest
-	(*ListScopedSessionsRequest)(nil),             // 80: verdor.plugin.v1.ListScopedSessionsRequest
-	(*GetSessionRecapRequest)(nil),                // 81: verdor.plugin.v1.GetSessionRecapRequest
-	(*ListSessionCommandsRequest)(nil),            // 82: verdor.plugin.v1.ListSessionCommandsRequest
-	(*ListSubSessionsRequest)(nil),                // 83: verdor.plugin.v1.ListSubSessionsRequest
-	(*GetProjectTopologyRequest)(nil),             // 84: verdor.plugin.v1.GetProjectTopologyRequest
-	(*ListWorkspaceDirectoryRequest)(nil),         // 85: verdor.plugin.v1.ListWorkspaceDirectoryRequest
-	(*ReadWorkspaceFileRequest)(nil),              // 86: verdor.plugin.v1.ReadWorkspaceFileRequest
-	(*CompleteWorkspaceMentionRequest)(nil),       // 87: verdor.plugin.v1.CompleteWorkspaceMentionRequest
-	(*ProposeWorkspaceEditRequest)(nil),           // 88: verdor.plugin.v1.ProposeWorkspaceEditRequest
-	(*ApplyApprovedWorkspaceEditRequest)(nil),     // 89: verdor.plugin.v1.ApplyApprovedWorkspaceEditRequest
-	(*GetGitSummaryRequest)(nil),                  // 90: verdor.plugin.v1.GetGitSummaryRequest
-	(*GetWorkspaceFileDiffRequest)(nil),           // 91: verdor.plugin.v1.GetWorkspaceFileDiffRequest
-	(*ListWorktreeTopologyRequest)(nil),           // 92: verdor.plugin.v1.ListWorktreeTopologyRequest
-	(*RequestGitOperationRequest)(nil),            // 93: verdor.plugin.v1.RequestGitOperationRequest
-	(*GetUsageSummaryRequest)(nil),                // 94: verdor.plugin.v1.GetUsageSummaryRequest
-	(*GetProviderQuotaRequest)(nil),               // 95: verdor.plugin.v1.GetProviderQuotaRequest
-	(*RequestQuotaRefreshRequest)(nil),            // 96: verdor.plugin.v1.RequestQuotaRefreshRequest
-	(*GetHostCatalogRequest)(nil),                 // 97: verdor.plugin.v1.GetHostCatalogRequest
-	(*ResolveModelMetadataRequest)(nil),           // 98: verdor.plugin.v1.ResolveModelMetadataRequest
-	(*ListAvailableSkillsRequest)(nil),            // 99: verdor.plugin.v1.ListAvailableSkillsRequest
-	(*ReadSkillResourceRequest)(nil),              // 100: verdor.plugin.v1.ReadSkillResourceRequest
-	(*ListMcpCatalogRequest)(nil),                 // 101: verdor.plugin.v1.ListMcpCatalogRequest
-	(*ListBackgroundTaskStatusRequest)(nil),       // 102: verdor.plugin.v1.ListBackgroundTaskStatusRequest
-	(*UpdateEventSubscriptionRequest)(nil),        // 103: verdor.plugin.v1.UpdateEventSubscriptionRequest
-	(*GetEventRecoveryStateRequest)(nil),          // 104: verdor.plugin.v1.GetEventRecoveryStateRequest
-	(*DeliverSessionTurnRequest)(nil),             // 105: verdor.plugin.v1.DeliverSessionTurnRequest
-	(*GetDeliveryResultRequest)(nil),              // 106: verdor.plugin.v1.GetDeliveryResultRequest
-	(*GetDeliveryQueueRequest)(nil),               // 107: verdor.plugin.v1.GetDeliveryQueueRequest
-	(*ListScopedArtifactsRequest)(nil),            // 108: verdor.plugin.v1.ListScopedArtifactsRequest
-	(*GetScopedArtifactRequest)(nil),              // 109: verdor.plugin.v1.GetScopedArtifactRequest
-	(*GetScopedArtifactVersionRequest)(nil),       // 110: verdor.plugin.v1.GetScopedArtifactVersionRequest
-	(*ReadArtifactBlobChunkRequest)(nil),          // 111: verdor.plugin.v1.ReadArtifactBlobChunkRequest
-	(*UploadPluginArtifactBlobChunkRequest)(nil),  // 112: verdor.plugin.v1.UploadPluginArtifactBlobChunkRequest
-	(*CreatePluginArtifactRequest)(nil),           // 113: verdor.plugin.v1.CreatePluginArtifactRequest
-	(*UpdatePluginArtifactRequest)(nil),           // 114: verdor.plugin.v1.UpdatePluginArtifactRequest
-	(*ListScopedCommentsRequest)(nil),             // 115: verdor.plugin.v1.ListScopedCommentsRequest
-	(*ReplyScopedCommentRequest)(nil),             // 116: verdor.plugin.v1.ReplyScopedCommentRequest
-	(*ResolveScopedCommentRequest)(nil),           // 117: verdor.plugin.v1.ResolveScopedCommentRequest
-	(*ListGitCommitsRequest)(nil),                 // 118: verdor.plugin.v1.ListGitCommitsRequest
-	(*GetGitCommitDetailRequest)(nil),             // 119: verdor.plugin.v1.GetGitCommitDetailRequest
-	(*GetGitCommitFileDiffRequest)(nil),           // 120: verdor.plugin.v1.GetGitCommitFileDiffRequest
-	(*CompareGitRefsRequest)(nil),                 // 121: verdor.plugin.v1.CompareGitRefsRequest
-	(*OnEventResponse)(nil),                       // 122: verdor.plugin.v1.OnEventResponse
-	(*ListSlashCommandsResponse)(nil),             // 123: verdor.plugin.v1.ListSlashCommandsResponse
-	(*InvokeSlashCommandResponse)(nil),            // 124: verdor.plugin.v1.InvokeSlashCommandResponse
-	(*CompletePluginMentionResponse)(nil),         // 125: verdor.plugin.v1.CompletePluginMentionResponse
-	(*ResolvePluginMentionResponse)(nil),          // 126: verdor.plugin.v1.ResolvePluginMentionResponse
-	(*SuggestCommitMessageResponse)(nil),          // 127: verdor.plugin.v1.SuggestCommitMessageResponse
-	(*GetArtifactTypeGuidanceResponse)(nil),       // 128: verdor.plugin.v1.GetArtifactTypeGuidanceResponse
-	(*ValidateArtifactResponse)(nil),              // 129: verdor.plugin.v1.ValidateArtifactResponse
-	(*DiffArtifactResponse)(nil),                  // 130: verdor.plugin.v1.DiffArtifactResponse
-	(*MigrateArtifactResponse)(nil),               // 131: verdor.plugin.v1.MigrateArtifactResponse
-	(*ExportArtifactResponse)(nil),                // 132: verdor.plugin.v1.ExportArtifactResponse
-	(*SetSettingResponse)(nil),                    // 133: verdor.plugin.v1.SetSettingResponse
-	(*DeleteSettingResponse)(nil),                 // 134: verdor.plugin.v1.DeleteSettingResponse
-	(*ListSettingsResponse)(nil),                  // 135: verdor.plugin.v1.ListSettingsResponse
-	(*EmitPluginLogResponse)(nil),                 // 136: verdor.plugin.v1.EmitPluginLogResponse
-	(*GetSessionContextResponse)(nil),             // 137: verdor.plugin.v1.GetSessionContextResponse
-	(*GetSessionRuntimeStateResponse)(nil),        // 138: verdor.plugin.v1.GetSessionRuntimeStateResponse
-	(*ListScopedSessionsResponse)(nil),            // 139: verdor.plugin.v1.ListScopedSessionsResponse
-	(*GetSessionRecapResponse)(nil),               // 140: verdor.plugin.v1.GetSessionRecapResponse
-	(*ListSessionCommandsResponse)(nil),           // 141: verdor.plugin.v1.ListSessionCommandsResponse
-	(*ListSubSessionsResponse)(nil),               // 142: verdor.plugin.v1.ListSubSessionsResponse
-	(*GetProjectTopologyResponse)(nil),            // 143: verdor.plugin.v1.GetProjectTopologyResponse
-	(*ListWorkspaceDirectoryResponse)(nil),        // 144: verdor.plugin.v1.ListWorkspaceDirectoryResponse
-	(*ReadWorkspaceFileResponse)(nil),             // 145: verdor.plugin.v1.ReadWorkspaceFileResponse
-	(*CompleteWorkspaceMentionResponse)(nil),      // 146: verdor.plugin.v1.CompleteWorkspaceMentionResponse
-	(*ProposeWorkspaceEditResponse)(nil),          // 147: verdor.plugin.v1.ProposeWorkspaceEditResponse
-	(*ApplyApprovedWorkspaceEditResponse)(nil),    // 148: verdor.plugin.v1.ApplyApprovedWorkspaceEditResponse
-	(*GetGitSummaryResponse)(nil),                 // 149: verdor.plugin.v1.GetGitSummaryResponse
-	(*GetWorkspaceFileDiffResponse)(nil),          // 150: verdor.plugin.v1.GetWorkspaceFileDiffResponse
-	(*ListWorktreeTopologyResponse)(nil),          // 151: verdor.plugin.v1.ListWorktreeTopologyResponse
-	(*RequestGitOperationResponse)(nil),           // 152: verdor.plugin.v1.RequestGitOperationResponse
-	(*GetUsageSummaryResponse)(nil),               // 153: verdor.plugin.v1.GetUsageSummaryResponse
-	(*GetProviderQuotaResponse)(nil),              // 154: verdor.plugin.v1.GetProviderQuotaResponse
-	(*RequestQuotaRefreshResponse)(nil),           // 155: verdor.plugin.v1.RequestQuotaRefreshResponse
-	(*GetHostCatalogResponse)(nil),                // 156: verdor.plugin.v1.GetHostCatalogResponse
-	(*ResolveModelMetadataResponse)(nil),          // 157: verdor.plugin.v1.ResolveModelMetadataResponse
-	(*ListAvailableSkillsResponse)(nil),           // 158: verdor.plugin.v1.ListAvailableSkillsResponse
-	(*ReadSkillResourceResponse)(nil),             // 159: verdor.plugin.v1.ReadSkillResourceResponse
-	(*ListMcpCatalogResponse)(nil),                // 160: verdor.plugin.v1.ListMcpCatalogResponse
-	(*ListBackgroundTaskStatusResponse)(nil),      // 161: verdor.plugin.v1.ListBackgroundTaskStatusResponse
-	(*UpdateEventSubscriptionResponse)(nil),       // 162: verdor.plugin.v1.UpdateEventSubscriptionResponse
-	(*GetEventRecoveryStateResponse)(nil),         // 163: verdor.plugin.v1.GetEventRecoveryStateResponse
-	(*DeliverSessionTurnResponse)(nil),            // 164: verdor.plugin.v1.DeliverSessionTurnResponse
-	(*GetDeliveryResultResponse)(nil),             // 165: verdor.plugin.v1.GetDeliveryResultResponse
-	(*GetDeliveryQueueResponse)(nil),              // 166: verdor.plugin.v1.GetDeliveryQueueResponse
-	(*ListScopedArtifactsResponse)(nil),           // 167: verdor.plugin.v1.ListScopedArtifactsResponse
-	(*GetScopedArtifactResponse)(nil),             // 168: verdor.plugin.v1.GetScopedArtifactResponse
-	(*GetScopedArtifactVersionResponse)(nil),      // 169: verdor.plugin.v1.GetScopedArtifactVersionResponse
-	(*ReadArtifactBlobChunkResponse)(nil),         // 170: verdor.plugin.v1.ReadArtifactBlobChunkResponse
-	(*UploadPluginArtifactBlobChunkResponse)(nil), // 171: verdor.plugin.v1.UploadPluginArtifactBlobChunkResponse
-	(*CreatePluginArtifactResponse)(nil),          // 172: verdor.plugin.v1.CreatePluginArtifactResponse
-	(*UpdatePluginArtifactResponse)(nil),          // 173: verdor.plugin.v1.UpdatePluginArtifactResponse
-	(*ListScopedCommentsResponse)(nil),            // 174: verdor.plugin.v1.ListScopedCommentsResponse
-	(*ReplyScopedCommentResponse)(nil),            // 175: verdor.plugin.v1.ReplyScopedCommentResponse
-	(*ResolveScopedCommentResponse)(nil),          // 176: verdor.plugin.v1.ResolveScopedCommentResponse
-	(*ListGitCommitsResponse)(nil),                // 177: verdor.plugin.v1.ListGitCommitsResponse
-	(*GetGitCommitDetailResponse)(nil),            // 178: verdor.plugin.v1.GetGitCommitDetailResponse
-	(*GetGitCommitFileDiffResponse)(nil),          // 179: verdor.plugin.v1.GetGitCommitFileDiffResponse
-	(*CompareGitRefsResponse)(nil),                // 180: verdor.plugin.v1.CompareGitRefsResponse
+	(*LinkCardAuthor)(nil),                        // 22: verdor.plugin.v1.LinkCardAuthor
+	(*LinkCardDiffStats)(nil),                     // 23: verdor.plugin.v1.LinkCardDiffStats
+	(*LinkCard)(nil),                              // 24: verdor.plugin.v1.LinkCard
+	(*ResolveLinkCardRequest)(nil),                // 25: verdor.plugin.v1.ResolveLinkCardRequest
+	(*ResolveLinkCardResponse)(nil),               // 26: verdor.plugin.v1.ResolveLinkCardResponse
+	(*BoardStatusItem)(nil),                       // 27: verdor.plugin.v1.BoardStatusItem
+	(*GetBoardStatusRequest)(nil),                 // 28: verdor.plugin.v1.GetBoardStatusRequest
+	(*GetBoardStatusResponse)(nil),                // 29: verdor.plugin.v1.GetBoardStatusResponse
+	(*TrackBoardStatusRequest)(nil),               // 30: verdor.plugin.v1.TrackBoardStatusRequest
+	(*TrackBoardStatusResponse)(nil),              // 31: verdor.plugin.v1.TrackBoardStatusResponse
+	(*UntrackBoardStatusRequest)(nil),             // 32: verdor.plugin.v1.UntrackBoardStatusRequest
+	(*UntrackBoardStatusResponse)(nil),            // 33: verdor.plugin.v1.UntrackBoardStatusResponse
+	(*HttpFetchRequest)(nil),                      // 34: verdor.plugin.v1.HttpFetchRequest
+	(*HttpFetchResponse)(nil),                     // 35: verdor.plugin.v1.HttpFetchResponse
+	(*GetSecretRequest)(nil),                      // 36: verdor.plugin.v1.GetSecretRequest
+	(*GetSecretResponse)(nil),                     // 37: verdor.plugin.v1.GetSecretResponse
+	(*GetSettingRequest)(nil),                     // 38: verdor.plugin.v1.GetSettingRequest
+	(*GetSettingResponse)(nil),                    // 39: verdor.plugin.v1.GetSettingResponse
+	(*EmitUiEffectRequest)(nil),                   // 40: verdor.plugin.v1.EmitUiEffectRequest
+	(*EmitUiEffectResponse)(nil),                  // 41: verdor.plugin.v1.EmitUiEffectResponse
+	(*PluginAuthAccountMeta)(nil),                 // 42: verdor.plugin.v1.PluginAuthAccountMeta
+	(*GetAuthAccountRequest)(nil),                 // 43: verdor.plugin.v1.GetAuthAccountRequest
+	(*GetAuthAccountResponse)(nil),                // 44: verdor.plugin.v1.GetAuthAccountResponse
+	(*SaveAuthAccountRequest)(nil),                // 45: verdor.plugin.v1.SaveAuthAccountRequest
+	(*SaveAuthAccountResponse)(nil),               // 46: verdor.plugin.v1.SaveAuthAccountResponse
+	(*ClearAuthAccountRequest)(nil),               // 47: verdor.plugin.v1.ClearAuthAccountRequest
+	(*ClearAuthAccountResponse)(nil),              // 48: verdor.plugin.v1.ClearAuthAccountResponse
+	(*SendSessionPromptRequest)(nil),              // 49: verdor.plugin.v1.SendSessionPromptRequest
+	(*SendSessionPromptResponse)(nil),             // 50: verdor.plugin.v1.SendSessionPromptResponse
+	(*PluginWindowSummary)(nil),                   // 51: verdor.plugin.v1.PluginWindowSummary
+	(*PluginOpenWindowSnapshot)(nil),              // 52: verdor.plugin.v1.PluginOpenWindowSnapshot
+	(*OpenPluginWindowRequest)(nil),               // 53: verdor.plugin.v1.OpenPluginWindowRequest
+	(*OpenPluginWindowResponse)(nil),              // 54: verdor.plugin.v1.OpenPluginWindowResponse
+	(*UpdatePluginWindowRequest)(nil),             // 55: verdor.plugin.v1.UpdatePluginWindowRequest
+	(*UpdatePluginWindowResponse)(nil),            // 56: verdor.plugin.v1.UpdatePluginWindowResponse
+	(*ClosePluginWindowRequest)(nil),              // 57: verdor.plugin.v1.ClosePluginWindowRequest
+	(*ClosePluginWindowResponse)(nil),             // 58: verdor.plugin.v1.ClosePluginWindowResponse
+	(*ListPluginWindowsRequest)(nil),              // 59: verdor.plugin.v1.ListPluginWindowsRequest
+	(*ListPluginWindowsResponse)(nil),             // 60: verdor.plugin.v1.ListPluginWindowsResponse
+	nil,                                           // 61: verdor.plugin.v1.TrackBoardStatusRequest.ParamsEntry
+	nil,                                           // 62: verdor.plugin.v1.HttpFetchRequest.HeadersEntry
+	nil,                                           // 63: verdor.plugin.v1.HttpFetchResponse.HeadersEntry
+	(*PluginErrorInfo)(nil),                       // 64: verdor.plugin.v1.PluginErrorInfo
+	(*OnEventRequest)(nil),                        // 65: verdor.plugin.v1.OnEventRequest
+	(*ListSlashCommandsRequest)(nil),              // 66: verdor.plugin.v1.ListSlashCommandsRequest
+	(*InvokeSlashCommandRequest)(nil),             // 67: verdor.plugin.v1.InvokeSlashCommandRequest
+	(*CompletePluginMentionRequest)(nil),          // 68: verdor.plugin.v1.CompletePluginMentionRequest
+	(*ResolvePluginMentionRequest)(nil),           // 69: verdor.plugin.v1.ResolvePluginMentionRequest
+	(*SuggestCommitMessageRequest)(nil),           // 70: verdor.plugin.v1.SuggestCommitMessageRequest
+	(*GetArtifactTypeGuidanceRequest)(nil),        // 71: verdor.plugin.v1.GetArtifactTypeGuidanceRequest
+	(*ValidateArtifactRequest)(nil),               // 72: verdor.plugin.v1.ValidateArtifactRequest
+	(*DiffArtifactRequest)(nil),                   // 73: verdor.plugin.v1.DiffArtifactRequest
+	(*MigrateArtifactRequest)(nil),                // 74: verdor.plugin.v1.MigrateArtifactRequest
+	(*ExportArtifactRequest)(nil),                 // 75: verdor.plugin.v1.ExportArtifactRequest
+	(*SetSettingRequest)(nil),                     // 76: verdor.plugin.v1.SetSettingRequest
+	(*DeleteSettingRequest)(nil),                  // 77: verdor.plugin.v1.DeleteSettingRequest
+	(*ListSettingsRequest)(nil),                   // 78: verdor.plugin.v1.ListSettingsRequest
+	(*EmitPluginLogRequest)(nil),                  // 79: verdor.plugin.v1.EmitPluginLogRequest
+	(*GetSessionContextRequest)(nil),              // 80: verdor.plugin.v1.GetSessionContextRequest
+	(*GetSessionRuntimeStateRequest)(nil),         // 81: verdor.plugin.v1.GetSessionRuntimeStateRequest
+	(*ListScopedSessionsRequest)(nil),             // 82: verdor.plugin.v1.ListScopedSessionsRequest
+	(*GetSessionRecapRequest)(nil),                // 83: verdor.plugin.v1.GetSessionRecapRequest
+	(*ListSessionCommandsRequest)(nil),            // 84: verdor.plugin.v1.ListSessionCommandsRequest
+	(*ListSubSessionsRequest)(nil),                // 85: verdor.plugin.v1.ListSubSessionsRequest
+	(*GetProjectTopologyRequest)(nil),             // 86: verdor.plugin.v1.GetProjectTopologyRequest
+	(*ListWorkspaceDirectoryRequest)(nil),         // 87: verdor.plugin.v1.ListWorkspaceDirectoryRequest
+	(*ReadWorkspaceFileRequest)(nil),              // 88: verdor.plugin.v1.ReadWorkspaceFileRequest
+	(*CompleteWorkspaceMentionRequest)(nil),       // 89: verdor.plugin.v1.CompleteWorkspaceMentionRequest
+	(*ProposeWorkspaceEditRequest)(nil),           // 90: verdor.plugin.v1.ProposeWorkspaceEditRequest
+	(*ApplyApprovedWorkspaceEditRequest)(nil),     // 91: verdor.plugin.v1.ApplyApprovedWorkspaceEditRequest
+	(*GetGitSummaryRequest)(nil),                  // 92: verdor.plugin.v1.GetGitSummaryRequest
+	(*GetWorkspaceFileDiffRequest)(nil),           // 93: verdor.plugin.v1.GetWorkspaceFileDiffRequest
+	(*ListWorktreeTopologyRequest)(nil),           // 94: verdor.plugin.v1.ListWorktreeTopologyRequest
+	(*RequestGitOperationRequest)(nil),            // 95: verdor.plugin.v1.RequestGitOperationRequest
+	(*GetUsageSummaryRequest)(nil),                // 96: verdor.plugin.v1.GetUsageSummaryRequest
+	(*GetProviderQuotaRequest)(nil),               // 97: verdor.plugin.v1.GetProviderQuotaRequest
+	(*RequestQuotaRefreshRequest)(nil),            // 98: verdor.plugin.v1.RequestQuotaRefreshRequest
+	(*GetHostCatalogRequest)(nil),                 // 99: verdor.plugin.v1.GetHostCatalogRequest
+	(*ResolveModelMetadataRequest)(nil),           // 100: verdor.plugin.v1.ResolveModelMetadataRequest
+	(*ListAvailableSkillsRequest)(nil),            // 101: verdor.plugin.v1.ListAvailableSkillsRequest
+	(*ReadSkillResourceRequest)(nil),              // 102: verdor.plugin.v1.ReadSkillResourceRequest
+	(*ListMcpCatalogRequest)(nil),                 // 103: verdor.plugin.v1.ListMcpCatalogRequest
+	(*ListBackgroundTaskStatusRequest)(nil),       // 104: verdor.plugin.v1.ListBackgroundTaskStatusRequest
+	(*UpdateEventSubscriptionRequest)(nil),        // 105: verdor.plugin.v1.UpdateEventSubscriptionRequest
+	(*GetEventRecoveryStateRequest)(nil),          // 106: verdor.plugin.v1.GetEventRecoveryStateRequest
+	(*DeliverSessionTurnRequest)(nil),             // 107: verdor.plugin.v1.DeliverSessionTurnRequest
+	(*GetDeliveryResultRequest)(nil),              // 108: verdor.plugin.v1.GetDeliveryResultRequest
+	(*GetDeliveryQueueRequest)(nil),               // 109: verdor.plugin.v1.GetDeliveryQueueRequest
+	(*ListScopedArtifactsRequest)(nil),            // 110: verdor.plugin.v1.ListScopedArtifactsRequest
+	(*GetScopedArtifactRequest)(nil),              // 111: verdor.plugin.v1.GetScopedArtifactRequest
+	(*GetScopedArtifactVersionRequest)(nil),       // 112: verdor.plugin.v1.GetScopedArtifactVersionRequest
+	(*ReadArtifactBlobChunkRequest)(nil),          // 113: verdor.plugin.v1.ReadArtifactBlobChunkRequest
+	(*UploadPluginArtifactBlobChunkRequest)(nil),  // 114: verdor.plugin.v1.UploadPluginArtifactBlobChunkRequest
+	(*CreatePluginArtifactRequest)(nil),           // 115: verdor.plugin.v1.CreatePluginArtifactRequest
+	(*UpdatePluginArtifactRequest)(nil),           // 116: verdor.plugin.v1.UpdatePluginArtifactRequest
+	(*ListScopedCommentsRequest)(nil),             // 117: verdor.plugin.v1.ListScopedCommentsRequest
+	(*ReplyScopedCommentRequest)(nil),             // 118: verdor.plugin.v1.ReplyScopedCommentRequest
+	(*ResolveScopedCommentRequest)(nil),           // 119: verdor.plugin.v1.ResolveScopedCommentRequest
+	(*ListGitCommitsRequest)(nil),                 // 120: verdor.plugin.v1.ListGitCommitsRequest
+	(*GetGitCommitDetailRequest)(nil),             // 121: verdor.plugin.v1.GetGitCommitDetailRequest
+	(*GetGitCommitFileDiffRequest)(nil),           // 122: verdor.plugin.v1.GetGitCommitFileDiffRequest
+	(*CompareGitRefsRequest)(nil),                 // 123: verdor.plugin.v1.CompareGitRefsRequest
+	(*OnEventResponse)(nil),                       // 124: verdor.plugin.v1.OnEventResponse
+	(*ListSlashCommandsResponse)(nil),             // 125: verdor.plugin.v1.ListSlashCommandsResponse
+	(*InvokeSlashCommandResponse)(nil),            // 126: verdor.plugin.v1.InvokeSlashCommandResponse
+	(*CompletePluginMentionResponse)(nil),         // 127: verdor.plugin.v1.CompletePluginMentionResponse
+	(*ResolvePluginMentionResponse)(nil),          // 128: verdor.plugin.v1.ResolvePluginMentionResponse
+	(*SuggestCommitMessageResponse)(nil),          // 129: verdor.plugin.v1.SuggestCommitMessageResponse
+	(*GetArtifactTypeGuidanceResponse)(nil),       // 130: verdor.plugin.v1.GetArtifactTypeGuidanceResponse
+	(*ValidateArtifactResponse)(nil),              // 131: verdor.plugin.v1.ValidateArtifactResponse
+	(*DiffArtifactResponse)(nil),                  // 132: verdor.plugin.v1.DiffArtifactResponse
+	(*MigrateArtifactResponse)(nil),               // 133: verdor.plugin.v1.MigrateArtifactResponse
+	(*ExportArtifactResponse)(nil),                // 134: verdor.plugin.v1.ExportArtifactResponse
+	(*SetSettingResponse)(nil),                    // 135: verdor.plugin.v1.SetSettingResponse
+	(*DeleteSettingResponse)(nil),                 // 136: verdor.plugin.v1.DeleteSettingResponse
+	(*ListSettingsResponse)(nil),                  // 137: verdor.plugin.v1.ListSettingsResponse
+	(*EmitPluginLogResponse)(nil),                 // 138: verdor.plugin.v1.EmitPluginLogResponse
+	(*GetSessionContextResponse)(nil),             // 139: verdor.plugin.v1.GetSessionContextResponse
+	(*GetSessionRuntimeStateResponse)(nil),        // 140: verdor.plugin.v1.GetSessionRuntimeStateResponse
+	(*ListScopedSessionsResponse)(nil),            // 141: verdor.plugin.v1.ListScopedSessionsResponse
+	(*GetSessionRecapResponse)(nil),               // 142: verdor.plugin.v1.GetSessionRecapResponse
+	(*ListSessionCommandsResponse)(nil),           // 143: verdor.plugin.v1.ListSessionCommandsResponse
+	(*ListSubSessionsResponse)(nil),               // 144: verdor.plugin.v1.ListSubSessionsResponse
+	(*GetProjectTopologyResponse)(nil),            // 145: verdor.plugin.v1.GetProjectTopologyResponse
+	(*ListWorkspaceDirectoryResponse)(nil),        // 146: verdor.plugin.v1.ListWorkspaceDirectoryResponse
+	(*ReadWorkspaceFileResponse)(nil),             // 147: verdor.plugin.v1.ReadWorkspaceFileResponse
+	(*CompleteWorkspaceMentionResponse)(nil),      // 148: verdor.plugin.v1.CompleteWorkspaceMentionResponse
+	(*ProposeWorkspaceEditResponse)(nil),          // 149: verdor.plugin.v1.ProposeWorkspaceEditResponse
+	(*ApplyApprovedWorkspaceEditResponse)(nil),    // 150: verdor.plugin.v1.ApplyApprovedWorkspaceEditResponse
+	(*GetGitSummaryResponse)(nil),                 // 151: verdor.plugin.v1.GetGitSummaryResponse
+	(*GetWorkspaceFileDiffResponse)(nil),          // 152: verdor.plugin.v1.GetWorkspaceFileDiffResponse
+	(*ListWorktreeTopologyResponse)(nil),          // 153: verdor.plugin.v1.ListWorktreeTopologyResponse
+	(*RequestGitOperationResponse)(nil),           // 154: verdor.plugin.v1.RequestGitOperationResponse
+	(*GetUsageSummaryResponse)(nil),               // 155: verdor.plugin.v1.GetUsageSummaryResponse
+	(*GetProviderQuotaResponse)(nil),              // 156: verdor.plugin.v1.GetProviderQuotaResponse
+	(*RequestQuotaRefreshResponse)(nil),           // 157: verdor.plugin.v1.RequestQuotaRefreshResponse
+	(*GetHostCatalogResponse)(nil),                // 158: verdor.plugin.v1.GetHostCatalogResponse
+	(*ResolveModelMetadataResponse)(nil),          // 159: verdor.plugin.v1.ResolveModelMetadataResponse
+	(*ListAvailableSkillsResponse)(nil),           // 160: verdor.plugin.v1.ListAvailableSkillsResponse
+	(*ReadSkillResourceResponse)(nil),             // 161: verdor.plugin.v1.ReadSkillResourceResponse
+	(*ListMcpCatalogResponse)(nil),                // 162: verdor.plugin.v1.ListMcpCatalogResponse
+	(*ListBackgroundTaskStatusResponse)(nil),      // 163: verdor.plugin.v1.ListBackgroundTaskStatusResponse
+	(*UpdateEventSubscriptionResponse)(nil),       // 164: verdor.plugin.v1.UpdateEventSubscriptionResponse
+	(*GetEventRecoveryStateResponse)(nil),         // 165: verdor.plugin.v1.GetEventRecoveryStateResponse
+	(*DeliverSessionTurnResponse)(nil),            // 166: verdor.plugin.v1.DeliverSessionTurnResponse
+	(*GetDeliveryResultResponse)(nil),             // 167: verdor.plugin.v1.GetDeliveryResultResponse
+	(*GetDeliveryQueueResponse)(nil),              // 168: verdor.plugin.v1.GetDeliveryQueueResponse
+	(*ListScopedArtifactsResponse)(nil),           // 169: verdor.plugin.v1.ListScopedArtifactsResponse
+	(*GetScopedArtifactResponse)(nil),             // 170: verdor.plugin.v1.GetScopedArtifactResponse
+	(*GetScopedArtifactVersionResponse)(nil),      // 171: verdor.plugin.v1.GetScopedArtifactVersionResponse
+	(*ReadArtifactBlobChunkResponse)(nil),         // 172: verdor.plugin.v1.ReadArtifactBlobChunkResponse
+	(*UploadPluginArtifactBlobChunkResponse)(nil), // 173: verdor.plugin.v1.UploadPluginArtifactBlobChunkResponse
+	(*CreatePluginArtifactResponse)(nil),          // 174: verdor.plugin.v1.CreatePluginArtifactResponse
+	(*UpdatePluginArtifactResponse)(nil),          // 175: verdor.plugin.v1.UpdatePluginArtifactResponse
+	(*ListScopedCommentsResponse)(nil),            // 176: verdor.plugin.v1.ListScopedCommentsResponse
+	(*ReplyScopedCommentResponse)(nil),            // 177: verdor.plugin.v1.ReplyScopedCommentResponse
+	(*ResolveScopedCommentResponse)(nil),          // 178: verdor.plugin.v1.ResolveScopedCommentResponse
+	(*ListGitCommitsResponse)(nil),                // 179: verdor.plugin.v1.ListGitCommitsResponse
+	(*GetGitCommitDetailResponse)(nil),            // 180: verdor.plugin.v1.GetGitCommitDetailResponse
+	(*GetGitCommitFileDiffResponse)(nil),          // 181: verdor.plugin.v1.GetGitCommitFileDiffResponse
+	(*CompareGitRefsResponse)(nil),                // 182: verdor.plugin.v1.CompareGitRefsResponse
 }
 var file_verdor_plugin_v1_plugin_proto_depIdxs = []int32{
 	4,   // 0: verdor.plugin.v1.HandshakeResponse.tools:type_name -> verdor.plugin.v1.ToolDefinition
 	7,   // 1: verdor.plugin.v1.ViewNode.children:type_name -> verdor.plugin.v1.ViewNode
 	7,   // 2: verdor.plugin.v1.ViewDocument.root:type_name -> verdor.plugin.v1.ViewNode
 	7,   // 3: verdor.plugin.v1.ViewDocument.footer_actions:type_name -> verdor.plugin.v1.ViewNode
-	49,  // 4: verdor.plugin.v1.ViewDocument.window_summary:type_name -> verdor.plugin.v1.PluginWindowSummary
+	51,  // 4: verdor.plugin.v1.ViewDocument.window_summary:type_name -> verdor.plugin.v1.PluginWindowSummary
 	7,   // 5: verdor.plugin.v1.ViewPatch.replacement_node:type_name -> verdor.plugin.v1.ViewNode
 	8,   // 6: verdor.plugin.v1.GetViewResponse.document:type_name -> verdor.plugin.v1.ViewDocument
 	9,   // 7: verdor.plugin.v1.GetViewResponse.patches:type_name -> verdor.plugin.v1.ViewPatch
@@ -5265,197 +5396,199 @@ var file_verdor_plugin_v1_plugin_proto_depIdxs = []int32{
 	18,  // 11: verdor.plugin.v1.RenderTuiResponse.dirty_rows:type_name -> verdor.plugin.v1.TuiDirtyRow
 	20,  // 12: verdor.plugin.v1.LinkCard.badges:type_name -> verdor.plugin.v1.LinkCardBadge
 	21,  // 13: verdor.plugin.v1.LinkCard.fields:type_name -> verdor.plugin.v1.LinkCardField
-	22,  // 14: verdor.plugin.v1.ResolveLinkCardResponse.card:type_name -> verdor.plugin.v1.LinkCard
-	25,  // 15: verdor.plugin.v1.GetBoardStatusResponse.items:type_name -> verdor.plugin.v1.BoardStatusItem
-	59,  // 16: verdor.plugin.v1.TrackBoardStatusRequest.params:type_name -> verdor.plugin.v1.TrackBoardStatusRequest.ParamsEntry
-	25,  // 17: verdor.plugin.v1.TrackBoardStatusResponse.item:type_name -> verdor.plugin.v1.BoardStatusItem
-	25,  // 18: verdor.plugin.v1.TrackBoardStatusResponse.items:type_name -> verdor.plugin.v1.BoardStatusItem
-	25,  // 19: verdor.plugin.v1.UntrackBoardStatusResponse.items:type_name -> verdor.plugin.v1.BoardStatusItem
-	60,  // 20: verdor.plugin.v1.HttpFetchRequest.headers:type_name -> verdor.plugin.v1.HttpFetchRequest.HeadersEntry
-	61,  // 21: verdor.plugin.v1.HttpFetchResponse.headers:type_name -> verdor.plugin.v1.HttpFetchResponse.HeadersEntry
-	9,   // 22: verdor.plugin.v1.EmitUiEffectRequest.patches:type_name -> verdor.plugin.v1.ViewPatch
-	13,  // 23: verdor.plugin.v1.EmitUiEffectRequest.navigate_target:type_name -> verdor.plugin.v1.PluginUiNavigateTarget
-	40,  // 24: verdor.plugin.v1.GetAuthAccountResponse.account:type_name -> verdor.plugin.v1.PluginAuthAccountMeta
-	62,  // 25: verdor.plugin.v1.GetAuthAccountResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
-	40,  // 26: verdor.plugin.v1.SaveAuthAccountRequest.account:type_name -> verdor.plugin.v1.PluginAuthAccountMeta
-	40,  // 27: verdor.plugin.v1.SaveAuthAccountResponse.account:type_name -> verdor.plugin.v1.PluginAuthAccountMeta
-	62,  // 28: verdor.plugin.v1.SaveAuthAccountResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
-	62,  // 29: verdor.plugin.v1.ClearAuthAccountResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
-	62,  // 30: verdor.plugin.v1.OpenPluginWindowResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
-	49,  // 31: verdor.plugin.v1.UpdatePluginWindowRequest.summary:type_name -> verdor.plugin.v1.PluginWindowSummary
-	62,  // 32: verdor.plugin.v1.UpdatePluginWindowResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
-	62,  // 33: verdor.plugin.v1.ClosePluginWindowResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
-	50,  // 34: verdor.plugin.v1.ListPluginWindowsResponse.windows:type_name -> verdor.plugin.v1.PluginOpenWindowSnapshot
-	62,  // 35: verdor.plugin.v1.ListPluginWindowsResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
-	0,   // 36: verdor.plugin.v1.VerdorPluginService.Handshake:input_type -> verdor.plugin.v1.HandshakeRequest
-	2,   // 37: verdor.plugin.v1.VerdorPluginService.HealthCheck:input_type -> verdor.plugin.v1.HealthCheckRequest
-	5,   // 38: verdor.plugin.v1.VerdorPluginService.CallTool:input_type -> verdor.plugin.v1.CallToolRequest
-	10,  // 39: verdor.plugin.v1.VerdorPluginService.GetView:input_type -> verdor.plugin.v1.GetViewRequest
-	12,  // 40: verdor.plugin.v1.VerdorPluginService.InvokeAction:input_type -> verdor.plugin.v1.InvokeActionRequest
-	17,  // 41: verdor.plugin.v1.VerdorPluginService.RenderTui:input_type -> verdor.plugin.v1.RenderTuiRequest
-	23,  // 42: verdor.plugin.v1.VerdorPluginService.ResolveLinkCard:input_type -> verdor.plugin.v1.ResolveLinkCardRequest
-	26,  // 43: verdor.plugin.v1.VerdorPluginService.GetBoardStatus:input_type -> verdor.plugin.v1.GetBoardStatusRequest
-	63,  // 44: verdor.plugin.v1.VerdorPluginService.OnEvent:input_type -> verdor.plugin.v1.OnEventRequest
-	64,  // 45: verdor.plugin.v1.VerdorPluginService.ListSlashCommands:input_type -> verdor.plugin.v1.ListSlashCommandsRequest
-	65,  // 46: verdor.plugin.v1.VerdorPluginService.InvokeSlashCommand:input_type -> verdor.plugin.v1.InvokeSlashCommandRequest
-	66,  // 47: verdor.plugin.v1.VerdorPluginService.CompletePluginMention:input_type -> verdor.plugin.v1.CompletePluginMentionRequest
-	67,  // 48: verdor.plugin.v1.VerdorPluginService.ResolvePluginMention:input_type -> verdor.plugin.v1.ResolvePluginMentionRequest
-	68,  // 49: verdor.plugin.v1.VerdorPluginService.SuggestCommitMessage:input_type -> verdor.plugin.v1.SuggestCommitMessageRequest
-	69,  // 50: verdor.plugin.v1.VerdorPluginService.GetArtifactTypeGuidance:input_type -> verdor.plugin.v1.GetArtifactTypeGuidanceRequest
-	70,  // 51: verdor.plugin.v1.VerdorPluginService.ValidateArtifact:input_type -> verdor.plugin.v1.ValidateArtifactRequest
-	71,  // 52: verdor.plugin.v1.VerdorPluginService.DiffArtifact:input_type -> verdor.plugin.v1.DiffArtifactRequest
-	72,  // 53: verdor.plugin.v1.VerdorPluginService.MigrateArtifact:input_type -> verdor.plugin.v1.MigrateArtifactRequest
-	73,  // 54: verdor.plugin.v1.VerdorPluginService.ExportArtifact:input_type -> verdor.plugin.v1.ExportArtifactRequest
-	15,  // 55: verdor.plugin.v1.VerdorPluginService.QueryData:input_type -> verdor.plugin.v1.QueryDataRequest
-	28,  // 56: verdor.plugin.v1.VerdorPluginService.TrackBoardStatus:input_type -> verdor.plugin.v1.TrackBoardStatusRequest
-	30,  // 57: verdor.plugin.v1.VerdorPluginService.UntrackBoardStatus:input_type -> verdor.plugin.v1.UntrackBoardStatusRequest
-	32,  // 58: verdor.plugin.v1.HostCallbackService.HttpFetch:input_type -> verdor.plugin.v1.HttpFetchRequest
-	34,  // 59: verdor.plugin.v1.HostCallbackService.GetSecret:input_type -> verdor.plugin.v1.GetSecretRequest
-	36,  // 60: verdor.plugin.v1.HostCallbackService.GetSetting:input_type -> verdor.plugin.v1.GetSettingRequest
-	38,  // 61: verdor.plugin.v1.HostCallbackService.EmitUiEffect:input_type -> verdor.plugin.v1.EmitUiEffectRequest
-	47,  // 62: verdor.plugin.v1.HostCallbackService.SendSessionPrompt:input_type -> verdor.plugin.v1.SendSessionPromptRequest
-	74,  // 63: verdor.plugin.v1.HostCallbackService.SetSetting:input_type -> verdor.plugin.v1.SetSettingRequest
-	75,  // 64: verdor.plugin.v1.HostCallbackService.DeleteSetting:input_type -> verdor.plugin.v1.DeleteSettingRequest
-	76,  // 65: verdor.plugin.v1.HostCallbackService.ListSettings:input_type -> verdor.plugin.v1.ListSettingsRequest
-	77,  // 66: verdor.plugin.v1.HostCallbackService.EmitPluginLog:input_type -> verdor.plugin.v1.EmitPluginLogRequest
-	78,  // 67: verdor.plugin.v1.HostCallbackService.GetSessionContext:input_type -> verdor.plugin.v1.GetSessionContextRequest
-	79,  // 68: verdor.plugin.v1.HostCallbackService.GetSessionRuntimeState:input_type -> verdor.plugin.v1.GetSessionRuntimeStateRequest
-	80,  // 69: verdor.plugin.v1.HostCallbackService.ListScopedSessions:input_type -> verdor.plugin.v1.ListScopedSessionsRequest
-	81,  // 70: verdor.plugin.v1.HostCallbackService.GetSessionRecap:input_type -> verdor.plugin.v1.GetSessionRecapRequest
-	82,  // 71: verdor.plugin.v1.HostCallbackService.ListSessionCommands:input_type -> verdor.plugin.v1.ListSessionCommandsRequest
-	83,  // 72: verdor.plugin.v1.HostCallbackService.ListSubSessions:input_type -> verdor.plugin.v1.ListSubSessionsRequest
-	84,  // 73: verdor.plugin.v1.HostCallbackService.GetProjectTopology:input_type -> verdor.plugin.v1.GetProjectTopologyRequest
-	85,  // 74: verdor.plugin.v1.HostCallbackService.ListWorkspaceDirectory:input_type -> verdor.plugin.v1.ListWorkspaceDirectoryRequest
-	86,  // 75: verdor.plugin.v1.HostCallbackService.ReadWorkspaceFile:input_type -> verdor.plugin.v1.ReadWorkspaceFileRequest
-	87,  // 76: verdor.plugin.v1.HostCallbackService.CompleteWorkspaceMention:input_type -> verdor.plugin.v1.CompleteWorkspaceMentionRequest
-	88,  // 77: verdor.plugin.v1.HostCallbackService.ProposeWorkspaceEdit:input_type -> verdor.plugin.v1.ProposeWorkspaceEditRequest
-	89,  // 78: verdor.plugin.v1.HostCallbackService.ApplyApprovedWorkspaceEdit:input_type -> verdor.plugin.v1.ApplyApprovedWorkspaceEditRequest
-	90,  // 79: verdor.plugin.v1.HostCallbackService.GetGitSummary:input_type -> verdor.plugin.v1.GetGitSummaryRequest
-	91,  // 80: verdor.plugin.v1.HostCallbackService.GetWorkspaceFileDiff:input_type -> verdor.plugin.v1.GetWorkspaceFileDiffRequest
-	92,  // 81: verdor.plugin.v1.HostCallbackService.ListWorktreeTopology:input_type -> verdor.plugin.v1.ListWorktreeTopologyRequest
-	93,  // 82: verdor.plugin.v1.HostCallbackService.RequestGitOperation:input_type -> verdor.plugin.v1.RequestGitOperationRequest
-	94,  // 83: verdor.plugin.v1.HostCallbackService.GetUsageSummary:input_type -> verdor.plugin.v1.GetUsageSummaryRequest
-	95,  // 84: verdor.plugin.v1.HostCallbackService.GetProviderQuota:input_type -> verdor.plugin.v1.GetProviderQuotaRequest
-	96,  // 85: verdor.plugin.v1.HostCallbackService.RequestQuotaRefresh:input_type -> verdor.plugin.v1.RequestQuotaRefreshRequest
-	97,  // 86: verdor.plugin.v1.HostCallbackService.GetHostCatalog:input_type -> verdor.plugin.v1.GetHostCatalogRequest
-	98,  // 87: verdor.plugin.v1.HostCallbackService.ResolveModelMetadata:input_type -> verdor.plugin.v1.ResolveModelMetadataRequest
-	99,  // 88: verdor.plugin.v1.HostCallbackService.ListAvailableSkills:input_type -> verdor.plugin.v1.ListAvailableSkillsRequest
-	100, // 89: verdor.plugin.v1.HostCallbackService.ReadSkillResource:input_type -> verdor.plugin.v1.ReadSkillResourceRequest
-	101, // 90: verdor.plugin.v1.HostCallbackService.ListMcpCatalog:input_type -> verdor.plugin.v1.ListMcpCatalogRequest
-	102, // 91: verdor.plugin.v1.HostCallbackService.ListBackgroundTaskStatus:input_type -> verdor.plugin.v1.ListBackgroundTaskStatusRequest
-	103, // 92: verdor.plugin.v1.HostCallbackService.UpdateEventSubscription:input_type -> verdor.plugin.v1.UpdateEventSubscriptionRequest
-	104, // 93: verdor.plugin.v1.HostCallbackService.GetEventRecoveryState:input_type -> verdor.plugin.v1.GetEventRecoveryStateRequest
-	105, // 94: verdor.plugin.v1.HostCallbackService.DeliverSessionTurn:input_type -> verdor.plugin.v1.DeliverSessionTurnRequest
-	106, // 95: verdor.plugin.v1.HostCallbackService.GetDeliveryResult:input_type -> verdor.plugin.v1.GetDeliveryResultRequest
-	107, // 96: verdor.plugin.v1.HostCallbackService.GetDeliveryQueue:input_type -> verdor.plugin.v1.GetDeliveryQueueRequest
-	108, // 97: verdor.plugin.v1.HostCallbackService.ListScopedArtifacts:input_type -> verdor.plugin.v1.ListScopedArtifactsRequest
-	109, // 98: verdor.plugin.v1.HostCallbackService.GetScopedArtifact:input_type -> verdor.plugin.v1.GetScopedArtifactRequest
-	110, // 99: verdor.plugin.v1.HostCallbackService.GetScopedArtifactVersion:input_type -> verdor.plugin.v1.GetScopedArtifactVersionRequest
-	111, // 100: verdor.plugin.v1.HostCallbackService.ReadArtifactBlobChunk:input_type -> verdor.plugin.v1.ReadArtifactBlobChunkRequest
-	112, // 101: verdor.plugin.v1.HostCallbackService.UploadPluginArtifactBlobChunk:input_type -> verdor.plugin.v1.UploadPluginArtifactBlobChunkRequest
-	113, // 102: verdor.plugin.v1.HostCallbackService.CreatePluginArtifact:input_type -> verdor.plugin.v1.CreatePluginArtifactRequest
-	114, // 103: verdor.plugin.v1.HostCallbackService.UpdatePluginArtifact:input_type -> verdor.plugin.v1.UpdatePluginArtifactRequest
-	115, // 104: verdor.plugin.v1.HostCallbackService.ListScopedComments:input_type -> verdor.plugin.v1.ListScopedCommentsRequest
-	116, // 105: verdor.plugin.v1.HostCallbackService.ReplyScopedComment:input_type -> verdor.plugin.v1.ReplyScopedCommentRequest
-	117, // 106: verdor.plugin.v1.HostCallbackService.ResolveScopedComment:input_type -> verdor.plugin.v1.ResolveScopedCommentRequest
-	41,  // 107: verdor.plugin.v1.HostCallbackService.GetAuthAccount:input_type -> verdor.plugin.v1.GetAuthAccountRequest
-	43,  // 108: verdor.plugin.v1.HostCallbackService.SaveAuthAccount:input_type -> verdor.plugin.v1.SaveAuthAccountRequest
-	45,  // 109: verdor.plugin.v1.HostCallbackService.ClearAuthAccount:input_type -> verdor.plugin.v1.ClearAuthAccountRequest
-	118, // 110: verdor.plugin.v1.HostCallbackService.ListGitCommits:input_type -> verdor.plugin.v1.ListGitCommitsRequest
-	119, // 111: verdor.plugin.v1.HostCallbackService.GetGitCommitDetail:input_type -> verdor.plugin.v1.GetGitCommitDetailRequest
-	120, // 112: verdor.plugin.v1.HostCallbackService.GetGitCommitFileDiff:input_type -> verdor.plugin.v1.GetGitCommitFileDiffRequest
-	121, // 113: verdor.plugin.v1.HostCallbackService.CompareGitRefs:input_type -> verdor.plugin.v1.CompareGitRefsRequest
-	51,  // 114: verdor.plugin.v1.HostCallbackService.OpenPluginWindow:input_type -> verdor.plugin.v1.OpenPluginWindowRequest
-	53,  // 115: verdor.plugin.v1.HostCallbackService.UpdatePluginWindow:input_type -> verdor.plugin.v1.UpdatePluginWindowRequest
-	55,  // 116: verdor.plugin.v1.HostCallbackService.ClosePluginWindow:input_type -> verdor.plugin.v1.ClosePluginWindowRequest
-	57,  // 117: verdor.plugin.v1.HostCallbackService.ListPluginWindows:input_type -> verdor.plugin.v1.ListPluginWindowsRequest
-	1,   // 118: verdor.plugin.v1.VerdorPluginService.Handshake:output_type -> verdor.plugin.v1.HandshakeResponse
-	3,   // 119: verdor.plugin.v1.VerdorPluginService.HealthCheck:output_type -> verdor.plugin.v1.HealthCheckResponse
-	6,   // 120: verdor.plugin.v1.VerdorPluginService.CallTool:output_type -> verdor.plugin.v1.CallToolResponse
-	11,  // 121: verdor.plugin.v1.VerdorPluginService.GetView:output_type -> verdor.plugin.v1.GetViewResponse
-	14,  // 122: verdor.plugin.v1.VerdorPluginService.InvokeAction:output_type -> verdor.plugin.v1.InvokeActionResponse
-	19,  // 123: verdor.plugin.v1.VerdorPluginService.RenderTui:output_type -> verdor.plugin.v1.RenderTuiResponse
-	24,  // 124: verdor.plugin.v1.VerdorPluginService.ResolveLinkCard:output_type -> verdor.plugin.v1.ResolveLinkCardResponse
-	27,  // 125: verdor.plugin.v1.VerdorPluginService.GetBoardStatus:output_type -> verdor.plugin.v1.GetBoardStatusResponse
-	122, // 126: verdor.plugin.v1.VerdorPluginService.OnEvent:output_type -> verdor.plugin.v1.OnEventResponse
-	123, // 127: verdor.plugin.v1.VerdorPluginService.ListSlashCommands:output_type -> verdor.plugin.v1.ListSlashCommandsResponse
-	124, // 128: verdor.plugin.v1.VerdorPluginService.InvokeSlashCommand:output_type -> verdor.plugin.v1.InvokeSlashCommandResponse
-	125, // 129: verdor.plugin.v1.VerdorPluginService.CompletePluginMention:output_type -> verdor.plugin.v1.CompletePluginMentionResponse
-	126, // 130: verdor.plugin.v1.VerdorPluginService.ResolvePluginMention:output_type -> verdor.plugin.v1.ResolvePluginMentionResponse
-	127, // 131: verdor.plugin.v1.VerdorPluginService.SuggestCommitMessage:output_type -> verdor.plugin.v1.SuggestCommitMessageResponse
-	128, // 132: verdor.plugin.v1.VerdorPluginService.GetArtifactTypeGuidance:output_type -> verdor.plugin.v1.GetArtifactTypeGuidanceResponse
-	129, // 133: verdor.plugin.v1.VerdorPluginService.ValidateArtifact:output_type -> verdor.plugin.v1.ValidateArtifactResponse
-	130, // 134: verdor.plugin.v1.VerdorPluginService.DiffArtifact:output_type -> verdor.plugin.v1.DiffArtifactResponse
-	131, // 135: verdor.plugin.v1.VerdorPluginService.MigrateArtifact:output_type -> verdor.plugin.v1.MigrateArtifactResponse
-	132, // 136: verdor.plugin.v1.VerdorPluginService.ExportArtifact:output_type -> verdor.plugin.v1.ExportArtifactResponse
-	16,  // 137: verdor.plugin.v1.VerdorPluginService.QueryData:output_type -> verdor.plugin.v1.QueryDataResponse
-	29,  // 138: verdor.plugin.v1.VerdorPluginService.TrackBoardStatus:output_type -> verdor.plugin.v1.TrackBoardStatusResponse
-	31,  // 139: verdor.plugin.v1.VerdorPluginService.UntrackBoardStatus:output_type -> verdor.plugin.v1.UntrackBoardStatusResponse
-	33,  // 140: verdor.plugin.v1.HostCallbackService.HttpFetch:output_type -> verdor.plugin.v1.HttpFetchResponse
-	35,  // 141: verdor.plugin.v1.HostCallbackService.GetSecret:output_type -> verdor.plugin.v1.GetSecretResponse
-	37,  // 142: verdor.plugin.v1.HostCallbackService.GetSetting:output_type -> verdor.plugin.v1.GetSettingResponse
-	39,  // 143: verdor.plugin.v1.HostCallbackService.EmitUiEffect:output_type -> verdor.plugin.v1.EmitUiEffectResponse
-	48,  // 144: verdor.plugin.v1.HostCallbackService.SendSessionPrompt:output_type -> verdor.plugin.v1.SendSessionPromptResponse
-	133, // 145: verdor.plugin.v1.HostCallbackService.SetSetting:output_type -> verdor.plugin.v1.SetSettingResponse
-	134, // 146: verdor.plugin.v1.HostCallbackService.DeleteSetting:output_type -> verdor.plugin.v1.DeleteSettingResponse
-	135, // 147: verdor.plugin.v1.HostCallbackService.ListSettings:output_type -> verdor.plugin.v1.ListSettingsResponse
-	136, // 148: verdor.plugin.v1.HostCallbackService.EmitPluginLog:output_type -> verdor.plugin.v1.EmitPluginLogResponse
-	137, // 149: verdor.plugin.v1.HostCallbackService.GetSessionContext:output_type -> verdor.plugin.v1.GetSessionContextResponse
-	138, // 150: verdor.plugin.v1.HostCallbackService.GetSessionRuntimeState:output_type -> verdor.plugin.v1.GetSessionRuntimeStateResponse
-	139, // 151: verdor.plugin.v1.HostCallbackService.ListScopedSessions:output_type -> verdor.plugin.v1.ListScopedSessionsResponse
-	140, // 152: verdor.plugin.v1.HostCallbackService.GetSessionRecap:output_type -> verdor.plugin.v1.GetSessionRecapResponse
-	141, // 153: verdor.plugin.v1.HostCallbackService.ListSessionCommands:output_type -> verdor.plugin.v1.ListSessionCommandsResponse
-	142, // 154: verdor.plugin.v1.HostCallbackService.ListSubSessions:output_type -> verdor.plugin.v1.ListSubSessionsResponse
-	143, // 155: verdor.plugin.v1.HostCallbackService.GetProjectTopology:output_type -> verdor.plugin.v1.GetProjectTopologyResponse
-	144, // 156: verdor.plugin.v1.HostCallbackService.ListWorkspaceDirectory:output_type -> verdor.plugin.v1.ListWorkspaceDirectoryResponse
-	145, // 157: verdor.plugin.v1.HostCallbackService.ReadWorkspaceFile:output_type -> verdor.plugin.v1.ReadWorkspaceFileResponse
-	146, // 158: verdor.plugin.v1.HostCallbackService.CompleteWorkspaceMention:output_type -> verdor.plugin.v1.CompleteWorkspaceMentionResponse
-	147, // 159: verdor.plugin.v1.HostCallbackService.ProposeWorkspaceEdit:output_type -> verdor.plugin.v1.ProposeWorkspaceEditResponse
-	148, // 160: verdor.plugin.v1.HostCallbackService.ApplyApprovedWorkspaceEdit:output_type -> verdor.plugin.v1.ApplyApprovedWorkspaceEditResponse
-	149, // 161: verdor.plugin.v1.HostCallbackService.GetGitSummary:output_type -> verdor.plugin.v1.GetGitSummaryResponse
-	150, // 162: verdor.plugin.v1.HostCallbackService.GetWorkspaceFileDiff:output_type -> verdor.plugin.v1.GetWorkspaceFileDiffResponse
-	151, // 163: verdor.plugin.v1.HostCallbackService.ListWorktreeTopology:output_type -> verdor.plugin.v1.ListWorktreeTopologyResponse
-	152, // 164: verdor.plugin.v1.HostCallbackService.RequestGitOperation:output_type -> verdor.plugin.v1.RequestGitOperationResponse
-	153, // 165: verdor.plugin.v1.HostCallbackService.GetUsageSummary:output_type -> verdor.plugin.v1.GetUsageSummaryResponse
-	154, // 166: verdor.plugin.v1.HostCallbackService.GetProviderQuota:output_type -> verdor.plugin.v1.GetProviderQuotaResponse
-	155, // 167: verdor.plugin.v1.HostCallbackService.RequestQuotaRefresh:output_type -> verdor.plugin.v1.RequestQuotaRefreshResponse
-	156, // 168: verdor.plugin.v1.HostCallbackService.GetHostCatalog:output_type -> verdor.plugin.v1.GetHostCatalogResponse
-	157, // 169: verdor.plugin.v1.HostCallbackService.ResolveModelMetadata:output_type -> verdor.plugin.v1.ResolveModelMetadataResponse
-	158, // 170: verdor.plugin.v1.HostCallbackService.ListAvailableSkills:output_type -> verdor.plugin.v1.ListAvailableSkillsResponse
-	159, // 171: verdor.plugin.v1.HostCallbackService.ReadSkillResource:output_type -> verdor.plugin.v1.ReadSkillResourceResponse
-	160, // 172: verdor.plugin.v1.HostCallbackService.ListMcpCatalog:output_type -> verdor.plugin.v1.ListMcpCatalogResponse
-	161, // 173: verdor.plugin.v1.HostCallbackService.ListBackgroundTaskStatus:output_type -> verdor.plugin.v1.ListBackgroundTaskStatusResponse
-	162, // 174: verdor.plugin.v1.HostCallbackService.UpdateEventSubscription:output_type -> verdor.plugin.v1.UpdateEventSubscriptionResponse
-	163, // 175: verdor.plugin.v1.HostCallbackService.GetEventRecoveryState:output_type -> verdor.plugin.v1.GetEventRecoveryStateResponse
-	164, // 176: verdor.plugin.v1.HostCallbackService.DeliverSessionTurn:output_type -> verdor.plugin.v1.DeliverSessionTurnResponse
-	165, // 177: verdor.plugin.v1.HostCallbackService.GetDeliveryResult:output_type -> verdor.plugin.v1.GetDeliveryResultResponse
-	166, // 178: verdor.plugin.v1.HostCallbackService.GetDeliveryQueue:output_type -> verdor.plugin.v1.GetDeliveryQueueResponse
-	167, // 179: verdor.plugin.v1.HostCallbackService.ListScopedArtifacts:output_type -> verdor.plugin.v1.ListScopedArtifactsResponse
-	168, // 180: verdor.plugin.v1.HostCallbackService.GetScopedArtifact:output_type -> verdor.plugin.v1.GetScopedArtifactResponse
-	169, // 181: verdor.plugin.v1.HostCallbackService.GetScopedArtifactVersion:output_type -> verdor.plugin.v1.GetScopedArtifactVersionResponse
-	170, // 182: verdor.plugin.v1.HostCallbackService.ReadArtifactBlobChunk:output_type -> verdor.plugin.v1.ReadArtifactBlobChunkResponse
-	171, // 183: verdor.plugin.v1.HostCallbackService.UploadPluginArtifactBlobChunk:output_type -> verdor.plugin.v1.UploadPluginArtifactBlobChunkResponse
-	172, // 184: verdor.plugin.v1.HostCallbackService.CreatePluginArtifact:output_type -> verdor.plugin.v1.CreatePluginArtifactResponse
-	173, // 185: verdor.plugin.v1.HostCallbackService.UpdatePluginArtifact:output_type -> verdor.plugin.v1.UpdatePluginArtifactResponse
-	174, // 186: verdor.plugin.v1.HostCallbackService.ListScopedComments:output_type -> verdor.plugin.v1.ListScopedCommentsResponse
-	175, // 187: verdor.plugin.v1.HostCallbackService.ReplyScopedComment:output_type -> verdor.plugin.v1.ReplyScopedCommentResponse
-	176, // 188: verdor.plugin.v1.HostCallbackService.ResolveScopedComment:output_type -> verdor.plugin.v1.ResolveScopedCommentResponse
-	42,  // 189: verdor.plugin.v1.HostCallbackService.GetAuthAccount:output_type -> verdor.plugin.v1.GetAuthAccountResponse
-	44,  // 190: verdor.plugin.v1.HostCallbackService.SaveAuthAccount:output_type -> verdor.plugin.v1.SaveAuthAccountResponse
-	46,  // 191: verdor.plugin.v1.HostCallbackService.ClearAuthAccount:output_type -> verdor.plugin.v1.ClearAuthAccountResponse
-	177, // 192: verdor.plugin.v1.HostCallbackService.ListGitCommits:output_type -> verdor.plugin.v1.ListGitCommitsResponse
-	178, // 193: verdor.plugin.v1.HostCallbackService.GetGitCommitDetail:output_type -> verdor.plugin.v1.GetGitCommitDetailResponse
-	179, // 194: verdor.plugin.v1.HostCallbackService.GetGitCommitFileDiff:output_type -> verdor.plugin.v1.GetGitCommitFileDiffResponse
-	180, // 195: verdor.plugin.v1.HostCallbackService.CompareGitRefs:output_type -> verdor.plugin.v1.CompareGitRefsResponse
-	52,  // 196: verdor.plugin.v1.HostCallbackService.OpenPluginWindow:output_type -> verdor.plugin.v1.OpenPluginWindowResponse
-	54,  // 197: verdor.plugin.v1.HostCallbackService.UpdatePluginWindow:output_type -> verdor.plugin.v1.UpdatePluginWindowResponse
-	56,  // 198: verdor.plugin.v1.HostCallbackService.ClosePluginWindow:output_type -> verdor.plugin.v1.ClosePluginWindowResponse
-	58,  // 199: verdor.plugin.v1.HostCallbackService.ListPluginWindows:output_type -> verdor.plugin.v1.ListPluginWindowsResponse
-	118, // [118:200] is the sub-list for method output_type
-	36,  // [36:118] is the sub-list for method input_type
-	36,  // [36:36] is the sub-list for extension type_name
-	36,  // [36:36] is the sub-list for extension extendee
-	0,   // [0:36] is the sub-list for field type_name
+	22,  // 14: verdor.plugin.v1.LinkCard.author:type_name -> verdor.plugin.v1.LinkCardAuthor
+	23,  // 15: verdor.plugin.v1.LinkCard.diff_stats:type_name -> verdor.plugin.v1.LinkCardDiffStats
+	24,  // 16: verdor.plugin.v1.ResolveLinkCardResponse.card:type_name -> verdor.plugin.v1.LinkCard
+	27,  // 17: verdor.plugin.v1.GetBoardStatusResponse.items:type_name -> verdor.plugin.v1.BoardStatusItem
+	61,  // 18: verdor.plugin.v1.TrackBoardStatusRequest.params:type_name -> verdor.plugin.v1.TrackBoardStatusRequest.ParamsEntry
+	27,  // 19: verdor.plugin.v1.TrackBoardStatusResponse.item:type_name -> verdor.plugin.v1.BoardStatusItem
+	27,  // 20: verdor.plugin.v1.TrackBoardStatusResponse.items:type_name -> verdor.plugin.v1.BoardStatusItem
+	27,  // 21: verdor.plugin.v1.UntrackBoardStatusResponse.items:type_name -> verdor.plugin.v1.BoardStatusItem
+	62,  // 22: verdor.plugin.v1.HttpFetchRequest.headers:type_name -> verdor.plugin.v1.HttpFetchRequest.HeadersEntry
+	63,  // 23: verdor.plugin.v1.HttpFetchResponse.headers:type_name -> verdor.plugin.v1.HttpFetchResponse.HeadersEntry
+	9,   // 24: verdor.plugin.v1.EmitUiEffectRequest.patches:type_name -> verdor.plugin.v1.ViewPatch
+	13,  // 25: verdor.plugin.v1.EmitUiEffectRequest.navigate_target:type_name -> verdor.plugin.v1.PluginUiNavigateTarget
+	42,  // 26: verdor.plugin.v1.GetAuthAccountResponse.account:type_name -> verdor.plugin.v1.PluginAuthAccountMeta
+	64,  // 27: verdor.plugin.v1.GetAuthAccountResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
+	42,  // 28: verdor.plugin.v1.SaveAuthAccountRequest.account:type_name -> verdor.plugin.v1.PluginAuthAccountMeta
+	42,  // 29: verdor.plugin.v1.SaveAuthAccountResponse.account:type_name -> verdor.plugin.v1.PluginAuthAccountMeta
+	64,  // 30: verdor.plugin.v1.SaveAuthAccountResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
+	64,  // 31: verdor.plugin.v1.ClearAuthAccountResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
+	64,  // 32: verdor.plugin.v1.OpenPluginWindowResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
+	51,  // 33: verdor.plugin.v1.UpdatePluginWindowRequest.summary:type_name -> verdor.plugin.v1.PluginWindowSummary
+	64,  // 34: verdor.plugin.v1.UpdatePluginWindowResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
+	64,  // 35: verdor.plugin.v1.ClosePluginWindowResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
+	52,  // 36: verdor.plugin.v1.ListPluginWindowsResponse.windows:type_name -> verdor.plugin.v1.PluginOpenWindowSnapshot
+	64,  // 37: verdor.plugin.v1.ListPluginWindowsResponse.error:type_name -> verdor.plugin.v1.PluginErrorInfo
+	0,   // 38: verdor.plugin.v1.VerdorPluginService.Handshake:input_type -> verdor.plugin.v1.HandshakeRequest
+	2,   // 39: verdor.plugin.v1.VerdorPluginService.HealthCheck:input_type -> verdor.plugin.v1.HealthCheckRequest
+	5,   // 40: verdor.plugin.v1.VerdorPluginService.CallTool:input_type -> verdor.plugin.v1.CallToolRequest
+	10,  // 41: verdor.plugin.v1.VerdorPluginService.GetView:input_type -> verdor.plugin.v1.GetViewRequest
+	12,  // 42: verdor.plugin.v1.VerdorPluginService.InvokeAction:input_type -> verdor.plugin.v1.InvokeActionRequest
+	17,  // 43: verdor.plugin.v1.VerdorPluginService.RenderTui:input_type -> verdor.plugin.v1.RenderTuiRequest
+	25,  // 44: verdor.plugin.v1.VerdorPluginService.ResolveLinkCard:input_type -> verdor.plugin.v1.ResolveLinkCardRequest
+	28,  // 45: verdor.plugin.v1.VerdorPluginService.GetBoardStatus:input_type -> verdor.plugin.v1.GetBoardStatusRequest
+	65,  // 46: verdor.plugin.v1.VerdorPluginService.OnEvent:input_type -> verdor.plugin.v1.OnEventRequest
+	66,  // 47: verdor.plugin.v1.VerdorPluginService.ListSlashCommands:input_type -> verdor.plugin.v1.ListSlashCommandsRequest
+	67,  // 48: verdor.plugin.v1.VerdorPluginService.InvokeSlashCommand:input_type -> verdor.plugin.v1.InvokeSlashCommandRequest
+	68,  // 49: verdor.plugin.v1.VerdorPluginService.CompletePluginMention:input_type -> verdor.plugin.v1.CompletePluginMentionRequest
+	69,  // 50: verdor.plugin.v1.VerdorPluginService.ResolvePluginMention:input_type -> verdor.plugin.v1.ResolvePluginMentionRequest
+	70,  // 51: verdor.plugin.v1.VerdorPluginService.SuggestCommitMessage:input_type -> verdor.plugin.v1.SuggestCommitMessageRequest
+	71,  // 52: verdor.plugin.v1.VerdorPluginService.GetArtifactTypeGuidance:input_type -> verdor.plugin.v1.GetArtifactTypeGuidanceRequest
+	72,  // 53: verdor.plugin.v1.VerdorPluginService.ValidateArtifact:input_type -> verdor.plugin.v1.ValidateArtifactRequest
+	73,  // 54: verdor.plugin.v1.VerdorPluginService.DiffArtifact:input_type -> verdor.plugin.v1.DiffArtifactRequest
+	74,  // 55: verdor.plugin.v1.VerdorPluginService.MigrateArtifact:input_type -> verdor.plugin.v1.MigrateArtifactRequest
+	75,  // 56: verdor.plugin.v1.VerdorPluginService.ExportArtifact:input_type -> verdor.plugin.v1.ExportArtifactRequest
+	15,  // 57: verdor.plugin.v1.VerdorPluginService.QueryData:input_type -> verdor.plugin.v1.QueryDataRequest
+	30,  // 58: verdor.plugin.v1.VerdorPluginService.TrackBoardStatus:input_type -> verdor.plugin.v1.TrackBoardStatusRequest
+	32,  // 59: verdor.plugin.v1.VerdorPluginService.UntrackBoardStatus:input_type -> verdor.plugin.v1.UntrackBoardStatusRequest
+	34,  // 60: verdor.plugin.v1.HostCallbackService.HttpFetch:input_type -> verdor.plugin.v1.HttpFetchRequest
+	36,  // 61: verdor.plugin.v1.HostCallbackService.GetSecret:input_type -> verdor.plugin.v1.GetSecretRequest
+	38,  // 62: verdor.plugin.v1.HostCallbackService.GetSetting:input_type -> verdor.plugin.v1.GetSettingRequest
+	40,  // 63: verdor.plugin.v1.HostCallbackService.EmitUiEffect:input_type -> verdor.plugin.v1.EmitUiEffectRequest
+	49,  // 64: verdor.plugin.v1.HostCallbackService.SendSessionPrompt:input_type -> verdor.plugin.v1.SendSessionPromptRequest
+	76,  // 65: verdor.plugin.v1.HostCallbackService.SetSetting:input_type -> verdor.plugin.v1.SetSettingRequest
+	77,  // 66: verdor.plugin.v1.HostCallbackService.DeleteSetting:input_type -> verdor.plugin.v1.DeleteSettingRequest
+	78,  // 67: verdor.plugin.v1.HostCallbackService.ListSettings:input_type -> verdor.plugin.v1.ListSettingsRequest
+	79,  // 68: verdor.plugin.v1.HostCallbackService.EmitPluginLog:input_type -> verdor.plugin.v1.EmitPluginLogRequest
+	80,  // 69: verdor.plugin.v1.HostCallbackService.GetSessionContext:input_type -> verdor.plugin.v1.GetSessionContextRequest
+	81,  // 70: verdor.plugin.v1.HostCallbackService.GetSessionRuntimeState:input_type -> verdor.plugin.v1.GetSessionRuntimeStateRequest
+	82,  // 71: verdor.plugin.v1.HostCallbackService.ListScopedSessions:input_type -> verdor.plugin.v1.ListScopedSessionsRequest
+	83,  // 72: verdor.plugin.v1.HostCallbackService.GetSessionRecap:input_type -> verdor.plugin.v1.GetSessionRecapRequest
+	84,  // 73: verdor.plugin.v1.HostCallbackService.ListSessionCommands:input_type -> verdor.plugin.v1.ListSessionCommandsRequest
+	85,  // 74: verdor.plugin.v1.HostCallbackService.ListSubSessions:input_type -> verdor.plugin.v1.ListSubSessionsRequest
+	86,  // 75: verdor.plugin.v1.HostCallbackService.GetProjectTopology:input_type -> verdor.plugin.v1.GetProjectTopologyRequest
+	87,  // 76: verdor.plugin.v1.HostCallbackService.ListWorkspaceDirectory:input_type -> verdor.plugin.v1.ListWorkspaceDirectoryRequest
+	88,  // 77: verdor.plugin.v1.HostCallbackService.ReadWorkspaceFile:input_type -> verdor.plugin.v1.ReadWorkspaceFileRequest
+	89,  // 78: verdor.plugin.v1.HostCallbackService.CompleteWorkspaceMention:input_type -> verdor.plugin.v1.CompleteWorkspaceMentionRequest
+	90,  // 79: verdor.plugin.v1.HostCallbackService.ProposeWorkspaceEdit:input_type -> verdor.plugin.v1.ProposeWorkspaceEditRequest
+	91,  // 80: verdor.plugin.v1.HostCallbackService.ApplyApprovedWorkspaceEdit:input_type -> verdor.plugin.v1.ApplyApprovedWorkspaceEditRequest
+	92,  // 81: verdor.plugin.v1.HostCallbackService.GetGitSummary:input_type -> verdor.plugin.v1.GetGitSummaryRequest
+	93,  // 82: verdor.plugin.v1.HostCallbackService.GetWorkspaceFileDiff:input_type -> verdor.plugin.v1.GetWorkspaceFileDiffRequest
+	94,  // 83: verdor.plugin.v1.HostCallbackService.ListWorktreeTopology:input_type -> verdor.plugin.v1.ListWorktreeTopologyRequest
+	95,  // 84: verdor.plugin.v1.HostCallbackService.RequestGitOperation:input_type -> verdor.plugin.v1.RequestGitOperationRequest
+	96,  // 85: verdor.plugin.v1.HostCallbackService.GetUsageSummary:input_type -> verdor.plugin.v1.GetUsageSummaryRequest
+	97,  // 86: verdor.plugin.v1.HostCallbackService.GetProviderQuota:input_type -> verdor.plugin.v1.GetProviderQuotaRequest
+	98,  // 87: verdor.plugin.v1.HostCallbackService.RequestQuotaRefresh:input_type -> verdor.plugin.v1.RequestQuotaRefreshRequest
+	99,  // 88: verdor.plugin.v1.HostCallbackService.GetHostCatalog:input_type -> verdor.plugin.v1.GetHostCatalogRequest
+	100, // 89: verdor.plugin.v1.HostCallbackService.ResolveModelMetadata:input_type -> verdor.plugin.v1.ResolveModelMetadataRequest
+	101, // 90: verdor.plugin.v1.HostCallbackService.ListAvailableSkills:input_type -> verdor.plugin.v1.ListAvailableSkillsRequest
+	102, // 91: verdor.plugin.v1.HostCallbackService.ReadSkillResource:input_type -> verdor.plugin.v1.ReadSkillResourceRequest
+	103, // 92: verdor.plugin.v1.HostCallbackService.ListMcpCatalog:input_type -> verdor.plugin.v1.ListMcpCatalogRequest
+	104, // 93: verdor.plugin.v1.HostCallbackService.ListBackgroundTaskStatus:input_type -> verdor.plugin.v1.ListBackgroundTaskStatusRequest
+	105, // 94: verdor.plugin.v1.HostCallbackService.UpdateEventSubscription:input_type -> verdor.plugin.v1.UpdateEventSubscriptionRequest
+	106, // 95: verdor.plugin.v1.HostCallbackService.GetEventRecoveryState:input_type -> verdor.plugin.v1.GetEventRecoveryStateRequest
+	107, // 96: verdor.plugin.v1.HostCallbackService.DeliverSessionTurn:input_type -> verdor.plugin.v1.DeliverSessionTurnRequest
+	108, // 97: verdor.plugin.v1.HostCallbackService.GetDeliveryResult:input_type -> verdor.plugin.v1.GetDeliveryResultRequest
+	109, // 98: verdor.plugin.v1.HostCallbackService.GetDeliveryQueue:input_type -> verdor.plugin.v1.GetDeliveryQueueRequest
+	110, // 99: verdor.plugin.v1.HostCallbackService.ListScopedArtifacts:input_type -> verdor.plugin.v1.ListScopedArtifactsRequest
+	111, // 100: verdor.plugin.v1.HostCallbackService.GetScopedArtifact:input_type -> verdor.plugin.v1.GetScopedArtifactRequest
+	112, // 101: verdor.plugin.v1.HostCallbackService.GetScopedArtifactVersion:input_type -> verdor.plugin.v1.GetScopedArtifactVersionRequest
+	113, // 102: verdor.plugin.v1.HostCallbackService.ReadArtifactBlobChunk:input_type -> verdor.plugin.v1.ReadArtifactBlobChunkRequest
+	114, // 103: verdor.plugin.v1.HostCallbackService.UploadPluginArtifactBlobChunk:input_type -> verdor.plugin.v1.UploadPluginArtifactBlobChunkRequest
+	115, // 104: verdor.plugin.v1.HostCallbackService.CreatePluginArtifact:input_type -> verdor.plugin.v1.CreatePluginArtifactRequest
+	116, // 105: verdor.plugin.v1.HostCallbackService.UpdatePluginArtifact:input_type -> verdor.plugin.v1.UpdatePluginArtifactRequest
+	117, // 106: verdor.plugin.v1.HostCallbackService.ListScopedComments:input_type -> verdor.plugin.v1.ListScopedCommentsRequest
+	118, // 107: verdor.plugin.v1.HostCallbackService.ReplyScopedComment:input_type -> verdor.plugin.v1.ReplyScopedCommentRequest
+	119, // 108: verdor.plugin.v1.HostCallbackService.ResolveScopedComment:input_type -> verdor.plugin.v1.ResolveScopedCommentRequest
+	43,  // 109: verdor.plugin.v1.HostCallbackService.GetAuthAccount:input_type -> verdor.plugin.v1.GetAuthAccountRequest
+	45,  // 110: verdor.plugin.v1.HostCallbackService.SaveAuthAccount:input_type -> verdor.plugin.v1.SaveAuthAccountRequest
+	47,  // 111: verdor.plugin.v1.HostCallbackService.ClearAuthAccount:input_type -> verdor.plugin.v1.ClearAuthAccountRequest
+	120, // 112: verdor.plugin.v1.HostCallbackService.ListGitCommits:input_type -> verdor.plugin.v1.ListGitCommitsRequest
+	121, // 113: verdor.plugin.v1.HostCallbackService.GetGitCommitDetail:input_type -> verdor.plugin.v1.GetGitCommitDetailRequest
+	122, // 114: verdor.plugin.v1.HostCallbackService.GetGitCommitFileDiff:input_type -> verdor.plugin.v1.GetGitCommitFileDiffRequest
+	123, // 115: verdor.plugin.v1.HostCallbackService.CompareGitRefs:input_type -> verdor.plugin.v1.CompareGitRefsRequest
+	53,  // 116: verdor.plugin.v1.HostCallbackService.OpenPluginWindow:input_type -> verdor.plugin.v1.OpenPluginWindowRequest
+	55,  // 117: verdor.plugin.v1.HostCallbackService.UpdatePluginWindow:input_type -> verdor.plugin.v1.UpdatePluginWindowRequest
+	57,  // 118: verdor.plugin.v1.HostCallbackService.ClosePluginWindow:input_type -> verdor.plugin.v1.ClosePluginWindowRequest
+	59,  // 119: verdor.plugin.v1.HostCallbackService.ListPluginWindows:input_type -> verdor.plugin.v1.ListPluginWindowsRequest
+	1,   // 120: verdor.plugin.v1.VerdorPluginService.Handshake:output_type -> verdor.plugin.v1.HandshakeResponse
+	3,   // 121: verdor.plugin.v1.VerdorPluginService.HealthCheck:output_type -> verdor.plugin.v1.HealthCheckResponse
+	6,   // 122: verdor.plugin.v1.VerdorPluginService.CallTool:output_type -> verdor.plugin.v1.CallToolResponse
+	11,  // 123: verdor.plugin.v1.VerdorPluginService.GetView:output_type -> verdor.plugin.v1.GetViewResponse
+	14,  // 124: verdor.plugin.v1.VerdorPluginService.InvokeAction:output_type -> verdor.plugin.v1.InvokeActionResponse
+	19,  // 125: verdor.plugin.v1.VerdorPluginService.RenderTui:output_type -> verdor.plugin.v1.RenderTuiResponse
+	26,  // 126: verdor.plugin.v1.VerdorPluginService.ResolveLinkCard:output_type -> verdor.plugin.v1.ResolveLinkCardResponse
+	29,  // 127: verdor.plugin.v1.VerdorPluginService.GetBoardStatus:output_type -> verdor.plugin.v1.GetBoardStatusResponse
+	124, // 128: verdor.plugin.v1.VerdorPluginService.OnEvent:output_type -> verdor.plugin.v1.OnEventResponse
+	125, // 129: verdor.plugin.v1.VerdorPluginService.ListSlashCommands:output_type -> verdor.plugin.v1.ListSlashCommandsResponse
+	126, // 130: verdor.plugin.v1.VerdorPluginService.InvokeSlashCommand:output_type -> verdor.plugin.v1.InvokeSlashCommandResponse
+	127, // 131: verdor.plugin.v1.VerdorPluginService.CompletePluginMention:output_type -> verdor.plugin.v1.CompletePluginMentionResponse
+	128, // 132: verdor.plugin.v1.VerdorPluginService.ResolvePluginMention:output_type -> verdor.plugin.v1.ResolvePluginMentionResponse
+	129, // 133: verdor.plugin.v1.VerdorPluginService.SuggestCommitMessage:output_type -> verdor.plugin.v1.SuggestCommitMessageResponse
+	130, // 134: verdor.plugin.v1.VerdorPluginService.GetArtifactTypeGuidance:output_type -> verdor.plugin.v1.GetArtifactTypeGuidanceResponse
+	131, // 135: verdor.plugin.v1.VerdorPluginService.ValidateArtifact:output_type -> verdor.plugin.v1.ValidateArtifactResponse
+	132, // 136: verdor.plugin.v1.VerdorPluginService.DiffArtifact:output_type -> verdor.plugin.v1.DiffArtifactResponse
+	133, // 137: verdor.plugin.v1.VerdorPluginService.MigrateArtifact:output_type -> verdor.plugin.v1.MigrateArtifactResponse
+	134, // 138: verdor.plugin.v1.VerdorPluginService.ExportArtifact:output_type -> verdor.plugin.v1.ExportArtifactResponse
+	16,  // 139: verdor.plugin.v1.VerdorPluginService.QueryData:output_type -> verdor.plugin.v1.QueryDataResponse
+	31,  // 140: verdor.plugin.v1.VerdorPluginService.TrackBoardStatus:output_type -> verdor.plugin.v1.TrackBoardStatusResponse
+	33,  // 141: verdor.plugin.v1.VerdorPluginService.UntrackBoardStatus:output_type -> verdor.plugin.v1.UntrackBoardStatusResponse
+	35,  // 142: verdor.plugin.v1.HostCallbackService.HttpFetch:output_type -> verdor.plugin.v1.HttpFetchResponse
+	37,  // 143: verdor.plugin.v1.HostCallbackService.GetSecret:output_type -> verdor.plugin.v1.GetSecretResponse
+	39,  // 144: verdor.plugin.v1.HostCallbackService.GetSetting:output_type -> verdor.plugin.v1.GetSettingResponse
+	41,  // 145: verdor.plugin.v1.HostCallbackService.EmitUiEffect:output_type -> verdor.plugin.v1.EmitUiEffectResponse
+	50,  // 146: verdor.plugin.v1.HostCallbackService.SendSessionPrompt:output_type -> verdor.plugin.v1.SendSessionPromptResponse
+	135, // 147: verdor.plugin.v1.HostCallbackService.SetSetting:output_type -> verdor.plugin.v1.SetSettingResponse
+	136, // 148: verdor.plugin.v1.HostCallbackService.DeleteSetting:output_type -> verdor.plugin.v1.DeleteSettingResponse
+	137, // 149: verdor.plugin.v1.HostCallbackService.ListSettings:output_type -> verdor.plugin.v1.ListSettingsResponse
+	138, // 150: verdor.plugin.v1.HostCallbackService.EmitPluginLog:output_type -> verdor.plugin.v1.EmitPluginLogResponse
+	139, // 151: verdor.plugin.v1.HostCallbackService.GetSessionContext:output_type -> verdor.plugin.v1.GetSessionContextResponse
+	140, // 152: verdor.plugin.v1.HostCallbackService.GetSessionRuntimeState:output_type -> verdor.plugin.v1.GetSessionRuntimeStateResponse
+	141, // 153: verdor.plugin.v1.HostCallbackService.ListScopedSessions:output_type -> verdor.plugin.v1.ListScopedSessionsResponse
+	142, // 154: verdor.plugin.v1.HostCallbackService.GetSessionRecap:output_type -> verdor.plugin.v1.GetSessionRecapResponse
+	143, // 155: verdor.plugin.v1.HostCallbackService.ListSessionCommands:output_type -> verdor.plugin.v1.ListSessionCommandsResponse
+	144, // 156: verdor.plugin.v1.HostCallbackService.ListSubSessions:output_type -> verdor.plugin.v1.ListSubSessionsResponse
+	145, // 157: verdor.plugin.v1.HostCallbackService.GetProjectTopology:output_type -> verdor.plugin.v1.GetProjectTopologyResponse
+	146, // 158: verdor.plugin.v1.HostCallbackService.ListWorkspaceDirectory:output_type -> verdor.plugin.v1.ListWorkspaceDirectoryResponse
+	147, // 159: verdor.plugin.v1.HostCallbackService.ReadWorkspaceFile:output_type -> verdor.plugin.v1.ReadWorkspaceFileResponse
+	148, // 160: verdor.plugin.v1.HostCallbackService.CompleteWorkspaceMention:output_type -> verdor.plugin.v1.CompleteWorkspaceMentionResponse
+	149, // 161: verdor.plugin.v1.HostCallbackService.ProposeWorkspaceEdit:output_type -> verdor.plugin.v1.ProposeWorkspaceEditResponse
+	150, // 162: verdor.plugin.v1.HostCallbackService.ApplyApprovedWorkspaceEdit:output_type -> verdor.plugin.v1.ApplyApprovedWorkspaceEditResponse
+	151, // 163: verdor.plugin.v1.HostCallbackService.GetGitSummary:output_type -> verdor.plugin.v1.GetGitSummaryResponse
+	152, // 164: verdor.plugin.v1.HostCallbackService.GetWorkspaceFileDiff:output_type -> verdor.plugin.v1.GetWorkspaceFileDiffResponse
+	153, // 165: verdor.plugin.v1.HostCallbackService.ListWorktreeTopology:output_type -> verdor.plugin.v1.ListWorktreeTopologyResponse
+	154, // 166: verdor.plugin.v1.HostCallbackService.RequestGitOperation:output_type -> verdor.plugin.v1.RequestGitOperationResponse
+	155, // 167: verdor.plugin.v1.HostCallbackService.GetUsageSummary:output_type -> verdor.plugin.v1.GetUsageSummaryResponse
+	156, // 168: verdor.plugin.v1.HostCallbackService.GetProviderQuota:output_type -> verdor.plugin.v1.GetProviderQuotaResponse
+	157, // 169: verdor.plugin.v1.HostCallbackService.RequestQuotaRefresh:output_type -> verdor.plugin.v1.RequestQuotaRefreshResponse
+	158, // 170: verdor.plugin.v1.HostCallbackService.GetHostCatalog:output_type -> verdor.plugin.v1.GetHostCatalogResponse
+	159, // 171: verdor.plugin.v1.HostCallbackService.ResolveModelMetadata:output_type -> verdor.plugin.v1.ResolveModelMetadataResponse
+	160, // 172: verdor.plugin.v1.HostCallbackService.ListAvailableSkills:output_type -> verdor.plugin.v1.ListAvailableSkillsResponse
+	161, // 173: verdor.plugin.v1.HostCallbackService.ReadSkillResource:output_type -> verdor.plugin.v1.ReadSkillResourceResponse
+	162, // 174: verdor.plugin.v1.HostCallbackService.ListMcpCatalog:output_type -> verdor.plugin.v1.ListMcpCatalogResponse
+	163, // 175: verdor.plugin.v1.HostCallbackService.ListBackgroundTaskStatus:output_type -> verdor.plugin.v1.ListBackgroundTaskStatusResponse
+	164, // 176: verdor.plugin.v1.HostCallbackService.UpdateEventSubscription:output_type -> verdor.plugin.v1.UpdateEventSubscriptionResponse
+	165, // 177: verdor.plugin.v1.HostCallbackService.GetEventRecoveryState:output_type -> verdor.plugin.v1.GetEventRecoveryStateResponse
+	166, // 178: verdor.plugin.v1.HostCallbackService.DeliverSessionTurn:output_type -> verdor.plugin.v1.DeliverSessionTurnResponse
+	167, // 179: verdor.plugin.v1.HostCallbackService.GetDeliveryResult:output_type -> verdor.plugin.v1.GetDeliveryResultResponse
+	168, // 180: verdor.plugin.v1.HostCallbackService.GetDeliveryQueue:output_type -> verdor.plugin.v1.GetDeliveryQueueResponse
+	169, // 181: verdor.plugin.v1.HostCallbackService.ListScopedArtifacts:output_type -> verdor.plugin.v1.ListScopedArtifactsResponse
+	170, // 182: verdor.plugin.v1.HostCallbackService.GetScopedArtifact:output_type -> verdor.plugin.v1.GetScopedArtifactResponse
+	171, // 183: verdor.plugin.v1.HostCallbackService.GetScopedArtifactVersion:output_type -> verdor.plugin.v1.GetScopedArtifactVersionResponse
+	172, // 184: verdor.plugin.v1.HostCallbackService.ReadArtifactBlobChunk:output_type -> verdor.plugin.v1.ReadArtifactBlobChunkResponse
+	173, // 185: verdor.plugin.v1.HostCallbackService.UploadPluginArtifactBlobChunk:output_type -> verdor.plugin.v1.UploadPluginArtifactBlobChunkResponse
+	174, // 186: verdor.plugin.v1.HostCallbackService.CreatePluginArtifact:output_type -> verdor.plugin.v1.CreatePluginArtifactResponse
+	175, // 187: verdor.plugin.v1.HostCallbackService.UpdatePluginArtifact:output_type -> verdor.plugin.v1.UpdatePluginArtifactResponse
+	176, // 188: verdor.plugin.v1.HostCallbackService.ListScopedComments:output_type -> verdor.plugin.v1.ListScopedCommentsResponse
+	177, // 189: verdor.plugin.v1.HostCallbackService.ReplyScopedComment:output_type -> verdor.plugin.v1.ReplyScopedCommentResponse
+	178, // 190: verdor.plugin.v1.HostCallbackService.ResolveScopedComment:output_type -> verdor.plugin.v1.ResolveScopedCommentResponse
+	44,  // 191: verdor.plugin.v1.HostCallbackService.GetAuthAccount:output_type -> verdor.plugin.v1.GetAuthAccountResponse
+	46,  // 192: verdor.plugin.v1.HostCallbackService.SaveAuthAccount:output_type -> verdor.plugin.v1.SaveAuthAccountResponse
+	48,  // 193: verdor.plugin.v1.HostCallbackService.ClearAuthAccount:output_type -> verdor.plugin.v1.ClearAuthAccountResponse
+	179, // 194: verdor.plugin.v1.HostCallbackService.ListGitCommits:output_type -> verdor.plugin.v1.ListGitCommitsResponse
+	180, // 195: verdor.plugin.v1.HostCallbackService.GetGitCommitDetail:output_type -> verdor.plugin.v1.GetGitCommitDetailResponse
+	181, // 196: verdor.plugin.v1.HostCallbackService.GetGitCommitFileDiff:output_type -> verdor.plugin.v1.GetGitCommitFileDiffResponse
+	182, // 197: verdor.plugin.v1.HostCallbackService.CompareGitRefs:output_type -> verdor.plugin.v1.CompareGitRefsResponse
+	54,  // 198: verdor.plugin.v1.HostCallbackService.OpenPluginWindow:output_type -> verdor.plugin.v1.OpenPluginWindowResponse
+	56,  // 199: verdor.plugin.v1.HostCallbackService.UpdatePluginWindow:output_type -> verdor.plugin.v1.UpdatePluginWindowResponse
+	58,  // 200: verdor.plugin.v1.HostCallbackService.ClosePluginWindow:output_type -> verdor.plugin.v1.ClosePluginWindowResponse
+	60,  // 201: verdor.plugin.v1.HostCallbackService.ListPluginWindows:output_type -> verdor.plugin.v1.ListPluginWindowsResponse
+	120, // [120:202] is the sub-list for method output_type
+	38,  // [38:120] is the sub-list for method input_type
+	38,  // [38:38] is the sub-list for extension type_name
+	38,  // [38:38] is the sub-list for extension extendee
+	0,   // [0:38] is the sub-list for field type_name
 }
 
 func init() { file_verdor_plugin_v1_plugin_proto_init() }
@@ -5471,15 +5604,15 @@ func file_verdor_plugin_v1_plugin_proto_init() {
 	file_verdor_plugin_v1_host_storage_proto_init()
 	file_verdor_plugin_v1_host_usage_proto_init()
 	file_verdor_plugin_v1_host_workspace_proto_init()
-	file_verdor_plugin_v1_plugin_proto_msgTypes[51].OneofWrappers = []any{}
 	file_verdor_plugin_v1_plugin_proto_msgTypes[53].OneofWrappers = []any{}
+	file_verdor_plugin_v1_plugin_proto_msgTypes[55].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_plugin_v1_plugin_proto_rawDesc), len(file_verdor_plugin_v1_plugin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   62,
+			NumMessages:   64,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

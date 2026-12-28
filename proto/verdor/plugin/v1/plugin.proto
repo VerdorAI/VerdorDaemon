@@ -342,6 +342,16 @@ message LinkCardField {
   bool mono = 3;
 }
 
+message LinkCardAuthor {
+  string name = 1;
+  string avatar_data_url = 2;
+}
+
+message LinkCardDiffStats {
+  uint32 additions = 1;
+  uint32 deletions = 2;
+}
+
 message LinkCard {
   string template = 1;
   string label = 2;
@@ -359,6 +369,8 @@ message LinkCard {
   string canonical_url = 14;
   string open_view_id = 15;
   bool open_sheet = 16;
+  LinkCardAuthor author = 17;
+  LinkCardDiffStats diff_stats = 18;
 }
 
 message ResolveLinkCardRequest {

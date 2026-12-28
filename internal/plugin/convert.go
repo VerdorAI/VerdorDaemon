@@ -400,6 +400,18 @@ func pluginLinkCardToCore(card *pluginv1.LinkCard) *corev1.LinkCard {
 			Mono:  f.GetMono(),
 		})
 	}
+	if a := card.GetAuthor(); a != nil && (strings.TrimSpace(a.GetName()) != "" || strings.TrimSpace(a.GetAvatarDataUrl()) != "") {
+		out.Author = &corev1.LinkCardAuthor{
+			Name:          a.GetName(),
+			AvatarDataUrl: a.GetAvatarDataUrl(),
+		}
+	}
+	if d := card.GetDiffStats(); d != nil && (d.GetAdditions() > 0 || d.GetDeletions() > 0) {
+		out.DiffStats = &corev1.LinkCardDiffStats{
+			Additions: d.GetAdditions(),
+			Deletions: d.GetDeletions(),
+		}
+	}
 	return out
 }
 
@@ -442,6 +454,18 @@ func coreLinkCardToPlugin(card *corev1.LinkCard) *pluginv1.LinkCard {
 			Value: f.GetValue(),
 			Mono:  f.GetMono(),
 		})
+	}
+	if a := card.GetAuthor(); a != nil && (strings.TrimSpace(a.GetName()) != "" || strings.TrimSpace(a.GetAvatarDataUrl()) != "") {
+		out.Author = &pluginv1.LinkCardAuthor{
+			Name:          a.GetName(),
+			AvatarDataUrl: a.GetAvatarDataUrl(),
+		}
+	}
+	if d := card.GetDiffStats(); d != nil && (d.GetAdditions() > 0 || d.GetDeletions() > 0) {
+		out.DiffStats = &pluginv1.LinkCardDiffStats{
+			Additions: d.GetAdditions(),
+			Deletions: d.GetDeletions(),
+		}
 	}
 	return out
 }
