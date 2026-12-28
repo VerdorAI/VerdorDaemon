@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -43,7 +44,24 @@ func newWSManualProxyMgr(t *testing.T, port uint16, applyTerminal bool, auth *co
 	return mgr
 }
 
+func wsClearAmbientProxyEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"HTTP_PROXY", "http_proxy",
+		"HTTPS_PROXY", "https_proxy",
+		"ALL_PROXY", "all_proxy",
+		"NO_PROXY", "no_proxy",
+		"NODE_USE_ENV_PROXY",
+	} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+	}
+}
+
 func TestWorkspaceGitProxyEnv_RemoteVsLocalAndSSHPreservation(t *testing.T) {
+	wsClearAmbientProxyEnv(t)
 	t.Setenv("HTTP_PROXY", "http://ambient-old:1111")
 	t.Setenv("GIT_SSH_COMMAND", "ssh -i /custom/id_ed25519 -o IdentitiesOnly=yes")
 
@@ -147,6 +165,7 @@ func TestWorkspaceGitProxyEnv_RemoteVsLocalAndSSHPreservation(t *testing.T) {
 }
 
 func TestSkillImportGitCloneUsesScopeAppProxyEnv(t *testing.T) {
+	wsClearAmbientProxyEnv(t)
 	t.Setenv("HTTP_PROXY", "http://ambient-old:1111")
 	t.Setenv("GIT_SSH_COMMAND", "ssh -i /custom/skill_key")
 

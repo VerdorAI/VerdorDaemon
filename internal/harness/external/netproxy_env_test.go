@@ -49,6 +49,22 @@ func envLookupExact(env []string, key string) (string, bool) {
 	return "", false
 }
 
+func clearAmbientProxyEnvForTest(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"HTTP_PROXY", "http_proxy",
+		"HTTPS_PROXY", "https_proxy",
+		"ALL_PROXY", "all_proxy",
+		"NO_PROXY", "no_proxy",
+		"NODE_USE_ENV_PROXY",
+	} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+	}
+}
+
 func assertLoopbackInNoProxy(t *testing.T, noProxy string) {
 	t.Helper()
 	for _, want := range []string{"localhost", "127.0.0.1", "::1", "[::1]"} {
@@ -59,6 +75,7 @@ func assertLoopbackInNoProxy(t *testing.T, noProxy string) {
 }
 
 func TestExternalHarnessEnvLayering_CaseShadowingAndLoopbackProtection(t *testing.T) {
+	clearAmbientProxyEnvForTest(t)
 	t.Setenv("HTTP_PROXY", "http://ambient-host:1111")
 	t.Setenv("https_proxy", "http://ambient-host:1111")
 	t.Setenv("NO_PROXY", "ambient.local")
@@ -149,6 +166,7 @@ func TestExternalHarnessEnvLayering_CaseShadowingAndLoopbackProtection(t *testin
 }
 
 func TestExternalHarnessDirectAndDisabledHarnessScopeStripsAmbientProxy(t *testing.T) {
+	clearAmbientProxyEnvForTest(t)
 	t.Setenv("HTTP_PROXY", "http://ambient-leak:3128")
 	t.Setenv("https_proxy", "http://ambient-leak:3128")
 
@@ -174,15 +192,22 @@ func TestExternalHarnessDirectAndDisabledHarnessScopeStripsAmbientProxy(t *testi
 	if _, exists := envLookupExact(envOff, "HTTPS_PROXY"); exists {
 		t.Fatalf("apply_to_harnesses=false leaked HTTPS_PROXY")
 	}
+	if _, exists := envLookupExact(envOff, "https_proxy"); exists {
+		t.Fatalf("apply_to_harnesses=false leaked https_proxy")
+	}
 
 	// nil manager 完全空安全。
 	envNil := buildProcessEnvWithProxy(nil, nil, nil)
 	if got, _ := envLookupExact(envNil, "HTTP_PROXY"); got != "http://ambient-leak:3128" {
 		t.Fatalf("nil proxy manager should preserve host env, got HTTP_PROXY=%q", got)
 	}
+	if got, _ := envLookupExact(envNil, "HTTPS_PROXY"); got != "http://ambient-leak:3128" {
+		t.Fatalf("nil proxy manager should preserve host env, got HTTPS_PROXY=%q", got)
+	}
 }
 
 func TestCodexBucketKeyEnvHashDistinguishesProxyEnv(t *testing.T) {
+	clearAmbientProxyEnvForTest(t)
 	bin := makeFakeExecutable(t, t.TempDir(), "codex")
 	mgrA := newManualProxyMgrForTest(t, "127.0.0.1", 7890, true, true)
 	mgrB := newManualProxyMgrForTest(t, "127.0.0.1", 7891, true, true)

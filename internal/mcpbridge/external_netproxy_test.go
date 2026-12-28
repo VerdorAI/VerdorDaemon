@@ -49,7 +49,24 @@ func newMCPManualProxyMgr(t *testing.T, host string, port uint16) *netproxy.Mana
 	return mgr
 }
 
+func mcpClearAmbientProxyEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"HTTP_PROXY", "http_proxy",
+		"HTTPS_PROXY", "https_proxy",
+		"ALL_PROXY", "all_proxy",
+		"NO_PROXY", "no_proxy",
+		"NODE_USE_ENV_PROXY",
+	} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+	}
+}
+
 func TestStdioMCPClientEmptyCfgEnvStillReceivesScopeAppProxyAndLoopback(t *testing.T) {
+	mcpClearAmbientProxyEnv(t)
 	t.Setenv("HTTP_PROXY", "http://ambient-old:1111")
 
 	proxyMgr := newMCPManualProxyMgr(t, "127.0.0.1", 7890)
