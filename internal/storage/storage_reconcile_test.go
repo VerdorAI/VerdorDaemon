@@ -44,7 +44,7 @@ func TestBuildSQLiteReadOnlyURICrossPlatform(t *testing.T) {
 		{
 			name:       "unc_network_path",
 			input:      `\\fileserver\share\agy\conversation_summaries.db`,
-			wantPrefix: "file://fileserver/share/agy/conversation_summaries.db?",
+			wantPrefix: "file:////fileserver/share/agy/conversation_summaries.db?",
 			wantHas:    "mode=ro",
 		},
 	}
@@ -59,6 +59,16 @@ func TestBuildSQLiteReadOnlyURICrossPlatform(t *testing.T) {
 			}
 			if strings.Contains(got, "immutable=1") {
 				t.Fatalf("read-only summaries URI must not set immutable=1 (would skip active WAL frames): %q", got)
+			}
+			// 将构造出的 URI 真正送入 modernc.org/sqlite 解析器校验，杜绝 invalid uri authority 假绿灯（R2-1）。
+			probeDB, openErr := sql.Open("sqlite", got)
+			if openErr != nil {
+				t.Fatalf("sql.Open rejected URI %q: %v", got, openErr)
+			}
+			pingErr := probeDB.Ping()
+			_ = probeDB.Close()
+			if pingErr != nil && strings.Contains(strings.ToLower(pingErr.Error()), "invalid uri authority") {
+				t.Fatalf("SQLite rejected URI authority for %q: %v", got, pingErr)
 			}
 		})
 	}

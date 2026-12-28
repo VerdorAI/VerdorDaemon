@@ -2180,16 +2180,17 @@ func (a *SessionActor) capabilities() *corev1.HarnessCapabilities {
 	if base == nil {
 		base = &corev1.HarnessCapabilities{}
 	}
+	hk := a.HarnessKind()
 	if a.rollback != nil {
 		a.applyEffectiveRollbackLimits()
 		rbCaps := a.rollback.Capabilities()
 		if a.currentHarness() != nil {
 			base.SupportsConversationRollback = rbCaps.SupportsConversation
 		} else {
-			requiresPreCapture := a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO &&
-				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_PI &&
-				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE &&
-				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_CODEX
+			requiresPreCapture := hk != corev1.HarnessKind_HARNESS_KIND_BAMBOO &&
+				hk != corev1.HarnessKind_HARNESS_KIND_PI &&
+				hk != corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE &&
+				hk != corev1.HarnessKind_HARNESS_KIND_CODEX
 			if requiresPreCapture && (a.resolveEffectiveMaxCheckpoints() == 0 || a.resolveEffectiveHeavyPreForkMaxCheckpoints() == 0) {
 				base.SupportsConversationRollback = false
 			}
@@ -2197,7 +2198,7 @@ func (a *SessionActor) capabilities() *corev1.HarnessCapabilities {
 		base.SupportsCheckpointUndo = rbCaps.SupportsFiles
 	}
 	if a.delivery.store != nil {
-		base = applyAuthoritativeDeliveryCapabilities(base, a.currentHarness(), a.session.HarnessKind, true)
+		base = applyAuthoritativeDeliveryCapabilities(base, a.currentHarness(), hk, true)
 	}
 	return base
 }

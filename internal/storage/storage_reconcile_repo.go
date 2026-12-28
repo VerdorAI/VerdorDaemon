@@ -122,12 +122,12 @@ func buildSQLiteReadOnlyURI(dbPath string) string {
 		Scheme:   "file",
 		RawQuery: "mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)",
 	}
-	// 显式保留 UNC 路径前导双斜杠（POSIX 上 filepath.Clean 会将 //host 折叠为 /host）。
+	// SQLite URI 规范（https://www.sqlite.org/uri.html §3.1）严禁非空且非 localhost 的 Authority，
+	// Windows UNC 路径必须保持空 Host 并以四斜杠形式编码为 file:////host/share/...（BUG 0197 R2-1）。
 	if strings.HasPrefix(raw, "//") && !strings.HasPrefix(raw, "///") {
 		rest := strings.TrimPrefix(raw, "//")
 		if host, p, ok := strings.Cut(rest, "/"); ok && host != "" {
-			u.Host = host
-			u.Path = filepath.ToSlash(filepath.Clean("/" + p))
+			u.Path = "//" + host + filepath.ToSlash(filepath.Clean("/"+p))
 			return u.String()
 		}
 	}
