@@ -367,7 +367,7 @@ func (t *agySubagentTracker) dismissForParentToolCallLocked(parentToolCallID str
 	var events []contracts.CanonicalEvent
 	for _, subID := range subIDs {
 		if entry := t.removeLocked(subID); entry != nil {
-			events = append(events, buildAgySubagentEvent(entry, "idle", "superseded", nowMs))
+			events = append(events, buildAgySubagentEvent(entry, "unknown", "superseded", nowMs))
 		}
 	}
 	return events

@@ -192,7 +192,8 @@ type SessionActor struct {
 	priorAskQuestionToolIDs             map[string]struct{}                         // 已结束历史回合中发起过的 ask_question 工具调用 ID，防止上游在后续回答轮补发旧 tool_call_update(in_progress) 误重新置 waitingForDecision=true
 	drainingTurnID           string                                      // 用户中断后等待底层驱动释放 activeTurn 的排空轮次 ID（BUG 0098）
 	earlyCanceledApprovals map[string]earlyApprovalCancel                // 暂存先于 ApprovalRequested 到达的底层取消事件，消除异步竞态导致的永久 pending 僵尸卡
-	externalSubagents      map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
+	externalSubagents           map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
+	externalSubagentOriginTurns map[string]string                           // 外部子代理最近一次进入活跃态的归属回合 ID（区分本轮等待物与跨回合保护源，仅主循环读写）
 	activePlans            map[string]*corev1.SessionPlanSnapshot      // 当前会话活跃执行计划内存投影（键为 planSlotKey(subagentID, planID)，仅由 Actor 主循环读写，design/0075）
 	cachedCommands         atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
 	pendingModeSwitch      *pendingPermissionModeSwitch                // 待在工具完成安全边界触发的权限模式重启续跑任务
@@ -464,6 +465,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		approvalExecutions:            make(map[string]*corev1.ApprovalExecution),
 		earlyCanceledApprovals:        make(map[string]earlyApprovalCancel),
 		externalSubagents:             make(map[string]*corev1.ExternalSubagentSnapshot),
+		externalSubagentOriginTurns:   make(map[string]string),
 		activePlans:                   make(map[string]*corev1.SessionPlanSnapshot),
 		harnessKindMirror:             rec.HarnessKind,
 		providerIDMirror:              effectiveProviderID,
@@ -2054,6 +2056,16 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 		case frame := <-a.liveFrameCh:
 			if bg := frame.GetBackgroundTaskUpdated(); bg != nil {
 				a.trackObservedTaskLiveness(bg)
+				becameActive, clearedBlocker := a.trackObservedTaskForForeground(bg)
+				if becameActive {
+					a.noteAsyncWaiterDispatched()
+				}
+				if becameActive || clearedBlocker {
+					a.evaluateForegroundPhaseLocked(frame.GetTimestampUnixMs(), true)
+				}
+				if clearedBlocker {
+					a.maybeTriggerPendingCutoverAfterWaiterCleared(nil)
+				}
 			}
 			a.fanoutLiveFrame(frame)
 		case env := <-a.harnessEvents:

@@ -712,7 +712,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			approvalID = "apr_" + uuid.NewString()
 		}
 		if a.pendingModeSwitch != nil && a.pendingModeSwitch.isYOLO {
-			if len(a.activeToolCalls) == 0 {
+			if len(a.activeToolCalls) == 0 && !a.hasTurnBlockingAsyncWaiters() {
 				_ = a.executeMidTurnModeCutover(ctx)
 				return
 			}
@@ -1175,6 +1175,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 		}
 		prevSnap := a.externalSubagents[subID]
+		wasSubActive := prevSnap != nil && isSubagentActiveState(prevSnap.GetState())
 		snap := &corev1.ExternalSubagentSnapshot{
 			SubagentId:       subID,
 			ParentSubagentId: ev.ParentSubagentID,
@@ -1191,6 +1192,17 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		runtimesnapshot.FillSubagentMetadata(snap, prevSnap)
 		a.externalSubagents[subID] = proto.Clone(snap).(*corev1.ExternalSubagentSnapshot)
+		nowSubActive := isSubagentActiveState(snap.GetState())
+		if a.externalSubagentOriginTurns == nil {
+			a.externalSubagentOriginTurns = make(map[string]string)
+		}
+		if nowSubActive {
+			if !wasSubActive {
+				a.externalSubagentOriginTurns[subID] = a.session.ActiveTurnID
+			}
+		} else {
+			delete(a.externalSubagentOriginTurns, subID)
+		}
 		a.syncExternalSubagentsMirror()
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -1203,9 +1215,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "subagent_updated", frame, nil, nil)
-		nowSubActive := isSubagentActiveState(snap.GetState())
 		if nowSubActive {
-			a.noteAsyncWaiterDispatched()
+			originTurn := a.externalSubagentOriginTurns[subID]
+			if originTurn == "" || originTurn == a.session.ActiveTurnID {
+				a.noteAsyncWaiterDispatched()
+			}
 		}
 		// 仅当子代理明确进入终态（idle / failed / cancelled）时清理其残留工具槽位（state == null 或 unknown 不代表工具已停止，严禁提前触发热切）。
 		clearedSubTools := false

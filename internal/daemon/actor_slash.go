@@ -356,11 +356,13 @@ func (a *SessionActor) commitStartedSlashTurn(
 	a.turnUsageEmitted = false
 	a.activeToolCalls = make(map[string]struct{})
 	a.harnessApprovalIDs = make(map[string]struct{})
+	a.pendingExternalApprovalIDs = make(map[string]struct{})
+	a.resetTurnForegroundTracking(nowMs, true)
 	if a.promptSuggestion != "" || a.promptSuggestionTurnID != "" {
 		a.promptSuggestion = ""
 		a.promptSuggestionTurnID = ""
-		a.publishRuntimeStateChanged()
 	}
+	a.publishRuntimeStateChanged()
 
 	a.recordAndFanout(frame)
 	a.idemp.Put(cmdID, cmdAckRecord{
@@ -371,11 +373,12 @@ func (a *SessionActor) commitStartedSlashTurn(
 
 	if a.noticeBus != nil {
 		a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
-			SessionId:  a.sessionID,
-			Action:     "turn_started",
-			Title:      a.session.Title,
-			TurnStatus: a.session.TurnStatus,
-			LatestSeq:  seq,
+			SessionId:       a.sessionID,
+			Action:          "turn_started",
+			Title:           a.session.Title,
+			TurnStatus:      a.session.TurnStatus,
+			LatestSeq:       seq,
+			ForegroundPhase: a.foregroundPhase,
 		})
 	}
 	if a.parentSessionID != "" && a.SubSessionState() != contracts.SubSessionStateRunning {

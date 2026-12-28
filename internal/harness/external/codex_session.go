@@ -1070,7 +1070,7 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 	}
 }
 
-func (s *codexSession) registerCollabThreadsLocked(subID string, receiverThreads []string, agentsStates map[string]codexCollabSt, agentThreadID string) {
+func (s *codexSession) registerCollabThreadsLocked(subID string, receiverThreads []string, agentsStates map[string]codexCollabSt, agentThreadID string, overwrite bool) {
 	if subID == "" {
 		return
 	}
@@ -1080,11 +1080,13 @@ func (s *codexSession) registerCollabThreadsLocked(subID string, receiverThreads
 	parentTID := strings.TrimSpace(s.threadID)
 	bind := func(raw string) {
 		clean := strings.TrimSpace(raw)
-		if clean == "" {
+		if clean == "" || clean == parentTID {
 			return
 		}
-		s.collabThreadToSubID[clean] = subID
-		if !s.closed && s.conn != nil && clean != parentTID {
+		if overwrite || s.collabThreadToSubID[clean] == "" {
+			s.collabThreadToSubID[clean] = subID
+		}
+		if !s.closed && s.conn != nil {
 			s.conn.attachChildThread(clean, s)
 		}
 	}
@@ -1095,6 +1097,37 @@ func (s *codexSession) registerCollabThreadsLocked(subID string, receiverThreads
 		bind(tid)
 	}
 	bind(agentThreadID)
+}
+
+func collectCollabThreadIDs(item codexItemEntry, parentTID string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(raw string) {
+		clean := strings.TrimSpace(raw)
+		if clean == "" || clean == parentTID {
+			return
+		}
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	for _, tid := range item.ReceiverThreads {
+		add(tid)
+	}
+	if len(item.AgentsStates) > 0 {
+		keys := make([]string, 0, len(item.AgentsStates))
+		for tid := range item.AgentsStates {
+			keys = append(keys, tid)
+		}
+		sort.Strings(keys)
+		for _, tid := range keys {
+			add(tid)
+		}
+	}
+	add(item.AgentThreadID)
+	return out
 }
 
 func (s *codexSession) scopedEmitterForThread(threadID string) (harness.ScopedEmitter, string) {
@@ -1166,10 +1199,9 @@ func (s *codexSession) handleItemStartedForThreadTurn(threadID, serverTurnID str
 		inBytes, _ := json.Marshal(map[string]any{"query": item.Query})
 		s.recordToolStartScoped(subID, item.ID, "web_search", string(inBytes))
 	case "collabAgentToolCall":
-		subID := "codex-collab:" + item.ID
-		if len(item.ReceiverThreads) > 0 && strings.TrimSpace(item.ReceiverThreads[0]) != "" {
-			subID = "codex-thread:" + strings.TrimSpace(item.ReceiverThreads[0])
-		}
+		normTool := strings.ToLower(strings.TrimSpace(item.Tool))
+		isControl := isCodexCollabControlTool(item.Tool)
+		modelID, modelProvider := s.extractCodexSubagentModel(item)
 		s.stateMu.Lock()
 		if s.collabSubagentIDs == nil {
 			s.collabSubagentIDs = make(map[string]string)
@@ -1177,23 +1209,79 @@ func (s *codexSession) handleItemStartedForThreadTurn(threadID, serverTurnID str
 		if s.collabSubagentSeen == nil {
 			s.collabSubagentSeen = make(map[string]struct{})
 		}
-		_, alreadySeen := s.collabSubagentSeen[subID]
+		if s.collabThreadToSubID == nil {
+			s.collabThreadToSubID = make(map[string]string)
+		}
+		parentTID := strings.TrimSpace(s.threadID)
+		targetThreads := collectCollabThreadIDs(item, parentTID)
+
+		if isControl {
+			type controlEmit struct {
+				subID       string
+				alreadySeen bool
+			}
+			var toEmit []controlEmit
+			for _, tid := range targetThreads {
+				resolved := s.collabThreadToSubID[tid]
+				if resolved == "" {
+					resolved = "codex-thread:" + tid
+					s.collabThreadToSubID[tid] = resolved
+				}
+				if !s.closed && s.conn != nil {
+					s.conn.attachChildThread(tid, s)
+				}
+				_, alreadySeen := s.collabSubagentSeen[resolved]
+				if normTool == "send_input" || normTool == "resume_agent" {
+					s.collabSubagentSeen[resolved] = struct{}{}
+					toEmit = append(toEmit, controlEmit{subID: resolved, alreadySeen: alreadySeen})
+				}
+			}
+			if len(targetThreads) == 1 {
+				s.collabSubagentIDs[item.ID] = s.collabThreadToSubID[targetThreads[0]]
+			}
+			s.stateMu.Unlock()
+			// wait / close_agent 在 item/started 阶段绝不新建重复卡、不覆写原标题、不把已终态子代理闪回 running（BUG 0195）。
+			if normTool == "wait" || normTool == "close_agent" {
+				return
+			}
+			for _, target := range toEmit {
+				subTitle := utility.FirstNonBlank(item.Tool, "Codex Subagent")
+				if target.alreadySeen {
+					subTitle = ""
+				}
+				s.emitter.Emit(contracts.CanonicalEvent{
+					Kind:                  contracts.CanonicalEventSubagentUpdated,
+					SubagentID:            target.subID,
+					ParentToolCallID:      item.ID,
+					RecognitionTier:       "acp_native",
+					SubagentTitle:         subTitle,
+					SubagentDescription:   strings.TrimSpace(item.Prompt),
+					SubagentModel:         modelID,
+					SubagentModelProvider: modelProvider,
+					SubagentState:         "running",
+				})
+			}
+			return
+		}
+
+		subID := "codex-collab:" + item.ID
+		if len(targetThreads) > 0 {
+			if existing := s.collabThreadToSubID[targetThreads[0]]; existing != "" {
+				subID = existing
+			} else {
+				subID = "codex-thread:" + targetThreads[0]
+			}
+		}
 		s.collabSubagentSeen[subID] = struct{}{}
 		s.collabSubagentIDs[item.ID] = subID
-		s.registerCollabThreadsLocked(subID, item.ReceiverThreads, item.AgentsStates, item.AgentThreadID)
+		s.registerCollabThreadsLocked(subID, item.ReceiverThreads, item.AgentsStates, item.AgentThreadID, false)
 		s.stateMu.Unlock()
-		subTitle := utility.FirstNonBlank(item.Tool, "Codex Subagent")
-		if alreadySeen && isCodexCollabControlTool(item.Tool) {
-			// wait / send_input / close_agent / resume_agent 仅控制既有子代理，留空让上游保留原任务标题。
-			subTitle = ""
-		}
-		modelID, modelProvider := s.extractCodexSubagentModel(item)
 		s.emitter.Emit(contracts.CanonicalEvent{
 			Kind:                  contracts.CanonicalEventSubagentUpdated,
 			SubagentID:            subID,
 			ParentToolCallID:      item.ID,
 			RecognitionTier:       "acp_native",
-			SubagentTitle:         subTitle,
+			SubagentTitle:         utility.FirstNonBlank(item.Tool, "Codex Subagent"),
 			SubagentDescription:   strings.TrimSpace(item.Prompt),
 			SubagentModel:         modelID,
 			SubagentModelProvider: modelProvider,
@@ -1207,7 +1295,7 @@ func (s *codexSession) handleItemStartedForThreadTurn(threadID, serverTurnID str
 				subID = existing
 			}
 		}
-		s.registerCollabThreadsLocked(subID, nil, nil, item.AgentThreadID)
+		s.registerCollabThreadsLocked(subID, nil, nil, item.AgentThreadID, false)
 		s.stateMu.Unlock()
 		modelID, modelProvider := s.extractCodexSubagentModel(item)
 		s.emitter.Emit(contracts.CanonicalEvent{
@@ -1303,16 +1391,99 @@ func (s *codexSession) handleItemCompletedForThreadTurn(threadID, serverTurnID s
 	case "webSearch":
 		s.recordToolEndScoped(subID, item.ID, "web_search", item.Query, false, nil)
 	case "collabAgentToolCall":
+		normTool := strings.ToLower(strings.TrimSpace(item.Tool))
+		isControl := isCodexCollabControlTool(item.Tool)
+		modelID, modelProvider := s.extractCodexSubagentModel(item)
 		s.stateMu.Lock()
-		collabSubID := s.collabSubagentIDs[item.ID]
+		mappedSubID := s.collabSubagentIDs[item.ID]
 		delete(s.collabSubagentIDs, item.ID)
+		parentTID := strings.TrimSpace(s.threadID)
+		targetThreads := collectCollabThreadIDs(item, parentTID)
+		if isControl && len(targetThreads) > 0 {
+			if s.collabThreadToSubID == nil {
+				s.collabThreadToSubID = make(map[string]string)
+			}
+			type threadTarget struct {
+				tid   string
+				subID string
+			}
+			targets := make([]threadTarget, 0, len(targetThreads))
+			for _, tid := range targetThreads {
+				resolved := s.collabThreadToSubID[tid]
+				if resolved == "" {
+					if len(targetThreads) == 1 && mappedSubID != "" {
+						resolved = mappedSubID
+					} else {
+						resolved = "codex-thread:" + tid
+					}
+					s.collabThreadToSubID[tid] = resolved
+				}
+				if !s.closed && s.conn != nil {
+					s.conn.attachChildThread(tid, s)
+				}
+				targets = append(targets, threadTarget{tid: tid, subID: resolved})
+			}
+			s.stateMu.Unlock()
+
+			itemStatus := strings.ToLower(strings.TrimSpace(item.Status))
+			for _, tgt := range targets {
+				st, hasSt := item.AgentsStates[tgt.tid]
+				if hasSt {
+					if msg := strings.TrimSpace(st.Message); msg != "" {
+						s.emitter.Emit(contracts.CanonicalEvent{
+							Kind:             contracts.CanonicalEventSubagentMessage,
+							ItemID:           "codex-collab-msg-" + item.ID + "-" + tgt.tid,
+							SenderSubagentID: tgt.subID,
+							TextDelta:        msg,
+							IsMessageChunk:   false,
+						})
+					}
+				}
+				var (
+					subState   string
+					idleReason string
+				)
+				switch {
+				case normTool == "close_agent" && itemStatus != "failed" && itemStatus != "declined":
+					subState, idleReason = "cancelled", "cancelled"
+				case hasSt && strings.TrimSpace(st.Status) != "":
+					subState, idleReason = resolveCodexSingleAgentState(st.Status)
+				case normTool == "wait" && itemStatus != "failed" && itemStatus != "declined" && itemStatus != "cancelled" && itemStatus != "canceled":
+					// wait 返回但该子线程无状态更新（例如仅超时返回）时，绝不把运行中子代理误结为 idle。
+					continue
+				default:
+					subState, idleReason = resolveCodexCollabCompletedState(item)
+				}
+				s.emitter.Emit(contracts.CanonicalEvent{
+					Kind:                  contracts.CanonicalEventSubagentUpdated,
+					SubagentID:            tgt.subID,
+					ParentToolCallID:      item.ID,
+					RecognitionTier:       "acp_native",
+					SubagentModel:         modelID,
+					SubagentModelProvider: modelProvider,
+					SubagentState:         subState,
+					SubagentIdleReason:    idleReason,
+				})
+			}
+			return
+		}
+
+		collabSubID := mappedSubID
 		if collabSubID == "" {
 			collabSubID = "codex-collab:" + item.ID
-			if len(item.ReceiverThreads) > 0 && strings.TrimSpace(item.ReceiverThreads[0]) != "" {
-				collabSubID = "codex-thread:" + strings.TrimSpace(item.ReceiverThreads[0])
+			if len(targetThreads) > 0 {
+				if existing := s.collabThreadToSubID[targetThreads[0]]; existing != "" {
+					collabSubID = existing
+				} else {
+					collabSubID = "codex-thread:" + targetThreads[0]
+				}
 			}
 		}
-		s.registerCollabThreadsLocked(collabSubID, item.ReceiverThreads, item.AgentsStates, item.AgentThreadID)
+		if s.collabSubagentSeen == nil {
+			s.collabSubagentSeen = make(map[string]struct{})
+		}
+		s.collabSubagentSeen[collabSubID] = struct{}{}
+		s.registerCollabThreadsLocked(collabSubID, item.ReceiverThreads, item.AgentsStates, item.AgentThreadID, false)
 		s.stateMu.Unlock()
 		if len(item.AgentsStates) > 0 {
 			keys := make([]string, 0, len(item.AgentsStates))
@@ -1333,7 +1504,6 @@ func (s *codexSession) handleItemCompletedForThreadTurn(threadID, serverTurnID s
 			}
 		}
 		subState, idleReason := resolveCodexCollabCompletedState(item)
-		modelID, modelProvider := s.extractCodexSubagentModel(item)
 		s.emitter.Emit(contracts.CanonicalEvent{
 			Kind:                  contracts.CanonicalEventSubagentUpdated,
 			SubagentID:            collabSubID,
@@ -1377,6 +1547,20 @@ func (s *codexSession) extractCodexSubagentModel(item codexItemEntry) (string, s
 		provider = strings.TrimSpace(nativeCfg.ResolveModelProvider(modelID))
 	}
 	return modelID, provider
+}
+
+func resolveCodexSingleAgentState(rawStatus string) (state string, idleReason string) {
+	agentStatus := strings.ToLower(strings.TrimSpace(rawStatus))
+	switch agentStatus {
+	case "running", "pending_init", "in_progress":
+		return "running", ""
+	case "errored", "failed", "declined":
+		return "failed", agentStatus
+	case "cancelled", "canceled", "closed", "interrupted":
+		return "cancelled", agentStatus
+	default:
+		return "idle", utility.FirstNonBlank(rawStatus, "completed")
+	}
 }
 
 func resolveCodexCollabCompletedState(item codexItemEntry) (state string, idleReason string) {

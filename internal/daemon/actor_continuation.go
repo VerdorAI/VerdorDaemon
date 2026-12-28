@@ -587,6 +587,7 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 		registerSinkSessionSecret(a.bgSink, a.sessionID, req.candMCPToken)
 	}
 	if oldHarness != nil {
+		a.convergeExternalSubagentsOnHarnessClosed(req.ctx, "harness_closed")
 		a.scheduleReconcileHarnessClosed("harness_closed", true)
 	}
 
@@ -616,7 +617,11 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 	a.activeToolCalls = make(map[string]struct{})
 	a.boundApprovalToolCallIDs = make(map[string]string)
 	a.harnessApprovalIDs = make(map[string]struct{})
+	a.pendingExternalApprovalIDs = make(map[string]struct{})
 	a.externalSubagents = make(map[string]*corev1.ExternalSubagentSnapshot)
+	a.externalSubagentOriginTurns = make(map[string]string)
+	a.syncExternalSubagentsMirror()
+	a.resetTurnForegroundTracking(time.Now().UnixMilli(), req.targetTurnID != "")
 	a.pendingModeSwitch = nil
 	a.pendingWorkspaceSync = nil
 	a.stopWorkspaceSyncTimer()
@@ -649,11 +654,12 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 	// 7. 通知全局会话列表刷新。
 	if a.noticeBus != nil {
 		a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
-			SessionId:  a.sessionID,
-			Action:     "continuation_committed",
-			Title:      a.session.Title,
-			TurnStatus: a.session.TurnStatus,
-			LatestSeq:  a.session.LatestSeq,
+			SessionId:       a.sessionID,
+			Action:          "continuation_committed",
+			Title:           a.session.Title,
+			TurnStatus:      a.session.TurnStatus,
+			LatestSeq:       a.session.LatestSeq,
+			ForegroundPhase: a.foregroundPhase,
 		})
 	}
 

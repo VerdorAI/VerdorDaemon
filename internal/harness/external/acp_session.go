@@ -178,8 +178,9 @@ type acpSession struct {
 	exitErr                 error                                       // 子进程 Wait 返回的退出错误
 	exited                  bool                                        // 标记子进程已退出
 
-	closedCh     chan struct{} // Close 或父进程退出时立即关闭的停机广播通道
-	eventsClosed chan struct{} // events 通道关闭前先关闭的解除阻塞信号通道
+	closedCh        chan struct{} // Close 或父进程退出时立即关闭的停机广播通道
+	explicitCloseCh chan struct{} // 仅由外部调用 Close() 主动抛弃会话时关闭，用于解除 emit 阻塞且不丢弃崩溃终态事件（受 mu 懒初始化）
+	eventsClosed    chan struct{} // events 通道关闭前先关闭的解除阻塞信号通道
 	procWaitDone chan struct{} // 进程退出且 proc.Wait() 完成后关闭的通道（共享模式下引用 sharedConn.procWaitDone）
 	watchDone    chan struct{} // 1:1 独占模式 watchProcess 协程完全退出后关闭的通道
 	closeOnce    sync.Once     // 确保 Close 幂等执行一次的同步原语
@@ -190,6 +191,13 @@ type acpSession struct {
 // ==============================
 // 私有会话生命周期与回合调度方法
 // ==============================
+
+func (s *acpSession) explicitCloseChanLocked() chan struct{} {
+	if s.explicitCloseCh == nil {
+		s.explicitCloseCh = make(chan struct{})
+	}
+	return s.explicitCloseCh
+}
 
 func (s *acpSession) allowsPromptImage() bool {
 	return !s.promptImageKnown || s.supportsPromptImage
@@ -1333,6 +1341,8 @@ func (s *acpSession) Close(ctx context.Context) error {
 
 		s.mu.Lock()
 		s.closing = true
+		explicitCloseCh := s.explicitCloseChanLocked()
+		close(explicitCloseCh)
 		s.earlySubagentUpdates = nil
 		s.earlySubagentOrder = nil
 		s.subagentMessageRoutes = nil
@@ -1649,6 +1659,11 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 			}
 		}
 	}
+	if s.closing {
+		s.mu.Unlock()
+		return
+	}
+	explicitCloseCh := s.explicitCloseChanLocked()
 	if ev.ExternalSessionID == "" {
 		ev.ExternalSessionID = s.externalSessionID
 	}
@@ -1684,11 +1699,14 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 		case s.events <- consumeEv:
 		case <-s.eventsClosed:
 			return
+		case <-explicitCloseCh:
+			return
 		}
 	}
 	select {
 	case s.events <- ev:
 	case <-s.eventsClosed:
+	case <-explicitCloseCh:
 	}
 }
 

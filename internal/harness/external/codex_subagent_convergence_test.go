@@ -1,6 +1,7 @@
 package external
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -37,32 +38,51 @@ func TestBug0195CodexChildTurnLifecycleAndWaitTitlePreservation(t *testing.T) {
 		collabSubagentSeen:  make(map[string]struct{}),
 	}
 
-	// 1. spawn_agent 创建子代理并建立 thread-child -> codex-thread:thread-child 路由
+	// 1. 真实协议：spawn_agent item/started 无 ReceiverThreads -> 使用 codex-collab:item-spawn-1
 	sess.handleItemStartedForThreadTurn("thread-parent", "srv-turn-1", codexItemEntry{
+		ID:     "item-spawn-1",
+		Type:   "collabAgentToolCall",
+		Tool:   "spawn_agent",
+		Prompt: "Audit architecture",
+	})
+	// item/completed 补回 ReceiverThreads=["thread-child"] 且保持 running，绑定到原 codex-collab:item-spawn-1
+	sess.handleItemCompletedForThreadTurn("thread-parent", "srv-turn-1", codexItemEntry{
 		ID:              "item-spawn-1",
 		Type:            "collabAgentToolCall",
 		Tool:            "spawn_agent",
-		Prompt:          "Audit architecture",
+		Status:          "completed",
 		ReceiverThreads: []string{"thread-child"},
+		AgentsStates:    map[string]codexCollabSt{"thread-child": {Status: "running"}},
 	})
 	evs := drainCodexEvents(sess.Events())
-	if len(evs) != 1 || evs[0].SubagentID != "codex-thread:thread-child" || evs[0].SubagentTitle != "spawn_agent" {
-		t.Fatalf("unexpected spawn_agent events: %+v", evs)
+	if len(evs) != 2 || evs[0].SubagentID != "codex-collab:item-spawn-1" || evs[1].SubagentID != "codex-collab:item-spawn-1" {
+		t.Fatalf("expected spawn_agent to keep stable codex-collab ID, got %+v", evs)
 	}
 
-	// 2. 后续 wait 控制工具不得用 "wait" 覆写既有子代理标题（应传空由 FillSubagentMetadata 保留原标题）
+	// 2. 后续 wait 控制调用 item/started 绝不新建第二张卡、不覆写标题、不发假 running
 	sess.handleItemStartedForThreadTurn("thread-parent", "srv-turn-1", codexItemEntry{
 		ID:              "item-wait-1",
 		Type:            "collabAgentToolCall",
 		Tool:            "wait",
 		ReceiverThreads: []string{"thread-child"},
 	})
-	evs = drainCodexEvents(sess.Events())
-	if len(evs) != 1 || evs[0].SubagentTitle != "" {
-		t.Fatalf("expected wait control call to keep SubagentTitle empty, got %+v", evs)
+	if evs = drainCodexEvents(sess.Events()); len(evs) != 0 {
+		t.Fatalf("wait item/started must not emit duplicate card or fake running, got %+v", evs)
 	}
 
-	// 3. 子线程 turn/completed 精准将子代理收敛为 idle，且绝不误结父线程 activeTurnID
+	// 3. send_input 复燃沿用既有 codex-collab:item-spawn-1 且留空标题保护原标题
+	sess.handleItemStartedForThreadTurn("thread-parent", "srv-turn-1", codexItemEntry{
+		ID:              "item-send-1",
+		Type:            "collabAgentToolCall",
+		Tool:            "send_input",
+		ReceiverThreads: []string{"thread-child"},
+	})
+	evs = drainCodexEvents(sess.Events())
+	if len(evs) != 1 || evs[0].SubagentID != "codex-collab:item-spawn-1" || evs[0].SubagentTitle != "" {
+		t.Fatalf("expected send_input to reuse codex-collab ID with blank title, got %+v", evs)
+	}
+
+	// 4. 子线程 turn/completed 精准收敛原 codex-collab:item-spawn-1 为 idle，且不误结父 activeTurnID
 	childDoneRaw, _ := json.Marshal(codexTurnNotification{
 		ThreadID: "thread-child",
 		Turn:     codexTurnObject{ID: "child-turn-1", Status: "completed"},
@@ -70,8 +90,8 @@ func TestBug0195CodexChildTurnLifecycleAndWaitTitlePreservation(t *testing.T) {
 	sess.handleServerNotification("turn/completed", childDoneRaw)
 	evs = drainCodexEvents(sess.Events())
 	if len(evs) != 1 || evs[0].Kind != contracts.CanonicalEventSubagentUpdated ||
-		evs[0].SubagentID != "codex-thread:thread-child" || evs[0].SubagentState != "idle" {
-		t.Fatalf("expected child turn/completed -> SubagentUpdated(idle), got %+v", evs)
+		evs[0].SubagentID != "codex-collab:item-spawn-1" || evs[0].SubagentState != "idle" {
+		t.Fatalf("expected child turn/completed -> SubagentUpdated(idle) on original ID, got %+v", evs)
 	}
 	sess.stateMu.Lock()
 	stillActive := sess.activeTurnID
@@ -80,14 +100,14 @@ func TestBug0195CodexChildTurnLifecycleAndWaitTitlePreservation(t *testing.T) {
 		t.Fatalf("parent activeTurnID should remain host-turn-1, got %q", stillActive)
 	}
 
-	// 4. 子线程再次 turn/started 复燃为 running，随后 failed 收敛为 failed
+	// 5. 子线程再次 turn/started 复燃为 running，随后 failed 收敛为 failed
 	childStartRaw, _ := json.Marshal(codexTurnNotification{
 		ThreadID: "thread-child",
 		Turn:     codexTurnObject{ID: "child-turn-2"},
 	})
 	sess.handleServerNotification("turn/started", childStartRaw)
 	evs = drainCodexEvents(sess.Events())
-	if len(evs) != 1 || evs[0].SubagentState != "running" {
+	if len(evs) != 1 || evs[0].SubagentID != "codex-collab:item-spawn-1" || evs[0].SubagentState != "running" {
 		t.Fatalf("expected child turn/started -> running, got %+v", evs)
 	}
 
@@ -97,12 +117,12 @@ func TestBug0195CodexChildTurnLifecycleAndWaitTitlePreservation(t *testing.T) {
 	})
 	sess.handleServerNotification("turn/completed", childFailRaw)
 	evs = drainCodexEvents(sess.Events())
-	if len(evs) != 1 || evs[0].SubagentState != "failed" {
+	if len(evs) != 1 || evs[0].SubagentID != "codex-collab:item-spawn-1" || evs[0].SubagentState != "failed" {
 		t.Fatalf("expected child turn/completed(failed) -> failed, got %+v", evs)
 	}
 }
 
-func TestBug0195ACPSubagentNullStateAndAsyncMetaSettlement(t *testing.T) {
+func TestBug0195ACPSubagentNullStateDismissUnknownAndCloseNoDeadlock(t *testing.T) {
 	// 1. L1 subagent_update(state: null)：运行态转 unknown，终态保留原终态，绝不清成空串 ""
 	runningBinding := &acpSubagentBinding{
 		ChildSessionID: "sub-1",
@@ -126,7 +146,15 @@ func TestBug0195ACPSubagentNullStateAndAsyncMetaSettlement(t *testing.T) {
 		t.Fatalf("expected terminal idle preserved on state:null, got state=%q reason=%q", patchedIdle.State, patchedIdle.IdleReason)
 	}
 
-	// 2. L2 异步 meta:<tcID> 虚拟子代理在父回合结算时自动收敛
+	// 2. 启发式子代理交接废弃发射 unknown（避免反杀刚接管的 L1 running 卡）
+	tracker := &agySubagentTracker{}
+	_ = tracker.onToolStartLocked("tc-handoff", "invoke_subagent", "", `{"Role":"Scout","Prompt":"scan"}`, 1000)
+	dismissEvs := tracker.dismissForParentToolCallLocked("tc-handoff", 1001)
+	if len(dismissEvs) != 1 || dismissEvs[0].SubagentState != "unknown" || dismissEvs[0].SubagentIdleReason != "superseded" {
+		t.Fatalf("expected superseded dismiss state=unknown, got %+v", dismissEvs)
+	}
+
+	// 3. L2 异步 meta:<tcID> 虚拟子代理在父回合结算时自动收敛
 	sess := &acpSession{
 		kind:         corev1.HarnessKind_HARNESS_KIND_ACP,
 		events:       make(chan contracts.CanonicalEvent, 32),
@@ -153,5 +181,34 @@ func TestBug0195ACPSubagentNullStateAndAsyncMetaSettlement(t *testing.T) {
 	}
 	if !settledMeta {
 		t.Fatalf("expected async L2 meta subagent settled to idle on parent turn completion, got %+v", evs)
+	}
+
+	// 4. P0-3：s.events 满载阻塞 emit 时，Close() 必须先关闭 closedCh 脱困，绝不与 bridge.Close 死锁
+	fullSess := &acpSession{
+		kind:         corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		events:       make(chan contracts.CanonicalEvent, 1),
+		eventsClosed: make(chan struct{}),
+		closedCh:     make(chan struct{}),
+	}
+	fullSess.events <- contracts.CanonicalEvent{Kind: contracts.CanonicalEventTextDelta, TextDelta: "fill"}
+	emitDone := make(chan struct{})
+	go func() {
+		fullSess.emit(contracts.CanonicalEvent{Kind: contracts.CanonicalEventTextDelta, TextDelta: "blocked"})
+		close(emitDone)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- fullSess.Close(context.Background())
+	}()
+	select {
+	case <-emitDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("blocked emit did not unblock on Close() via closedCh")
+	}
+	select {
+	case <-closeDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("Close() deadlocked when events channel was full")
 	}
 }

@@ -56,12 +56,14 @@ var (
 )
 
 type agyPendingTranscriptTool struct {
-	toolCallID      string
-	toolName        string
-	startedAtMs     int64
-	skipResult      bool
-	isInternalAsync bool
-	isCommandTool   bool
+	toolCallID          string
+	toolName            string
+	startedAtMs         int64
+	skipResult          bool
+	isInternalAsync     bool
+	isCommandTool       bool
+	isInternalKillAll   bool
+	isInternalKillCount int
 }
 
 type agyParentPendingSubagentCall struct {
@@ -1121,7 +1123,9 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string, forc
 					shouldConverge = true
 				}
 			}
-			if !shouldConverge && cur.lastStepKind == "planner_text" && now.Sub(cur.lastStepObservedAt) >= localQuiesce {
+			if !shouldConverge &&
+				(cur.lastStepKind == "planner_text" || (cur.lastStepKind == "planner_empty" && cur.lastStepIndex > 0)) &&
+				now.Sub(cur.lastStepObservedAt) >= localQuiesce {
 				shouldConverge = true
 			}
 			if shouldConverge {
@@ -1214,13 +1218,15 @@ func parseChildTranscriptLineWithStepLocked(slot *agyWatchedSubagent, rawLine []
 			}
 
 			tcID := fmt.Sprintf("agy-step-%d-tc-%d", line.StepIndex, i)
-			isInternalAsync, isCommandTool := classifyAgyChildToolAsyncNature(normName, argsJSON)
+			isInternalAsync, isCommandTool, isKillAll, killCount := classifyAgyChildToolAsyncNature(normName, argsJSON)
 			slot.pendingTools = append(slot.pendingTools, agyPendingTranscriptTool{
-				toolCallID:      tcID,
-				toolName:        toolName,
-				startedAtMs:     stepTsMs,
-				isInternalAsync: isInternalAsync,
-				isCommandTool:   isCommandTool,
+				toolCallID:          tcID,
+				toolName:            toolName,
+				startedAtMs:         stepTsMs,
+				isInternalAsync:     isInternalAsync,
+				isCommandTool:       isCommandTool,
+				isInternalKillAll:   isKillAll,
+				isInternalKillCount: killCount,
 			})
 			events = append(events, contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventToolCallStarted,
@@ -1282,6 +1288,14 @@ func parseChildTranscriptLineWithStepLocked(slot *agyWatchedSubagent, rawLine []
 				slot.pendingInternalAsync++
 			} else if pending.isCommandTool && isAgyChildCommandBackgroundedOutput(body) {
 				slot.pendingInternalAsync++
+			} else if pending.isInternalKillAll {
+				slot.pendingInternalAsync = 0
+			} else if pending.isInternalKillCount > 0 {
+				if slot.pendingInternalAsync <= pending.isInternalKillCount {
+					slot.pendingInternalAsync = 0
+				} else {
+					slot.pendingInternalAsync -= pending.isInternalKillCount
+				}
 			}
 		}
 		events = append(events, contracts.CanonicalEvent{
@@ -1326,26 +1340,50 @@ func parseChildTranscriptLineWithStepLocked(slot *agyWatchedSubagent, rawLine []
 	return events, true
 }
 
-func classifyAgyChildToolAsyncNature(normName, argsJSON string) (isInternalAsync bool, isCommandTool bool) {
+func classifyAgyChildToolAsyncNature(normName, argsJSON string) (isInternalAsync bool, isCommandTool bool, isKillAll bool, killCount int) {
 	switch normName {
 	case "schedule":
 		obj := decodeJSONObject(argsJSON)
 		if len(obj) > 0 && readJSONBoolField(obj, "IsDaemon", "is_daemon", "isDaemon") {
-			return false, false
+			return false, false, false, 0
 		}
-		return true, false
+		return true, false, false, 0
 	case "invoke_subagent":
-		return true, false
+		return true, false, false, 0
 	case "swarm":
 		obj := decodeJSONObject(argsJSON)
-		if strings.EqualFold(readJSONStringField(obj, "action", "Action"), "add") {
-			return true, false
+		act := strings.ToLower(strings.TrimSpace(readJSONStringField(obj, "action", "Action")))
+		if act == "add" {
+			return true, false, false, 0
 		}
-		return false, false
+		if act == "kill" {
+			return false, false, false, 1
+		}
+		return false, false, false, 0
+	case "manage_task":
+		obj := decodeJSONObject(argsJSON)
+		if strings.EqualFold(strings.TrimSpace(readJSONStringField(obj, "Action", "action")), "kill") {
+			return false, false, false, 1
+		}
+		return false, false, false, 0
+	case "manage_subagents":
+		obj := decodeJSONObject(argsJSON)
+		act := strings.ToLower(strings.TrimSpace(readJSONStringField(obj, "Action", "action")))
+		if act == "kill_all" {
+			return false, false, true, 0
+		}
+		if act == "kill" {
+			ids := readJSONStringSliceField(obj, "ConversationIds", "conversation_ids", "conversationIds")
+			if len(ids) > 0 {
+				return false, false, false, len(ids)
+			}
+			return false, false, false, 1
+		}
+		return false, false, false, 0
 	case "run_command", "bash", "shell", "execute_command", "exec_command":
-		return false, true
+		return false, true, false, 0
 	default:
-		return false, false
+		return false, false, false, 0
 	}
 }
 

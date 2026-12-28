@@ -367,9 +367,9 @@ func (s *antigravityStreamSession) Close(ctx context.Context) error {
 		}
 		s.mu.Unlock()
 
+		close(s.closedCh)
 		s.closeBGTracker()
 		s.closeAgySubagentBridge()
-		close(s.closedCh)
 
 		if s.stdinW != nil {
 			_ = s.stdinW.Close()
@@ -497,10 +497,43 @@ func (s *antigravityStreamSession) settleTurn(turn *activeTurnState, status core
 		if s.agySubagents != nil {
 			agySubSettleEvents = s.agySubagents.onTurnSettledLocked(status, time.Now().UnixMilli())
 		}
+		var leftoverMetaIDs []string
+		for metaID := range s.metaSubagents {
+			leftoverMetaIDs = append(leftoverMetaIDs, metaID)
+		}
+		if len(leftoverMetaIDs) > 0 {
+			s.metaSubagents = make(map[string]struct{})
+		}
 		s.mu.Unlock()
 		for _, subEv := range agySubSettleEvents {
 			subEv.TurnID = turn.id
 			s.emit(subEv)
+		}
+		if len(leftoverMetaIDs) > 0 {
+			metaState := "idle"
+			metaReason := "end_turn"
+			switch status {
+			case corev1.TurnStatus_TURN_STATUS_ABORTED:
+				metaState = "cancelled"
+				metaReason = "cancelled"
+			case corev1.TurnStatus_TURN_STATUS_FAILED:
+				metaState = "failed"
+				metaReason = "error"
+			}
+			settleNowMs := time.Now().UnixMilli()
+			for _, metaID := range leftoverMetaIDs {
+				s.emit(contracts.CanonicalEvent{
+					Kind:               contracts.CanonicalEventSubagentUpdated,
+					TurnID:             turn.id,
+					SubagentID:         metaID,
+					ParentToolCallID:   strings.TrimPrefix(metaID, "meta:"),
+					RecognitionTier:    "meta_transcript",
+					SubagentState:      metaState,
+					SubagentIdleReason: metaReason,
+					SubagentCanCancel:  false,
+					TimestampUnixMs:    settleNowMs,
+				})
+			}
 		}
 		// 先释放驱动槽位，再允许 Actor 在整轮终态后启动追问。
 		s.clearTurn(turn)
@@ -537,6 +570,7 @@ func (s *antigravityStreamSession) emit(ev contracts.CanonicalEvent) {
 	select {
 	case s.events <- ev:
 	case <-s.eventsClosed:
+	case <-s.closedCh:
 	}
 }
 

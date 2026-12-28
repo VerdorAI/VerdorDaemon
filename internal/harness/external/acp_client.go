@@ -562,14 +562,15 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			delete(sess.activeMetaSubagents, staleMetaIDToClose)
 			sess.mu.Unlock()
 			sess.emit(contracts.CanonicalEvent{
-				Kind:              contracts.CanonicalEventSubagentUpdated,
-				SubagentID:        staleMetaIDToClose,
-				ParentToolCallID:  tcID,
-				RecognitionTier:   "meta_transcript",
-				SubagentTitle:     toolName,
-				SubagentState:     "idle",
-				SubagentCanCancel: false,
-				TimestampUnixMs:   nowMs,
+				Kind:               contracts.CanonicalEventSubagentUpdated,
+				SubagentID:         staleMetaIDToClose,
+				ParentToolCallID:   tcID,
+				RecognitionTier:    "meta_transcript",
+				SubagentTitle:      toolName,
+				SubagentState:      "unknown",
+				SubagentIdleReason: "superseded",
+				SubagentCanCancel:  false,
+				TimestampUnixMs:    nowMs,
 			})
 		}
 		effectiveInput := utility.FirstNonBlank(enrichedInput, prevInput)

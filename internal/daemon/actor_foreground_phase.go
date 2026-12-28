@@ -124,8 +124,8 @@ func (a *SessionActor) hasRunningExternalSubagents() bool {
 	return false
 }
 
-// collectTurnBlockingAsyncWaiters 汇总当前活跃回合下所有可阻断父回合收敛的异步等待物：
-//   - 运行中的外部子代理（`running` / `requires_action`）；
+// collectTurnBlockingAsyncWaiters 汇总当前活跃回合下可触发前台 WAITING_ASYNC 的异步等待物：
+//   - 本轮关联且运行中的外部子代理（`running` / `requires_action`，且归属当前活跃轮或无归属标记，防止上轮遗留跨回合子代理干扰本轮长思考）；
 //   - 未结束的非持久定时/延时任务（`SCHEDULE_OR_TIMER && !durable && (SCHEDULED || RUNNING)`）；
 //   - 本回合发起且仍在运行中的非守护后台命令/终端（`kind != "daemon" && originTurnID == activeTurnID`）。
 //
@@ -139,13 +139,17 @@ func (a *SessionActor) collectTurnBlockingAsyncWaiters(nowMs int64) *corev1.Sess
 		schedTracks []observedTaskTrack
 		cmdTracks   []observedTaskTrack
 	)
-	for _, snap := range a.externalSubagents {
-		if snap != nil && isSubagentActiveState(snap.GetState()) {
-			subCount++
-			subs = append(subs, snap)
-		}
-	}
 	activeTurn := a.session.ActiveTurnID
+	for subID, snap := range a.externalSubagents {
+		if snap == nil || !isSubagentActiveState(snap.GetState()) {
+			continue
+		}
+		if origin := a.externalSubagentOriginTurns[subID]; origin != "" && activeTurn != "" && origin != activeTurn {
+			continue
+		}
+		subCount++
+		subs = append(subs, snap)
+	}
 	for _, tr := range a.observedTasks {
 		isSched, isCmd := isTaskTurnBlockingCandidate(tr, activeTurn)
 		if isSched {
@@ -208,8 +212,12 @@ func (a *SessionActor) collectTurnBlockingAsyncWaiters(nowMs int64) *corev1.Sess
 	return summary
 }
 
-// hasTurnBlockingAsyncWaiters 报告当前是否存在阻断型异步等待物，用于保护热切重启不误杀在途子代理或定时器。
+// hasTurnBlockingAsyncWaiters 报告当前是否存在任何存活异步等待物（包含跨回合遗留运行中子代理与阻断型定时/后台命令），
+// 用于保护热切重启与 YOLO 切模不误杀在途子代理或定时器。
 func (a *SessionActor) hasTurnBlockingAsyncWaiters() bool {
+	if a.hasRunningExternalSubagents() {
+		return true
+	}
 	return a.collectTurnBlockingAsyncWaiters(0) != nil
 }
 

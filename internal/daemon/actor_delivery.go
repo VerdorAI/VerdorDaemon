@@ -738,6 +738,8 @@ func (a *SessionActor) finishSteer(result steerResult) {
 		d.activeSteerConsumed = false
 		if len(d.steering) > 0 {
 			a.startSteer(nil)
+		} else {
+			a.evaluateForegroundPhaseLocked(time.Now().UnixMilli(), true)
 		}
 		return
 	}
@@ -746,6 +748,7 @@ func (a *SessionActor) finishSteer(result steerResult) {
 	d.activeSteerConsumed = false
 	if len(d.steering) < len(result.batch) {
 		d.steering = nil
+		a.evaluateForegroundPhaseLocked(time.Now().UnixMilli(), true)
 		return
 	}
 	d.steering = d.steering[len(result.batch):]
@@ -773,6 +776,8 @@ func (a *SessionActor) finishSteer(result steerResult) {
 	}
 	if len(d.steering) > 0 {
 		a.startSteer(nil)
+	} else {
+		a.evaluateForegroundPhaseLocked(time.Now().UnixMilli(), true)
 	}
 }
 
@@ -824,6 +829,7 @@ func (a *SessionActor) handleSteerConsumed(ctx context.Context, turnID, delivery
 		matched := d.steerQueued[matchIdx]
 		d.steerQueued = slices.Delete(d.steerQueued, matchIdx, matchIdx+1)
 		a.commitConsumedSteerBatch(ctx, matched)
+		a.evaluateForegroundPhaseLocked(time.Now().UnixMilli(), true)
 		return
 	}
 	// 当 CanonicalEventSteerConsumed 早于 finishSteer 到达时，若命中当前在途批次则当场确认并落盘，
@@ -845,6 +851,7 @@ func (a *SessionActor) handleSteerConsumed(ctx context.Context, turnID, delivery
 				d.steering = nil
 			}
 			a.commitConsumedSteerBatch(ctx, matched)
+			a.evaluateForegroundPhaseLocked(time.Now().UnixMilli(), true)
 			return
 		}
 	}
