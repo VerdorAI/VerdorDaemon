@@ -16,7 +16,7 @@ import (
 
 // 通知总线的心跳间隔、单订阅者队列容量与历史窗口上限。
 const (
-	defaultNoticeHeartbeatInterval = 25 * time.Second // WatchNotices 流默认应用层心跳周期
+	defaultNoticeHeartbeatInterval = 15 * time.Second // WatchNotices 节点级独立保活心跳默认周期（依据 design/0094）
 	noticeSubscriberQueueSize      = 256              // 单个订阅者的有界通知队列容量
 	noticeHistoryCapacity          = 512              // 内存中保留用于按 after_notice_id 重放的最近通知条数
 )
@@ -25,9 +25,10 @@ const (
 // 导出通知总线与发布接口
 // ==============================
 
-// NoticeBus 承载守护进程全局轻量事件通知（NoticeService.WatchNotices）。
+// NoticeBus 承载守护进程全局轻量事件通知与节点级独立保活心跳源（NoticeService.WatchNotices，依据 design/0094）。
 //
-// 总线维护最近 512 条历史通知与单调递增的 notice_id，支持订阅者按 after_notice_id 断线重放。
+// 总线维护最近 512 条历史通知与单调递增的 notice_id，支持订阅者按 after_notice_id 断线重放，
+// 并在每条订阅流建连后立即下发首帧 [corev1.NoticeHeartbeat] 且默认按 15 秒周期持续发送心跳。
 // 每个活跃流独享一个容量为 256 的有界通道与单写者发送循环；若订阅者消费过慢导致队列溢出，
 // 仅向该订阅者发散溢出信号并返回 [codes.ResourceExhausted]，不阻塞其他订阅者。
 type NoticeBus struct {
@@ -57,9 +58,10 @@ func (b *NoticeBus) SetPublishHook(fn func(*corev1.NoticeFrame)) {
 	b.mu.Unlock()
 }
 
-// NewNoticeBus 创建并初始化绑定 daemonEpoch 的 [NoticeBus] 实例。
+// NewNoticeBus 创建并初始化绑定 daemonEpoch 的 [NoticeBus] 实例，作为节点级独立保活心跳源（依据 design/0094）。
 //
-// 当 heartbeatInterval 小于等于 0 时，默认回退为 25 秒。
+// 当 heartbeatInterval 小于等于 0 时，默认回退为 15 秒，用于支撑各端节点级保活监控并满足服务端
+// KeepaliveEnforcementPolicy 的 10 秒最小间隔约束。
 func NewNoticeBus(daemonEpoch string, heartbeatInterval time.Duration) *NoticeBus {
 	if heartbeatInterval <= 0 {
 		heartbeatInterval = defaultNoticeHeartbeatInterval
@@ -422,9 +424,9 @@ func (b *NoticeBus) PublishDaemonUpdate(
 	})
 }
 
-// WatchNotices 实现 [corev1.NoticeServiceServer] 流式订阅接口，以单写者循环推送心跳、重放历史与实时通知。
+// WatchNotices 实现 [corev1.NoticeServiceServer] 流式订阅接口，以单写者循环推送节点级保活心跳、重放历史与实时通知（依据 design/0094）。
 //
-// 建连后立即下发首帧心跳以确保流活性；若请求携带大于 0 的 after_notice_id，
+// 建连后立即下发首帧 [corev1.NoticeHeartbeat] 并按配置周期（默认 15 秒）持续保活；若请求携带大于 0 的 after_notice_id，
 // 将重放内存中保留的后续通知并通过水位线去重。若总线已关闭返回 [codes.Unavailable]；
 // 若慢消费者队列溢出，则返回 [codes.ResourceExhausted]。
 func (b *NoticeBus) WatchNotices(req *corev1.WatchNoticesRequest, stream corev1.NoticeService_WatchNoticesServer) error {
