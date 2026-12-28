@@ -148,6 +148,17 @@ type ActiveTurnCounter interface {
 	CountActiveTurns(ctx context.Context, sessionID string) (int, error)
 }
 
+// ActiveUserTurnHeader 是 ListTurnCheckpoints 所需的轻量用户轮次头信息，避免全表读取与反序列化 blocks_proto BLOB（BUG 0199）。
+type ActiveUserTurnHeader struct {
+	TurnID   string // 活跃主线回合 ID
+	FirstSeq uint64 // 该回合首条活跃消息的事件 seq
+}
+
+// ActiveUserTurnHeaderLister 提供轻量活跃用户轮次头列表查询，供 ListCheckpoints 跳过全量消息 BLOB 反序列化（BUG 0199）。
+type ActiveUserTurnHeaderLister interface {
+	ListActiveUserTurnHeaders(ctx context.Context, sessionID string) ([]ActiveUserTurnHeader, error)
+}
+
 // PendingExternalPurge 映射 SQLite pending_external_purges 持久化销毁发件箱表的一行记录。
 type PendingExternalPurge struct {
 	PurgeID             string             // 全局唯一销毁任务 ID

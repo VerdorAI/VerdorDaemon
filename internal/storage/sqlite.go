@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,8 +28,9 @@ import (
 // 并保障每个会话内事件 seq 严格单调递增。
 type SQLiteStore struct {
 	path   string   // 数据库路径或内存 DSN 标识
-	gormDB *gorm.DB // 经 bamboo-base 适配器打开的 GORM 实例
-	sqlDB  *sql.DB  // 单连接受管的标准库 SQLite 连接池
+	gormDB *gorm.DB // 经 bamboo-base 适配器打开的 GORM 写实例
+	sqlDB  *sql.DB  // 单连接受管的标准库 SQLite 写连接池
+	readDB *sql.DB  // WAL 并发只读连接池（BUG 0199：解除单连接读阻塞；内存库复用 sqlDB）
 	// 批量挂载期间冻结会话与投影的归属；必须先于 writeMu 获取。
 	bindingMu sync.RWMutex
 	writeMu   sync.Mutex // 串行化全部写入与写事务的互斥锁
@@ -97,9 +100,24 @@ func Open(dbPath string) (*SQLiteStore, error) {
 		_ = sqlDB.Close()
 		return nil, err
 	}
+	if err := ensurePerformanceIndexes(ctx, sqlDB); err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
 
 	if !isMemory {
 		protectCompanionFiles(trimmed)
+		if rDB, rErr := openReadOnlyPool(trimmed); rErr == nil && rDB != nil {
+			store.readDB = rDB
+		} else {
+			slog.Warn("sqlite readonly pool init failed; falling back to primary connection",
+				"path", trimmed,
+				"error", rErr,
+			)
+			store.readDB = sqlDB
+		}
+	} else {
+		store.readDB = sqlDB
 	}
 
 	return store, nil
@@ -136,12 +154,118 @@ func (s *SQLiteStore) IntegrityCheck(ctx context.Context) error {
 	return nil
 }
 
-// Close 关闭底层 SQLite 数据库连接池；若连接已为空则安全返回 nil。
+// Close 关闭底层 SQLite 读写连接池；先释放只读连接池，再在写锁保护下尽力执行
+// WAL TRUNCATE checkpoint 避免 WAL 长期膨胀，最后关闭主写连接池。
 func (s *SQLiteStore) Close() error {
-	if s.sqlDB == nil {
+	if s == nil {
 		return nil
 	}
-	return s.sqlDB.Close()
+	var firstErr error
+	if s.readDB != nil && s.readDB != s.sqlDB {
+		if err := s.readDB.Close(); err != nil {
+			firstErr = err
+		}
+		s.readDB = nil
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if s.sqlDB == nil {
+		s.readDB = nil
+		return firstErr
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_, _ = s.sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
+	cancel()
+	if err := s.sqlDB.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	s.sqlDB = nil
+	s.readDB = nil
+	return firstErr
+}
+
+// readPool 返回只读查询应使用的连接池；非内存库返回并发只读连接池以释放 WAL 读写并发，内存库复用单连接。
+func (s *SQLiteStore) readPool() *sql.DB {
+	if s != nil && s.readDB != nil {
+		return s.readDB
+	}
+	return s.sqlDB
+}
+
+// buildSQLiteReadOnlyURIWithTimeout 为跨平台（含 POSIX、含空格/`#`/`?` 路径、Windows 盘符 `C:\...`
+// 与 UNC 四斜杠 `file:////host/share/...`）构造合规的只读 SQLite file: URI，
+// 携带 mode=ro、busy_timeout 与 query_only(1) 以正确读取活跃 WAL 帧（BUG 0199 / BUG 0197）。
+func buildSQLiteReadOnlyURIWithTimeout(dbPath string, busyTimeoutMs int) string {
+	if busyTimeoutMs <= 0 {
+		busyTimeoutMs = 5000
+	}
+	raw := strings.ReplaceAll(strings.TrimSpace(dbPath), "\\", "/")
+	u := &url.URL{
+		Scheme:   "file",
+		RawQuery: fmt.Sprintf("mode=ro&_pragma=busy_timeout(%d)&_pragma=query_only(1)", busyTimeoutMs),
+	}
+	// SQLite URI 规范（https://www.sqlite.org/uri.html §3.1）严禁非空且非 localhost 的 Authority，
+	// Windows UNC 路径必须保持空 Host 并以四斜杠形式编码为 file:////host/share/...（BUG 0197 R2-1）。
+	if strings.HasPrefix(raw, "//") && !strings.HasPrefix(raw, "///") {
+		rest := strings.TrimPrefix(raw, "//")
+		if host, p, ok := strings.Cut(rest, "/"); ok && host != "" {
+			u.Path = "//" + host + filepath.ToSlash(filepath.Clean("/"+p))
+			return u.String()
+		}
+	}
+	slashed := filepath.ToSlash(filepath.Clean(raw))
+	if !strings.HasPrefix(slashed, "/") {
+		// Windows 绝对盘符路径（如 C:/Users/...）必须补前导斜杠生成 file:///C:/...，避免 C: 落入 URI Authority。
+		slashed = "/" + slashed
+	}
+	u.Path = slashed
+	return u.String()
+}
+
+// buildSQLiteReadOnlyURI 使用 2000ms 默认 busy_timeout 构造只读 SQLite URI（供外部只读探测使用）。
+func buildSQLiteReadOnlyURI(dbPath string) string {
+	return buildSQLiteReadOnlyURIWithTimeout(dbPath, 2000)
+}
+
+func openReadOnlyPool(dbPath string) (*sql.DB, error) {
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		absPath = dbPath
+	}
+	uri := buildSQLiteReadOnlyURIWithTimeout(absPath, 5000)
+	rDB, err := sql.Open("sqlite", uri)
+	if err != nil {
+		return nil, fmt.Errorf("open readonly sqlite pool: %w", err)
+	}
+	rDB.SetMaxOpenConns(4)
+	rDB.SetMaxIdleConns(4)
+	rDB.SetConnMaxLifetime(0)
+
+	pingCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := rDB.PingContext(pingCtx); err != nil {
+		_ = rDB.Close()
+		return nil, fmt.Errorf("ping readonly sqlite pool: %w", err)
+	}
+	return rDB, nil
+}
+
+// ensurePerformanceIndexes 幂等创建纯查询加速覆盖索引，不抬升 schema_migrations 版本号以免破坏既有迁移版本测试，
+// 同时确保每次打开已有数据库立即生效（BUG 0199）。
+func ensurePerformanceIndexes(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, `
+CREATE INDEX IF NOT EXISTS idx_events_session_turn_seq
+	ON events(session_id, turn_id, seq);`); err != nil {
+		return fmt.Errorf("ensure idx_events_session_turn_seq: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+CREATE INDEX IF NOT EXISTS idx_messages_session_active_turn_seq
+	ON messages(session_id, superseded_by_seq, turn_id, seq ASC, created_unix_ms ASC);`); err != nil {
+		return fmt.Errorf("ensure idx_messages_session_active_turn_seq: %w", err)
+	}
+	return nil
 }
 
 // ==============================

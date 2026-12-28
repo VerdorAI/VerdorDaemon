@@ -586,7 +586,7 @@ func (s *SQLiteStore) GetProject(ctx context.Context, projectID string) (*contra
 	if strings.TrimSpace(projectID) == "" {
 		return nil, fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
 	}
-	row := s.sqlDB.QueryRowContext(ctx, selectProjectColumns+` FROM projects WHERE project_id = ?`, strings.TrimSpace(projectID))
+	row := s.readPool().QueryRowContext(ctx, selectProjectColumns+` FROM projects WHERE project_id = ?`, strings.TrimSpace(projectID))
 	rec, err := scanProjectRecord(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -602,7 +602,7 @@ func (s *SQLiteStore) GetProjectByHash(ctx context.Context, projectHash string) 
 	if strings.TrimSpace(projectHash) == "" {
 		return nil, fmt.Errorf("%w: project_hash is required", contracts.ErrInvalidArgument)
 	}
-	row := s.sqlDB.QueryRowContext(ctx, selectProjectColumns+` FROM projects WHERE project_hash = ?`, strings.TrimSpace(projectHash))
+	row := s.readPool().QueryRowContext(ctx, selectProjectColumns+` FROM projects WHERE project_hash = ?`, strings.TrimSpace(projectHash))
 	rec, err := scanProjectRecord(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -620,8 +620,14 @@ func (s *SQLiteStore) ListProjects(ctx context.Context, includeArchived bool, li
 		where = ` WHERE archived_unix_ms = 0`
 	}
 
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin list projects read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var total int64
-	if err := s.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects`+where).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects`+where).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count projects: %w", err)
 	}
 
@@ -635,7 +641,7 @@ func (s *SQLiteStore) ListProjects(ctx context.Context, includeArchived bool, li
 		args = append(args, offset)
 	}
 
-	rows, err := s.sqlDB.QueryContext(ctx, listSQL, args...)
+	rows, err := tx.QueryContext(ctx, listSQL, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list projects: %w", err)
 	}
@@ -801,7 +807,7 @@ func (s *SQLiteStore) GetProjectMount(ctx context.Context, mountID string) (*con
 	if strings.TrimSpace(mountID) == "" {
 		return nil, fmt.Errorf("%w: mount_id is required", contracts.ErrInvalidArgument)
 	}
-	row := s.sqlDB.QueryRowContext(ctx, selectProjectMountColumns+` FROM project_mounts WHERE mount_id = ?`, strings.TrimSpace(mountID))
+	row := s.readPool().QueryRowContext(ctx, selectProjectMountColumns+` FROM project_mounts WHERE mount_id = ?`, strings.TrimSpace(mountID))
 	rec, err := scanProjectMountRecord(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -823,7 +829,7 @@ func (s *SQLiteStore) ListProjectMounts(ctx context.Context, projectID string, i
 	}
 	query += ` ORDER BY sort_order ASC, attached_unix_ms ASC`
 
-	rows, err := s.sqlDB.QueryContext(ctx, query, strings.TrimSpace(projectID))
+	rows, err := s.readPool().QueryContext(ctx, query, strings.TrimSpace(projectID))
 	if err != nil {
 		return nil, fmt.Errorf("list project_mounts: %w", err)
 	}
@@ -845,7 +851,7 @@ func (s *SQLiteStore) ListProjectMounts(ctx context.Context, projectID string, i
 
 // ListActiveProjectMounts 返回全库所有非 detached 状态的挂载记录，供启动或后台健康巡检使用。
 func (s *SQLiteStore) ListActiveProjectMounts(ctx context.Context) ([]*contracts.ProjectMountRecord, error) {
-	rows, err := s.sqlDB.QueryContext(ctx, selectProjectMountColumns+` FROM project_mounts WHERE status != 'detached' ORDER BY project_id ASC, sort_order ASC`)
+	rows, err := s.readPool().QueryContext(ctx, selectProjectMountColumns+` FROM project_mounts WHERE status != 'detached' ORDER BY project_id ASC, sort_order ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("list active project_mounts: %w", err)
 	}
@@ -1047,7 +1053,7 @@ func (s *SQLiteStore) ListProjectMountRevisions(ctx context.Context, projectID s
 	if strings.TrimSpace(projectID) == "" {
 		return nil, fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
 	}
-	rows, err := s.sqlDB.QueryContext(ctx, selectMountRevisionColumns+`
+	rows, err := s.readPool().QueryContext(ctx, selectMountRevisionColumns+`
 FROM project_mount_revisions
 WHERE project_id = ?
 ORDER BY effective_from_unix_ms DESC, rowid DESC`,
@@ -1080,8 +1086,9 @@ func (s *SQLiteStore) FindProjectMountRevisionAt(ctx context.Context, projectID,
 	}
 
 	var row *sql.Row
+	rdb := s.readPool()
 	if atUnixMs <= 0 {
-		row = s.sqlDB.QueryRowContext(ctx, selectMountRevisionColumns+`
+		row = rdb.QueryRowContext(ctx, selectMountRevisionColumns+`
 FROM project_mount_revisions
 WHERE project_id = ? AND mount_alias = ? AND action != 'detach'
 ORDER BY effective_from_unix_ms DESC, rowid DESC
@@ -1089,7 +1096,7 @@ LIMIT 1`,
 			strings.TrimSpace(projectID), strings.TrimSpace(mountAlias),
 		)
 	} else {
-		row = s.sqlDB.QueryRowContext(ctx, selectMountRevisionColumns+`
+		row = rdb.QueryRowContext(ctx, selectMountRevisionColumns+`
 FROM project_mount_revisions
 WHERE project_id = ?
   AND mount_alias = ?

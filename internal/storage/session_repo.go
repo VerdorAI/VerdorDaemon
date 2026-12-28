@@ -128,11 +128,17 @@ func (s *SQLiteStore) GetSession(ctx context.Context, sessionID string) (*contra
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
-	rec, err := querySessionRow(ctx, s.sqlDB, sessionID)
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin get session read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rec, err := querySessionRow(ctx, tx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if err := hydrateSessionsExtras(ctx, s.sqlDB, []*contracts.SessionRecord{rec}); err != nil {
+	if err := hydrateSessionsExtras(ctx, tx, []*contracts.SessionRecord{rec}); err != nil {
 		return nil, err
 	}
 	return rec, nil
@@ -196,7 +202,7 @@ func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts
 	listSQL := selectSessionColumns + ` FROM sessions` + whereSQL + order
 
 	// 计数、分页和标签补全共享同一视图，避免并发归档导致总数与列表错位。
-	tx, err := s.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -219,19 +225,21 @@ func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts
 	if err != nil {
 		return nil, 0, fmt.Errorf("list sessions: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
 
 	var out []*contracts.SessionRecord
 	for rows.Next() {
 		rec, err := scanSessionRecord(rows)
 		if err != nil {
+			_ = rows.Close()
 			return nil, 0, err
 		}
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, 0, fmt.Errorf("iterate sessions: %w", err)
 	}
+	_ = rows.Close()
 	if err := hydrateSessionsExtras(ctx, tx, out); err != nil {
 		return nil, 0, err
 	}
@@ -242,7 +250,7 @@ func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts
 // 供持有排他锁的常驻守护进程启动阶段立即收敛上次退出遗留的陈旧运行态（BUG 0181）；
 // 严格排除 archived_unix_ms > 0 的已归档会话，避免推高 latest_seq 破坏归档快照 FrozenLatestSeq 校验。
 func (s *SQLiteStore) ListSessionsWithActiveTurn(ctx context.Context) ([]*contracts.SessionRecord, error) {
-	rows, err := s.sqlDB.QueryContext(
+	rows, err := s.readPool().QueryContext(
 		ctx,
 		selectSessionColumns+` FROM sessions WHERE active_turn_id != '' AND archived_unix_ms = 0 ORDER BY updated_unix_ms DESC, session_id ASC`,
 	)
@@ -521,7 +529,13 @@ func (s *SQLiteStore) ListChildSessions(ctx context.Context, parentSessionID str
 		return nil, fmt.Errorf("%w: parent_session_id is required", contracts.ErrInvalidArgument)
 	}
 
-	rows, err := s.sqlDB.QueryContext(
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin list child sessions read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(
 		ctx,
 		selectSessionColumns+` FROM sessions WHERE parent_session_id = ? ORDER BY created_unix_ms DESC`,
 		pid,
@@ -529,20 +543,23 @@ func (s *SQLiteStore) ListChildSessions(ctx context.Context, parentSessionID str
 	if err != nil {
 		return nil, fmt.Errorf("list child sessions: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
 
 	var out []*contracts.SessionRecord
 	for rows.Next() {
 		rec, scanErr := scanSessionRecord(rows)
 		if scanErr != nil {
+			_ = rows.Close()
 			return nil, scanErr
 		}
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, fmt.Errorf("iterate child sessions: %w", err)
 	}
-	if err := hydrateSessionsExtras(ctx, s.sqlDB, out); err != nil {
+	_ = rows.Close()
+
+	if err := hydrateSessionsExtras(ctx, tx, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -556,7 +573,13 @@ func (s *SQLiteStore) ListAttentionManagedSessions(ctx context.Context, hostSess
 		return nil, fmt.Errorf("%w: host_session_id is required", contracts.ErrInvalidArgument)
 	}
 
-	rows, err := s.sqlDB.QueryContext(
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin list attention managed sessions read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(
 		ctx,
 		selectSessionColumns+` FROM sessions WHERE parent_session_id = ? OR (spawned_by_session_id = ? AND control_mode = 1) ORDER BY created_unix_ms DESC`,
 		hid,
@@ -565,20 +588,23 @@ func (s *SQLiteStore) ListAttentionManagedSessions(ctx context.Context, hostSess
 	if err != nil {
 		return nil, fmt.Errorf("list attention managed sessions: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
 
 	var out []*contracts.SessionRecord
 	for rows.Next() {
 		rec, scanErr := scanSessionRecord(rows)
 		if scanErr != nil {
+			_ = rows.Close()
 			return nil, scanErr
 		}
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, fmt.Errorf("iterate attention managed sessions: %w", err)
 	}
-	if err := hydrateSessionsExtras(ctx, s.sqlDB, out); err != nil {
+	_ = rows.Close()
+
+	if err := hydrateSessionsExtras(ctx, tx, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -593,7 +619,7 @@ func (s *SQLiteStore) CountActiveChildSessions(ctx context.Context, parentSessio
 	}
 
 	var count int64
-	if err := s.sqlDB.QueryRowContext(
+	if err := s.readPool().QueryRowContext(
 		ctx,
 		`SELECT COUNT(*) FROM sessions WHERE parent_session_id = ? AND subsession_state IN (?, ?)`,
 		pid,
@@ -620,8 +646,14 @@ func (s *SQLiteStore) ListSessionsByProject(ctx context.Context, projectID strin
 		return nil, 0, fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
 	}
 
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin list sessions by project read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var total int64
-	if err := s.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE project_id = ?`, pid).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE project_id = ?`, pid).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count sessions by project: %w", err)
 	}
 
@@ -635,24 +667,27 @@ func (s *SQLiteStore) ListSessionsByProject(ctx context.Context, projectID strin
 		queryArgs = append(queryArgs, offset)
 	}
 
-	rows, err := s.sqlDB.QueryContext(ctx, listSQL, queryArgs...)
+	rows, err := tx.QueryContext(ctx, listSQL, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list sessions by project: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
 
 	var out []*contracts.SessionRecord
 	for rows.Next() {
 		rec, scanErr := scanSessionRecord(rows)
 		if scanErr != nil {
+			_ = rows.Close()
 			return nil, 0, scanErr
 		}
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, 0, fmt.Errorf("iterate sessions by project: %w", err)
 	}
-	if err := hydrateSessionsExtras(ctx, s.sqlDB, out); err != nil {
+	_ = rows.Close()
+
+	if err := hydrateSessionsExtras(ctx, tx, out); err != nil {
 		return nil, 0, err
 	}
 	return out, uint32(total), nil

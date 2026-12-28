@@ -4,9 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -21,7 +19,7 @@ var _ contracts.StorageReconcileStore = (*SQLiteStore)(nil)
 
 // ListStorageReconcileSessions 返回全库会话的最小存储自愈元数据（不扫描 messages/events 正文）。
 func (s *SQLiteStore) ListStorageReconcileSessions(ctx context.Context) ([]contracts.StorageReconcileSession, error) {
-	rows, err := s.sqlDB.QueryContext(ctx, `
+	rows, err := s.readPool().QueryContext(ctx, `
 SELECT session_id, provider_id, harness_kind, account_id, external_session_id,
        redo_stack_json, archived_unix_ms, updated_unix_ms
 FROM sessions`)
@@ -54,7 +52,7 @@ FROM sessions`)
 // ListStorageReconcileSegmentIDs 返回 session_segments 中全部非空 external_session_id 列表，
 // 供升级自愈扫描保护跨渠道接续段不被误回收。
 func (s *SQLiteStore) ListStorageReconcileSegmentIDs(ctx context.Context) ([]string, error) {
-	rows, err := s.sqlDB.QueryContext(ctx, `
+	rows, err := s.readPool().QueryContext(ctx, `
 SELECT DISTINCT external_session_id
 FROM session_segments
 WHERE TRIM(external_session_id) <> ''`)
@@ -80,7 +78,7 @@ WHERE TRIM(external_session_id) <> ''`)
 // ListStorageReconcileCheckpoints 返回全库带有非空外部预分叉 ID 的全部检查点（含 active / superseded / purged），
 // 按会话与 turn_seq 升序排列以便确定性裁剪历史超窗快照与回收滞留 purged 副本。
 func (s *SQLiteStore) ListStorageReconcileCheckpoints(ctx context.Context) ([]contracts.StorageReconcileCheckpoint, error) {
-	rows, err := s.sqlDB.QueryContext(ctx, `
+	rows, err := s.readPool().QueryContext(ctx, `
 SELECT session_id, turn_id, turn_seq, pre_turn_external_id, pre_turn_external_path,
        workspace_snapshot_json, status, created_unix_ms
 FROM session_turn_checkpoints
@@ -112,32 +110,6 @@ ORDER BY session_id ASC, turn_seq ASC, created_unix_ms ASC`)
 		return nil, err
 	}
 	return out, nil
-}
-
-// buildSQLiteReadOnlyURI 为跨平台（含 Windows 盘符 `C:\...`、UNC 与含空格/`#`/`?` 路径）构造
-// 合规的只读 SQLite file: URI，使用 mode=ro + query_only + busy_timeout 以正确读取活跃 WAL 帧（BUG 0197 P0-3）。
-func buildSQLiteReadOnlyURI(dbPath string) string {
-	raw := strings.ReplaceAll(strings.TrimSpace(dbPath), "\\", "/")
-	u := &url.URL{
-		Scheme:   "file",
-		RawQuery: "mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)",
-	}
-	// SQLite URI 规范（https://www.sqlite.org/uri.html §3.1）严禁非空且非 localhost 的 Authority，
-	// Windows UNC 路径必须保持空 Host 并以四斜杠形式编码为 file:////host/share/...（BUG 0197 R2-1）。
-	if strings.HasPrefix(raw, "//") && !strings.HasPrefix(raw, "///") {
-		rest := strings.TrimPrefix(raw, "//")
-		if host, p, ok := strings.Cut(rest, "/"); ok && host != "" {
-			u.Path = "//" + host + filepath.ToSlash(filepath.Clean("/"+p))
-			return u.String()
-		}
-	}
-	slashed := filepath.ToSlash(filepath.Clean(raw))
-	if !strings.HasPrefix(slashed, "/") {
-		// Windows 绝对盘符路径（如 C:/Users/...）必须补前导斜杠生成 file:///C:/...，避免 C: 落入 URI Authority。
-		slashed = "/" + slashed
-	}
-	u.Path = slashed
-	return u.String()
 }
 
 // ReadAntigravityParentLinks 以严格只读（含活跃 WAL 读取、零写入）模式读取指定 Antigravity 隔离目录下的

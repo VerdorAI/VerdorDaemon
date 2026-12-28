@@ -17,6 +17,11 @@ import (
 // 导出对话回退检查点、软归档事务与外部销毁发件箱仓储方法（design/0040）
 // ==============================
 
+var (
+	_ contracts.ActiveTurnCounter          = (*SQLiteStore)(nil)
+	_ contracts.ActiveUserTurnHeaderLister = (*SQLiteStore)(nil)
+)
+
 // SaveTurnCheckpoint 幂等写入或更新单条回合前检查点锚点。
 // 当 SessionID 或 TurnID 为空时返回 [contracts.ErrInvalidArgument]。
 func (s *SQLiteStore) SaveTurnCheckpoint(ctx context.Context, anchor contracts.TurnRollbackAnchor) error {
@@ -78,7 +83,7 @@ WHERE session_id = ?`
 	}
 	query += ` ORDER BY turn_seq ASC, created_unix_ms ASC`
 
-	rows, err := s.sqlDB.QueryContext(ctx, query, args...)
+	rows, err := s.readPool().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list turn checkpoints: %w", err)
 	}
@@ -115,7 +120,7 @@ func (s *SQLiteStore) CountActiveTurns(ctx context.Context, sessionID string) (i
 		return 0, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
 	var count int
-	if err := s.sqlDB.QueryRowContext(ctx, `
+	if err := s.readPool().QueryRowContext(ctx, `
 SELECT COUNT(DISTINCT turn_id)
 FROM messages
 WHERE session_id = ? AND superseded_by_seq = 0 AND TRIM(turn_id) <> ''`, sessionID).Scan(&count); err != nil {
@@ -124,12 +129,63 @@ WHERE session_id = ? AND superseded_by_seq = 0 AND TRIM(turn_id) <> ''`, session
 	return count, nil
 }
 
+// ListActiveUserTurnHeaders 仅经覆盖索引读取活跃主线上每个用户轮次的 (turn_id, first_seq) 元数据，
+// 跳过数 MB 级 blocks_proto BLOB 读取与反序列化，并按 first_seq、MIN(created_unix_ms)、turn_id 升序保证与
+// groupActiveUserTurns 100% 确定性一致（BUG 0199）。
+func (s *SQLiteStore) ListActiveUserTurnHeaders(ctx context.Context, sessionID string) ([]contracts.ActiveUserTurnHeader, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+	rows, err := s.readPool().QueryContext(ctx, `
+SELECT turn_id, MIN(seq) AS first_seq
+FROM messages
+WHERE session_id = ? AND superseded_by_seq = 0 AND TRIM(turn_id) <> ''
+GROUP BY turn_id
+ORDER BY first_seq ASC, MIN(created_unix_ms) ASC, turn_id ASC`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("list active user turn headers: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []contracts.ActiveUserTurnHeader
+	for rows.Next() {
+		var (
+			turnID   string
+			firstSeq int64
+		)
+		if err := rows.Scan(&turnID, &firstSeq); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(turnID) == "" {
+			continue
+		}
+		var seq uint64
+		if firstSeq > 0 {
+			seq = uint64(firstSeq)
+		}
+		out = append(out, contracts.ActiveUserTurnHeader{
+			TurnID:   turnID,
+			FirstSeq: seq,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ListAllActiveMessages 按 seq 升序返回指定会话当前活跃主线（superseded_by_seq = 0）的全部消息。
 func (s *SQLiteStore) ListAllActiveMessages(ctx context.Context, sessionID string) ([]*contracts.StoredMessage, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
-	rows, err := s.sqlDB.QueryContext(ctx, `
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin list active messages read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
 SELECT message_id, session_id, turn_id, role, blocks_proto, seq, created_unix_ms
 FROM messages
 WHERE session_id = ? AND superseded_by_seq = 0
@@ -137,20 +193,23 @@ ORDER BY seq ASC, created_unix_ms ASC`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("list active messages: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
 
 	var out []*contracts.StoredMessage
 	for rows.Next() {
 		m, _, err := scanStoredMessageWithSize(rows)
 		if err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, err
 	}
-	if err := hydrateMessagesTurnSegments(ctx, s.sqlDB, sessionID, out); err != nil {
+	_ = rows.Close()
+
+	if err := hydrateMessagesTurnSegments(ctx, tx, sessionID, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -161,7 +220,13 @@ func (s *SQLiteStore) ListSupersededMessages(ctx context.Context, sessionID stri
 	if strings.TrimSpace(sessionID) == "" || rollbackEventSeq == 0 {
 		return nil, fmt.Errorf("%w: session_id and rollback_event_seq are required", contracts.ErrInvalidArgument)
 	}
-	rows, err := s.sqlDB.QueryContext(ctx, `
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin list superseded messages read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
 SELECT message_id, session_id, turn_id, role, blocks_proto, seq, created_unix_ms
 FROM messages
 WHERE session_id = ? AND superseded_by_seq = ?
@@ -169,20 +234,23 @@ ORDER BY seq ASC, created_unix_ms ASC`, sessionID, int64(rollbackEventSeq))
 	if err != nil {
 		return nil, fmt.Errorf("list superseded messages: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
 
 	var out []*contracts.StoredMessage
 	for rows.Next() {
 		m, _, err := scanStoredMessageWithSize(rows)
 		if err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, err
 	}
-	if err := hydrateMessagesTurnSegments(ctx, s.sqlDB, sessionID, out); err != nil {
+	_ = rows.Close()
+
+	if err := hydrateMessagesTurnSegments(ctx, tx, sessionID, out); err != nil {
 		return nil, err
 	}
 	return out, nil

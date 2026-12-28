@@ -1072,11 +1072,26 @@ func (c *RollbackCoordinator) ListCheckpoints(ctx context.Context, includeFileLi
 	wsScope := c.wsScope
 	c.mu.RUnlock()
 
-	activeMsgs, err := c.store.ListAllActiveMessages(ctx, c.sessionID)
-	if err != nil {
-		return nil, err
+	var turns []activeUserTurn
+	if headerLister, ok := c.store.(contracts.ActiveUserTurnHeaderLister); ok {
+		headers, hErr := headerLister.ListActiveUserTurnHeaders(ctx, c.sessionID)
+		if hErr != nil {
+			return nil, hErr
+		}
+		turns = make([]activeUserTurn, 0, len(headers))
+		for _, h := range headers {
+			turns = append(turns, activeUserTurn{
+				TurnID:   h.TurnID,
+				FirstSeq: h.FirstSeq,
+			})
+		}
+	} else {
+		activeMsgs, err := c.store.ListAllActiveMessages(ctx, c.sessionID)
+		if err != nil {
+			return nil, err
+		}
+		turns = groupActiveUserTurns(activeMsgs)
 	}
-	turns := groupActiveUserTurns(activeMsgs)
 	anchors, err := c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusActive)
 	if err != nil {
 		return nil, err
@@ -1089,6 +1104,8 @@ func (c *RollbackCoordinator) ListCheckpoints(ctx context.Context, includeFileLi
 	resp := &corev1.ListTurnCheckpointsResponse{
 		Checkpoints: make([]*corev1.TurnCheckpointSummary, 0, len(turns)),
 	}
+	// BUG 0199: 同一请求内多个轮次共享完全一致的 WorkspaceSnapshotJSON 时复用单次 DiffToCurrent 结果，减少重复 git fork。
+	diffMemo := make(map[string]*contracts.CheckpointDiffResult, len(turns))
 
 	for idx, t := range turns {
 		anchor, ok := anchorByTurn[t.TurnID]
@@ -1108,14 +1125,24 @@ func (c *RollbackCoordinator) ListCheckpoints(ctx context.Context, includeFileLi
 			SkippedLargeFiles:       collectSkippedLargeFiles(wsSnap),
 		}
 		if canFiles && ws != nil {
-			if diffRes, dErr := ws.DiffToCurrent(ctx, wsScope, wsSnap, contracts.CheckpointDiffOptions{
-				IncludeFileList: includeFileList,
-				IncludePatch:    false,
-			}); dErr == nil && diffRes != nil {
+			memoKey := anchor.WorkspaceSnapshotJSON
+			diffRes, cached := diffMemo[memoKey]
+			if !cached {
+				if computed, dErr := ws.DiffToCurrent(ctx, wsScope, wsSnap, contracts.CheckpointDiffOptions{
+					IncludeFileList: includeFileList,
+					IncludePatch:    false,
+				}); dErr == nil {
+					diffRes = computed
+				}
+				diffMemo[memoKey] = diffRes
+			}
+			if diffRes != nil {
 				summary.CumulativeFilesChanged = diffRes.FilesChanged
 				summary.CumulativeAdditions = diffRes.Additions
 				summary.CumulativeDeletions = diffRes.Deletions
-				summary.Files = diffRes.Files
+				if len(diffRes.Files) > 0 {
+					summary.Files = append([]*corev1.CheckpointFileChange(nil), diffRes.Files...)
+				}
 			}
 		}
 		resp.Checkpoints = append(resp.Checkpoints, summary)

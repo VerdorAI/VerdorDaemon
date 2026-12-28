@@ -48,7 +48,7 @@ func (s *SQLiteStore) QueryUsageOverviewWindow(
 	bounds contracts.UsageWindowBounds,
 	tzOffsetMinutes int32,
 ) (*contracts.UsageOverviewAggregation, error) {
-	tx, err := s.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin usage overview read tx: %w", err)
 	}
@@ -381,7 +381,7 @@ func (s *SQLiteStore) QueryProviderAccountUsageDetailWindow(
 		normAccount = contracts.NormalizeAccountID(trimmedAccount)
 	}
 
-	tx, err := s.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin provider usage detail read tx: %w", err)
 	}
@@ -670,7 +670,7 @@ ON CONFLICT(provider_id, account_id) DO UPDATE SET
 
 // ListQuotaCache 按 (provider_id, account_id) 升序读取全部已落盘的脱敏配额快照缓存。
 func (s *SQLiteStore) ListQuotaCache(ctx context.Context) ([]contracts.UsageQuotaCacheEntry, error) {
-	rows, err := s.sqlDB.QueryContext(ctx, `
+	rows, err := s.readPool().QueryContext(ctx, `
 SELECT provider_id, account_id, snapshot_proto, fetched_at_unix_ms, cooldown_until_unix_ms, updated_unix_ms
 FROM usage_quota_cache
 ORDER BY provider_id ASC, account_id ASC`)
@@ -736,12 +736,13 @@ func (s *SQLiteStore) CountSessionsByProviderAccount(ctx context.Context, provid
 		count int64
 		err   error
 	)
+	rdb := s.readPool()
 	if aid == contracts.DefaultHarnessAccountID {
-		err = s.sqlDB.QueryRowContext(ctx, `
+		err = rdb.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM sessions
 WHERE provider_id = ? AND (account_id = ? OR account_id = '')`, pid, aid).Scan(&count)
 	} else {
-		err = s.sqlDB.QueryRowContext(ctx, `
+		err = rdb.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM sessions
 WHERE provider_id = ? AND account_id = ?`, pid, aid).Scan(&count)
 	}

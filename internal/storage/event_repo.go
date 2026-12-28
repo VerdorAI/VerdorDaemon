@@ -124,9 +124,15 @@ func (s *SQLiteStore) ListEventsAfter(ctx context.Context, sessionID string, aft
 		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
 
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin list events read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	// 先核验会话是否存在，确保空会话与不存在会话返回语义区分。
 	var exists int
-	if err := s.sqlDB.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE session_id = ?`, sessionID).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE session_id = ?`, sessionID).Scan(&exists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: session %q", contracts.ErrNotFound, sessionID)
 		}
@@ -141,7 +147,7 @@ FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC`
 		args = append(args, limit)
 	}
 
-	rows, err := s.sqlDB.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list events after seq %d: %w", afterSeq, err)
 	}
@@ -177,7 +183,7 @@ func (s *SQLiteStore) GetSnapshotDataWindow(ctx context.Context, sessionID strin
 		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
 
-	tx, err := s.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin snapshot read tx: %w", err)
 	}
@@ -300,17 +306,29 @@ WHERE session_id = ? AND seq >= ?`
 
 	// 补齐落出 recentEvents 窗口之外的历史 SubAgent 时间线事件（思考/文本/工具/消息/父链接），
 	// 并对连续流式增量做保序归并，避免切出切回或刷新后子代理只剩一条初始委派 Prompt。
+	// BUG 0199: 当 extSubagents 为空时先通过 idx_events_session_type_seq 覆盖索引快筛，
+	// 避免无子代理会话每次切换都白扫 10,000 行主会话 BLOB 并执行近万次 proto.Unmarshal。
 	if len(recentEvents) == 0 || recentEvents[0].Seq > 1 {
-		var beforeSeq uint64
-		if len(recentEvents) > 0 {
-			beforeSeq = recentEvents[0].Seq
+		hasSubagentHistory := len(extSubagents) > 0
+		if !hasSubagentHistory {
+			var subErr error
+			hasSubagentHistory, subErr = sessionHasSubagentEventsTx(ctx, tx, sessionID)
+			if subErr != nil {
+				return nil, subErr
+			}
 		}
-		histSubEvents, histErr := loadHistoricalSubagentEventsTx(ctx, tx, sessionID, beforeSeq)
-		if histErr != nil {
-			return nil, histErr
-		}
-		if len(histSubEvents) > 0 {
-			recentEvents = append(histSubEvents, recentEvents...)
+		if hasSubagentHistory {
+			var beforeSeq uint64
+			if len(recentEvents) > 0 {
+				beforeSeq = recentEvents[0].Seq
+			}
+			histSubEvents, histErr := loadHistoricalSubagentEventsTx(ctx, tx, sessionID, beforeSeq)
+			if histErr != nil {
+				return nil, histErr
+			}
+			if len(histSubEvents) > 0 {
+				recentEvents = append(histSubEvents, recentEvents...)
+			}
 		}
 	}
 
@@ -358,7 +376,7 @@ func (s *SQLiteStore) LoadSessionRuntimeSnapshots(ctx context.Context, sessionID
 		return nil, nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
 
-	tx, err := s.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, fmt.Errorf("begin load runtime snapshots tx: %w", err)
 	}
@@ -384,7 +402,7 @@ func (s *SQLiteStore) ListSessionMessages(ctx context.Context, sessionID string,
 		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
 
-	tx, err := s.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin list session messages tx: %w", err)
 	}
@@ -852,6 +870,22 @@ const (
 	maxHistoricalSubagentScanRows = 10000 // 单次快照最多回溯扫描的事件行数
 	maxHistoricalSubagentFrames   = 600   // 归并后最多随快照返回的历史 SubAgent 时间线帧数
 )
+
+// sessionHasSubagentEventsTx 利用 idx_events_session_type_seq 覆盖索引在 <0.1ms 内判断会话是否包含子代理事件（BUG 0199）。
+func sessionHasSubagentEventsTx(ctx context.Context, q queryRower, sessionID string) (bool, error) {
+	var marker int
+	err := q.QueryRowContext(ctx, `
+SELECT 1 FROM events
+WHERE session_id = ? AND event_type IN ('subagent_updated', 'subagent_message')
+LIMIT 1`, sessionID).Scan(&marker)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("probe subagent events: %w", err)
+	}
+	return true, nil
+}
 
 // loadHistoricalSubagentEventsTx 回溯读取 seq < beforeSeq（beforeSeq == 0 表示不设上界）期间的
 // 外部子代理时间线帧与父级 LinkedSubagentId 工具关联帧，并对连续流式增量做保序归并。

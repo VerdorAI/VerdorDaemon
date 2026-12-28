@@ -42,13 +42,21 @@ func (s *SQLiteStore) PurgeArchivedCheckpoints(ctx context.Context, id string) e
 // CompactArchivedSessions 按调用方提供的冷却截止时间（含）清理；每会话独立提交，
 // 在事务间释放写锁，恢复或再次归档后旧代任务不再适用。
 func (s *SQLiteStore) CompactArchivedSessions(ctx context.Context, beforeMs int64) error {
+	compactedAny := false
 	for {
 		var id string
 		var generation int64
-		err := s.sqlDB.QueryRowContext(ctx, `SELECT session_id, archived_unix_ms FROM sessions
+		err := s.readPool().QueryRowContext(ctx, `SELECT session_id, archived_unix_ms FROM sessions
    WHERE archived_unix_ms>0 AND archived_unix_ms<=? AND events_compacted_unix_ms=0
    ORDER BY archived_unix_ms,session_id LIMIT 1`, beforeMs).Scan(&id, &generation)
 		if errors.Is(err, sql.ErrNoRows) {
+			if compactedAny {
+				s.writeMu.Lock()
+				if s.sqlDB != nil {
+					_, _ = s.sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
+				}
+				s.writeMu.Unlock()
+			}
 			return nil
 		}
 		if err != nil {
@@ -57,6 +65,7 @@ func (s *SQLiteStore) CompactArchivedSessions(ctx context.Context, beforeMs int6
 		if err := s.compactArchive(ctx, id, generation); err != nil {
 			return fmt.Errorf("compact archive %q: %w", id, err)
 		}
+		compactedAny = true
 	}
 }
 
