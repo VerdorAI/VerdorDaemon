@@ -1,71 +1,92 @@
-// Package pluginsdk 为 Verdor 外部 gRPC 插件（go-grpc-plugins）提供自包含的 Go 开发工具包。
+// Package pluginsdk 为 Verdor 外部 gRPC 插件（go-grpc-plugins）与仓库内置官方插件提供自包含的 Go 开发工具包。
 //
-// 本包依据 spec/0005 与 design/0014 仅依赖自身公开类型与 [pluginv1] Protobuf 契约，
-// 不引入 VerdorDaemon 内部实现包。外部插件只需实现所需的能力 Provider 接口并调用 [Serve]，
-// 即可自动完成启动校验、本地监听、标准输出握手与双向 gRPC 能力注册。
+// 本包依据 spec/0005、design/0014、design/0071、design/0078、design/0080 与 design/0091 仅依赖自身公开类型、
+// [pluginv1] Protobuf 契约、Go 标准库与 gRPC，严禁引入 VerdorDaemon 任何 internal/* 包。
+// 插件按需实现对应能力 Provider 接口并调用 [Serve]，即可自动完成启动校验、本地监听、
+// 标准输出握手与双向 Unary gRPC 能力注册。
 //
-// # 核心 Ability 词汇表
+// # 28 项开放 Ability 词汇表
 //
 // Verdor 插件通过 manifest.json 与握手响应中的 Ability 标识声明能力边界，
-// 分为插件对外提供的能力（provides）与向宿主申请调用的受控能力（uses）：
+// 分为插件对外提供的 12 项能力（provides）与向宿主申请调用的 16 项受控能力（uses）：
 //
-//   - [AbilityAITools]（provides）：向 AI 注册并执行自定义工具，对应实现 [ToolProvider]；
-//   - [AbilityUIRightSide]（provides）：声明右侧栏面板入口与 Sheet 策略（由清单配置驱动）；
-//   - [AbilityUISDUI]（provides）：提供声明式跨端 SDUI 视图与动作响应，对应实现 [ViewProvider]；
-//   - [AbilityUIIframe]（provides）：提供桌面端沙盒静态前端资源目录（由清单配置驱动）；
-//   - [AbilityUITuiCanvas]（provides）：提供 RustTUI 字符帧与行级差分渲染，对应实现 [TuiCanvasProvider]；
-//   - [AbilityLinkCard]（provides）：解析自定义 URL 悬停预览卡片，对应实现 [LinkCardProvider]；
-//   - [AbilityBoardStatus]（provides）：向实况看板推送状态摘要行，对应实现 [BoardStatusProvider]；
-//   - [AbilityHostHTTP]（uses）：经宿主代理与 SSRF 防护发起 HTTP 请求，对应 [HostClient.HttpFetch]；
-//   - [AbilityHostSecret]（uses）：读取本插件命名空间下的加密凭据，对应 [HostClient.GetSecret]；
-//   - [AbilityHostSession]（uses）：向会话注入引用或触发新 AI 回合，对应 [HostClient.SendSessionPrompt]；
-//   - [AbilityHostUiEffect]（uses）：驱动客户端切换 Tab、局部刷新或弹窗，对应 [HostClient.EmitUiEffect]。
+//   - 首批 11 项基础能力：[AbilityAITools]（provides，对应 [ToolProvider]）、
+//     [AbilityUIRightSide]（provides，清单驱动）、[AbilityUISDUI]（provides，对应 [ViewProvider] 及可选 [DataQueryProvider]）、
+//     [AbilityUIIframe]（provides，清单驱动）、[AbilityUITuiCanvas]（provides，对应 [TuiCanvasProvider]）、
+//     [AbilityLinkCard]（provides，对应 [LinkCardProvider]）、[AbilityBoardStatus]（provides，对应 [BoardStatusProvider] 及可选 [BoardStatusTracker]）、
+//     [AbilityHostHTTP]（uses）、[AbilityHostSecret]（uses）、[AbilityHostSession]（uses，冻结边界）与 [AbilityHostUiEffect]（uses）；
+//   - 第二批 12 项域级聚合能力（spec/0005 §4.2 · design/0014 §7）：[AbilityHostStorage]（uses）、
+//     [AbilityHostSessionRead]（uses）、[AbilityHostSessionDelivery]（uses）、[AbilityHostWorkspace]（uses）、
+//     [AbilityHostGit]（uses）、[AbilityHostProject]（uses）、[AbilityHostUsage]（uses）、
+//     [AbilityHostCatalog]（uses）、[AbilityHostEvents]（uses，异步派发对应 [EventProvider]）、
+//     [AbilityCommandSlash]（provides，对应 [SlashCommandProvider]）、[AbilityContextMention]（provides，对应 [MentionProvider]）与
+//     [AbilityGitCommitMessage]（provides，对应 [CommitMessageProvider]）；
+//   - 产物子系统 2 项能力（spec/0005 §4.3 · design/0071）：[AbilityArtifactType]（provides，对应 [ArtifactTypeProvider]）与
+//     [AbilityHostArtifact]（uses，全 Unary 分页读写产物与评论，永禁硬抹除）；
+//   - 一等插件认证中心 1 项能力（spec/0005 §4.4 · design/0078）：[AbilityHostAuth]（uses，管理脱敏账号元信息与 0600 隔离凭据）；
+//   - 独立窗口与自由悬浮表面 2 项对称能力（spec/0005 §4.5 · design/0091）：[AbilityUIWindow]（provides，清单驱动，配套 [WindowPresetPanel]、
+//     [WindowPresetOverlay]、[WindowChromeStandard]、[WindowChromeFrameless] 与 [WindowClickThroughNone]/[WindowClickThroughRegions]/[WindowClickThroughDynamic]）与
+//     [AbilityHostWindow]（uses，动态管理本插件独立窗口）。
 //
-// # 五大 Provider 接口与 Server
+// # 13 个能力接口与 Server 能力推导
 //
-// 插件按需实现 [ToolProvider]、[ViewProvider]、[LinkCardProvider]、
-// [TuiCanvasProvider] 与 [BoardStatusProvider] 中的一项或多项，通过 [ServeConfig]
-// 注入由 [NewServer] 创建的 [Server]（或直接交给 [Serve] 托管）。
+// 插件按需实现 [ToolProvider]、[ViewProvider]、[LinkCardProvider]、[TuiCanvasProvider]、
+// [BoardStatusProvider]、[BoardStatusTracker]、[DataQueryProvider]、[EventProvider]、
+// [SlashCommandProvider]、[MentionProvider]、[CommitMessageProvider] 与 [ArtifactTypeProvider]，
+// 并通过 [ServeConfig] 的 12 个能力注入槽交给 [NewServer] 或 [Serve] 托管。
+// 此外 [ToolApprovalEvaluator] 允许按单次入参动态判定写操作是否需要人工审批，但当前仅在宿主进程内
+// `builtin` 运行时生效；外部 `grpc` / `wasm` 插件的写工具必须在 manifest.json 静态声明 `"requiresApproval": true`。
 //
-// 若 [ServeConfig.ProvidedAbilities] 留空，[Server.Handshake] 会根据非空的
-// Provider 字段自动推导并上报对应的开放能力（包括 [AbilityAITools]、
-// [AbilityUISDUI]、[AbilityLinkCard]、[AbilityUITuiCanvas] 与 [AbilityBoardStatus]）；
-// [AbilityUIRightSide] 与 [AbilityUIIframe] 须由调用方在配置中显式列出。
+// [Server.Handshake] 的能力上报遵循「显式优先、留空自动推导」：当 [ServeConfig.ProvidedAbilities] 非空时，
+// 直接按显式列表上报；仅当其为空时，依据非空的 9 类业务 Provider 字段自动推导（Tools / Views / LinkCards /
+// TuiCanvas / BoardStatus / SlashCommands / Mentions / CommitMessage / ArtifactTypes）。
+// 清单驱动的布局类能力 [AbilityUIRightSide]、[AbilityUIIframe] 与 [AbilityUIWindow] 无法从 Go 接口推导，
+// 须由调用方在 [ServeConfig.ProvidedAbilities] 与 manifest.json 中显式声明。
+// 若未单独注入 [ServeConfig.DataQueries] 或 [ServeConfig.BoardTracker]，[Server] 会自动回退检查
+// [ServeConfig.Views] 与 [ServeConfig.BoardStatus] 是否同时实现了 [DataQueryProvider] / [BoardStatusTracker]。
 //
 // # 进程启动与 Stdout 握手协议
 //
-// [Serve] 作为插件进程主入口执行以下握手与监听流程：
+// [Serve] 作为外部 gRPC 插件进程主入口执行以下握手与监听流程：
 //
 //   - 校验环境变量 [EnvMagicCookie] 是否匹配 [ServeConfig.MagicCookie]
 //     （留空时回退为 [DefaultMagicCookieValue]），不匹配时向 [ServeConfig.Stderr] 输出提示并退出；
-//   - 根据 [EnvTransport] 选择本地监听方式：默认 "unix" 会在
-//     [EnvSocketDir]（或系统临时目录）下创建 0700 目录与 0600 权限的套接字文件；
-//     "tcp" 则监听 127.0.0.1:0 回环随机端口；
-//   - 启动最大收发消息限制为 16 MiB 的 gRPC 服务，并向 [ServeConfig.Stdout] 打印由
-//     [FormatHandshakeLine] 生成的单行握手串（格式为 VERDOR_PLUGIN|<ver>|grpc|<transport>|<endpoint>）。
+//   - 根据 [EnvTransport] 选择本地监听方式：默认 "unix" 在 [EnvSocketDir]（或系统临时目录）下
+//     创建 0700 目录与 0600 权限套接字文件；"tcp" 则监听 127.0.0.1:0 回环随机端口；
+//   - 启动单消息收发上限 16 MiB 的 gRPC 服务，并向 [ServeConfig.Stdout] 打印由
+//     [FormatHandshakeLine] 生成的单行握手串（VERDOR_PLUGIN|<ver>|grpc|<transport>|<endpoint>）。
 //
-// VerdorDaemon 在拉起子进程时同时注入 [EnvProtocolVersion]、[EnvDataDir]、
-// [EnvSocketDir] 与 [EnvTransport]，并通过 [ParseHandshakeLine] 解析首行握手串。
-// 当前协议版本常量 [ProtocolVersion] 为 1。
+// VerdorDaemon 启动子进程时注入 [EnvProtocolVersion]、[EnvDataDir]、[EnvSocketDir] 与 [EnvTransport]，
+// 并通过 [ParseHandshakeLine] 解析首行握手串。当前协议版本常量 [ProtocolVersion] 为 1。
 //
-// # 宿主回调与 Token 鉴权
+// # 宿主回调（60 RPC）、12 领域子客户端与 Token 鉴权
 //
-// 当 [Server.Handshake] 收到的请求包含非空宿主回调端点时，[Server] 会自动调用
-// [DialHostCallback] 建立反向 gRPC 客户端 [HostClient]，并在收到合法回调令牌后，
-// 自动于每次出站 RPC 的 gRPC metadata 中附加键名为 [MetadataPluginToken] 的会话令牌。
+// 当 [Server.Handshake] 收到非空宿主回调端点时，[Server] 自动调用 [DialHostCallback] 建立反向
+// [HostClient]，并在每次出站 RPC 的 gRPC metadata 中自动附加键名为 [MetadataPluginToken] 的会话令牌；
+// 进程内调用链亦可通过 [WithCallHostClient] 与 [HostClientFromContext] 按次注入并发隔离的 [HostClient]。
 //
-// 调用方可通过 [Server.Host] 获取当前关联的 [HostClient]（握手完成前或服务关闭后为 nil）；
-// 单元测试场景可直接通过 [NewHostClient] 包装自定义客户端桩实例。
+// [HostClient] 提供 5 个基础回调方法（[HostClient.HttpFetch]、[HostClient.GetSecret]、[HostClient.GetSetting]、
+// [HostClient.EmitUiEffect]、[HostClient.SendSessionPrompt]）及 12 个强类型领域子客户端访问器：
+// [HostClient.Storage]、[HostClient.Session]、[HostClient.Delivery]、[HostClient.Workspace]、
+// [HostClient.Git]、[HostClient.Project]、[HostClient.Usage]、[HostClient.Catalog]、
+// [HostClient.Events]、[HostClient.Artifact]、[HostClient.Auth] 与 [HostClient.Window]，
+// 完整覆盖 [pluginv1.HostCallbackServiceClient] 全部 60 个全 Unary RPC。
+// 注意：[HostClient.GetSecret] 与 [HostClient.Auth] 读写本插件隔离目录中 0600 权限保护的常规 JSON 文件（拒符号链接），
+// 并非密文加密存储；单元测试可直接通过 [NewHostClient] 包装自定义桩实现。
 //
-// # SDUI 布局哈希与缓存协商
+// # 语种归一化、结构化错误与 SDUI 布局哈希
 //
-// [ComputeLayoutHash] 对 ViewDocument 的 view_id、root 节点树及 footer_actions
-// 骨架字段计算确定性 SHA-256 十六进制摘要，忽略 data_rev、state_json、text 等动态内容。
-//
-// [Server.GetView] 与 [Server.InvokeAction] 会在视图文档未填写 layout_hash 时自动补算；
-// 在 [Server.GetView] 中若请求携带的 known_layout_hash 与当前一致，且 known_data_rev > 0
-// 并与当前 data_rev 相等，服务端会直接返回 not_modified = true；若仅布局一致而数据更新，
-// 则标记 layout_unchanged = true 并剥离响应文档中的 root 节点以节省传输开销。
+//   - 语种解析（design/0080）：[NormalizeLocale]、[WithLocale] 与 [LocaleFromContext] 从上下文及
+//     [MetadataClientLocale]（x-verdor-locale）读取 BCP-47 风格输入，当前归一化为 [LocaleZhCN]（zh-CN）与
+//     [LocaleEnUS]（en-US，默认 [DefaultLocale]）；
+//   - 结构化错误：[NewPluginError]、[StatusError]、[ExtractPluginError]、[GRPCCodeForPluginError] 与
+//     [PluginErrorCodeForGRPC] 封装 11 个 [pluginv1.PluginErrorCode] 枚举与 gRPC 状态码的双向转换；
+//   - 布局骨架哈希：[ComputeLayoutHash] 对 [pluginv1.ViewDocument] 的 view_id、root 节点树及 footer_actions
+//     骨架字段（id/kind/label/tone/surface/state_key/visible_when/disabled_when/action_id/action_kind/children）
+//     计算确定性 SHA-256 摘要，忽略 data_rev、title、subtitle、state_json、text、props_json 及
+//     client_only/link_target_id/optimistic_sheet_json/data_key 等增量/动态字段；[Server.GetView] 与
+//     [Server.InvokeAction] 在 layout_hash 为空时自动补算，并依 known_layout_hash 与 known_data_rev 协商
+//     not_modified 或 layout_unchanged（剥离 root）。
 //
 // # 典型用法
 //
@@ -84,22 +105,22 @@
 //
 // # 错误处理与边界
 //
-// 未注册对应 Provider 时，[Server.CallTool]、[Server.GetView]、[Server.InvokeAction]
-// 与 [Server.RenderTui] 返回 gRPC codes.Unimplemented；[Server.ResolveLinkCard] 返回
-// Matched 为 false 的响应；[Server.GetBoardStatus] 返回空列表响应。
+// 未注册对应 Provider 时，[Server.CallTool]、[Server.GetView]、[Server.InvokeAction]、
+// [Server.RenderTui]、[Server.QueryData]、[Server.InvokeSlashCommand]、[Server.ResolvePluginMention]、
+// [Server.SuggestCommitMessage]、[Server.TrackBoardStatus]、[Server.UntrackBoardStatus] 以及
+// [ArtifactTypeProvider] 的 5 项回调均返回 gRPC codes.Unimplemented；[Server.ResolveLinkCard] 返回
+// Matched 为 false；[Server.GetBoardStatus]、[Server.ListSlashCommands] 与 [Server.CompletePluginMention]
+// 返回空列表；[Server.OnEvent] 返回 Ok 为 true 的空确认。
 //
-// [Server.Handshake] 收到 nil 请求时返回 codes.InvalidArgument；宿主协议版本低于
-// [ProtocolVersion] 时返回 Compatible 为 false；回调拨号失败返回 codes.Internal；
-// [ServeConfig.OnHandshake] 返回错误时返回 codes.FailedPrecondition。
-//
-// [HostClient] 为 nil 或未建立连接时调用业务回调方法将返回错误；[HostClient.Close]
-// 对 nil 接收器或未持有连接的情况安全返回 nil。[ComputeLayoutHash] 传入 nil 返回空字符串。
+// [Server.Handshake] 收到 nil 请求时返回 codes.InvalidArgument；宿主协议版本低于 [ProtocolVersion]
+// 时返回 Compatible 为 false；回调拨号失败返回 codes.Internal；[ServeConfig.OnHandshake] 返回错误时
+// 返回 codes.FailedPrecondition。[HostClient] 为 nil 或未建连时调用业务回调返回错误；[HostClient.Close]
+// 对 nil 接收器安全返回 nil；[ComputeLayoutHash] 传入 nil 返回空字符串。
 //
 // # 并发与生命周期
 //
 // [Server] 内部使用读写锁保护 [HostClient] 引用，支持多个 gRPC 请求处理器并发读取；
-// 重复调用 [Server.Handshake] 建立新回调连接时，会自动关闭此前持有的旧 [HostClient]。
-//
-// [Serve] 阻塞至服务退出或收到 SIGINT / SIGTERM 信号，随后先尝试在 3 秒内执行
-// GracefulStop，超时后强制 Stop，并在退出时通过 [Server.Close] 与监听器清理函数释放资源。
+// 重复调用 [Server.Handshake] 建立新回调连接时会自动关闭旧 [HostClient]。
+// [Serve] 阻塞至服务退出或收到 SIGINT / SIGTERM 信号，先尝试在 3 秒内执行 GracefulStop，
+// 超时后强制 Stop，并在退出时经 [Server.Close] 与监听器清理函数释放套接字资源。
 package pluginsdk

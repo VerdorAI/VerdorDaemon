@@ -31,7 +31,7 @@ const (
 // 开放 Ability 能力标识
 // ==============================
 
-// 对齐 spec/0005 开放能力注册表的 Ability 标识符常量（首批 11 项 + 第二批域级聚合 12 项）。
+// 对齐 spec/0005 开放能力注册表的 28 项 Ability 标识符常量（12 provides + 16 uses：首批 11 项 + 第二批域级聚合 12 项 + 产物子系统 2 项 + 认证中心 1 项 + 独立窗口与悬浮表面 2 项）。
 const (
 	AbilityAITools      = "ai.tools@v1"       // 插件向 AI 暴露自定义工具的能力标识（provides）
 	AbilityUIRightSide  = "ui.right_side@v1"  // 插件注册右侧栏面板入口与 Sheet 策略的能力标识（provides）

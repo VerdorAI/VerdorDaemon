@@ -16,11 +16,12 @@ internal/plugin/
 ├── manifest.go / grants.go / action_approval.go
 │                                         # LoadManifest/ValidateManifest（拒软链、28 项 Ability、rightSide/windows 蓝图）、Default-Deny 哈希锁（含 window:manage / window:pointer_vector）与两阶段写审批
 ├── inprocess_callback.go                 # inProcessHostCallbackClient：内置插件 60 RPC 零网络直通 HostCallbackHub.*ForAuth
-├── host_callback.go / host_callback_handlers.go / host_{auth,artifact,controlled_writes,delivery,git_history,readonly_domains,storage,window}.go
-│                                         # HostCallbackHub：本地 UDS 反向代理、host.window@v1 窗口命令扇出/限流/配额与全部领域 *ForAuth 统一鉴权实现
+├── host_callback.go / host_callback_handlers.go / host_{auth,artifact,controlled_writes,delivery,gh_cli,git_history,readonly_domains,storage,window}.go
+│                                         # HostCallbackHub：本地 UDS 反向代理、60 项全领域 *ForAuth 统一鉴权、host.window@v1 窗口限流与 verdor-github 专用宿主机 gh 登录态只读探测（host_gh_cli.go）
+├── builtin_skills.go                     # 内置插件 embed.FS Skill 提取（BundleComponents）与按内容指纹幂等物化至 <dataDir>/.builtin-skills/（0700/0600 拒软链）
 ├── domain_readers.go / event_router.go / event_mailbox.go / secrets.go
-│                                         # 领域只读桥、统一作用域事件路由器/信箱与 0600 隔离凭据 secrets.json / auth_accounts.json
-├── wasm_runtime.go / wasm_host_bridges.go # WasmRuntime（单飞预编译与实例解耦、无竞态停机与硬中断）与 60 RPC WASM Host Functions
+│                                         # 领域只读桥、统一作用域事件路由器/信箱（128 待发 / 256 历史 / 32 批 / 5s）与 0600 常规 JSON 凭据 secrets.json / auth_accounts.json
+├── wasm_runtime.go / wasm_host_bridges.go # WasmRuntime（24 verdor_* + 3 plugin_* 导出 ABI、64 MiB 内存、45s/15s/5s 超时、无竞态停机）与 60 项 WASM Host Functions（9 基础 + 51 领域桥）
 ├── supervisor_grpc.go / supervisor_grpc_process.go # GrpcSupervisor：子进程拉起、Windows 入口兼容、握手与 60s 内 3 次崩溃熔断
 ├── mcp_adapter.go / assets.go / convert.go # MCP 插件适配、os.Root ui/ 分片静态资源（ReadPluginAssetChunk ≤ 64 MiB + 白名单）与 ANSI 帧消毒（256 KiB）
 ├── importer/                             # Claude Code / Codex（含 .codex/pets/* 零代码图集）外部生态扫描、兼容分析与原子导入（runtime.kind == "assets"）
@@ -37,16 +38,17 @@ internal/plugin/
 | 调整插件发现、内置注册、数据切片或工具/视图调度 | `broker.go` / `broker_*.go` | `Broker`、`RegisterBuiltin`、`ExecuteAITool`、`QueryPluginData` |
 | 修改 `manifest.json` 校验、28 项 Ability 或哈希锁授权 | `manifest.go` / `grants.go` | 拒软链、`schemaVersion == 1`、`ComputeManifestHash` 覆盖清单 + 入口产物 |
 | 增改 60 项 `HostCallbackService` 宿主回调实现 | `host_callback*.go` / `host_*.go` / `inprocess_callback.go` / `wasm_host_bridges.go` | gRPC、WASM 与内置直通必须 100% 共用同一套 `*ForAuth` 实现 |
-| 调整事件订阅路由或插件隔离凭据/认证中心 | `event_router.go` / `event_mailbox.go` / `secrets.go` / `host_auth.go` | `secrets.json` 与 `auth_accounts.json` 0600 隔离，绝不触碰宿主机 `auth.json` |
+| 调整事件订阅路由、隔离凭据或内置 `gh` 登录态回落 | `event_router.go` / `event_mailbox.go` / `secrets.go` / `host_auth.go` / `host_gh_cli.go` | `secrets.json` 与 `auth_accounts.json` 0600 常规 JSON 隔离；`host_gh_cli.go` 仅对 `verdor-github` 生效 |
+| 调整内置插件嵌入式 Skill 物化 | `builtin_skills.go` | 扫描 `embed.FS` `skillDirs`，按内容指纹物化至 `<dataDir>/.builtin-skills/`（上限 256 文件 / 4 MiB） |
 | 调整外部 gRPC 子进程熔断或 WASM 沙盒执行 | `supervisor_grpc*.go` / `wasm_runtime.go` | gRPC 60s 内 3 次崩溃熔断；WASM 单飞预编译解耦实例调用 |
 | 调整多源市场检索、T0–T3 分级、签名校验或解压安装 | `market/*.go` | 私有源凭据放 `_market_auth/secrets.json`；下载 ≤128 MiB / 解压 ≤256 MiB / ≤4096 文件 |
 | 调整 Claude Code / Codex 外部插件扫描与导入 | `broker_import.go` / `importer/*.go` | `copyTreeNoEscape` 拒逃逸软链，凭据隔离为 `${SECRET:VAR}` |
 
 ## 约定
 
-- **默认拒绝与哈希锁定**：工作区插件与市场 T3 高权包严格 Default-Deny；信任记录绑定 `manifest_hash`（清单 + 入口二进制/WASM SHA-256），任意字节变更即自动失效重审；
+- **三来源分层信任、拒绝记忆与哈希锁定**：工作区插件与市场 T3 高权包严格 Default-Deny（信任绑定 `manifest_hash` 覆盖清单与 grpc/wasm 入口产物）；全局插件无显式记录仅自动授予非敏感基础权限，敏感权限 Default-Deny；官方内置插件遵循 `builtin.defaultEnabled`、`enabled_mode`（`default`/`explicit`）与 `denied_permissions_json`（无记录时预置清单权限、详情页可随时收缩）；
 - **保留前缀严格隔离**：非官方内置通道禁止使用 `verdor-`、`core-`、`builtin-`、`system-` 前缀（`IsReservedPluginID`）；
-- **三运行时鉴权单一真源**：外部 gRPC（经 UDS + 随机令牌）、WASM Host Functions 与内置插件（`inProcessHostCallbackClient`）共享同一套 `HostCallbackHub.*ForAuth` 鉴权与 `preview` 四重 SSRF 防护；
+- **三运行时鉴权单一真源与内置专用边界**：外部 gRPC（经 UDS + 随机令牌）、WASM Host Functions（60 项）与内置插件（`inProcessHostCallbackClient` 60 方法）100% 共享同一套 `HostCallbackHub.*ForAuth` 鉴权与 `preview` 四重 SSRF 防护；注：`SystemGHCLIAuthProvider`（`host_gh_cli.go`）与 `ToolApprovalEvaluator` 动态工具审批为面向内置通道的受控内部适配，不向第三方插件开放；
 - **市场供应链与防覆盖红线**：`market/` 任一源不可达仅记 `warnings[]` 不阻断其余源；解压严禁 `..`/绝对路径/软链条目；同名不同 `(sourceId, listingId)` 严禁静默覆盖（标记 `id_conflict=true`）；
 - **隔离凭据与资源沙盒**：插件凭据限 `<pluginDataDir>/secrets.json`（`0600`），市场源凭据限 `_market_auth/secrets.json`（`0600` / Windows 受保护 DACL）；静态资源经 `os.Root` 限 `<pluginDir>/ui/`（或外部只读静态包精确 `allowedAssetFiles` 白名单），`ReadPluginAssetChunk` 支持 `<= 1 MiB` 分片读取上限 `64 MiB`。
 

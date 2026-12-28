@@ -2,7 +2,7 @@
 
 # VerdorDaemon
 
-幽篁（Verdor）的 Go 1.26 纯 Go 零 CGO 常驻守护进程与单二进制后端，提供 `verdor.core.v1` gRPC 服务、多会话 Actor、SQLite WAL 存储（Schema v35）、内生 Bamboo 与外部 Harness 调度、聚合 MCP 网关、多运行时插件宿主 v2、产物 CAS、持久化自动化、Browser/Computer Use 控制枢纽及 VerdorHub 零知识中继接入。
+幽篁（Verdor）的 Go 1.26 纯 Go 零 CGO 常驻守护进程与单二进制后端，提供 `verdor.core.v1` gRPC 服务、多会话 Actor、SQLite WAL 存储（Schema v37）、内生 Bamboo 与外部 Harness 调度、聚合 MCP 网关、多运行时插件宿主 v2、产物 CAS、持久化自动化、Browser/Computer Use 控制枢纽及 VerdorHub 零知识中继接入。
 
 ## 工作前
 
