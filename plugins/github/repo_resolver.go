@@ -37,6 +37,7 @@ type repoCandidate struct {
 	HeadSHA    string `json:"headSha,omitempty"`
 }
 
+// Slug 返回 `owner/repo` 格式的仓库规范标识；任一字段为空时返回空字符串。
 func (r resolvedRepo) Slug() string {
 	if r.Owner == "" || r.Repo == "" {
 		return ""
@@ -44,6 +45,7 @@ func (r resolvedRepo) Slug() string {
 	return r.Owner + "/" + r.Repo
 }
 
+// WebHost 返回规范化后的 GitHub Web 主机名，未显式设置时回退为默认 `github.com`。
 func (r resolvedRepo) WebHost() string {
 	if strings.TrimSpace(r.Host) != "" {
 		return r.Host
@@ -51,6 +53,7 @@ func (r resolvedRepo) WebHost() string {
 	return defaultGitHubHost
 }
 
+// RepoWebURL 返回指向当前目标仓库的 HTTPS 网页根地址；仓库标识不完整时返回空字符串。
 func (r resolvedRepo) RepoWebURL() string {
 	if r.Slug() == "" {
 		return ""

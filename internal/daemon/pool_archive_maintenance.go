@@ -119,7 +119,7 @@ func (p *DaemonCorePool) maintainArchives(ctx context.Context, ops archiveOperat
 }
 
 // purgeExpiredArchiveSnapshots 自动释放已到期且未清理的归档 Git 快照资产（refs/verdor/archives/* 与 .patch.gz），
-// 绝不触碰任何主仓目录、用户分支或对话正文 messages（design/0042 §4.1 · plan/0085 2A.3）。
+// 绝不触碰任何主仓目录、用户分支或对话正文 messages（design/0042 §4.1）。
 func (p *DaemonCorePool) purgeExpiredArchiveSnapshots(ctx context.Context, store contracts.SessionArchiveStore, cfg *contracts.SettingsConfig, now int64) {
 	if store == nil || cfg == nil || ctx.Err() != nil {
 		return

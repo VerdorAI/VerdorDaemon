@@ -12,6 +12,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// ==============================
+// 导出会话归档快照读写与过期释放方法（design/0042）
+// ==============================
+
 var _ contracts.SessionArchiveStore = (*SQLiteStore)(nil)
 
 func (s *SQLiteStore) archiveTx(ctx context.Context, fn func(*sql.Tx) error) error {
@@ -163,6 +167,10 @@ const defaultExpiredArchiveSnapshotLimit = 20
 // summarizeArchiveWorktreeState 按固定语义优先级汇总归档快照中受管工作树挂载的状态：
 // PRESENT > RECLAIMED > SNAPSHOT_EXPIRED > REMOVED_WITHOUT_SNAPSHOT > UNSPECIFIED。
 // 仅统计 is_worktree == true 的挂载（直挂主仓不算独立工作树）。
+// ==============================
+// 私有归档快照编码、工作树态汇总与挂载加载辅助
+// ==============================
+
 func summarizeArchiveWorktreeState(mounts []*corev1.ArchiveGitMountSnapshot) corev1.ArchiveWorktreeState {
 	best := corev1.ArchiveWorktreeState_ARCHIVE_WORKTREE_STATE_UNSPECIFIED
 	bestRank := archiveWorktreeStateRank(best)

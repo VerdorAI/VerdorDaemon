@@ -43,6 +43,10 @@ func isArchiveMountSnapshotUnavailable(m *corev1.ArchiveGitMountSnapshot) bool {
 	return m.SnapshotPurgedUnixMs > 0 || strings.TrimSpace(m.PinnedHeadRef) == ""
 }
 
+// ==============================
+// 导出归档会话恢复入口（design/0042）
+// ==============================
+
 // UnarchiveSession 恢复归档时的项目投影与受管工作树，不唤醒引擎或改写会话排序时间。
 //
 // 遵循 design/0042 §4.2 恢复降级收敛：
@@ -228,5 +232,9 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 	resp.Session = p.buildSessionSummary(ctx, current, nil)
 	return resp, nil
 }
+
+// ==============================
+// 私有恢复模式常量
+// ==============================
 
 const respKeepExisting = corev1.ArchiveRecoveryMode_ARCHIVE_RECOVERY_MODE_KEEP_EXISTING

@@ -32,7 +32,7 @@ import (
 )
 
 // ==============================
-// 运行期直连 TLS 热启停控制器与 15s 网卡巡检（design/0082）
+// 运行期直连 TLS 热启停控制器与 15s 网卡巡检（design/0085）
 // ==============================
 
 const (
@@ -879,6 +879,7 @@ func newDirectPairCodeStore() *directPairCodeStore {
 	}
 }
 
+// Register 清理过期槽位后登记新的一次性配对码 SHA-256 哈希与过期时间，返回分配的槽位 ID。
 func (s *directPairCodeStore) Register(codeHashSHA256 string, expiresAt time.Time, now time.Time) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -892,6 +893,7 @@ func (s *directPairCodeStore) Register(codeHashSHA256 string, expiresAt time.Tim
 	return slotID
 }
 
+// MatchActive 以常量时间比对明文配对码的 64 位 SHA-256 哈希是否命中未消费且未过期的配对槽位。
 func (s *directPairCodeStore) MatchActive(codeHashSHA256 string, now time.Time) (string, bool) {
 	want := strings.ToLower(strings.TrimSpace(codeHashSHA256))
 	if len(want) != 64 {
@@ -913,6 +915,7 @@ func (s *directPairCodeStore) MatchActive(codeHashSHA256 string, now time.Time) 
 	return matchedID, matchedID != ""
 }
 
+// Consume 对目标配对槽位执行原子一次性核销并从内存表摘除；若已消费、已过期或不存在则返回 false。
 func (s *directPairCodeStore) Consume(slotID string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -926,6 +929,7 @@ func (s *directPairCodeStore) Consume(slotID string, now time.Time) bool {
 	return true
 }
 
+// HasActive 清理过期槽位并报告当前内存中是否仍有未消费的活跃配对槽位。
 func (s *directPairCodeStore) HasActive(now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -949,6 +953,7 @@ type directTLSLifecycleTool struct {
 	ctrl *DirectTLSController
 }
 
+// Start 实现 bamboo-base 工具插件启动接口，触发 Direct TLS 初始按需加载；绑定失败仅记录告警并降级 Relay-only。
 func (t *directTLSLifecycleTool) Start(ctx context.Context) *apperr.Error {
 	if t.ctrl == nil {
 		return nil
@@ -960,6 +965,7 @@ func (t *directTLSLifecycleTool) Start(ctx context.Context) *apperr.Error {
 	return nil
 }
 
+// Stop 实现 bamboo-base 工具插件停止接口，优雅停机 Direct TLS 监听器与 15 秒网卡巡检协程。
 func (t *directTLSLifecycleTool) Stop(ctx context.Context) *apperr.Error {
 	if t.ctrl == nil {
 		return nil

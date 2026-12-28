@@ -184,10 +184,13 @@ type scheduledTurnComponent struct {
 
 var _ application.RunnablePlugin = (*scheduledTurnComponent)(nil)
 
+// Start 实现 application.RunnablePlugin 生命周期钩子；无独立启动资源，直接返回 nil。
 func (c *scheduledTurnComponent) Start(_ context.Context) *apperr.Error { return nil }
 
+// Stop 实现 application.RunnablePlugin 生命周期钩子；无独立停止资源，直接返回 nil。
 func (c *scheduledTurnComponent) Stop(_ context.Context) *apperr.Error { return nil }
 
+// Run 从上下文提取调度器载荷并委托 [Executor.ExecuteFire] 执行本次自动化触发。
 func (c *scheduledTurnComponent) Run(ctx context.Context) *apperr.Error {
 	if c == nil || c.exec == nil {
 		return apperr.From(scheduler.SchedulerError, "automation executor is nil", contracts.ErrPreconditionFailed)

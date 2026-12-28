@@ -17,7 +17,7 @@ import (
 const archivePreviewConcurrency = 4
 
 // ==============================
-// 四阶段只读归档风险预检（design/0042 · plan/0085 2A.1）
+// 四阶段只读归档风险预检（design/0042）
 // ==============================
 
 // PreviewArchiveSession 对单条或批量顶层会话执行零副作用的四阶段只读归档风险预检。

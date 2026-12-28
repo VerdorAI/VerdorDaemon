@@ -107,27 +107,27 @@ type ToolEditProgressSnapshot struct {
 type OpenSessionOptions struct {
 	// ProposeRepoRename 仅由 Bamboo 主会话使用；只发出确认提案，不具备写权限。
 	ProposeRepoRename      func(ctx context.Context, repoID, candidate string) error
-	Restoring              bool                    // 恢复已有会话时不得重新应用新建默认模型
-	SessionID              string                  // 守护进程内部受管会话 ID
-	ProjectID              string                  // 关联的虚拟项目 ID（存量单仓会话为空）
-	WorkspaceRoot          string                  // 规范化后的工作区根目录绝对路径
-	EffectiveCWD           string                  // 执行引擎工作目录绝对路径（虚拟项目下固定为 p/<hash>/）
-	HarnessKind            corev1.HarnessKind      // 请求开启的目标执行引擎类型（兼容字段与大类标签）
-	ProviderID             string                  // 全局唯一逻辑助手标识（design/0046；非空时优先于 HarnessKind 精确路由）
-	AccountID              string                  // 会话绑定的账号 ID（design/0068；空或 "default" 归为宿主默认账号）
-	AccountRuntime         *ResolvedHarnessAccount // 已解析的内存态账号隔离目录与可选环境变量（含秘密，严禁落日志）
-	ExternalSessionID      string                  // 可选的外部引擎历史会话 ID，用于会话恢复续接
-	ModelProvider          string                  // 会话指定的模型提供商 ID
-	ModelID                string                  // 会话指定的模型 ID
-	Instruction            InstructionSnapshot     // 会话冻结的全局指令快照
-	RegisteredReposSummary string                  // 注入会话系统提示词的轻量已登记项目库摘要（不含未挂载仓文件内容）
-	SandboxAllowedPaths    []string                // 外部驱动与 OS 沙盒放行的路径白名单（含活跃挂载目标路径与去重 GitCommonDir）
-	HarnessOptions         map[string]string       // 来自配置与请求合并后的引擎特定扩展选项
-	PluginTools            []PluginToolSpec        // 当前工作区下对 AI 暴露的已授权插件工具清单
-	PluginRuntime          PluginToolRuntime       // 用于执行插件工具回调的运行时接口（未启用或无插件时可为 nil）
-	NativeExternalPlugins  []NativeExternalPlugin  // 已信任启用的完整 Claude Code / Codex 插件包目录，供原生引擎优先挂载
-	IsolationMode          string                  // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
-	MCPBridge              *MCPBridgeSpec          // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）
+	Restoring              bool                          // 恢复已有会话时不得重新应用新建默认模型
+	SessionID              string                        // 守护进程内部受管会话 ID
+	ProjectID              string                        // 关联的虚拟项目 ID（存量单仓会话为空）
+	WorkspaceRoot          string                        // 规范化后的工作区根目录绝对路径
+	EffectiveCWD           string                        // 执行引擎工作目录绝对路径（虚拟项目下固定为 p/<hash>/）
+	HarnessKind            corev1.HarnessKind            // 请求开启的目标执行引擎类型（兼容字段与大类标签）
+	ProviderID             string                        // 全局唯一逻辑助手标识（design/0046；非空时优先于 HarnessKind 精确路由）
+	AccountID              string                        // 会话绑定的账号 ID（design/0068；空或 "default" 归为宿主默认账号）
+	AccountRuntime         *ResolvedHarnessAccount       // 已解析的内存态账号隔离目录与可选环境变量（含秘密，严禁落日志）
+	ExternalSessionID      string                        // 可选的外部引擎历史会话 ID，用于会话恢复续接
+	ModelProvider          string                        // 会话指定的模型提供商 ID
+	ModelID                string                        // 会话指定的模型 ID
+	Instruction            InstructionSnapshot           // 会话冻结的全局指令快照
+	RegisteredReposSummary string                        // 注入会话系统提示词的轻量已登记项目库摘要（不含未挂载仓文件内容）
+	SandboxAllowedPaths    []string                      // 外部驱动与 OS 沙盒放行的路径白名单（含活跃挂载目标路径与去重 GitCommonDir）
+	HarnessOptions         map[string]string             // 来自配置与请求合并后的引擎特定扩展选项
+	PluginTools            []PluginToolSpec              // 当前工作区下对 AI 暴露的已授权插件工具清单
+	PluginRuntime          PluginToolRuntime             // 用于执行插件工具回调的运行时接口（未启用或无插件时可为 nil）
+	NativeExternalPlugins  []NativeExternalPlugin        // 已信任启用的完整 Claude Code / Codex 插件包目录，供原生引擎优先挂载
+	IsolationMode          string                        // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
+	MCPBridge              *MCPBridgeSpec                // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）
 	ArtifactTools          MCPToolRouter                 // 产物与统一评论 13 项内建工具路由器，供内生 Bamboo 直接桥接（未启用时可为 nil）
 	BrowserTools           MCPToolRouter                 // 内置 Browser Use 工具路由器，供内生 Bamboo 直接桥接（未启用或自动化会话时可为 nil）
 	ComputerTools          MCPToolRouter                 // 受控 Computer Use 进程内受观测工具路由器，供内生 Bamboo 内存直通（未启用时可为 nil）
@@ -169,13 +169,14 @@ type DecisionReplyPreflightSession interface {
 
 // PreparedTurn 将可持久化的模型标识与仅供本轮使用的启动函数分离，不向消息层暴露凭据。
 type PreparedTurn struct {
-	ModelProvider string
-	ModelID       string
-	Start         func(context.Context, TurnInput) (TurnHandle, error)
+	ModelProvider string                                               // 本轮冻结解析后的模型提供商 ID
+	ModelID       string                                               // 本轮冻结解析后的模型 ID
+	Start         func(context.Context, TurnInput) (TurnHandle, error) // 绑定本轮凭据与配置的一次性回合启动回调
 }
 
 // TurnPreparer 在用户消息提交之前校验并冻结本轮目标，不启动推理。
 type TurnPreparer interface {
+	// PrepareTurn 校验指定 provider/model 可用性并冻结本轮启动闭包，尚未发送推理请求。
 	PrepareTurn(ctx context.Context, provider, model string) (PreparedTurn, error)
 }
 
@@ -195,8 +196,8 @@ type TurnHandoffResult struct {
 
 // AsyncWaitLateHandoffEvent 承载前景异步等待态热交接超时后，在后台最终收敛的交接回执或终态错误。
 type AsyncWaitLateHandoffEvent struct {
-	Result TurnHandoffResult
-	Err    error
+	Result TurnHandoffResult // 后台收敛成功时产出的热交接回执数据
+	Err    error             // 后台收敛失败时记录的终态错误（成功时为 nil）
 }
 
 // AsyncWaitHandoffInFlightError 表示新回合 Prompt 已发送至底层引擎、但同步等待窗口已到期。
@@ -204,8 +205,8 @@ type AsyncWaitLateHandoffEvent struct {
 // 驱动层绝不取消底层 Prompt（避免误杀同会话运行中的子代理），而是通过 WaitCh 将最终交接回执或失败结果
 // 异步转交 SessionActor 单线程主循环统一收敛，彻底杜绝 Harness 与 Actor/SQLite 状态分裂。
 type AsyncWaitHandoffInFlightError struct {
-	Cause  error
-	WaitCh <-chan AsyncWaitLateHandoffEvent
+	Cause  error                            // 触发同步等待窗口结束的取消或超时原因
+	WaitCh <-chan AsyncWaitLateHandoffEvent // 接收后台最终交接收敛事件的单次缓冲通道
 }
 
 // Error 返回人类可读的超时与在途交接错误说明。

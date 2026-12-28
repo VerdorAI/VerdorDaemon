@@ -14,7 +14,7 @@ import (
 )
 
 // ==============================
-// 私有白名单直连 npm-prefix 版本解析与缓存（design/0046 · plan/0092）
+// 私有白名单直连 npm-prefix 版本解析与缓存（design/0046）
 // ==============================
 
 type acpDirectNPMCacheDocument struct {

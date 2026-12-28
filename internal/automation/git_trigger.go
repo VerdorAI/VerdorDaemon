@@ -54,7 +54,7 @@ const (
 // ResolveGitBranchOID 以纯 Go 只读方式解析本地 Git 仓库指定分支（refs/heads/<branch>）
 // 的当前 commit OID，零子进程调用且绝不写入仓库 .git/hooks 或任何元数据文件。
 //
-// 解析规则依据 design/0065 与 plan/0068 M4：
+// 解析规则依据 design/0065：
 //   - 同时兼容普通仓库（.git 目录）与 Git Worktree（.git 文本指针 + <gitdir>/commondir）；
 //   - 严格校验分支名合法性并拒绝路径穿越（..）及符号链接；
 //   - 优先读取 <commonDir>/refs/heads/<branch> 松散引用，不存在时回退扫描 <commonDir>/packed-refs；

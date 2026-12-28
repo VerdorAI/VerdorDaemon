@@ -14,6 +14,10 @@ import (
 	"github.com/google/uuid"
 )
 
+// ==============================
+// 导出归档会话检查点清理与事件压实方法（design/0042）
+// ==============================
+
 // PurgeArchivedCheckpoints 在工作树更换后、解除归档前单独清理指定会话的旧检查点。
 // 与外部任务入队同事务，不裁剪消息、事件，也不改变归档代次。
 func (s *SQLiteStore) PurgeArchivedCheckpoints(ctx context.Context, id string) error {
@@ -68,6 +72,10 @@ func (s *SQLiteStore) CompactArchivedSessions(ctx context.Context, beforeMs int6
 		compactedAny = true
 	}
 }
+
+// ==============================
+// 私有归档压实与检查点退役事务辅助
+// ==============================
 
 func (s *SQLiteStore) compactArchive(ctx context.Context, id string, generation int64) error {
 	return s.archiveTx(ctx, func(tx *sql.Tx) error {

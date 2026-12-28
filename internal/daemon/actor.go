@@ -23,64 +23,64 @@ import (
 
 // SessionActorConfig 定义构造单个 [SessionActor] 所需的会话状态、执行驱动与运行参数。
 type SessionActorConfig struct {
-	Session                       *contracts.SessionRecord                                                                                                                                  // 会话初始元数据快照（构造时会拷贝一份由 Actor 独占维护）
-	Harness                       contracts.HarnessSession                                                                                                                                  // 关联的 Harness 执行会话；允许为 nil（此时 Turn/Steer/FollowUp 返回前置条件失败）
-	Store                         contracts.Store                                                                                                                                           // SQLite 持久化接口；为 nil 时仅更新内存状态与环形缓冲
-	Config                        contracts.ConfigManager                                                                                                                                   // 可选全局配置管理器，供运行时上下文校准读取最新 models.json（design/0069）
-	ModelCatalog                  *modelcatalog.Catalog                                                                                                                                     // 可选模型目录缓存，用于五级权威上下文上限校准（design/0069）
-	LookupNativeModelContext      modelcatalog.NativeContextLookupFunc                                                                                                                      // 可选原生模型上下文查询回调（Codex config.toml / Pi models.json）
-	OnUnmatchedModel              modelcatalog.UnmatchedQueryObserver                                                                                                                       // 可选未识别模型观察回调，记录近期未命中上下文查询
-	Approvals                     *ApprovalBroker                                                                                                                                           // 跨端审批仲裁器；为 nil 时 ResolveApproval 返回前置条件失败
-	NoticeBus                     *NoticeBus                                                                                                                                                // 全局通知总线；为 nil 时跳过全局会话及审批通知广播
-	CallbackBus                   *CallbackBus                                                                                                                                              // 纯内存瞬时回调总线；为 nil 时跳过 CallbackService 实时进度扇出
-	Projects                      contracts.ProjectManager                                                                                                                                  // 可选虚拟项目管理器，用于实时事件路径还原与拓扑同步
-	Skills                        contracts.SkillRegistry                                                                                                                                   // 可选动态 Skill 注册表，用于 Turn 前置增量索引注入（通道 B）
-	ProjectionDir                 string                                                                                                                                                    // 虚拟项目投影根目录绝对路径（为空时默认取 Session.EffectiveCWD）
-	OnResolveMountApproval           func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error)                                                           // 处理内置挂载、派生越界与需审批插件工具裁决的回调
-	OnListYOLOAutoApproveExternalIDs func(sessionID string) []string                                                                                                                           // 查询当前会话允许随 YOLO 切换自动放行的非敏感挂起外部审批 ID（仅含外部 MCP 与常规插件，不含越权挂载审批）
-	OnResolveChildApproval        func(ctx context.Context, targetSessionID string, rec *contracts.ApprovalRecord, approvalID string, decision contracts.ApprovalDecision, clientID string) // 父会话代裁决子会话审批时同步通知子会话的回调
-	OnResolveChildHarnessApproval func(ctx context.Context, targetSessionID, approvalID string, decision contracts.ApprovalDecision) error                                                  // 父会话代裁决子会话底层 Harness 审批时的转发回调
-	OnSubSessionStateChanged      func(sessionID, parentSessionID, newState, title, outcomeSummary string)                                                                                  // 子会话运行态变化或结算时的池级持久化与父会话通知回调
-	OnControlModeChanged          func(sessionID, hostSessionID string, mode corev1.SessionControlMode, handbackSummary string)                                                             // 会话控制权变更时的池级通知回调（用于唤醒 wait_subsessions）
-	OnListPendingApprovals        func(ctx context.Context, sessionID string) []*corev1.PendingApproval                                                                                     // 聚合查询待审批列表回调（父会话握手自动包含直属子审批）
-	OnSubSessionApprovalRequested func(parentSessionID string, frame *corev1.SessionServerFrame)                                                                                            // 子会话产生新审批时向直属父会话活流实时推送帧的回调
-	OnSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)                                                                                            // 子会话审批结束时向直属父会话活流实时推送消卡帧的回调
-	OnInterruptCleanupApprovals   func(sessionID, reason string)                                                                                                                            // 会话中止时唤醒并清理池级内存工具审批等待器的回调
-	OnEnsureHarness               func(ctx context.Context, rec contracts.SessionRecord) (contracts.HarnessSession, string, error)                                                          // 按需懒唤醒底层 HarnessSession 并返回当次签发的 MCP Token
-	OnReopenHarness               func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, string, error)                           // 在不更换顶层 SessionID 的前提下重建底层 HarnessSession（用于 YOLO/权限模式或挂载变更安全边界重启），同时返回新 MCP Token
-	OnHibernateCleanup            func(sessionID, oldMCPToken string)                                                                                                                       // 休眠或脱离收尾时按精确令牌吊销旧 MCP Token 的回调（绝不无条件吊销会话全部令牌）
-	OnHibernateBarrier            func(sessionID string, done chan struct{}) (release func())                                                                                               // 可选：在池级跨 Actor 代次登记后台休眠收尾屏障的回调
-	OnWaitHibernateDone           func(ctx context.Context, sessionID string) error                                                                                                         // 可选：新唤醒等待池级遗留休眠收尾屏障收敛的回调
-	InitialMCPToken               string                                                                                                                                                    // 随初始 Harness 签发的一次性 MCP Bridge Token（供首次休眠精确吊销）
-	InitialExternalSubagents      []*corev1.ExternalSubagentSnapshot                                                                                                                        // 休眠/冷启动恢复时从事件表水合的外部子代理快照
-	InitialAvailableCommands      []*corev1.SlashCommandInfo                                                                                                                                // 休眠/冷启动恢复时从事件表水合的引擎动态斜杠命令快照
-	InitialPlans                  []*corev1.SessionPlanSnapshot                                                                                                                             // 休眠/冷启动恢复时从 session_plans 水合的活跃执行计划快照（nil 时若 Store 实现 PlanStore 则自动水合）
-	InitialPriorAskQuestionToolIDs []string                                                                                                                                                 // 休眠/冷启动恢复时从主线活跃消息水合的历史提问工具 ID，防止后续回答轮重放旧工具帧误置等待态
-	InitialWaitingForDecision     bool                                                                                                                                                      // 休眠/冷启动恢复时从主线末轮水合的决策等待态
-	InitialWaitingDecisionTurnID  string                                                                                                                                                    // 休眠/冷启动恢复时对应的未决提问回合 ID
-	InitialClientLocale           string                                                                                                                                                    // 可选：建会或唤醒时入站上下文显式携带的客户端语言标识（供异步高阶能力兜底继承）
-	ContinuationReadOnly          bool                                                                                                                                                      // 启动恢复发现已建段会话缺失唯一 active 段时置为 true，仅允许只读核对
-	InitialOpenContinuation       *contracts.ContinuationOperationRecord                                                                                                                    // 启动恢复存在未终结接续（如 reconcile_required）时注入 Actor 锁定写操作
-	recaps                        *recapScheduler
-	autoTagger                    *autoTagScheduler
-	DeliverySettings              func() (mergeSteering, mergeFollowUp bool)
-	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool, reqLocale string) // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
-	OnComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string) // 受控 Computer Use 回合结算、中断或脱离时同步撤销租约与逐轮凭据的回调
-	OnBrowserTurnEnded            func(ctx context.Context, sessionID, reason string)         // 受控 Browser Use 回合结算、中断或脱离时将活跃受控标签切换为灰色待命锁定态的回调
-	OnArtifactTurnEnded           func(sessionID, turnID, reason string)                      // 回合结算、中断、切模式、脱离或关闭时统一释放该会话 Turn 级产物局部占用锁的回调（design/0071）
-	OnIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool) // 顶层 Bamboo 回合在总开关开启时按需签发自主 Computer Use 逐轮凭据的回调
-	RollbackFactory               contracts.RollbackCoordinatorFactory              // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
-	WorkspaceCheckpointer         contracts.WorkspaceCheckpointer                   // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
-	OnResolveMaxCheckpoints             func() int                                        // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
-	OnResolveHeavyPreForkMaxCheckpoints func() int                                        // 可选：独立解析重型预分叉对话轨的保留上限（BUG 0197 双轨配额解耦）
-	OnPurgeQueued                 func()                                            // 异步外部快照销毁发件箱写入新任务时的无锁唤醒回调
-	OnResolveAccountLabel         func(ctx context.Context, providerID, accountID string) string // 可选账号展示别名解析回调（design/0068，用于水合实时事件与握手快照）
-	OnAutomationTurnSettled       func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string) // 可选自动化回合结算回调（design/0065）
-	QuotaObserver                 contracts.QuotaObserver                           // 可选旁路订阅配额观测器（异步接收活跃会话捕获的限额快照）
-	BackgroundSink                contracts.SessionBackgroundSink                   // 可选后台异步任务与只读日志观测接收器（design/0081）
-	DaemonEpoch                   string                                            // 当前守护进程启动纪元标识
-	HeartbeatInterval             time.Duration                                     // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
-	SubscriberBufSize             int                                               // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
+	Session                             *contracts.SessionRecord                                                                                                                                  // 会话初始元数据快照（构造时会拷贝一份由 Actor 独占维护）
+	Harness                             contracts.HarnessSession                                                                                                                                  // 关联的 Harness 执行会话；允许为 nil（此时 Turn/Steer/FollowUp 返回前置条件失败）
+	Store                               contracts.Store                                                                                                                                           // SQLite 持久化接口；为 nil 时仅更新内存状态与环形缓冲
+	Config                              contracts.ConfigManager                                                                                                                                   // 可选全局配置管理器，供运行时上下文校准读取最新 models.json（design/0069）
+	ModelCatalog                        *modelcatalog.Catalog                                                                                                                                     // 可选模型目录缓存，用于五级权威上下文上限校准（design/0069）
+	LookupNativeModelContext            modelcatalog.NativeContextLookupFunc                                                                                                                      // 可选原生模型上下文查询回调（Codex config.toml / Pi models.json）
+	OnUnmatchedModel                    modelcatalog.UnmatchedQueryObserver                                                                                                                       // 可选未识别模型观察回调，记录近期未命中上下文查询
+	Approvals                           *ApprovalBroker                                                                                                                                           // 跨端审批仲裁器；为 nil 时 ResolveApproval 返回前置条件失败
+	NoticeBus                           *NoticeBus                                                                                                                                                // 全局通知总线；为 nil 时跳过全局会话及审批通知广播
+	CallbackBus                         *CallbackBus                                                                                                                                              // 纯内存瞬时回调总线；为 nil 时跳过 CallbackService 实时进度扇出
+	Projects                            contracts.ProjectManager                                                                                                                                  // 可选虚拟项目管理器，用于实时事件路径还原与拓扑同步
+	Skills                              contracts.SkillRegistry                                                                                                                                   // 可选动态 Skill 注册表，用于 Turn 前置增量索引注入（通道 B）
+	ProjectionDir                       string                                                                                                                                                    // 虚拟项目投影根目录绝对路径（为空时默认取 Session.EffectiveCWD）
+	OnResolveMountApproval              func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error)                                                           // 处理内置挂载、派生越界与需审批插件工具裁决的回调
+	OnListYOLOAutoApproveExternalIDs    func(sessionID string) []string                                                                                                                           // 查询当前会话允许随 YOLO 切换自动放行的非敏感挂起外部审批 ID（仅含外部 MCP 与常规插件，不含越权挂载审批）
+	OnResolveChildApproval              func(ctx context.Context, targetSessionID string, rec *contracts.ApprovalRecord, approvalID string, decision contracts.ApprovalDecision, clientID string) // 父会话代裁决子会话审批时同步通知子会话的回调
+	OnResolveChildHarnessApproval       func(ctx context.Context, targetSessionID, approvalID string, decision contracts.ApprovalDecision) error                                                  // 父会话代裁决子会话底层 Harness 审批时的转发回调
+	OnSubSessionStateChanged            func(sessionID, parentSessionID, newState, title, outcomeSummary string)                                                                                  // 子会话运行态变化或结算时的池级持久化与父会话通知回调
+	OnControlModeChanged                func(sessionID, hostSessionID string, mode corev1.SessionControlMode, handbackSummary string)                                                             // 会话控制权变更时的池级通知回调（用于唤醒 wait_subsessions）
+	OnListPendingApprovals              func(ctx context.Context, sessionID string) []*corev1.PendingApproval                                                                                     // 聚合查询待审批列表回调（父会话握手自动包含直属子审批）
+	OnSubSessionApprovalRequested       func(parentSessionID string, frame *corev1.SessionServerFrame)                                                                                            // 子会话产生新审批时向直属父会话活流实时推送帧的回调
+	OnSubSessionApprovalResolved        func(parentSessionID string, frame *corev1.SessionServerFrame)                                                                                            // 子会话审批结束时向直属父会话活流实时推送消卡帧的回调
+	OnInterruptCleanupApprovals         func(sessionID, reason string)                                                                                                                            // 会话中止时唤醒并清理池级内存工具审批等待器的回调
+	OnEnsureHarness                     func(ctx context.Context, rec contracts.SessionRecord) (contracts.HarnessSession, string, error)                                                          // 按需懒唤醒底层 HarnessSession 并返回当次签发的 MCP Token
+	OnReopenHarness                     func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, string, error)                           // 在不更换顶层 SessionID 的前提下重建底层 HarnessSession（用于 YOLO/权限模式或挂载变更安全边界重启），同时返回新 MCP Token
+	OnHibernateCleanup                  func(sessionID, oldMCPToken string)                                                                                                                       // 休眠或脱离收尾时按精确令牌吊销旧 MCP Token 的回调（绝不无条件吊销会话全部令牌）
+	OnHibernateBarrier                  func(sessionID string, done chan struct{}) (release func())                                                                                               // 可选：在池级跨 Actor 代次登记后台休眠收尾屏障的回调
+	OnWaitHibernateDone                 func(ctx context.Context, sessionID string) error                                                                                                         // 可选：新唤醒等待池级遗留休眠收尾屏障收敛的回调
+	InitialMCPToken                     string                                                                                                                                                    // 随初始 Harness 签发的一次性 MCP Bridge Token（供首次休眠精确吊销）
+	InitialExternalSubagents            []*corev1.ExternalSubagentSnapshot                                                                                                                        // 休眠/冷启动恢复时从事件表水合的外部子代理快照
+	InitialAvailableCommands            []*corev1.SlashCommandInfo                                                                                                                                // 休眠/冷启动恢复时从事件表水合的引擎动态斜杠命令快照
+	InitialPlans                        []*corev1.SessionPlanSnapshot                                                                                                                             // 休眠/冷启动恢复时从 session_plans 水合的活跃执行计划快照（nil 时若 Store 实现 PlanStore 则自动水合）
+	InitialPriorAskQuestionToolIDs      []string                                                                                                                                                  // 休眠/冷启动恢复时从主线活跃消息水合的历史提问工具 ID，防止后续回答轮重放旧工具帧误置等待态
+	InitialWaitingForDecision           bool                                                                                                                                                      // 休眠/冷启动恢复时从主线末轮水合的决策等待态
+	InitialWaitingDecisionTurnID        string                                                                                                                                                    // 休眠/冷启动恢复时对应的未决提问回合 ID
+	InitialClientLocale                 string                                                                                                                                                    // 可选：建会或唤醒时入站上下文显式携带的客户端语言标识（供异步高阶能力兜底继承）
+	ContinuationReadOnly                bool                                                                                                                                                      // 启动恢复发现已建段会话缺失唯一 active 段时置为 true，仅允许只读核对
+	InitialOpenContinuation             *contracts.ContinuationOperationRecord                                                                                                                    // 启动恢复存在未终结接续（如 reconcile_required）时注入 Actor 锁定写操作
+	recaps                              *recapScheduler
+	autoTagger                          *autoTagScheduler
+	DeliverySettings                    func() (mergeSteering, mergeFollowUp bool)                                                    // 动态读取运行中消息合并设置（design/0054）
+	OnFirstUserPrompt                   func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool, reqLocale string)      // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
+	OnComputerTurnEnded                 func(ctx context.Context, sessionID, turnID, reason string)                                   // 受控 Computer Use 回合结算、中断或脱离时同步撤销租约与逐轮凭据的回调
+	OnBrowserTurnEnded                  func(ctx context.Context, sessionID, reason string)                                           // 受控 Browser Use 回合结算、中断或脱离时将活跃受控标签切换为灰色待命锁定态的回调
+	OnArtifactTurnEnded                 func(sessionID, turnID, reason string)                                                        // 回合结算、中断、切模式、脱离或关闭时统一释放该会话 Turn 级产物局部占用锁的回调（design/0071）
+	OnIssueAutonomousComputerTurn       func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool) // 顶层 Bamboo 回合在总开关开启时按需签发自主 Computer Use 逐轮凭据的回调
+	RollbackFactory                     contracts.RollbackCoordinatorFactory                                                          // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
+	WorkspaceCheckpointer               contracts.WorkspaceCheckpointer                                                               // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
+	OnResolveMaxCheckpoints             func() int                                                                                    // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
+	OnResolveHeavyPreForkMaxCheckpoints func() int                                                                                    // 可选：独立解析重型预分叉对话轨的保留上限（BUG 0197 双轨配额解耦）
+	OnPurgeQueued                       func()                                                                                        // 异步外部快照销毁发件箱写入新任务时的无锁唤醒回调
+	OnResolveAccountLabel               func(ctx context.Context, providerID, accountID string) string                                // 可选账号展示别名解析回调（design/0068，用于水合实时事件与握手快照）
+	OnAutomationTurnSettled             func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)  // 可选自动化回合结算回调（design/0065）
+	QuotaObserver                       contracts.QuotaObserver                                                                       // 可选旁路订阅配额观测器（异步接收活跃会话捕获的限额快照）
+	BackgroundSink                      contracts.SessionBackgroundSink                                                               // 可选后台异步任务与只读日志观测接收器（design/0081）
+	DaemonEpoch                         string                                                                                        // 当前守护进程启动纪元标识
+	HeartbeatInterval                   time.Duration                                                                                 // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
+	SubscriberBufSize                   int                                                                                           // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
 }
 
 // SessionActor 为单个会话维护单线程 Actor 模型，串行化所有客户端指令、
@@ -96,93 +96,93 @@ type SessionActor struct {
 	heartbeatInterval time.Duration // 订阅流心跳周期
 	subscriberBufSize int           // 单订阅者缓冲队列容量
 
-	store                         contracts.Store                                                                                 // SQLite 持久化契约
-	config                        contracts.ConfigManager                                                                         // 全局配置管理器（用于读取最新 models.json 校准上下文上限）
-	modelCatalog                  *modelcatalog.Catalog                                                                           // 模型目录缓存（用于四引擎五级上下文上限校准）
-	lookupNativeModelContext      modelcatalog.NativeContextLookupFunc                                                            // 原生配置上下文查询回调（Codex config.toml / Pi models.json）
-	onUnmatchedModel              modelcatalog.UnmatchedQueryObserver                                                             // 未识别模型上下文观察回调
-	approvals                     *ApprovalBroker                                                                                 // 工具审批仲裁器
-	noticeBus                     *NoticeBus                                                                                      // 全局通知总线
-	callbackBus                   *CallbackBus                                                                                    // 纯内存瞬时回调总线（绝不落盘）
-	projects                      contracts.ProjectManager                                                                        // 虚拟项目管理器
-	skills                        contracts.SkillRegistry                                                                         // 动态 Skill 注册表（用于 Turn 增量差集消费）
-	onResolveMountApproval           func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error) // 内置挂载与需审批插件工具裁决回调
-	onListYOLOAutoApproveExternalIDs func(sessionID string) []string                                                                 // 查询允许随 YOLO 切换自动放行的非敏感外部审批 ID 回调
-	onResolveChildApproval        func(ctx context.Context, targetSessionID string, rec *contracts.ApprovalRecord, approvalID string, decision contracts.ApprovalDecision, clientID string)
-	onResolveChildHarnessApproval func(ctx context.Context, targetSessionID, approvalID string, decision contracts.ApprovalDecision) error
-	onSubSessionStateChanged      func(sessionID, parentSessionID, newState, title, outcomeSummary string)
-	onControlModeChanged          func(sessionID, hostSessionID string, mode corev1.SessionControlMode, handbackSummary string)
-	onListPendingApprovals        func(ctx context.Context, sessionID string) []*corev1.PendingApproval
-	onSubSessionApprovalRequested func(parentSessionID string, frame *corev1.SessionServerFrame)
-	onSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)
-	onInterruptCleanupApprovals   func(sessionID, reason string)
-	onEnsureHarness               func(ctx context.Context, rec contracts.SessionRecord) (contracts.HarnessSession, string, error)
-	onReopenHarness               func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, string, error)
-	onHibernateCleanup            func(sessionID, oldMCPToken string)
-	onHibernateBarrier            func(sessionID string, done chan struct{}) (release func())
-	onWaitHibernateDone           func(ctx context.Context, sessionID string) error
-	recaps                        *recapScheduler
-	autoTagger                    *autoTagScheduler
-	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool, reqLocale string)
-	onComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string)
-	onBrowserTurnEnded            func(ctx context.Context, sessionID, reason string)
-	onArtifactTurnEnded           func(sessionID, turnID, reason string)
-	onIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool)
+	store                               contracts.Store                                                                                 // SQLite 持久化契约
+	config                              contracts.ConfigManager                                                                         // 全局配置管理器（用于读取最新 models.json 校准上下文上限）
+	modelCatalog                        *modelcatalog.Catalog                                                                           // 模型目录缓存（用于四引擎五级上下文上限校准）
+	lookupNativeModelContext            modelcatalog.NativeContextLookupFunc                                                            // 原生配置上下文查询回调（Codex config.toml / Pi models.json）
+	onUnmatchedModel                    modelcatalog.UnmatchedQueryObserver                                                             // 未识别模型上下文观察回调
+	approvals                           *ApprovalBroker                                                                                 // 工具审批仲裁器
+	noticeBus                           *NoticeBus                                                                                      // 全局通知总线
+	callbackBus                         *CallbackBus                                                                                    // 纯内存瞬时回调总线（绝不落盘）
+	projects                            contracts.ProjectManager                                                                        // 虚拟项目管理器
+	skills                              contracts.SkillRegistry                                                                         // 动态 Skill 注册表（用于 Turn 增量差集消费）
+	onResolveMountApproval              func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error) // 内置挂载与需审批插件工具裁决回调
+	onListYOLOAutoApproveExternalIDs    func(sessionID string) []string                                                                 // 查询允许随 YOLO 切换自动放行的非敏感外部审批 ID 回调
+	onResolveChildApproval              func(ctx context.Context, targetSessionID string, rec *contracts.ApprovalRecord, approvalID string, decision contracts.ApprovalDecision, clientID string)
+	onResolveChildHarnessApproval       func(ctx context.Context, targetSessionID, approvalID string, decision contracts.ApprovalDecision) error
+	onSubSessionStateChanged            func(sessionID, parentSessionID, newState, title, outcomeSummary string)
+	onControlModeChanged                func(sessionID, hostSessionID string, mode corev1.SessionControlMode, handbackSummary string)
+	onListPendingApprovals              func(ctx context.Context, sessionID string) []*corev1.PendingApproval
+	onSubSessionApprovalRequested       func(parentSessionID string, frame *corev1.SessionServerFrame)
+	onSubSessionApprovalResolved        func(parentSessionID string, frame *corev1.SessionServerFrame)
+	onInterruptCleanupApprovals         func(sessionID, reason string)
+	onEnsureHarness                     func(ctx context.Context, rec contracts.SessionRecord) (contracts.HarnessSession, string, error)
+	onReopenHarness                     func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, string, error)
+	onHibernateCleanup                  func(sessionID, oldMCPToken string)
+	onHibernateBarrier                  func(sessionID string, done chan struct{}) (release func())
+	onWaitHibernateDone                 func(ctx context.Context, sessionID string) error
+	recaps                              *recapScheduler
+	autoTagger                          *autoTagScheduler
+	onFirstUserPrompt                   func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool, reqLocale string)
+	onComputerTurnEnded                 func(ctx context.Context, sessionID, turnID, reason string)
+	onBrowserTurnEnded                  func(ctx context.Context, sessionID, reason string)
+	onArtifactTurnEnded                 func(sessionID, turnID, reason string)
+	onIssueAutonomousComputerTurn       func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool)
 	onResolveMaxCheckpoints             func() int
 	onResolveHeavyPreForkMaxCheckpoints func() int
-	onPurgeQueued                 func()
-	onResolveAccountLabel         func(ctx context.Context, providerID, accountID string) string
-	onAutomationTurnSettled       func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)
-	quotaObserver                 contracts.QuotaObserver
-	bgSink                        contracts.SessionBackgroundSink // 后台异步任务与只读日志观测接收器（design/0081）
-	bgTaskCh                      chan bgTaskOp                   // 每会话有界保序后台任务投递通道（仅由主循环写入与关闭）
-	bgWorkerStarted               bool                            // 标记单消费者后台协程是否已按需启动（仅由主循环读写）
-	bgWorkerDone                  chan struct{}                   // 后台消费者协程排空退出信号（经 metaMu 发布供 Close 等待）
-	bgReconcileOnExit             atomic.Bool                     // 标记主循环退出时需在排空后触发 ReconcileSessionHarnessClosed
-	bgPendingUpdates              atomic.Int32                    // 队列中尚未落盘的 Updated 操作数（用于消除休眠判定微竞态）
-	liveObservedTaskIDs           map[string]struct{}             // 仅由主循环维护的已观测活跃外部任务 ID 集
-	observedTasks                 map[string]observedTaskTrack    // 仅由主循环维护的外部/后台任务元数据追踪表（用于 WAITING_ASYNC 5 条件判定，BUG 0195）
-	lastMainActivityMs            int64                           // 最近一次父主线（subagent_id==""）思考/正文/工具活动时间戳（Unix ms）
-	lastMainEventKind             mainActivityKind                // 最近一次父主线活动类别（区分正文 2.5s 与工具完成 4.0s 防抖）
-	turnDispatchedAsyncWaiter     bool                            // 本活跃回合是否已派发或观测到阻断型异步等待物
-	foregroundPhase               corev1.SessionForegroundPhase   // 当前权威前景静默阶段（IDLE / ACTIVE / WAITING_DECISION / WAITING_ASYNC）
-	asyncWaitSummary              *corev1.SessionAsyncWaitSummary // 处于 WAITING_ASYNC 时的活跃等待物汇总
-	asyncQuiesceTimer             *time.Timer                     // 一次性前景静默防抖计时器（仅由 Actor 主循环读写）
-	asyncQuiesceTimerCh           <-chan time.Time                // 静默防抖到期通道（空时为 nil，不触发 select）
-	asyncQuiesceTextDelay         time.Duration                   // 可选测试覆写：正文静默防抖阈值（<=0 使用默认 2.5s）
-	asyncQuiesceToolDelay         time.Duration                   // 可选测试覆写：工具完成静默防抖阈值（<=0 使用默认 4.0s）
-	workspaceCheckpointer         contracts.WorkspaceCheckpointer
-	rollbackFactory               contracts.RollbackCoordinatorFactory
-	rollback                      contracts.SessionRollbackCoordinator
-	firstUserPromptFired          bool                     // 标记当前 Actor 是否已触发首轮用户消息回调（仅由 Actor 主循环独占读写）
-	firstPromptTitle              string                   // 与桌面首轮预览完全匹配的临时标题，仅供 Harness 接管
-	harness                       contracts.HarnessSession // 底层执行引擎会话驱动（由主循环写入，经 metaMu 同步供跨协程安全读取）
-	activeMCPToken                string                   // 当前活跃底层 Harness 对应的当次 MCP Token（仅由 Actor 主循环独占读写）
+	onPurgeQueued                       func()
+	onResolveAccountLabel               func(ctx context.Context, providerID, accountID string) string
+	onAutomationTurnSettled             func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)
+	quotaObserver                       contracts.QuotaObserver
+	bgSink                              contracts.SessionBackgroundSink // 后台异步任务与只读日志观测接收器（design/0081）
+	bgTaskCh                            chan bgTaskOp                   // 每会话有界保序后台任务投递通道（仅由主循环写入与关闭）
+	bgWorkerStarted                     bool                            // 标记单消费者后台协程是否已按需启动（仅由主循环读写）
+	bgWorkerDone                        chan struct{}                   // 后台消费者协程排空退出信号（经 metaMu 发布供 Close 等待）
+	bgReconcileOnExit                   atomic.Bool                     // 标记主循环退出时需在排空后触发 ReconcileSessionHarnessClosed
+	bgPendingUpdates                    atomic.Int32                    // 队列中尚未落盘的 Updated 操作数（用于消除休眠判定微竞态）
+	liveObservedTaskIDs                 map[string]struct{}             // 仅由主循环维护的已观测活跃外部任务 ID 集
+	observedTasks                       map[string]observedTaskTrack    // 仅由主循环维护的外部/后台任务元数据追踪表（用于 WAITING_ASYNC 5 条件判定，BUG 0195）
+	lastMainActivityMs                  int64                           // 最近一次父主线（subagent_id==""）思考/正文/工具活动时间戳（Unix ms）
+	lastMainEventKind                   mainActivityKind                // 最近一次父主线活动类别（区分正文 2.5s 与工具完成 4.0s 防抖）
+	turnDispatchedAsyncWaiter           bool                            // 本活跃回合是否已派发或观测到阻断型异步等待物
+	foregroundPhase                     corev1.SessionForegroundPhase   // 当前权威前景静默阶段（IDLE / ACTIVE / WAITING_DECISION / WAITING_ASYNC）
+	asyncWaitSummary                    *corev1.SessionAsyncWaitSummary // 处于 WAITING_ASYNC 时的活跃等待物汇总
+	asyncQuiesceTimer                   *time.Timer                     // 一次性前景静默防抖计时器（仅由 Actor 主循环读写）
+	asyncQuiesceTimerCh                 <-chan time.Time                // 静默防抖到期通道（空时为 nil，不触发 select）
+	asyncQuiesceTextDelay               time.Duration                   // 可选测试覆写：正文静默防抖阈值（<=0 使用默认 2.5s）
+	asyncQuiesceToolDelay               time.Duration                   // 可选测试覆写：工具完成静默防抖阈值（<=0 使用默认 4.0s）
+	workspaceCheckpointer               contracts.WorkspaceCheckpointer
+	rollbackFactory                     contracts.RollbackCoordinatorFactory
+	rollback                            contracts.SessionRollbackCoordinator
+	firstUserPromptFired                bool                     // 标记当前 Actor 是否已触发首轮用户消息回调（仅由 Actor 主循环独占读写）
+	firstPromptTitle                    string                   // 与桌面首轮预览完全匹配的临时标题，仅供 Harness 接管
+	harness                             contracts.HarnessSession // 底层执行引擎会话驱动（由主循环写入，经 metaMu 同步供跨协程安全读取）
+	activeMCPToken                      string                   // 当前活跃底层 Harness 对应的当次 MCP Token（仅由 Actor 主循环独占读写）
 
-	session                contracts.SessionRecord                     // 当前会话元数据与累计使用量状态（仅由 Actor 主循环 goroutine 独占读写）
-	activeSegmentID        uint64                                      // 当前活跃运行段编号（未建段存量会话为 0，仅由 Actor 主循环独占读写）
-	segmentCount           uint32                                      // 当前会话累计运行段数量（仅由 Actor 主循环独占读写）
-	continuationReadOnly   bool                                        // 已建段会话缺失唯一 active 段时置为 true，拒绝全部写操作仅允许只读核对
-	continuationOp         *inFlightContinuation                       // 当前正在进行中或待人工核对的跨渠道接续操作（仅由 Actor 主循环独占读写）
-	initialSkillsInjected  bool                                        // 标记无虚拟项目会话是否已完成首轮 Skill 索引提示（仅由 Actor 主循环读写）
-	turnUsageEmitted       bool                                        // 标记当前活跃回合是否已通过 UsageUpdated 完成计费增量记账，防止 TurnSettled 二次累加
-	activeComputerTurnID   string                                      // 当前活跃受控 Computer Use 回合 ID（非空时对未知/桌面工具启用 C5 强制脱敏）
-	computerToolCalls      map[string]string                           // 当前轮次已归类的 Computer Use 工具槽位映射（slot -> canonical tool name）
-	nonComputerToolCalls   map[string]bool                             // 当前轮次已确认非 Computer Use 的普通工具槽位集合
-	lastContextWindow      *contracts.ContextWindowSnapshot            // 当前会话最新校准的真实上下文窗口占用快照（与累计计费解耦）
-	delivery               actorDelivery                               // 仅由 loop 修改；快照从持久化事务读取。
-	harnessGen             uint64                                      // 底层 HarnessSession 代次号，用于隔离热重启/休眠时旧连接吐出的残留事件
-	harnessPumpSegID       *atomic.Uint64                              // 当前活跃事件泵绑定的运行段号（仅在首次 0->1 懒回填时原地晋升，换段时创建新实例隔离旧泵）
-	activeToolCalls          map[string]struct{}                         // 当前轮次在途执行中的工具调用复合键（subagentID + "\x00" + toolCallID）集合（用于安全边界判定）
-	toolStartUnixMs          map[string]int64                            // 当前轮次各工具调用首次进入流式/执行阶段的毫秒时间戳（用于校准完整端到端耗时）
-	boundApprovalToolCallIDs map[string]string                           // 当前轮次已绑定到上游真实 ToolCallID 的外部审批映射（approvalID -> toolCallID），避免并发同名调用冲突
-	harnessApprovalIDs         map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
-	pendingExternalApprovalIDs map[string]struct{}                         // 当前轮次挂起的外部受控工具待审批 ID 集合（零 I/O 判定 WAITING_DECISION）
-	approvalExecutions       map[string]*corev1.ApprovalExecution        // 审批副作用执行权威状态表（仅由 Actor 主循环独占读写，BUG 0107）
-	runtimeStateRev          uint64                                      // 权威 SessionRuntimeState 单调递增修订号（仅由 Actor 主循环独占读写，BUG 0112）
-	reopeningHarness         bool                                        // 标记是否正在后台异步重建 HarnessSession（仅由 Actor 主循环独占读写，BUG 0112）
-	activeReopenSpec         *reopenHarnessSpec                          // 当前在途后台异步重建任务规格，供并发追加权限/思考深度切换时保留续跑参数
-	pendingWakeTurn          *pendingWakeTurn                            // 休眠/延迟激活态下已乐观落库、等待后台 Harness 唤醒后自动派发的活跃回合（仅由 Actor 主循环独占读写）
+	session                             contracts.SessionRecord                     // 当前会话元数据与累计使用量状态（仅由 Actor 主循环 goroutine 独占读写）
+	activeSegmentID                     uint64                                      // 当前活跃运行段编号（未建段存量会话为 0，仅由 Actor 主循环独占读写）
+	segmentCount                        uint32                                      // 当前会话累计运行段数量（仅由 Actor 主循环独占读写）
+	continuationReadOnly                bool                                        // 已建段会话缺失唯一 active 段时置为 true，拒绝全部写操作仅允许只读核对
+	continuationOp                      *inFlightContinuation                       // 当前正在进行中或待人工核对的跨渠道接续操作（仅由 Actor 主循环独占读写）
+	initialSkillsInjected               bool                                        // 标记无虚拟项目会话是否已完成首轮 Skill 索引提示（仅由 Actor 主循环读写）
+	turnUsageEmitted                    bool                                        // 标记当前活跃回合是否已通过 UsageUpdated 完成计费增量记账，防止 TurnSettled 二次累加
+	activeComputerTurnID                string                                      // 当前活跃受控 Computer Use 回合 ID（非空时对未知/桌面工具启用 C5 强制脱敏）
+	computerToolCalls                   map[string]string                           // 当前轮次已归类的 Computer Use 工具槽位映射（slot -> canonical tool name）
+	nonComputerToolCalls                map[string]bool                             // 当前轮次已确认非 Computer Use 的普通工具槽位集合
+	lastContextWindow                   *contracts.ContextWindowSnapshot            // 当前会话最新校准的真实上下文窗口占用快照（与累计计费解耦）
+	delivery                            actorDelivery                               // 仅由 loop 修改；快照从持久化事务读取。
+	harnessGen                          uint64                                      // 底层 HarnessSession 代次号，用于隔离热重启/休眠时旧连接吐出的残留事件
+	harnessPumpSegID                    *atomic.Uint64                              // 当前活跃事件泵绑定的运行段号（仅在首次 0->1 懒回填时原地晋升，换段时创建新实例隔离旧泵）
+	activeToolCalls                     map[string]struct{}                         // 当前轮次在途执行中的工具调用复合键（subagentID + "\x00" + toolCallID）集合（用于安全边界判定）
+	toolStartUnixMs                     map[string]int64                            // 当前轮次各工具调用首次进入流式/执行阶段的毫秒时间戳（用于校准完整端到端耗时）
+	boundApprovalToolCallIDs            map[string]string                           // 当前轮次已绑定到上游真实 ToolCallID 的外部审批映射（approvalID -> toolCallID），避免并发同名调用冲突
+	harnessApprovalIDs                  map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
+	pendingExternalApprovalIDs          map[string]struct{}                         // 当前轮次挂起的外部受控工具待审批 ID 集合（零 I/O 判定 WAITING_DECISION）
+	approvalExecutions                  map[string]*corev1.ApprovalExecution        // 审批副作用执行权威状态表（仅由 Actor 主循环独占读写，BUG 0107）
+	runtimeStateRev                     uint64                                      // 权威 SessionRuntimeState 单调递增修订号（仅由 Actor 主循环独占读写，BUG 0112）
+	reopeningHarness                    bool                                        // 标记是否正在后台异步重建 HarnessSession（仅由 Actor 主循环独占读写，BUG 0112）
+	activeReopenSpec                    *reopenHarnessSpec                          // 当前在途后台异步重建任务规格，供并发追加权限/思考深度切换时保留续跑参数
+	pendingWakeTurn                     *pendingWakeTurn                            // 休眠/延迟激活态下已乐观落库、等待后台 Harness 唤醒后自动派发的活跃回合（仅由 Actor 主循环独占读写）
 	waitingForDecision                  bool                                        // 权威任务决策等待态（如非阻塞 ask_question / AskUserQuestion，BUG 0097）
 	promptSuggestion                    string                                      // 引擎原生预测的下一轮建议输入（纯内存瞬时状态，不落盘 SQLite）
 	promptSuggestionTurnID              string                                      // 与 promptSuggestion 关联的来源回合 ID
@@ -192,64 +192,64 @@ type SessionActor struct {
 	activeTurnPrevWaitingDecisionTurnID string                                      // 当前活跃回合启动前的决策等待回合 ID（BUG 0159）
 	activeTurnAskQuestionToolIDs        map[string]struct{}                         // 本回合新发起的 ask_question 工具调用 ID，用于区分新提问完成与旧提问已作答完成（BUG 0159）
 	priorAskQuestionToolIDs             map[string]struct{}                         // 已结束历史回合中发起过的 ask_question 工具调用 ID，防止上游在后续回答轮补发旧 tool_call_update(in_progress) 误重新置 waitingForDecision=true
-	drainingTurnID           string                                      // 用户中断后等待底层驱动释放 activeTurn 的排空轮次 ID（BUG 0098）
-	earlyCanceledApprovals map[string]earlyApprovalCancel                // 暂存先于 ApprovalRequested 到达的底层取消事件，消除异步竞态导致的永久 pending 僵尸卡
-	externalSubagents           map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
-	externalSubagentOriginTurns map[string]string                           // 外部子代理最近一次进入活跃态的归属回合 ID（区分本轮等待物与跨回合保护源，仅主循环读写）
-	inheritedExternalSubagents  map[string]struct{}                         // 经 WAITING_ASYNC 热交接跨回合继承且仍在后台运行的外部子代理 ID 集合（仅主循环读写，BUG 0195 Q-05）
-	pendingAsyncHandoff         *pendingAsyncTurnHandoff                    // 发送后超时在途的前景异步等待态热交接上下文，等待后台收敛防状态分裂（BUG 0195 Q-01）
-	activePlans            map[string]*corev1.SessionPlanSnapshot      // 当前会话活跃执行计划内存投影（键为 planSlotKey(subagentID, planID)，仅由 Actor 主循环读写，design/0075）
-	cachedCommands         atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
-	pendingModeSwitch      *pendingPermissionModeSwitch                // 待在工具完成安全边界触发的权限模式重启续跑任务
-	pendingArchive         *pendingTurnEndArchive                      // 当前单轮内存态 AI 受控归档预约（绝不落盘，满足 design/0042 E7）
-	pendingWorkspaceSync   *pendingWorkspaceSyncTask                   // 待在工具完成安全边界触发的共享 ACP 挂载目录重建续跑任务
-	workspaceSyncDebounce  time.Duration                               // 动态挂载拓扑变更的防抖动合并窗口（默认 800ms，防连续加项目连发多条消息）
-	workspaceSyncTimer     *time.Timer                                 // 活跃防抖计时器（仅由 Actor 主循环读写）
-	workspaceSyncTimerCh   <-chan time.Time                            // 防抖到期通道（空时为 nil，不触发 select）
-	evicting               bool                                        // 标记冷 Actor 已获准淘汰，拒绝新附着/指令并引导池级透明重建
-	queuedTurnCount        atomic.Int32                                // 供归档守卫读取；不可跨协程访问 queuedTurns。
-	queuedTurns            []queuedTurn                                // 仅由 Actor 主循环维护，先插入、后追问，各自先进先出。
-	idemp                  *idempotencyTable                           // 最近客户端指令的幂等确认表（仅由 Actor 主循环读写）
-	ring                   *frameRing                                  // 近期有序输出帧环形缓存（仅由 Actor 主循环读写）
-	subs                   map[uint64]*sessionSubscriber               // 当前活跃的流订阅者集合（仅由 Actor 主循环读写）
-	acc                    turnAccumulator                             // 当前回合流式内容块归并器（仅由 Actor 主循环读写）
+	drainingTurnID                      string                                      // 用户中断后等待底层驱动释放 activeTurn 的排空轮次 ID（BUG 0098）
+	earlyCanceledApprovals              map[string]earlyApprovalCancel              // 暂存先于 ApprovalRequested 到达的底层取消事件，消除异步竞态导致的永久 pending 僵尸卡
+	externalSubagents                   map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
+	externalSubagentOriginTurns         map[string]string                           // 外部子代理最近一次进入活跃态的归属回合 ID（区分本轮等待物与跨回合保护源，仅主循环读写）
+	inheritedExternalSubagents          map[string]struct{}                         // 经 WAITING_ASYNC 热交接跨回合继承且仍在后台运行的外部子代理 ID 集合（仅主循环读写，BUG 0195 Q-05）
+	pendingAsyncHandoff                 *pendingAsyncTurnHandoff                    // 发送后超时在途的前景异步等待态热交接上下文，等待后台收敛防状态分裂（BUG 0195 Q-01）
+	activePlans                         map[string]*corev1.SessionPlanSnapshot      // 当前会话活跃执行计划内存投影（键为 planSlotKey(subagentID, planID)，仅由 Actor 主循环读写，design/0075）
+	cachedCommands                      atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
+	pendingModeSwitch                   *pendingPermissionModeSwitch                // 待在工具完成安全边界触发的权限模式重启续跑任务
+	pendingArchive                      *pendingTurnEndArchive                      // 当前单轮内存态 AI 受控归档预约（绝不落盘，满足 design/0042 E7）
+	pendingWorkspaceSync                *pendingWorkspaceSyncTask                   // 待在工具完成安全边界触发的共享 ACP 挂载目录重建续跑任务
+	workspaceSyncDebounce               time.Duration                               // 动态挂载拓扑变更的防抖动合并窗口（默认 800ms，防连续加项目连发多条消息）
+	workspaceSyncTimer                  *time.Timer                                 // 活跃防抖计时器（仅由 Actor 主循环读写）
+	workspaceSyncTimerCh                <-chan time.Time                            // 防抖到期通道（空时为 nil，不触发 select）
+	evicting                            bool                                        // 标记冷 Actor 已获准淘汰，拒绝新附着/指令并引导池级透明重建
+	queuedTurnCount                     atomic.Int32                                // 供归档守卫读取；不可跨协程访问 queuedTurns。
+	queuedTurns                         []queuedTurn                                // 仅由 Actor 主循环维护，先插入、后追问，各自先进先出。
+	idemp                               *idempotencyTable                           // 最近客户端指令的幂等确认表（仅由 Actor 主循环读写）
+	ring                                *frameRing                                  // 近期有序输出帧环形缓存（仅由 Actor 主循环读写）
+	subs                                map[uint64]*sessionSubscriber               // 当前活跃的流订阅者集合（仅由 Actor 主循环读写）
+	acc                                 turnAccumulator                             // 当前回合流式内容块归并器（仅由 Actor 主循环读写）
 
-	metaMu                     sync.RWMutex                // 轻量保护跨协程只读/排队状态（harnessKindMirror、providerIDMirror、activeSegmentIDMirror、segmentCountMirror、continuationReadOnlyMirror、projectID、workspaceRoot、projectionDir、topoEpoch、activeTurnID、subSessionState、permissionModeMirror、titleMirror、capsMirror、lastHibernateDone、evictDone、latestSandboxPaths、pendingTopoUpdates）
-	harnessKindMirror          corev1.HarnessKind          // 当前生效执行引擎类型镜像（跨段切换后由主循环原子刷新，供池级并发安全读取）
-	providerIDMirror           string                      // 当前生效规范逻辑助手 ID 镜像（跨段切换后由主循环原子刷新，供池级并发安全读取）
-	accountIDMirror            string                      // 当前生效账号 ID 镜像（design/0068，跨段切换后由主循环原子刷新，供池级并发安全读取）
-	activeSegmentIDMirror      uint64                      // 当前活跃运行段编号镜像（供跨协程无锁读及回退事务段版本守卫读取）
-	segmentCountMirror         uint32                      // 当前累计运行段数量镜像
-	continuationReadOnlyMirror bool                        // 只读核对态镜像
-	projectID          string                      // 关联虚拟项目 ID 镜像
-	workspaceRoot      string                      // 会话主工作区根目录镜像
-	effectiveCWD       string                      // 会话实际工作目录镜像（单仓 Worktree 模式下为 Worktree 根路径）
-	projectionDir      string                      // 虚拟项目投影目录镜像
-	projectStateDirty  bool                        // 标记 SyncProjectState/QueueTopologyUpdate 已更新项目绑定（含解绑清空）
-	topoEpoch          uint64                      // 单调递增的挂载/项目拓扑快照代次，供懒唤醒挂入句柄前校验撤权竞态
-	activeTurnIDMirror string                      // 当前活跃回合 ID 镜像（供 HasActiveWriteOnProject 无阻塞查询）
-	subSessionState    string                      // 子会话运行态镜像
-	controlModeMirror  corev1.SessionControlMode   // 会话控制权状态镜像（供跨协程无竞态查询）
-	permissionModeMirror string                    // 当前会话权限模式镜像（如 bypassPermissions / yolo / default，供池级免阻塞判定 YOLO 状态）
-	modelIDMirror      string                      // 当前模型 ID 镜像（供池级无锁读取，禁止回调主循环 channel）
-	titleMirror        string                      // 会话标题镜像
-	titleSourceMirror  contracts.SessionTitleSource // 会话标题来源镜像（避免外部晚到标题误覆盖平台自动标题）
-	userRenamedMirror  bool                        // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
-	capsMirror          *corev1.HarnessCapabilities // 当前生效能力位图镜像（供跨协程无竞态查询）
-	activePlansMirror   []*corev1.SessionPlanSnapshot // 当前活跃执行计划只读排序镜像（供跨协程唤醒驱动与快照免阻塞读取，design/0075）
-	approvalExecsMirror     []*corev1.ApprovalExecution      // 审批副作用执行状态只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0107）
-	runtimeStateMirror      *corev1.SessionRuntimeState      // 权威 SessionRuntimeState 只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0112）
-	externalSubagentsMirror []*corev1.ExternalSubagentSnapshot // 活跃外部子代理只读镜像（供 GetSessionSnapshot 跨回合实况读取，BUG 0195）
-	pendingArchiveMirror *pendingTurnEndArchive      // 当前单轮回合结束归档预约只读镜像（不含回调，供 MCP 工具幂等查询）
-	lastHibernateDone    chan struct{}               // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
-	reopenDone          chan struct{}               // 当前后台异步重建 HarnessSession 的完成信号通道（供 EnsureHarness 等待收敛，避免并发双开）
-	evictDone          chan struct{}               // 冷淘汰从池映射表摘除完毕后关闭的完成信号通道
-	evictDoneOnce      sync.Once                   // 确保 evictDone 仅关闭一次
-	latestSandboxPaths []string                    // 最近一次同步的沙盒/挂载放行路径快照（供挂载重建判重与唤醒收紧）
-	pendingTopoUpdates   []string            // 待在下一次 SubmitTurn 发送前注入给 Harness 的拓扑变更声明队列
-	lastClientLocale     string              // 最近一次用户发言/建会请求显式携带的客户端语言标识（由 metaMu 保护，供异步回顾/自动标题透传）
-	userStoppedToolCalls map[string]struct{} // 已由用户在前端主动直停的后台任务关联 toolCallID 集合（由 metaMu 保护，防晚到 ToolCallCompleted 误标失败）
-	userStoppedTaskIDs   map[string]struct{} // 已由用户在前端主动直停的后台任务 taskID 集合（由 metaMu 保护，防晚到外部通知覆写 stopped_by_user）
+	metaMu                     sync.RWMutex                       // 轻量保护跨协程只读/排队状态（harnessKindMirror、providerIDMirror、activeSegmentIDMirror、segmentCountMirror、continuationReadOnlyMirror、projectID、workspaceRoot、projectionDir、topoEpoch、activeTurnID、subSessionState、permissionModeMirror、titleMirror、capsMirror、lastHibernateDone、evictDone、latestSandboxPaths、pendingTopoUpdates）
+	harnessKindMirror          corev1.HarnessKind                 // 当前生效执行引擎类型镜像（跨段切换后由主循环原子刷新，供池级并发安全读取）
+	providerIDMirror           string                             // 当前生效规范逻辑助手 ID 镜像（跨段切换后由主循环原子刷新，供池级并发安全读取）
+	accountIDMirror            string                             // 当前生效账号 ID 镜像（design/0068，跨段切换后由主循环原子刷新，供池级并发安全读取）
+	activeSegmentIDMirror      uint64                             // 当前活跃运行段编号镜像（供跨协程无锁读及回退事务段版本守卫读取）
+	segmentCountMirror         uint32                             // 当前累计运行段数量镜像
+	continuationReadOnlyMirror bool                               // 只读核对态镜像
+	projectID                  string                             // 关联虚拟项目 ID 镜像
+	workspaceRoot              string                             // 会话主工作区根目录镜像
+	effectiveCWD               string                             // 会话实际工作目录镜像（单仓 Worktree 模式下为 Worktree 根路径）
+	projectionDir              string                             // 虚拟项目投影目录镜像
+	projectStateDirty          bool                               // 标记 SyncProjectState/QueueTopologyUpdate 已更新项目绑定（含解绑清空）
+	topoEpoch                  uint64                             // 单调递增的挂载/项目拓扑快照代次，供懒唤醒挂入句柄前校验撤权竞态
+	activeTurnIDMirror         string                             // 当前活跃回合 ID 镜像（供 HasActiveWriteOnProject 无阻塞查询）
+	subSessionState            string                             // 子会话运行态镜像
+	controlModeMirror          corev1.SessionControlMode          // 会话控制权状态镜像（供跨协程无竞态查询）
+	permissionModeMirror       string                             // 当前会话权限模式镜像（如 bypassPermissions / yolo / default，供池级免阻塞判定 YOLO 状态）
+	modelIDMirror              string                             // 当前模型 ID 镜像（供池级无锁读取，禁止回调主循环 channel）
+	titleMirror                string                             // 会话标题镜像
+	titleSourceMirror          contracts.SessionTitleSource       // 会话标题来源镜像（避免外部晚到标题误覆盖平台自动标题）
+	userRenamedMirror          bool                               // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
+	capsMirror                 *corev1.HarnessCapabilities        // 当前生效能力位图镜像（供跨协程无竞态查询）
+	activePlansMirror          []*corev1.SessionPlanSnapshot      // 当前活跃执行计划只读排序镜像（供跨协程唤醒驱动与快照免阻塞读取，design/0075）
+	approvalExecsMirror        []*corev1.ApprovalExecution        // 审批副作用执行状态只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0107）
+	runtimeStateMirror         *corev1.SessionRuntimeState        // 权威 SessionRuntimeState 只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0112）
+	externalSubagentsMirror    []*corev1.ExternalSubagentSnapshot // 活跃外部子代理只读镜像（供 GetSessionSnapshot 跨回合实况读取，BUG 0195）
+	pendingArchiveMirror       *pendingTurnEndArchive             // 当前单轮回合结束归档预约只读镜像（不含回调，供 MCP 工具幂等查询）
+	lastHibernateDone          chan struct{}                      // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
+	reopenDone                 chan struct{}                      // 当前后台异步重建 HarnessSession 的完成信号通道（供 EnsureHarness 等待收敛，避免并发双开）
+	evictDone                  chan struct{}                      // 冷淘汰从池映射表摘除完毕后关闭的完成信号通道
+	evictDoneOnce              sync.Once                          // 确保 evictDone 仅关闭一次
+	latestSandboxPaths         []string                           // 最近一次同步的沙盒/挂载放行路径快照（供挂载重建判重与唤醒收紧）
+	pendingTopoUpdates         []string                           // 待在下一次 SubmitTurn 发送前注入给 Harness 的拓扑变更声明队列
+	lastClientLocale           string                             // 最近一次用户发言/建会请求显式携带的客户端语言标识（由 metaMu 保护，供异步回顾/自动标题透传）
+	userStoppedToolCalls       map[string]struct{}                // 已由用户在前端主动直停的后台任务关联 toolCallID 集合（由 metaMu 保护，防晚到 ToolCallCompleted 误标失败）
+	userStoppedTaskIDs         map[string]struct{}                // 已由用户在前端主动直停的后台任务 taskID 集合（由 metaMu 保护，防晚到外部通知覆写 stopped_by_user）
 
 	wakeMu             sync.Mutex       // 保护主循环外 EnsureHarness 单飞状态
 	wakeCall           *wakeHarnessCall // 当前正在进行中的单飞唤醒调用；空闲时为 nil
@@ -274,32 +274,32 @@ type SessionActor struct {
 	nativeToolCh           chan contracts.NativeToolEvent   // mcpbridge.Router 执行现场无锁异步旁路事件通道（容量 256，design/0093）
 	nativeTools            *nativeToolCorrelator            // 单回合有界的父主线与外部子代理统一双平面归并池（仅由 Actor 主循环读写）
 	turnEndArchiveCh       chan scheduleTurnEndArchiveReq   // 串行登记回合结束自动归档预约的通道（design/0042 §6）
-	sysNoticeCh           chan systemNoticeReq             // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
-	subStateCh            chan subSessionStateSyncReq      // 串行同步更新子会话私有状态与镜像的通道
-	liveFrameCh           chan *corev1.SessionServerFrame  // 实时镜像帧直推通道（用于父会话活流接收直属子审批事件，不修改父 LatestSeq）
-	attachCh              chan attachRequest               // 订阅附着请求通道
-	detachCh              chan detachRequest               // 订阅注销通知通道
-	forkCh                chan forkSessionRequest          // 串行执行原生会话分叉检查与切换的通道
-	rollbackCh            chan rollbackSessionRequest      // 串行执行零损原位对话回退的通道
-	redoCh                chan redoSessionRequest          // 串行执行零损原位重做的通道
-	attachHarnessCh       chan attachHarnessReq            // 懒唤醒完成后在主循环内原子挂载 HarnessSession 的通道
-	hibernateCh           chan hibernateReq                // 闲置巡检与 LRU 淘汰请求在主循环内检验安全不变式并休眠的通道
-	hibernateAfterTurn    atomic.Bool                      // 活跃回合或唤醒期间网络代理变更时置位，回合结算后立即休眠换用新代理（design/0089）
-	proxyRefreshSeq       atomic.Uint64                    // 单调递增的网络代理刷新代次，用于区分新进程是否已在最新代理变更之后拉起
-	evictActorCh          chan evictActorReq               // 冷 Actor 卸载请求在主循环内原子置位 evicting 的通道
-	sessionSnapshotCh     chan sessionSnapshotReq          // 供 EnsureHarness 无竞态拷贝最新 SessionRecord 快照的通道
-	refreshConfigCh       chan refreshConfigOptionsReq     // 配置变更后串行刷新底层动态配置项并广播的通道
-	workspaceSyncCh       chan struct{}                    // 动态挂载目录变更触发共享池会话安全边界重建的合并信号通道
-	contCheckCh           chan continuationCheckReq        // PrepareContinuation 检查会话空闲与当前段信息的通道
-	contBeginCh           chan continuationBeginReq        // CommitContinuation 在 Actor 主循环抢占发送权并登记候选段的通道
-	contUpdateCh          chan continuationUpdateReq       // 换段阶段推进并广播 ContinuationUpdatedEvent 的通道
-	contCommitCh          chan continuationCommitReq       // 收到首轮接纳回执并完成 SQLite 事务后在 Actor 主循环原子换段与重放事件的通道
-	contAbortCh           chan continuationAbortReq        // 换段失败、取消或转入 reconcile_required 时收敛 Actor 状态的通道
-	contCancelCh          chan continuationCancelReq       // CancelContinuation 取消未投递换段或放弃 reconcile_required 的通道
-	harnessEvents         chan harnessEventEnvelope        // 桥接自 Harness 的带代次与段号有序规范事件与 EOF 通道
-	stopCh                chan struct{}                    // 触发 Actor 主循环退出的停止信号
-	doneCh                chan struct{}                    // Actor 主循环彻底退出后的完成信号
-	stopOnce              sync.Once                        // 保证 stopCh 仅关闭一次
+	sysNoticeCh            chan systemNoticeReq             // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
+	subStateCh             chan subSessionStateSyncReq      // 串行同步更新子会话私有状态与镜像的通道
+	liveFrameCh            chan *corev1.SessionServerFrame  // 实时镜像帧直推通道（用于父会话活流接收直属子审批事件，不修改父 LatestSeq）
+	attachCh               chan attachRequest               // 订阅附着请求通道
+	detachCh               chan detachRequest               // 订阅注销通知通道
+	forkCh                 chan forkSessionRequest          // 串行执行原生会话分叉检查与切换的通道
+	rollbackCh             chan rollbackSessionRequest      // 串行执行零损原位对话回退的通道
+	redoCh                 chan redoSessionRequest          // 串行执行零损原位重做的通道
+	attachHarnessCh        chan attachHarnessReq            // 懒唤醒完成后在主循环内原子挂载 HarnessSession 的通道
+	hibernateCh            chan hibernateReq                // 闲置巡检与 LRU 淘汰请求在主循环内检验安全不变式并休眠的通道
+	hibernateAfterTurn     atomic.Bool                      // 活跃回合或唤醒期间网络代理变更时置位，回合结算后立即休眠换用新代理（design/0089）
+	proxyRefreshSeq        atomic.Uint64                    // 单调递增的网络代理刷新代次，用于区分新进程是否已在最新代理变更之后拉起
+	evictActorCh           chan evictActorReq               // 冷 Actor 卸载请求在主循环内原子置位 evicting 的通道
+	sessionSnapshotCh      chan sessionSnapshotReq          // 供 EnsureHarness 无竞态拷贝最新 SessionRecord 快照的通道
+	refreshConfigCh        chan refreshConfigOptionsReq     // 配置变更后串行刷新底层动态配置项并广播的通道
+	workspaceSyncCh        chan struct{}                    // 动态挂载目录变更触发共享池会话安全边界重建的合并信号通道
+	contCheckCh            chan continuationCheckReq        // PrepareContinuation 检查会话空闲与当前段信息的通道
+	contBeginCh            chan continuationBeginReq        // CommitContinuation 在 Actor 主循环抢占发送权并登记候选段的通道
+	contUpdateCh           chan continuationUpdateReq       // 换段阶段推进并广播 ContinuationUpdatedEvent 的通道
+	contCommitCh           chan continuationCommitReq       // 收到首轮接纳回执并完成 SQLite 事务后在 Actor 主循环原子换段与重放事件的通道
+	contAbortCh            chan continuationAbortReq        // 换段失败、取消或转入 reconcile_required 时收敛 Actor 状态的通道
+	contCancelCh           chan continuationCancelReq       // CancelContinuation 取消未投递换段或放弃 reconcile_required 的通道
+	harnessEvents          chan harnessEventEnvelope        // 桥接自 Harness 的带代次与段号有序规范事件与 EOF 通道
+	stopCh                 chan struct{}                    // 触发 Actor 主循环退出的停止信号
+	doneCh                 chan struct{}                    // Actor 主循环彻底退出后的完成信号
+	stopOnce               sync.Once                        // 保证 stopCh 仅关闭一次
 }
 
 type earlyApprovalCancel struct {
@@ -406,133 +406,133 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 
 	effectiveProviderID := contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
 	actor := &SessionActor{
-		sessionID:                     rec.SessionID,
-		parentSessionID:               rec.ParentSessionID,
-		subSessionDepth:               rec.SubSessionDepth,
-		daemonEpoch:                   cfg.DaemonEpoch,
-		heartbeatInterval:             hb,
-		subscriberBufSize:             subBuf,
-		store:                         cfg.Store,
-		config:                        cfg.Config,
-		modelCatalog:                  cfg.ModelCatalog,
-		lookupNativeModelContext:      cfg.LookupNativeModelContext,
-		onUnmatchedModel:              cfg.OnUnmatchedModel,
-		approvals:                     cfg.Approvals,
-		noticeBus:                     cfg.NoticeBus,
-		callbackBus:                   cfg.CallbackBus,
-		projects:                      cfg.Projects,
-		skills:                        cfg.Skills,
-		onResolveMountApproval:           cfg.OnResolveMountApproval,
-		onListYOLOAutoApproveExternalIDs: cfg.OnListYOLOAutoApproveExternalIDs,
-		onResolveChildApproval:        cfg.OnResolveChildApproval,
-		onResolveChildHarnessApproval: cfg.OnResolveChildHarnessApproval,
-		onSubSessionStateChanged:      cfg.OnSubSessionStateChanged,
-		onControlModeChanged:          cfg.OnControlModeChanged,
-		onListPendingApprovals:        cfg.OnListPendingApprovals,
-		onSubSessionApprovalRequested: cfg.OnSubSessionApprovalRequested,
-		onSubSessionApprovalResolved:  cfg.OnSubSessionApprovalResolved,
-		onInterruptCleanupApprovals:   cfg.OnInterruptCleanupApprovals,
-		onEnsureHarness:               cfg.OnEnsureHarness,
-		onReopenHarness:               cfg.OnReopenHarness,
-		onHibernateCleanup:            cfg.OnHibernateCleanup,
-		onHibernateBarrier:            cfg.OnHibernateBarrier,
-		onWaitHibernateDone:           cfg.OnWaitHibernateDone,
-		recaps:                        cfg.recaps,
-		autoTagger:                    cfg.autoTagger,
-		onFirstUserPrompt:             cfg.OnFirstUserPrompt,
-		onComputerTurnEnded:           cfg.OnComputerTurnEnded,
-		onBrowserTurnEnded:            cfg.OnBrowserTurnEnded,
-		onArtifactTurnEnded:           cfg.OnArtifactTurnEnded,
-		onIssueAutonomousComputerTurn: cfg.OnIssueAutonomousComputerTurn,
+		sessionID:                           rec.SessionID,
+		parentSessionID:                     rec.ParentSessionID,
+		subSessionDepth:                     rec.SubSessionDepth,
+		daemonEpoch:                         cfg.DaemonEpoch,
+		heartbeatInterval:                   hb,
+		subscriberBufSize:                   subBuf,
+		store:                               cfg.Store,
+		config:                              cfg.Config,
+		modelCatalog:                        cfg.ModelCatalog,
+		lookupNativeModelContext:            cfg.LookupNativeModelContext,
+		onUnmatchedModel:                    cfg.OnUnmatchedModel,
+		approvals:                           cfg.Approvals,
+		noticeBus:                           cfg.NoticeBus,
+		callbackBus:                         cfg.CallbackBus,
+		projects:                            cfg.Projects,
+		skills:                              cfg.Skills,
+		onResolveMountApproval:              cfg.OnResolveMountApproval,
+		onListYOLOAutoApproveExternalIDs:    cfg.OnListYOLOAutoApproveExternalIDs,
+		onResolveChildApproval:              cfg.OnResolveChildApproval,
+		onResolveChildHarnessApproval:       cfg.OnResolveChildHarnessApproval,
+		onSubSessionStateChanged:            cfg.OnSubSessionStateChanged,
+		onControlModeChanged:                cfg.OnControlModeChanged,
+		onListPendingApprovals:              cfg.OnListPendingApprovals,
+		onSubSessionApprovalRequested:       cfg.OnSubSessionApprovalRequested,
+		onSubSessionApprovalResolved:        cfg.OnSubSessionApprovalResolved,
+		onInterruptCleanupApprovals:         cfg.OnInterruptCleanupApprovals,
+		onEnsureHarness:                     cfg.OnEnsureHarness,
+		onReopenHarness:                     cfg.OnReopenHarness,
+		onHibernateCleanup:                  cfg.OnHibernateCleanup,
+		onHibernateBarrier:                  cfg.OnHibernateBarrier,
+		onWaitHibernateDone:                 cfg.OnWaitHibernateDone,
+		recaps:                              cfg.recaps,
+		autoTagger:                          cfg.autoTagger,
+		onFirstUserPrompt:                   cfg.OnFirstUserPrompt,
+		onComputerTurnEnded:                 cfg.OnComputerTurnEnded,
+		onBrowserTurnEnded:                  cfg.OnBrowserTurnEnded,
+		onArtifactTurnEnded:                 cfg.OnArtifactTurnEnded,
+		onIssueAutonomousComputerTurn:       cfg.OnIssueAutonomousComputerTurn,
 		onResolveMaxCheckpoints:             cfg.OnResolveMaxCheckpoints,
 		onResolveHeavyPreForkMaxCheckpoints: cfg.OnResolveHeavyPreForkMaxCheckpoints,
-		onPurgeQueued:                 cfg.OnPurgeQueued,
-		onResolveAccountLabel:         cfg.OnResolveAccountLabel,
-		onAutomationTurnSettled:       cfg.OnAutomationTurnSettled,
-		quotaObserver:                 cfg.QuotaObserver,
-		bgSink:                        cfg.BackgroundSink,
-		liveObservedTaskIDs:           make(map[string]struct{}),
-		observedTasks:                 make(map[string]observedTaskTrack),
-		workspaceCheckpointer:         cfg.WorkspaceCheckpointer,
-		rollbackFactory:               cfg.RollbackFactory,
-		harness:                       cfg.Harness,
-		activeMCPToken:                cfg.InitialMCPToken,
-		session:                       rec,
-		activeSegmentID:               rec.ActiveSegmentID,
-		segmentCount:                  rec.SegmentCount,
-		continuationReadOnly:          cfg.ContinuationReadOnly,
-		activeToolCalls:               make(map[string]struct{}),
-		computerToolCalls:             make(map[string]string),
-		nonComputerToolCalls:          make(map[string]bool),
-		toolStartUnixMs:               make(map[string]int64),
-		boundApprovalToolCallIDs:      make(map[string]string),
-		harnessApprovalIDs:            make(map[string]struct{}),
-		pendingExternalApprovalIDs:    make(map[string]struct{}),
-		approvalExecutions:            make(map[string]*corev1.ApprovalExecution),
-		earlyCanceledApprovals:        make(map[string]earlyApprovalCancel),
-		externalSubagents:             make(map[string]*corev1.ExternalSubagentSnapshot),
-		externalSubagentOriginTurns:   make(map[string]string),
-		inheritedExternalSubagents:    make(map[string]struct{}),
-		activePlans:                   make(map[string]*corev1.SessionPlanSnapshot),
-		harnessKindMirror:             rec.HarnessKind,
-		providerIDMirror:              effectiveProviderID,
-		accountIDMirror:               contracts.NormalizeAccountID(rec.AccountID),
-		activeSegmentIDMirror:         rec.ActiveSegmentID,
-		segmentCountMirror:            rec.SegmentCount,
-		continuationReadOnlyMirror:    cfg.ContinuationReadOnly,
-		projectID:                     rec.ProjectID,
-		workspaceRoot:                 rec.WorkspaceRoot,
-		effectiveCWD:                  strings.TrimSpace(rec.EffectiveCWD),
-		projectionDir:                 projDir,
-		activeTurnIDMirror:            rec.ActiveTurnID,
-		subSessionState:               rec.SubSessionState,
-		controlModeMirror:             rec.ControlMode,
-		permissionModeMirror:          contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions),
-		modelIDMirror:                 rec.ModelID,
-		titleMirror:                   rec.Title,
-		titleSourceMirror:             rec.TitleSource,
-		userRenamedMirror:             rec.UserRenamed,
-		capsMirror:                    rec.HarnessCapabilities,
-		lastClientLocale:              strings.TrimSpace(cfg.InitialClientLocale),
-		idemp:                         newIdempotencyTable(IdempotencyTableCapacity),
-		ring:                          newFrameRing(FrameRingCapacity),
-		subs:                          make(map[uint64]*sessionSubscriber),
-		cmdCh:                         make(chan commandEnvelope, 64),
-		cmdResultCh:                   make(chan cmdResultQueryReq, 16),
-		approvalExecTaskCh:            make(chan approvalExecTask, approvalExecQueueCapacity),
-		approvalExecUpdateCh:          make(chan approvalExecUpdate, approvalExecQueueCapacity),
-		reopenResultCh:                make(chan reopenHarnessResult, 4),
-		wakeDispatchCh:                make(chan wakeTurnDispatchResult, 4),
-		asyncHandoffDoneCh:            make(chan asyncHandoffCompletion, 4),
-		extApprovalCh:                 make(chan externalApprovalRequest, 32),
-		extApprovalResolvedCh:         make(chan externalApprovalResolvedReq, 32),
-		nativeToolCh:                  make(chan contracts.NativeToolEvent, nativeToolChannelCapacity),
-		nativeTools:                   newNativeToolCorrelator(),
-		turnEndArchiveCh:              make(chan scheduleTurnEndArchiveReq, 8),
-		sysNoticeCh:                   make(chan systemNoticeReq, 32),
-		subStateCh:                    make(chan subSessionStateSyncReq, 32),
-		liveFrameCh:                   make(chan *corev1.SessionServerFrame, 64),
-		attachCh:                      make(chan attachRequest, 32),
-		detachCh:                      make(chan detachRequest, 32),
-		forkCh:                        make(chan forkSessionRequest, 4),
-		rollbackCh:                    make(chan rollbackSessionRequest, 4),
-		redoCh:                        make(chan redoSessionRequest, 4),
-		attachHarnessCh:               make(chan attachHarnessReq, 4),
-		hibernateCh:                   make(chan hibernateReq, 4),
-		evictActorCh:                  make(chan evictActorReq, 2),
-		sessionSnapshotCh:             make(chan sessionSnapshotReq, 8),
-		refreshConfigCh:               make(chan refreshConfigOptionsReq, 8),
-		workspaceSyncCh:               make(chan struct{}, 1),
-		workspaceSyncDebounce:         defaultWorkspaceSyncDebounce,
-		contCheckCh:                   make(chan continuationCheckReq, 8),
-		contBeginCh:                   make(chan continuationBeginReq, 4),
-		contUpdateCh:                  make(chan continuationUpdateReq, 8),
-		contCommitCh:                  make(chan continuationCommitReq, 4),
-		contAbortCh:                   make(chan continuationAbortReq, 4),
-		contCancelCh:                  make(chan continuationCancelReq, 4),
-		harnessEvents:                 make(chan harnessEventEnvelope, 256),
-		stopCh:                        make(chan struct{}),
-		doneCh:                        make(chan struct{}),
+		onPurgeQueued:                       cfg.OnPurgeQueued,
+		onResolveAccountLabel:               cfg.OnResolveAccountLabel,
+		onAutomationTurnSettled:             cfg.OnAutomationTurnSettled,
+		quotaObserver:                       cfg.QuotaObserver,
+		bgSink:                              cfg.BackgroundSink,
+		liveObservedTaskIDs:                 make(map[string]struct{}),
+		observedTasks:                       make(map[string]observedTaskTrack),
+		workspaceCheckpointer:               cfg.WorkspaceCheckpointer,
+		rollbackFactory:                     cfg.RollbackFactory,
+		harness:                             cfg.Harness,
+		activeMCPToken:                      cfg.InitialMCPToken,
+		session:                             rec,
+		activeSegmentID:                     rec.ActiveSegmentID,
+		segmentCount:                        rec.SegmentCount,
+		continuationReadOnly:                cfg.ContinuationReadOnly,
+		activeToolCalls:                     make(map[string]struct{}),
+		computerToolCalls:                   make(map[string]string),
+		nonComputerToolCalls:                make(map[string]bool),
+		toolStartUnixMs:                     make(map[string]int64),
+		boundApprovalToolCallIDs:            make(map[string]string),
+		harnessApprovalIDs:                  make(map[string]struct{}),
+		pendingExternalApprovalIDs:          make(map[string]struct{}),
+		approvalExecutions:                  make(map[string]*corev1.ApprovalExecution),
+		earlyCanceledApprovals:              make(map[string]earlyApprovalCancel),
+		externalSubagents:                   make(map[string]*corev1.ExternalSubagentSnapshot),
+		externalSubagentOriginTurns:         make(map[string]string),
+		inheritedExternalSubagents:          make(map[string]struct{}),
+		activePlans:                         make(map[string]*corev1.SessionPlanSnapshot),
+		harnessKindMirror:                   rec.HarnessKind,
+		providerIDMirror:                    effectiveProviderID,
+		accountIDMirror:                     contracts.NormalizeAccountID(rec.AccountID),
+		activeSegmentIDMirror:               rec.ActiveSegmentID,
+		segmentCountMirror:                  rec.SegmentCount,
+		continuationReadOnlyMirror:          cfg.ContinuationReadOnly,
+		projectID:                           rec.ProjectID,
+		workspaceRoot:                       rec.WorkspaceRoot,
+		effectiveCWD:                        strings.TrimSpace(rec.EffectiveCWD),
+		projectionDir:                       projDir,
+		activeTurnIDMirror:                  rec.ActiveTurnID,
+		subSessionState:                     rec.SubSessionState,
+		controlModeMirror:                   rec.ControlMode,
+		permissionModeMirror:                contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions),
+		modelIDMirror:                       rec.ModelID,
+		titleMirror:                         rec.Title,
+		titleSourceMirror:                   rec.TitleSource,
+		userRenamedMirror:                   rec.UserRenamed,
+		capsMirror:                          rec.HarnessCapabilities,
+		lastClientLocale:                    strings.TrimSpace(cfg.InitialClientLocale),
+		idemp:                               newIdempotencyTable(IdempotencyTableCapacity),
+		ring:                                newFrameRing(FrameRingCapacity),
+		subs:                                make(map[uint64]*sessionSubscriber),
+		cmdCh:                               make(chan commandEnvelope, 64),
+		cmdResultCh:                         make(chan cmdResultQueryReq, 16),
+		approvalExecTaskCh:                  make(chan approvalExecTask, approvalExecQueueCapacity),
+		approvalExecUpdateCh:                make(chan approvalExecUpdate, approvalExecQueueCapacity),
+		reopenResultCh:                      make(chan reopenHarnessResult, 4),
+		wakeDispatchCh:                      make(chan wakeTurnDispatchResult, 4),
+		asyncHandoffDoneCh:                  make(chan asyncHandoffCompletion, 4),
+		extApprovalCh:                       make(chan externalApprovalRequest, 32),
+		extApprovalResolvedCh:               make(chan externalApprovalResolvedReq, 32),
+		nativeToolCh:                        make(chan contracts.NativeToolEvent, nativeToolChannelCapacity),
+		nativeTools:                         newNativeToolCorrelator(),
+		turnEndArchiveCh:                    make(chan scheduleTurnEndArchiveReq, 8),
+		sysNoticeCh:                         make(chan systemNoticeReq, 32),
+		subStateCh:                          make(chan subSessionStateSyncReq, 32),
+		liveFrameCh:                         make(chan *corev1.SessionServerFrame, 64),
+		attachCh:                            make(chan attachRequest, 32),
+		detachCh:                            make(chan detachRequest, 32),
+		forkCh:                              make(chan forkSessionRequest, 4),
+		rollbackCh:                          make(chan rollbackSessionRequest, 4),
+		redoCh:                              make(chan redoSessionRequest, 4),
+		attachHarnessCh:                     make(chan attachHarnessReq, 4),
+		hibernateCh:                         make(chan hibernateReq, 4),
+		evictActorCh:                        make(chan evictActorReq, 2),
+		sessionSnapshotCh:                   make(chan sessionSnapshotReq, 8),
+		refreshConfigCh:                     make(chan refreshConfigOptionsReq, 8),
+		workspaceSyncCh:                     make(chan struct{}, 1),
+		workspaceSyncDebounce:               defaultWorkspaceSyncDebounce,
+		contCheckCh:                         make(chan continuationCheckReq, 8),
+		contBeginCh:                         make(chan continuationBeginReq, 4),
+		contUpdateCh:                        make(chan continuationUpdateReq, 8),
+		contCommitCh:                        make(chan continuationCommitReq, 4),
+		contAbortCh:                         make(chan continuationAbortReq, 4),
+		contCancelCh:                        make(chan continuationCancelReq, 4),
+		harnessEvents:                       make(chan harnessEventEnvelope, 256),
+		stopCh:                              make(chan struct{}),
+		doneCh:                              make(chan struct{}),
 	}
 	if cfg.InitialOpenContinuation != nil {
 		op := cfg.InitialOpenContinuation
@@ -2027,121 +2027,121 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 	select {
 	case <-a.stopCh:
 		return false
-		case result := <-a.delivery.results:
-			a.finishSteer(result)
-		case upd := <-a.approvalExecUpdateCh:
-			a.handleApprovalExecUpdate(upd)
-		case res := <-a.reopenResultCh:
-			a.handleReopenHarnessResult(res)
-		case res := <-a.wakeDispatchCh:
-			a.handleWakeTurnDispatchResult(res)
-		case done := <-a.asyncHandoffDoneCh:
-			a.handleLateAsyncHandoffCompletion(done)
-		case env := <-a.cmdCh:
-			resp, err := a.handleCommand(env.ctx, env.req, env.client)
-			env.respCh <- commandResult{resp: resp, err: err}
-		case req := <-a.cmdResultCh:
-			resp, err := a.handleGetCommandResult(req.ctx, req.cmdID)
-			req.respCh <- cmdResultQueryResp{resp: resp, err: err}
-		case ev := <-a.nativeToolCh:
-			a.handleNativeToolEvent(ev)
-		case req := <-a.extApprovalCh:
-			// 因果排空屏障：先排空 nativeToolCh 再登记审批，确保 NativeToolStarted 恒先于关联审批消费（design/0093 §工作方式.1.1）。
-			a.drainNativeToolChannel()
-			req.respCh <- a.handleExternalApproval(req.ctx, req.rec)
-		case req := <-a.extApprovalResolvedCh:
-			a.drainNativeToolChannel()
-			req.respCh <- a.handleExternalApprovalResolved(req)
-		case req := <-a.turnEndArchiveCh:
-			req.respCh <- a.handleScheduleTurnEndArchive(req)
-		case req := <-a.sysNoticeCh:
-			req.respCh <- a.handleDeliverSystemNotice(req)
-		case req := <-a.subStateCh:
-			if a.CompareAndSwapSubSessionState(req.expectedCurrent, req.newState) {
-				a.session.SubSessionState = req.newState
-				req.respCh <- true
-			} else {
-				req.respCh <- false
-			}
-		case frame := <-a.liveFrameCh:
-			if bg := frame.GetBackgroundTaskUpdated(); bg != nil {
-				a.trackObservedTaskLiveness(bg)
-				becameActive, clearedBlocker := a.trackObservedTaskForForeground(bg)
-				if becameActive {
-					a.noteAsyncWaiterDispatched()
-				}
-				if becameActive || clearedBlocker {
-					a.evaluateForegroundPhaseLocked(frame.GetTimestampUnixMs(), true)
-				}
-				if clearedBlocker {
-					a.maybeTriggerPendingCutoverAfterWaiterCleared(nil)
-				}
-			}
-			a.fanoutLiveFrame(frame)
-		case env := <-a.harnessEvents:
-			a.drainNativeToolChannel()
-			if env.segmentID == a.activeSegmentID && env.gen == a.harnessGen {
-				if env.closed {
-					a.handleHarnessStreamClosed(env.gen)
-				} else {
-					a.handleHarnessEvent(env.ev)
-				}
-			}
-		case req := <-a.attachHarnessCh:
-			a.handleAttachHarness(req)
-		case req := <-a.hibernateCh:
-			a.drainNativeToolChannel()
-			req.respCh <- a.handleHibernateIfIdle(req)
-		case req := <-a.evictActorCh:
-			a.drainNativeToolChannel()
-			req.respCh <- a.handleTryMarkEvicting(req)
-		case req := <-a.sessionSnapshotCh:
-			a.handleSessionSnapshot(req)
-		case req := <-a.refreshConfigCh:
-			req.respCh <- a.handleRefreshConfigOptions(req.ctx)
-		case <-a.workspaceSyncCh:
-			a.scheduleDebouncedWorkspaceSync()
-		case <-a.workspaceSyncTimerCh:
-			a.workspaceSyncTimer = nil
-			a.workspaceSyncTimerCh = nil
-			a.handleWorkspaceSyncSignal()
-		case <-a.asyncQuiesceTimerCh:
-			a.handleAsyncQuiesceTimerFired()
-		case req := <-a.attachCh:
-			req.respCh <- a.handleAttach(req)
-		case d := <-a.detachCh:
-			delete(a.subs, d.subID)
-			a.subscriberCount.Store(int32(len(a.subs)))
-		case req := <-a.forkCh:
-			res, err := a.handleForkSession(req.ctx, req.entryID)
-			req.respCh <- forkSessionResult{res: res, err: err}
-		case req := <-a.rollbackCh:
-			resp, err := a.handleRollbackSession(req.ctx, req.req)
-			req.respCh <- rollbackSessionResult{resp: resp, err: err}
-		case req := <-a.redoCh:
-			resp, err := a.handleRedoSession(req.ctx, req.req)
-			req.respCh <- redoSessionResult{resp: resp, err: err}
-		case req := <-a.contCheckCh:
-			req.respCh <- a.handleCheckContinuationReady(req)
-		case req := <-a.contBeginCh:
-			resp := a.handleBeginContinuation(req)
-			if resp.err == nil && a.pendingArchive != nil {
-				a.clearPendingArchiveLocked(true, req.ctx, "info", "turn_end_archive_cancelled", nil)
-			}
-			req.respCh <- resp
-		case req := <-a.contUpdateCh:
-			req.respCh <- a.handleUpdateContinuationPhase(req)
-		case req := <-a.contCommitCh:
-			err := a.handleCommitContinuationSwitch(req)
-			if err == nil && a.pendingArchive != nil {
-				a.clearPendingArchiveLocked(true, req.ctx, "info", "turn_end_archive_cancelled", nil)
-			}
-			req.respCh <- err
-		case req := <-a.contAbortCh:
-			req.respCh <- a.handleAbortContinuation(req)
-		case req := <-a.contCancelCh:
-			req.respCh <- a.handleCancelContinuationInLoop(req)
+	case result := <-a.delivery.results:
+		a.finishSteer(result)
+	case upd := <-a.approvalExecUpdateCh:
+		a.handleApprovalExecUpdate(upd)
+	case res := <-a.reopenResultCh:
+		a.handleReopenHarnessResult(res)
+	case res := <-a.wakeDispatchCh:
+		a.handleWakeTurnDispatchResult(res)
+	case done := <-a.asyncHandoffDoneCh:
+		a.handleLateAsyncHandoffCompletion(done)
+	case env := <-a.cmdCh:
+		resp, err := a.handleCommand(env.ctx, env.req, env.client)
+		env.respCh <- commandResult{resp: resp, err: err}
+	case req := <-a.cmdResultCh:
+		resp, err := a.handleGetCommandResult(req.ctx, req.cmdID)
+		req.respCh <- cmdResultQueryResp{resp: resp, err: err}
+	case ev := <-a.nativeToolCh:
+		a.handleNativeToolEvent(ev)
+	case req := <-a.extApprovalCh:
+		// 因果排空屏障：先排空 nativeToolCh 再登记审批，确保 NativeToolStarted 恒先于关联审批消费（design/0093 §工作方式.1.1）。
+		a.drainNativeToolChannel()
+		req.respCh <- a.handleExternalApproval(req.ctx, req.rec)
+	case req := <-a.extApprovalResolvedCh:
+		a.drainNativeToolChannel()
+		req.respCh <- a.handleExternalApprovalResolved(req)
+	case req := <-a.turnEndArchiveCh:
+		req.respCh <- a.handleScheduleTurnEndArchive(req)
+	case req := <-a.sysNoticeCh:
+		req.respCh <- a.handleDeliverSystemNotice(req)
+	case req := <-a.subStateCh:
+		if a.CompareAndSwapSubSessionState(req.expectedCurrent, req.newState) {
+			a.session.SubSessionState = req.newState
+			req.respCh <- true
+		} else {
+			req.respCh <- false
 		}
+	case frame := <-a.liveFrameCh:
+		if bg := frame.GetBackgroundTaskUpdated(); bg != nil {
+			a.trackObservedTaskLiveness(bg)
+			becameActive, clearedBlocker := a.trackObservedTaskForForeground(bg)
+			if becameActive {
+				a.noteAsyncWaiterDispatched()
+			}
+			if becameActive || clearedBlocker {
+				a.evaluateForegroundPhaseLocked(frame.GetTimestampUnixMs(), true)
+			}
+			if clearedBlocker {
+				a.maybeTriggerPendingCutoverAfterWaiterCleared(nil)
+			}
+		}
+		a.fanoutLiveFrame(frame)
+	case env := <-a.harnessEvents:
+		a.drainNativeToolChannel()
+		if env.segmentID == a.activeSegmentID && env.gen == a.harnessGen {
+			if env.closed {
+				a.handleHarnessStreamClosed(env.gen)
+			} else {
+				a.handleHarnessEvent(env.ev)
+			}
+		}
+	case req := <-a.attachHarnessCh:
+		a.handleAttachHarness(req)
+	case req := <-a.hibernateCh:
+		a.drainNativeToolChannel()
+		req.respCh <- a.handleHibernateIfIdle(req)
+	case req := <-a.evictActorCh:
+		a.drainNativeToolChannel()
+		req.respCh <- a.handleTryMarkEvicting(req)
+	case req := <-a.sessionSnapshotCh:
+		a.handleSessionSnapshot(req)
+	case req := <-a.refreshConfigCh:
+		req.respCh <- a.handleRefreshConfigOptions(req.ctx)
+	case <-a.workspaceSyncCh:
+		a.scheduleDebouncedWorkspaceSync()
+	case <-a.workspaceSyncTimerCh:
+		a.workspaceSyncTimer = nil
+		a.workspaceSyncTimerCh = nil
+		a.handleWorkspaceSyncSignal()
+	case <-a.asyncQuiesceTimerCh:
+		a.handleAsyncQuiesceTimerFired()
+	case req := <-a.attachCh:
+		req.respCh <- a.handleAttach(req)
+	case d := <-a.detachCh:
+		delete(a.subs, d.subID)
+		a.subscriberCount.Store(int32(len(a.subs)))
+	case req := <-a.forkCh:
+		res, err := a.handleForkSession(req.ctx, req.entryID)
+		req.respCh <- forkSessionResult{res: res, err: err}
+	case req := <-a.rollbackCh:
+		resp, err := a.handleRollbackSession(req.ctx, req.req)
+		req.respCh <- rollbackSessionResult{resp: resp, err: err}
+	case req := <-a.redoCh:
+		resp, err := a.handleRedoSession(req.ctx, req.req)
+		req.respCh <- redoSessionResult{resp: resp, err: err}
+	case req := <-a.contCheckCh:
+		req.respCh <- a.handleCheckContinuationReady(req)
+	case req := <-a.contBeginCh:
+		resp := a.handleBeginContinuation(req)
+		if resp.err == nil && a.pendingArchive != nil {
+			a.clearPendingArchiveLocked(true, req.ctx, "info", "turn_end_archive_cancelled", nil)
+		}
+		req.respCh <- resp
+	case req := <-a.contUpdateCh:
+		req.respCh <- a.handleUpdateContinuationPhase(req)
+	case req := <-a.contCommitCh:
+		err := a.handleCommitContinuationSwitch(req)
+		if err == nil && a.pendingArchive != nil {
+			a.clearPendingArchiveLocked(true, req.ctx, "info", "turn_end_archive_cancelled", nil)
+		}
+		req.respCh <- err
+	case req := <-a.contAbortCh:
+		req.respCh <- a.handleAbortContinuation(req)
+	case req := <-a.contCancelCh:
+		req.respCh <- a.handleCancelContinuationInLoop(req)
+	}
 	return true
 }
 

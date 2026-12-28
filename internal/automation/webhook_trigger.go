@@ -27,7 +27,7 @@ import (
 // 导出常量、配置选项与签名辅助函数
 // ==============================
 
-// 通用 HMAC-SHA256 Webhook 端点路径前缀与标准请求头名称（design/0065 / plan/0068）。
+// 通用 HMAC-SHA256 Webhook 端点路径前缀与标准请求头名称（design/0065）。
 const (
 	WebhookEndpointPrefix       = "/webhooks/v1/automations/"
 	WebhookHeaderTimestamp      = "X-Verdor-Timestamp"

@@ -23,55 +23,55 @@ const maxNativeHarnessConfigBytes = 1 << 20 // 1 MiB 上限，防止读取异常
 
 // CodexNativeProvider 描述 Codex `config.toml` 中一个 `[model_providers.<id>]` 段落的安全字段。
 type CodexNativeProvider struct {
-	ID                      string
-	Name                    string
-	BaseURL                 string
-	EnvKey                  string
-	WireAPI                 string
-	RequiresOpenAIAuth      *bool
-	ExperimentalBearerToken string // 仅在内存中用于隔离投影或原位保留，严禁经 RPC 明文回传
-	HTTPHeaders             map[string]string
-	EnvHTTPHeaders          map[string]string
-	QueryParams             map[string]string
-	ExtraScalarLines        []codexKVLine // 保留未在 UI 暴露的白名单标量键（如 request_max_retries）
+	ID                      string            // model_providers 表段键名标识
+	Name                    string            // 服务商展示名称（name 字段）
+	BaseURL                 string            // 上游接口基础 URL（base_url 字段）
+	EnvKey                  string            // 读取 API 密钥的环境变量名称（env_key 字段）
+	WireAPI                 string            // 协议方言标识（"responses" 或 "chat"）
+	RequiresOpenAIAuth      *bool             // 是否要求 OpenAI 原生账号鉴权（nil 表示未显式设置）
+	ExperimentalBearerToken string            // 仅在内存中用于隔离投影或原位保留，严禁经 RPC 明文回传
+	HTTPHeaders             map[string]string // 静态附加 HTTP 请求头映射
+	EnvHTTPHeaders          map[string]string // 按环境变量名动态提取的 HTTP 请求头映射
+	QueryParams             map[string]string // 附加到上游请求 URL 的查询参数映射
+	ExtraScalarLines        []codexKVLine     // 保留未在 UI 暴露的白名单标量键（如 request_max_retries）
 }
 
 // CodexNativeProfile 描述 Codex `config.toml` 中一个 `[profiles.<name>]` 的模型路由子集。
 type CodexNativeProfile struct {
-	Name                     string
-	Model                    string
-	ModelProvider            string
-	ModelReasoningEffort     string
-	ModelVerbosity           string
-	ModelContextWindow       int64
-	ModelAutoCompactTokenLim int64
+	Name                     string // profile 表段名称
+	Model                    string // 该 profile 绑定的默认模型 ID
+	ModelProvider            string // 该 profile 绑定的 model_provider ID
+	ModelReasoningEffort     string // 推理深度设置（如 low、medium、high）
+	ModelVerbosity           string // 输出详略度设置
+	ModelContextWindow       int64  // 显式声明的模型上下文窗口 Token 数
+	ModelAutoCompactTokenLim int64  // 自动上下文压缩触发阈值 Token 数
 }
 
 // CodexConfiguredModel 描述从 Codex `config.toml` 提取出的一条可选模型条目（供模型选择器合并与路由）。
 type CodexConfiguredModel struct {
-	ModelID            string
-	DisplayName        string
-	ProviderID         string
-	ProviderName       string
-	ProfileName        string
-	ReasoningEffort    string
-	ModelContextWindow int64
-	IsDefault          bool
+	ModelID            string // 模型 ID
+	DisplayName        string // 面向界面展示的模型名称
+	ProviderID         string // 关联的 Codex model_provider ID
+	ProviderName       string // 关联提供商的可读展示名称
+	ProfileName        string // 来源 profile 名称（顶层默认模型为空）
+	ReasoningEffort    string // 该模型关联的默认推理深度
+	ModelContextWindow int64  // 原生声明的上下文窗口 Token 数
+	IsDefault          bool   // 是否为当前激活默认模型
 }
 
 // CodexNativeModelConfig 汇总 Codex `config.toml` 的白名单模型与提供商配置。
 type CodexNativeModelConfig struct {
-	DefaultModel             string
-	ActiveProviderID         string
-	ModelReasoningEffort     string
-	ModelVerbosity           string
-	ModelContextWindow       int64
-	ModelAutoCompactTokenLim int64
-	Personality              string
-	Providers                map[string]*CodexNativeProvider
-	ProviderOrder            []string
-	Profiles                 map[string]*CodexNativeProfile
-	ProfileOrder             []string
+	DefaultModel             string                          // 顶层默认 model 字段
+	ActiveProviderID         string                          // 顶层默认 model_provider 字段
+	ModelReasoningEffort     string                          // 顶层默认推理深度
+	ModelVerbosity           string                          // 顶层默认输出详略度
+	ModelContextWindow       int64                           // 顶层默认模型上下文窗口 Token 数
+	ModelAutoCompactTokenLim int64                           // 顶层默认自动压缩阈值 Token 数
+	Personality              string                          // 顶层人格/风格设定
+	Providers                map[string]*CodexNativeProvider // 按 provider ID 索引的第三方提供商定义
+	ProviderOrder            []string                        // 按原始声明顺序排列的提供商 ID 列表
+	Profiles                 map[string]*CodexNativeProfile  // 按 profile 名称索引的模型路由配置
+	ProfileOrder             []string                        // 按原始声明顺序排列的 profile 名称列表
 }
 
 // ConfiguredModels 返回去重并排序后的配置自定义模型列表（默认模型优先，其次按 profile 声明顺序）。

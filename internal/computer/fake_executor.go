@@ -48,10 +48,19 @@ func NewFakeAttachStream(parent context.Context, origin contracts.RequestOrigin,
 	}
 }
 
-func (s *FakeAttachStream) Context() context.Context       { return s.ctx }
-func (s *FakeAttachStream) SetHeader(metadata.MD) error  { return nil }
+// Context 返回绑定了请求来源与本地节点信息的测试流上下文。
+func (s *FakeAttachStream) Context() context.Context { return s.ctx }
+
+// SetHeader 实现 grpc.ServerStream 接口（测试空操作）。
+func (s *FakeAttachStream) SetHeader(metadata.MD) error { return nil }
+
+// SendHeader 实现 grpc.ServerStream 接口（测试空操作）。
 func (s *FakeAttachStream) SendHeader(metadata.MD) error { return nil }
-func (s *FakeAttachStream) SetTrailer(metadata.MD)       {}
+
+// SetTrailer 实现 grpc.ServerStream 接口（测试空操作）。
+func (s *FakeAttachStream) SetTrailer(metadata.MD) {}
+
+// SendMsg 实现 grpc.ServerStream 接口，将下行消息转发至 [FakeAttachStream.Send]。
 func (s *FakeAttachStream) SendMsg(m any) error {
 	f, ok := m.(*corev1.ComputerDaemonFrame)
 	if !ok {
@@ -59,6 +68,8 @@ func (s *FakeAttachStream) SendMsg(m any) error {
 	}
 	return s.Send(f)
 }
+
+// RecvMsg 实现 grpc.ServerStream 接口，从上行通道读取帧并合并至目标消息。
 func (s *FakeAttachStream) RecvMsg(m any) error {
 	f, err := s.Recv()
 	if err != nil {
@@ -142,10 +153,12 @@ type FakeConfigManager struct {
 	allowedApps   []string
 }
 
+// NewFakeConfigManager 创建带初始总开关与截图开关状态的测试配置管理器。
 func NewFakeConfigManager(enabled, imagesEnabled bool) *FakeConfigManager {
 	return &FakeConfigManager{enabled: enabled, imagesEnabled: imagesEnabled}
 }
 
+// SetEnabled 动态切换 Computer Use 总开关与单窗截图开关。
 func (m *FakeConfigManager) SetEnabled(enabled, imagesEnabled bool) {
 	m.mu.Lock()
 	m.enabled = enabled
@@ -153,20 +166,24 @@ func (m *FakeConfigManager) SetEnabled(enabled, imagesEnabled bool) {
 	m.mu.Unlock()
 }
 
+// SetAllowedApps 覆盖当前已授权允许 AI 操作的应用标识白名单。
 func (m *FakeConfigManager) SetAllowedApps(apps []string) {
 	m.mu.Lock()
 	m.allowedApps = append([]string(nil), apps...)
 	m.mu.Unlock()
 }
 
+// Paths 实现 [contracts.ConfigManager]，返回零值路径集合。
 func (m *FakeConfigManager) Paths() contracts.Paths {
 	return contracts.Paths{}
 }
 
+// Identity 实现 [contracts.ConfigManager]，返回空宿主机身份快照。
 func (m *FakeConfigManager) Identity(context.Context) (*contracts.HostIdentity, error) {
 	return &contracts.HostIdentity{}, nil
 }
 
+// Settings 实现 [contracts.ConfigManager]，返回当前内存态 Computer Use 配置快照。
 func (m *FakeConfigManager) Settings(context.Context) (*contracts.SettingsConfig, error) {
 	m.mu.RLock()
 	enabled := m.enabled
@@ -182,26 +199,32 @@ func (m *FakeConfigManager) Settings(context.Context) (*contracts.SettingsConfig
 	}, nil
 }
 
+// Models 实现 [contracts.ConfigManager]，返回空模型配置。
 func (m *FakeConfigManager) Models(context.Context) (*contracts.ModelsConfig, error) {
 	return &contracts.ModelsConfig{}, nil
 }
 
+// Auth 实现 [contracts.ConfigManager]，返回空认证配置。
 func (m *FakeConfigManager) Auth(context.Context) (*contracts.AuthConfig, error) {
 	return &contracts.AuthConfig{}, nil
 }
 
+// ResolveModelAuth 实现 [contracts.ConfigManager]，测试替身返回 nil。
 func (m *FakeConfigManager) ResolveModelAuth(context.Context, string) (*contracts.ModelProviderAuthConfig, error) {
 	return nil, nil
 }
 
+// DirectTLSConfig 实现 [contracts.ConfigManager]，测试替身返回 nil。
 func (m *FakeConfigManager) DirectTLSConfig(context.Context) (*contracts.DirectTLSBundle, error) {
 	return nil, nil
 }
 
+// ResolveInstruction 实现 [contracts.ConfigManager]，测试替身返回 nil。
 func (m *FakeConfigManager) ResolveInstruction(context.Context) (*contracts.InstructionSnapshot, error) {
 	return nil, nil
 }
 
+// ConfigSummary 实现 [contracts.ConfigManager]，返回含当前 Computer Use 开关与白名单的配置摘要。
 func (m *FakeConfigManager) ConfigSummary(context.Context) (*corev1.GetConfigSummaryResponse, error) {
 	m.mu.RLock()
 	enabled := m.enabled
@@ -215,6 +238,7 @@ func (m *FakeConfigManager) ConfigSummary(context.Context) (*corev1.GetConfigSum
 	}, nil
 }
 
+// UpdateSettings 实现 [contracts.ConfigManager]，按局部补丁更新内存态 Computer Use 开关与白名单。
 func (m *FakeConfigManager) UpdateSettings(_ context.Context, patch contracts.SettingsPatch) (*contracts.SettingsConfig, error) {
 	m.mu.Lock()
 	if patch.ComputerUse != nil {
@@ -232,30 +256,37 @@ func (m *FakeConfigManager) UpdateSettings(_ context.Context, patch contracts.Se
 	return m.Settings(context.Background())
 }
 
+// UpsertModelProvider 实现 [contracts.ConfigManager]（测试空操作）。
 func (m *FakeConfigManager) UpsertModelProvider(context.Context, string, contracts.ModelProviderConfig) (*contracts.ModelProviderConfig, error) {
 	return nil, nil
 }
 
+// DeleteModelProvider 实现 [contracts.ConfigManager]（测试空操作）。
 func (m *FakeConfigManager) DeleteModelProvider(context.Context, string, bool) (*contracts.DeleteModelProviderResult, error) {
 	return &contracts.DeleteModelProviderResult{}, nil
 }
 
+// SetProviderAuth 实现 [contracts.ConfigManager]（测试空操作）。
 func (m *FakeConfigManager) SetProviderAuth(context.Context, string, contracts.ModelProviderAuthConfig) error {
 	return nil
 }
 
+// DeleteProviderAuth 实现 [contracts.ConfigManager]（测试空操作）。
 func (m *FakeConfigManager) DeleteProviderAuth(context.Context, string) (bool, error) {
 	return false, nil
 }
 
+// UpdateHarnessConfig 实现 [contracts.ConfigManager]（测试空操作）。
 func (m *FakeConfigManager) UpdateHarnessConfig(context.Context, corev1.HarnessKind, contracts.HarnessConfigPatch) (*contracts.HarnessConfigEntry, error) {
 	return nil, nil
 }
 
+// ListMcpServers 实现 [contracts.ConfigManager]（测试空操作）。
 func (m *FakeConfigManager) ListMcpServers(context.Context) ([]contracts.McpServerConfig, error) {
 	return nil, nil
 }
 
+// Diagnostics 实现 [contracts.ConfigManager]，返回空诊断响应。
 func (m *FakeConfigManager) Diagnostics(context.Context, contracts.Store) (*corev1.GetDiagnosticsResponse, error) {
 	return &corev1.GetDiagnosticsResponse{}, nil
 }
@@ -267,10 +298,12 @@ type FakeTokenIssuer struct {
 	nextN  uint64
 }
 
+// NewFakeTokenIssuer 创建一个空的内存逐轮令牌签发器。
 func NewFakeTokenIssuer() *FakeTokenIssuer {
 	return &FakeTokenIssuer{tokens: make(map[string]contracts.ComputerTurnTokenBinding)}
 }
 
+// IssueComputerTurnToken 实现 [contracts.MCPTurnTokenIssuer]，为指定绑定生成唯一测试令牌并记录在内存表。
 func (f *FakeTokenIssuer) IssueComputerTurnToken(binding contracts.ComputerTurnTokenBinding) (contracts.ComputerTurnCredential, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -284,12 +317,14 @@ func (f *FakeTokenIssuer) IssueComputerTurnToken(binding contracts.ComputerTurnT
 	}, nil
 }
 
+// RevokeComputerTurnToken 实现 [contracts.MCPTurnTokenIssuer]，撤销指定会话与轮次的逐轮令牌。
 func (f *FakeTokenIssuer) RevokeComputerTurnToken(sessionID, turnID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.tokens, sessionID+"|"+turnID)
 }
 
+// RevokeSessionComputerTurnTokens 实现 [contracts.MCPTurnTokenIssuer]，撤销指定会话名下的全部逐轮令牌。
 func (f *FakeTokenIssuer) RevokeSessionComputerTurnTokens(sessionID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -328,6 +363,7 @@ type FakeTurnStarter struct {
 	Hook        func(ctx context.Context, req ComputerStartTurnInput) error
 }
 
+// StartComputerTurn 实现 [ComputerTurnStarter]，记录调用、触发回调分配逐轮凭据并返回模拟轮次结果。
 func (f *FakeTurnStarter) StartComputerTurn(ctx context.Context, req ComputerStartTurnInput) (ComputerStartTurnResult, error) {
 	f.mu.Lock()
 	f.Calls = append(f.Calls, req)
@@ -422,6 +458,7 @@ func ConnectFakeDesktop(ctx context.Context, hub *BridgeHub, origin contracts.Re
 	return &FakeDesktopClient{Stream: stream, Done: done}, nil
 }
 
+// SendHeartbeat 向 [BridgeHub] 上报一次模拟桌面端心跳帧。
 func (c *FakeDesktopClient) SendHeartbeat(leaseID string, epoch uint64, state corev1.ComputerControlState, screenLocked, stopReady bool) error {
 	return c.Stream.SendToHub(&corev1.ComputerClientFrame{
 		Payload: &corev1.ComputerClientFrame_Heartbeat{
@@ -436,6 +473,7 @@ func (c *FakeDesktopClient) SendHeartbeat(leaseID string, epoch uint64, state co
 	})
 }
 
+// PrepareTurn 发送 PrepareTurn 预备请求并阻塞等待匹配的预备响应帧。
 func (c *FakeDesktopClient) PrepareTurn(ctx context.Context, req *corev1.ComputerPrepareTurnRequest) (*corev1.ComputerPrepareTurnResponse, error) {
 	if req.PrepareId == "" {
 		req.PrepareId = "prep_" + uuid.NewString()
@@ -456,6 +494,7 @@ func (c *FakeDesktopClient) PrepareTurn(ctx context.Context, req *corev1.Compute
 	}
 }
 
+// StartTurn 发送 StartTurn 起轮请求并阻塞等待匹配的起轮响应帧。
 func (c *FakeDesktopClient) StartTurn(ctx context.Context, req *corev1.ComputerStartTurnRequest) (*corev1.ComputerStartTurnResponse, error) {
 	if req.StartId == "" {
 		req.StartId = "start_" + uuid.NewString()
@@ -476,10 +515,12 @@ func (c *FakeDesktopClient) StartTurn(ctx context.Context, req *corev1.ComputerS
 	}
 }
 
+// RecvFrame 从 [BridgeHub] 读取下一帧下行消息。
 func (c *FakeDesktopClient) RecvFrame(ctx context.Context) (*corev1.ComputerDaemonFrame, error) {
 	return c.Stream.RecvFromHub(ctx)
 }
 
+// SendLeaseState 向 [BridgeHub] 上报当前租约控制态变更（如人工接管或目标窗口关闭）。
 func (c *FakeDesktopClient) SendLeaseState(leaseID, sessionID, turnID string, epoch uint64, state corev1.ComputerControlState, reason string, targetAlive bool) error {
 	return c.Stream.SendToHub(&corev1.ComputerClientFrame{
 		Payload: &corev1.ComputerClientFrame_LeaseState{
@@ -496,12 +537,14 @@ func (c *FakeDesktopClient) SendLeaseState(leaseID, sessionID, turnID string, ep
 	})
 }
 
+// SendCommandResponse 向 [BridgeHub] 回传一条模拟受控指令执行结果帧。
 func (c *FakeDesktopClient) SendCommandResponse(resp *corev1.ComputerCommandResponse) error {
 	return c.Stream.SendToHub(&corev1.ComputerClientFrame{
 		Payload: &corev1.ComputerClientFrame_CommandResponse{CommandResponse: resp},
 	})
 }
 
+// Disconnect 关闭底层内存双向流以模拟桌面客户端断开连接。
 func (c *FakeDesktopClient) Disconnect() {
 	c.Stream.Close()
 }

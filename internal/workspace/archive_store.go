@@ -19,6 +19,10 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
+// ==============================
+// 私有归档清单、路径安全校验与补丁存储辅助
+// ==============================
+
 // 代次是清单的摘要，随 PinnedHeadRef 持久化，无需依赖可被替换的校验和旁文件。
 type archiveManifest struct {
 	Nonce, Session, Mount       string
@@ -140,25 +144,25 @@ func compressArchivePatches(p archivePatches) (digests [3]string, compressed [3]
 
 func cloneArchiveMountSnapshot(src *corev1.ArchiveGitMountSnapshot) *corev1.ArchiveGitMountSnapshot {
 	dst := &corev1.ArchiveGitMountSnapshot{
-		MountKey:             src.MountKey,
-		RepoId:               src.RepoId,
-		MountAlias:           src.MountAlias,
-		OriginRootPath:       src.OriginRootPath,
-		CapturedTargetPath:   src.CapturedTargetPath,
-		IsWorktree:           src.IsWorktree,
-		CurrentWorktreeState: src.CurrentWorktreeState,
-		HeadCommit:           src.HeadCommit,
-		WorktreeBranch:       src.WorktreeBranch,
-		MainBranch:           src.MainBranch,
-		MainHeadCommit:       src.MainHeadCommit,
-		MergeBaseCommit:      src.MergeBaseCommit,
-		AheadCount:           src.AheadCount,
-		BehindCount:          src.BehindCount,
-		HeadCommitSubject:    src.HeadCommitSubject,
-		WasDirty:             src.WasDirty,
-		HasCommittedPatch:    src.HasCommittedPatch,
-		HasUncommittedPatch:  src.HasUncommittedPatch,
-		PatchBundleBytes:     src.PatchBundleBytes,
+		MountKey:              src.MountKey,
+		RepoId:                src.RepoId,
+		MountAlias:            src.MountAlias,
+		OriginRootPath:        src.OriginRootPath,
+		CapturedTargetPath:    src.CapturedTargetPath,
+		IsWorktree:            src.IsWorktree,
+		CurrentWorktreeState:  src.CurrentWorktreeState,
+		HeadCommit:            src.HeadCommit,
+		WorktreeBranch:        src.WorktreeBranch,
+		MainBranch:            src.MainBranch,
+		MainHeadCommit:        src.MainHeadCommit,
+		MergeBaseCommit:       src.MergeBaseCommit,
+		AheadCount:            src.AheadCount,
+		BehindCount:           src.BehindCount,
+		HeadCommitSubject:     src.HeadCommitSubject,
+		WasDirty:              src.WasDirty,
+		HasCommittedPatch:     src.HasCommittedPatch,
+		HasUncommittedPatch:   src.HasUncommittedPatch,
+		PatchBundleBytes:      src.PatchBundleBytes,
 		PinnedHeadRef:         src.PinnedHeadRef,
 		PinnedWorktreeRef:     src.PinnedWorktreeRef,
 		SkippedLargeFiles:     slices.Clone(src.SkippedLargeFiles),
@@ -185,9 +189,13 @@ func cloneArchiveMountSnapshot(src *corev1.ArchiveGitMountSnapshot) *corev1.Arch
 	return dst
 }
 
+// ==============================
+// 导出暂存归档快照句柄与批量物化方法（design/0042）
+// ==============================
+
 // StagedArchiveMount 表示已完成独立归档目录落盘、等待（或已完成）Git Ref 钉扎的挂载快照。
 type StagedArchiveMount struct {
-	Snapshot  *corev1.ArchiveGitMountSnapshot
+	Snapshot  *corev1.ArchiveGitMountSnapshot // 已落盘生成的归档挂载快照元数据
 	root      string
 	sessionID string
 	mountKey  string

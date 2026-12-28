@@ -52,7 +52,7 @@ type ConnectHTTP1Options struct {
 }
 
 // ConnectHTTP1Handler 基于 Go 标准库 `net/http` 与 `protojson` 实现零新增第三方依赖的
-// Connect Protocol v1 JSON 桥接处理器，直接复用到同一份 [Services]（全部 8 个 `verdor.core.v1` 服务）
+// Connect Protocol v1 JSON 桥接处理器，直接复用到同一份 [Services]（全部 13 个公共 `verdor.core.v1` 服务）
 // 的生成 `grpc.ServiceDesc` 分派入口：
 //   - Unary RPC：承接 `POST /verdor.core.v1.<Service>/<Method>`（`application/json`），
 //     使用 Proto3 标准 lowerCamelCase JSON 编解码与 Connect v1 错误码/HTTP 状态码映射；
@@ -205,7 +205,7 @@ const (
 	defaultConnectReadBodyTimeout    = 30 * time.Second // 单次请求体读取默认超时，读完后立即解除
 	minArtifactUploadReadBodyTimeout = 60 * time.Second // 分片上传 UploadArtifactBlobChunk 在弱网中继下的最小请求体读超时（design/0071）
 	artifactUploadChunkProcedure     = "/verdor.core.v1.ArtifactService/UploadArtifactBlobChunk"
-	maxConnectEnvelopeInitBuf        = 64 * 1024        // Envelope 载荷初始预分配上限，防止声明超大长度触发盲分配
+	maxConnectEnvelopeInitBuf        = 64 * 1024 // Envelope 载荷初始预分配上限，防止声明超大长度触发盲分配
 )
 
 var (
@@ -415,6 +415,7 @@ type connectServerStream struct {
 
 var _ grpc.ServerStream = (*connectServerStream)(nil)
 
+// SetHeader 实现 [grpc.ServerStream]，在响应头写出前合并待发送的响应元数据。
 func (s *connectServerStream) SetHeader(md metadata.MD) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -425,6 +426,7 @@ func (s *connectServerStream) SetHeader(md metadata.MD) error {
 	return nil
 }
 
+// SendHeader 实现 [grpc.ServerStream]，合并元数据并立即写出并冲刷 HTTP 流响应头。
 func (s *connectServerStream) SendHeader(md metadata.MD) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -439,16 +441,19 @@ func (s *connectServerStream) SendHeader(md metadata.MD) error {
 	return nil
 }
 
+// SetTrailer 实现 [grpc.ServerStream]，记录流结束阶段的尾随元数据。
 func (s *connectServerStream) SetTrailer(md metadata.MD) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.trailerMD = metadata.Join(s.trailerMD, md)
 }
 
+// Context 实现 [grpc.ServerStream]，返回注入了传输来源与语言缓存的请求上下文。
 func (s *connectServerStream) Context() context.Context {
 	return s.ctx
 }
 
+// RecvMsg 实现 [grpc.ServerStream]，将单次 Server-Streaming 请求载荷解码为目标 Protobuf 消息，二次调用返回 [io.EOF]。
 func (s *connectServerStream) RecvMsg(m any) error {
 	s.recvMu.Lock()
 	if s.recvDone {
@@ -463,6 +468,7 @@ func (s *connectServerStream) RecvMsg(m any) error {
 	return unmarshalProtoJSON(payload, m)
 }
 
+// SendMsg 实现 [grpc.ServerStream]，将下行 Protobuf 帧编码为 Connect Envelope 或 NDJSON 行并实时冲刷至对端。
 func (s *connectServerStream) SendMsg(m any) error {
 	if err := s.ctx.Err(); err != nil {
 		return status.FromContextError(err).Err()

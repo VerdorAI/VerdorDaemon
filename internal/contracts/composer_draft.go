@@ -20,12 +20,12 @@ func SessionDraftKey(sessionID string) string {
 
 // ComposerDraftRecord 表示持久化在 Daemon SQLite 中的单条输入框草稿（BUG 0133）。
 type ComposerDraftRecord struct {
-	DraftKey      string
-	SessionID     string
-	Markup        string
-	Attachments   []*corev1.TurnAttachment
-	PayloadJSON   string
-	UpdatedUnixMs int64
+	DraftKey      string                   // 草稿唯一键（WelcomeDraftKey 或 "session:<session_id>"）
+	SessionID     string                   // 关联会话 ID（欢迎页草稿为空）
+	Markup        string                   // 富文本/引用标记正文内容
+	Attachments   []*corev1.TurnAttachment // 暂存的待发图片/文件附件元数据列表
+	PayloadJSON   string                   // 扩展前端草稿状态 JSON（如选区与引用芯片载荷）
+	UpdatedUnixMs int64                    // 最近保存时的 Unix 毫秒时间戳
 }
 
 // ToProto 将领域草稿记录转换为 gRPC 传输结构。

@@ -81,8 +81,10 @@ func (t *fakeTimerItem) Reset(d time.Duration) bool {
 
 type fakeTimerHeap []*fakeTimerItem
 
+// Len 实现 container/heap.Interface，返回待触发定时器堆长度。
 func (h fakeTimerHeap) Len() int { return len(h) }
 
+// Less 实现 container/heap.Interface，按触发截止时刻与注册序号比较先后次序。
 func (h fakeTimerHeap) Less(i, j int) bool {
 	if h[i].deadline.Equal(h[j].deadline) {
 		return h[i].id < h[j].id
@@ -90,18 +92,21 @@ func (h fakeTimerHeap) Less(i, j int) bool {
 	return h[i].deadline.Before(h[j].deadline)
 }
 
+// Swap 实现 container/heap.Interface，交换两个定时项并同步更新堆内索引。
 func (h fakeTimerHeap) Swap(i, j int) {
 	h[i], h[j] = h[j], h[i]
 	h[i].index = i
 	h[j].index = j
 }
 
+// Push 实现 container/heap.Interface，向堆尾压入新的定时项并记录其索引。
 func (h *fakeTimerHeap) Push(x any) {
 	item := x.(*fakeTimerItem)
 	item.index = len(*h)
 	*h = append(*h, item)
 }
 
+// Pop 实现 container/heap.Interface，弹出堆尾定时项并清空其堆引用与索引。
 func (h *fakeTimerHeap) Pop() any {
 	old := *h
 	n := len(old)

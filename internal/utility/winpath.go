@@ -5,6 +5,10 @@ import (
 	"strings"
 )
 
+// ==============================
+// 导出 Windows 路径规范化与识别函数
+// ==============================
+
 // StripWindowsExtendedPrefix 去除首尾空白和 Win32/NT 扩展前缀，保留路径大小写。
 func StripWindowsExtendedPrefix(raw string) string {
 	p := strings.TrimSpace(raw)
@@ -45,6 +49,18 @@ func IsWindowsDrivePath(p string) bool {
 	return alpha && (len(p) == 2 || p[2] == '\\' || p[2] == '/')
 }
 
+// IsWindowsUNCPath 按链接回退规则识别普通 UNC 和 UNC/unc 两种扩展前缀，不匹配设备路径。
+func IsWindowsUNCPath(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	return strings.HasPrefix(trimmed, `\\?\UNC\`) ||
+		strings.HasPrefix(trimmed, `\\?\unc\`) ||
+		(strings.HasPrefix(trimmed, `\\`) && !strings.HasPrefix(trimmed, `\\?\`) && !strings.HasPrefix(trimmed, `\\.\`))
+}
+
+// ==============================
+// 私有盘符与路径尾部折叠辅助
+// ==============================
+
 func cleanWindowsDrivePath(p string) string {
 	return strings.ToUpper(p[:2]) + cleanWindowsTail(p[2:])
 }
@@ -53,12 +69,4 @@ func cleanWindowsDrivePath(p string) string {
 func cleanWindowsTail(body string) string {
 	cleaned := path.Clean("/" + strings.ReplaceAll(body, `\`, "/"))
 	return strings.ReplaceAll(cleaned, "/", `\`)
-}
-
-// IsWindowsUNCPath 按链接回退规则识别普通 UNC 和 UNC/unc 两种扩展前缀，不匹配设备路径。
-func IsWindowsUNCPath(p string) bool {
-	trimmed := strings.TrimSpace(p)
-	return strings.HasPrefix(trimmed, `\\?\UNC\`) ||
-		strings.HasPrefix(trimmed, `\\?\unc\`) ||
-		(strings.HasPrefix(trimmed, `\\`) && !strings.HasPrefix(trimmed, `\\?\`) && !strings.HasPrefix(trimmed, `\\.\`))
 }

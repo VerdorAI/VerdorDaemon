@@ -101,10 +101,10 @@ func (d *AntigravityDriver) WarmupAccount(
 		m := resolved.managedManifest
 		cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(m.EntryCmd, m.Args)
 		launchCfg := ACPLaunchConfig{
-			Kind:          corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
-			ProviderID:    "antigravity",
-			Command:       cmdPath,
-			Args:          wrappedArgs,
+			Kind:       corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			ProviderID: "antigravity",
+			Command:    cmdPath,
+			Args:       wrappedArgs,
 			Env: netproxy.FinalizeChildEnv(buildAntigravityAccountRuntimeEnv(
 				enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnvWithProxy(d.networkProxy(), cfg, opts), m.Env), filepath.Dir(m.EntryCmd)),
 				account,
@@ -500,7 +500,7 @@ func probeACPPerModelEffortsViaSetter(
 		applyModelEffortToChoice(ch, effOpt)
 	}
 
-	// 探测完成后切回初始模型，避免会话停留在最后探测的模型上落盘污染状态（plan/0092 P1-4）。
+	// 探测完成后切回初始模型，避免会话停留在最后探测的模型上落盘污染状态（design/0046）。
 	if lastSetModel != "" && initialModel != "" && !strings.EqualFold(lastSetModel, initialModel) {
 		parentCtx := ctx
 		if parentCtx == nil {

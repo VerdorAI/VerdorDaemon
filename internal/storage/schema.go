@@ -1163,7 +1163,7 @@ CREATE INDEX IF NOT EXISTS idx_schedules_created_by_session
 		},
 	},
 	{
-		// design/0075 · plan/0082 · spec/0006：按 (session_id, subagent_id, plan_id) 持久化每会话活跃执行计划权威最新快照。
+		// design/0075 · spec/0006：按 (session_id, subagent_id, plan_id) 持久化每会话活跃执行计划权威最新快照。
 		version: 32,
 		name:    "session_plans",
 		sql: `
@@ -1184,7 +1184,7 @@ CREATE INDEX IF NOT EXISTS idx_session_plans_session_updated
 `,
 	},
 	{
-		// v32 已由 design/0075（plan/0082）使用，产物子系统与统一评论线程顺排占用 v33（spec/0006 §4 · design/0071 §3.1）。
+		// v32 已由 design/0075 使用，产物子系统与统一评论线程顺排占用 v33（spec/0006 §4 · design/0071 §3.1）。
 		version: 33,
 		name:    "artifacts_and_unified_comments",
 		sql: `
@@ -1298,7 +1298,7 @@ END;
 `,
 	},
 	{
-		// design/0042 · plan/0085：为已归档工作树 Git 快照补充 30 天自动释放元数据列与部分索引，
+		// design/0042 · spec/0006：为已归档工作树 Git 快照补充 30 天自动释放元数据列与部分索引，
 		// 并对历史存量带 Git 挂载的归档快照回填至少 7 天过渡宽限期。
 		version: 34,
 		name:    "session_archive_snapshot_expiry",

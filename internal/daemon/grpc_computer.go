@@ -19,7 +19,9 @@ import (
 // 保持 internal/daemon 对 internal/computer 实现包的零耦合。
 type ComputerServiceHub interface {
 	contracts.ComputerBackend
+	// AttachStream 接管已通过本机图形 UDS 核验的客户端双向控制流直至断连或取消。
 	AttachStream(stream corev1.ComputerService_AttachComputerClientServer) error
+	// Capabilities 返回当前本机桌面环境探测到的 Computer Use 可用操作能力快照。
 	Capabilities() *corev1.ComputerCapabilities
 }
 
@@ -78,6 +80,10 @@ func (s *ComputerServer) GetComputerControlStatus(ctx context.Context, req *core
 		AllowedApps:         summary.AllowedApps,
 	}, nil
 }
+
+// ==============================
+// 私有本机对端校验与状态映射辅助
+// ==============================
 
 func ensureLocalGraphicalUDSPeer(ctx context.Context) error {
 	if contracts.RequestOriginFromContext(ctx) != contracts.OriginLocalUDS {

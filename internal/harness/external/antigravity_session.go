@@ -83,6 +83,7 @@ type antigravityStreamSession struct {
 	closeOnce    sync.Once     // 确保 Close 仅执行一次
 }
 
+// Kind 实现 [contracts.HarnessSession]，返回 Antigravity 引擎枚举类型。
 func (s *antigravityStreamSession) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY
 }
@@ -92,6 +93,7 @@ func (s *antigravityStreamSession) RollbackStrategy() contracts.RollbackStrategy
 	return harness.UnsupportedRollbackStrategy{}
 }
 
+// Capabilities 实现 [contracts.HarnessSession]，返回当前 Antigravity stream-json 会话的能力位图副本。
 func (s *antigravityStreamSession) Capabilities() *corev1.HarnessCapabilities {
 	if s.caps == nil {
 		return &corev1.HarnessCapabilities{}
@@ -99,6 +101,7 @@ func (s *antigravityStreamSession) Capabilities() *corev1.HarnessCapabilities {
 	return proto.Clone(s.caps).(*corev1.HarnessCapabilities)
 }
 
+// ExternalSessionID 实现 [contracts.HarnessSession]，返回对端 Antigravity 外部会话标识。
 func (s *antigravityStreamSession) ExternalSessionID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -113,10 +116,12 @@ func (s *antigravityStreamSession) PGID() int {
 	return s.proc.Record.PGID
 }
 
+// Events 实现 [contracts.HarnessSession]，返回只读规范事件流通道。
 func (s *antigravityStreamSession) Events() <-chan contracts.CanonicalEvent {
 	return s.events
 }
 
+// StartTurn 实现 [contracts.HarnessSession]，向 Antigravity stream-json 子进程写入新一轮用户消息帧。
 func (s *antigravityStreamSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return contracts.TurnHandle{}, ctx.Err()
@@ -254,14 +259,17 @@ func (s *antigravityStreamSession) clearTurn(turn *activeTurnState) {
 	}
 }
 
+// Steer 实现 [contracts.HarnessSession]，stream-json 模式不支持同轮插入，返回 [contracts.ErrUnsupported]。
 func (s *antigravityStreamSession) Steer(_ context.Context, _ string) error {
 	return contracts.ErrUnsupported
 }
 
+// FollowUp 实现 [contracts.HarnessSession]，stream-json 模式追问由宿主排队，返回 [contracts.ErrUnsupported]。
 func (s *antigravityStreamSession) FollowUp(_ context.Context, _ string) error {
 	return contracts.ErrUnsupported
 }
 
+// ResolveApproval 实现 [contracts.HarnessSession]，stream-json 模式不支持实时审批桥接，返回 [contracts.ErrUnsupported]。
 func (s *antigravityStreamSession) ResolveApproval(_ context.Context, _ string, _ contracts.ApprovalDecision) error {
 	return contracts.ErrUnsupported
 }
@@ -306,6 +314,7 @@ func (s *antigravityStreamSession) IsUnusable() bool {
 	return s.closed || s.exited || s.boundary.unsafe
 }
 
+// Interrupt 实现 [contracts.HarnessSession]，发送 stream-json 中断控制帧、进程组中断信号并挂起超时兜底。
 func (s *antigravityStreamSession) Interrupt(_ context.Context, turnID string, _ string) error {
 	s.mu.Lock()
 	turn := s.activeTurn
@@ -355,6 +364,7 @@ func (s *antigravityStreamSession) Interrupt(_ context.Context, turnID string, _
 	return nil
 }
 
+// Close 实现 [contracts.HarnessSession]，幂等关闭子进程标准输入、清理后台观测器并终止隔离进程树。
 func (s *antigravityStreamSession) Close(ctx context.Context) error {
 	var closeErr error
 	s.closeOnce.Do(func() {

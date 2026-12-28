@@ -180,12 +180,14 @@ func (c *stdioMCPClient) initialize(ctx context.Context) error {
 	return c.notify("notifications/initialized", map[string]any{})
 }
 
+// ListTools 实现 [ExternalMCPClient]，分页拉取外部 stdio MCP 进程暴露的全部工具定义。
 func (c *stdioMCPClient) ListTools(ctx context.Context) ([]ExternalToolSchema, error) {
 	return listExternalToolsPaginated(ctx, func(callCtx context.Context, params map[string]any) (json.RawMessage, error) {
 		return c.call(callCtx, "tools/list", params)
 	})
 }
 
+// CallTool 实现 [ExternalMCPClient]，向外部 stdio MCP 进程发起一次 tools/call 调用并解析返回结果。
 func (c *stdioMCPClient) CallTool(ctx context.Context, toolName string, argumentsJSON string) (contracts.MCPToolCallResult, error) {
 	argsPayload, err := decodeArgsObject(argumentsJSON)
 	if err != nil {
@@ -201,6 +203,7 @@ func (c *stdioMCPClient) CallTool(ctx context.Context, toolName string, argument
 	return parseExternalToolCallResult(raw)
 }
 
+// Close 实现 [ExternalMCPClient]，幂等关闭外部 stdio MCP 子进程管道并带超时等待进程退出。
 func (c *stdioMCPClient) Close(ctx context.Context) error {
 	c.closeOnce.Do(func() {
 		c.closing.Store(true)
@@ -459,12 +462,14 @@ func newHTTPMCPClientWithTransport(
 	return c, nil
 }
 
+// ListTools 实现 [ExternalMCPClient]，分页拉取远端 HTTP MCP 服务暴露的全部工具定义。
 func (c *httpMCPClient) ListTools(ctx context.Context) ([]ExternalToolSchema, error) {
 	return listExternalToolsPaginated(ctx, func(callCtx context.Context, params map[string]any) (json.RawMessage, error) {
 		return c.call(callCtx, "tools/list", params)
 	})
 }
 
+// CallTool 实现 [ExternalMCPClient]，向远端 HTTP MCP 服务发起一次 tools/call 调用并解析返回结果。
 func (c *httpMCPClient) CallTool(ctx context.Context, toolName string, argumentsJSON string) (contracts.MCPToolCallResult, error) {
 	argsPayload, err := decodeArgsObject(argumentsJSON)
 	if err != nil {
@@ -480,6 +485,7 @@ func (c *httpMCPClient) CallTool(ctx context.Context, toolName string, arguments
 	return parseExternalToolCallResult(raw)
 }
 
+// Close 实现 [ExternalMCPClient]，关闭底层 HTTP 客户端的空闲长连接。
 func (c *httpMCPClient) Close(_ context.Context) error {
 	c.httpClient.CloseIdleConnections()
 	return nil

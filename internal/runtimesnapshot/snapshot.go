@@ -8,6 +8,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// ==============================
+// 导出运行态快照归一化与复制函数
+// ==============================
+
 // NormalizeSubagentModel 归一化子代理模型标识，过滤无具体指向的继承或合成占位词。
 func NormalizeSubagentModel(raw string) string {
 	trimmed := strings.TrimSpace(raw)
@@ -20,25 +24,6 @@ func NormalizeSubagentModel(raw string) string {
 	default:
 		return trimmed
 	}
-}
-
-func isShortSubagentModelAliasOrLabel(model string) bool {
-	if strings.ContainsFunc(model, unicode.IsSpace) {
-		return true
-	}
-	switch strings.ToLower(model) {
-	case "pro", "flash", "flash_lite", "flash-lite", "lite", "haiku", "sonnet", "opus", "mini", "fast", "smart", "reasoning":
-		return true
-	default:
-		return false
-	}
-}
-
-func isCanonicalRuntimeModelID(model string) bool {
-	if model == "" || isShortSubagentModelAliasOrLabel(model) {
-		return false
-	}
-	return strings.ContainsAny(model, "-/.:")
 }
 
 // SelectAuthoritativeSubagentModel 在旧值 prevModel 与新值 nextModel 间择优保留权威子代理模型：
@@ -108,4 +93,27 @@ func CloneSlashCommands(in []*corev1.SlashCommandInfo) []*corev1.SlashCommandInf
 		}
 	}
 	return out
+}
+
+// ==============================
+// 私有模型标识判定辅助
+// ==============================
+
+func isShortSubagentModelAliasOrLabel(model string) bool {
+	if strings.ContainsFunc(model, unicode.IsSpace) {
+		return true
+	}
+	switch strings.ToLower(model) {
+	case "pro", "flash", "flash_lite", "flash-lite", "lite", "haiku", "sonnet", "opus", "mini", "fast", "smart", "reasoning":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCanonicalRuntimeModelID(model string) bool {
+	if model == "" || isShortSubagentModelAliasOrLabel(model) {
+		return false
+	}
+	return strings.ContainsAny(model, "-/.:")
 }

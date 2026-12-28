@@ -142,12 +142,14 @@ func (c *FakeClock) PendingTimers() int {
 
 type noopTimer struct{}
 
+// Stop 实现内部 timer 接口，空定时器无资源可释放，恒返回 false。
 func (noopTimer) Stop() bool { return false }
 
 type realTimer struct {
 	t *time.Timer // 底层标准库定时器
 }
 
+// Stop 停止底层标准库定时器并返回是否在触发前成功取消。
 func (r realTimer) Stop() bool {
 	if r.t == nil {
 		return false
@@ -163,6 +165,7 @@ type fakeClockTimer struct {
 	active   bool       // 是否尚未触发且未被停止
 }
 
+// Stop 从模拟时钟队列中摘除该定时项并返回是否处于待触发状态。
 func (t *fakeClockTimer) Stop() bool {
 	if t == nil || t.clock == nil {
 		return false

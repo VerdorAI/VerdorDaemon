@@ -93,7 +93,7 @@ func LocalPeerInfoFromContext(ctx context.Context) (LocalPeerInfo, bool) {
 }
 
 // ==============================
-// Direct TLS 客户端凭据与一次性配对槽上下文（design/0082）
+// Direct TLS 客户端凭据与一次性配对槽上下文（design/0085）
 // ==============================
 
 // AuthenticatedDirectCredential 记录经 Direct TLS 拦截器核验通过的客户端 `vdir_` 凭据槽位身份。

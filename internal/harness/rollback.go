@@ -74,6 +74,7 @@ func NewRollbackCoordinatorFactory() contracts.RollbackCoordinatorFactory {
 	return defaultRollbackFactory{}
 }
 
+// NewCoordinator 实现 [contracts.RollbackCoordinatorFactory]，为指定会话构造 [RollbackCoordinator]。
 func (defaultRollbackFactory) NewCoordinator(
 	sessionID string,
 	harnessKind corev1.HarnessKind,
@@ -85,6 +86,7 @@ func (defaultRollbackFactory) NewCoordinator(
 	return NewRollbackCoordinator(sessionID, harnessKind, strategy, store, maxCheckpoints, onPurgeQueued)
 }
 
+// CollectAllPurges 实现 [contracts.RollbackCoordinatorFactory]，收集会话删除或归档时的全部外部快照清理项。
 func (defaultRollbackFactory) CollectAllPurges(
 	ctx context.Context,
 	store contracts.RollbackStore,
@@ -94,6 +96,7 @@ func (defaultRollbackFactory) CollectAllPurges(
 	return CollectAllRollbackPurges(ctx, store, rec, strategy)
 }
 
+// PruneWorkspaceCheckpoints 实现 [contracts.RollbackCoordinatorFactory]，清理会话关联的全部工作区文件检查点。
 func (defaultRollbackFactory) PruneWorkspaceCheckpoints(
 	ctx context.Context,
 	store contracts.RollbackStore,

@@ -18,6 +18,10 @@ const (
 	maxTakeoverHandbackSummaryRunes = 600
 )
 
+// ==============================
+// 导出控制权与引擎元数据镜像读取方法（design/0044）
+// ==============================
+
 // ControlMode 线程安全地返回该会话当前的控制权状态镜像。
 func (a *SessionActor) ControlMode() corev1.SessionControlMode {
 	a.metaMu.RLock()
@@ -41,6 +45,10 @@ func (a *SessionActor) ModelID() string {
 	a.metaMu.RUnlock()
 	return m
 }
+
+// ==============================
+// 私有控制权准入校验、接管归还与摘要提炼
+// ==============================
 
 func (a *SessionActor) setControlModeMirror(mode corev1.SessionControlMode) {
 	a.metaMu.Lock()

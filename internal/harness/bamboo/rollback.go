@@ -46,6 +46,7 @@ type bambooRollbackStrategy struct {
 
 var _ contracts.RollbackStrategy = (*bambooRollbackStrategy)(nil)
 
+// Capabilities 实现 [contracts.RollbackStrategy]，声明 Bamboo 原生支持无损对话回退且无需回合前外部捕获。
 func (b *bambooRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabilities {
 	return contracts.RollbackStrategyCapabilities{
 		SupportsConversation:   true,
@@ -53,11 +54,13 @@ func (b *bambooRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabi
 	}
 }
 
+// BeforeTurn 实现 [contracts.RollbackStrategy]，Bamboo 无需回合前额外备份，直接返回 nil。
 func (b *bambooRollbackStrategy) BeforeTurn(_ context.Context, _ int, _ string) (*contracts.TurnRollbackAnchor, error) {
 	// Bamboo 对话历史由 SQLite 与进程内 MemoryStore 100% 掌控，无需额外回合前外部备份。
 	return nil, nil
 }
 
+// Rollback 实现 [contracts.RollbackStrategy]，使用保留消息切片无损重建进程内 MemoryStore。
 func (b *bambooRollbackStrategy) Rollback(
 	ctx context.Context,
 	isFirstTurn bool,
@@ -73,6 +76,7 @@ func (b *bambooRollbackStrategy) Rollback(
 	return &contracts.RollbackApplyResult{}, nil
 }
 
+// Redo 实现 [contracts.RollbackStrategy]，使用恢复消息切片重建进程内 MemoryStore。
 func (b *bambooRollbackStrategy) Redo(
 	ctx context.Context,
 	_ contracts.RollbackRedoToken,
@@ -84,6 +88,7 @@ func (b *bambooRollbackStrategy) Redo(
 	return &contracts.RollbackApplyResult{}, nil
 }
 
+// BuildPurgeTargets 实现 [contracts.RollbackStrategy]，Bamboo 无外部磁盘快照，固定返回 nil。
 func (b *bambooRollbackStrategy) BuildPurgeTargets(_ []contracts.TurnRollbackAnchor) []contracts.HarnessStoragePurgeTarget {
 	return nil
 }

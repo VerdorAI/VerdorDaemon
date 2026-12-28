@@ -22,12 +22,12 @@ import (
 // ==============================
 
 const (
-	defaultHeavyPreForkMaxDBBytes      int64         = 50 << 20                // 单主库 > 50 MiB 自动熔断停打每轮全库预分叉
-	defaultHeavyPreForkMaxTotalBytes   int64         = 256 << 20               // 单会话真实已存快照总量 + 本轮预估 > 256 MiB 自动熔断
-	defaultHeavyPreForkSlowThreshold                 = 1500 * time.Millisecond // 单次 fork 超过 1.5s 计入慢操作连击
-	defaultHeavyPreForkSlowStreakLimit               = 2                       // 连续 2 次慢 fork 触发软熔断
-	defaultHeavyPreForkIdleJoinWait                  = 400 * time.Millisecond  // 连发撞上在途异步预分叉时的最大短尾等待
-	defaultHeavyPreForkAsyncTimeout                  = 15 * time.Second        // 空闲期后台异步预分叉独立超时上限
+	defaultHeavyPreForkMaxDBBytes      int64 = 50 << 20                // 单主库 > 50 MiB 自动熔断停打每轮全库预分叉
+	defaultHeavyPreForkMaxTotalBytes   int64 = 256 << 20               // 单会话真实已存快照总量 + 本轮预估 > 256 MiB 自动熔断
+	defaultHeavyPreForkSlowThreshold         = 1500 * time.Millisecond // 单次 fork 超过 1.5s 计入慢操作连击
+	defaultHeavyPreForkSlowStreakLimit       = 2                       // 连续 2 次慢 fork 触发软熔断
+	defaultHeavyPreForkIdleJoinWait          = 400 * time.Millisecond  // 连发撞上在途异步预分叉时的最大短尾等待
+	defaultHeavyPreForkAsyncTimeout          = 15 * time.Second        // 空闲期后台异步预分叉独立超时上限
 )
 
 var (
@@ -182,6 +182,7 @@ type acpRollbackStrategy struct {
 	sess *acpSession
 }
 
+// Capabilities 实现 [contracts.RollbackStrategy]，仅当代理同时支持 fork 与 resume/load 时开放零损对话回退。
 func (a *acpRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabilities {
 	if a == nil || a.sess == nil {
 		return contracts.RollbackStrategyCapabilities{}
@@ -193,6 +194,7 @@ func (a *acpRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabilit
 	}
 }
 
+// SetOrphanPurgeHandler 注册异步清理孤儿预分叉快照的回调函数。
 func (a *acpRollbackStrategy) SetOrphanPurgeHandler(fn func(targets []contracts.HarnessStoragePurgeTarget)) {
 	if a == nil || a.sess == nil {
 		return
@@ -202,6 +204,7 @@ func (a *acpRollbackStrategy) SetOrphanPurgeHandler(fn func(targets []contracts.
 	a.sess.prefork.mu.Unlock()
 }
 
+// SetMaxPreForkCheckpoints 更新当前会话允许保留的最大预分叉快照窗口上限。
 func (a *acpRollbackStrategy) SetMaxPreForkCheckpoints(limit int) {
 	if a == nil || a.sess == nil {
 		return
@@ -211,6 +214,7 @@ func (a *acpRollbackStrategy) SetMaxPreForkCheckpoints(limit int) {
 	a.sess.prefork.mu.Unlock()
 }
 
+// SetActivePreForkIDs 同步当前仍在回退滑动窗口内的受保护预分叉外部会话标识集合。
 func (a *acpRollbackStrategy) SetActivePreForkIDs(ids []string) {
 	if a == nil || a.sess == nil {
 		return
@@ -298,6 +302,7 @@ func (a *acpRollbackStrategy) DiscardStagedSnapshot() []contracts.HarnessStorage
 	return a.buildSinglePurgeTarget(staleID)
 }
 
+// BeforeTurn 实现 [contracts.RollbackStrategy]，消费空闲期预分叉快照或在需要时捕获回合前外部锚点。
 func (a *acpRollbackStrategy) BeforeTurn(ctx context.Context, turnIndex int, turnID string) (*contracts.TurnRollbackAnchor, error) {
 	if a == nil || a.sess == nil || turnIndex == 0 {
 		return nil, nil
@@ -665,6 +670,7 @@ func (a *acpRollbackStrategy) buildSinglePurgeTarget(extID string) []contracts.H
 	}}
 }
 
+// Rollback 实现 [contracts.RollbackStrategy]，通过新建或从冷快照派生可写工作副本完成 ACP 原位对话回退。
 func (a *acpRollbackStrategy) Rollback(
 	ctx context.Context,
 	isFirstTurn bool,
@@ -776,6 +782,7 @@ func (a *acpRollbackStrategy) Rollback(
 	}, nil
 }
 
+// Redo 实现 [contracts.RollbackStrategy]，恢复回退前休眠的外部会话分支并重新绑定当前逻辑会话。
 func (a *acpRollbackStrategy) Redo(
 	ctx context.Context,
 	token contracts.RollbackRedoToken,
@@ -840,6 +847,7 @@ func (a *acpRollbackStrategy) discardStagedAnchors() []contracts.TurnRollbackAnc
 	return out
 }
 
+// BuildPurgeTargets 实现 [contracts.RollbackStrategy]，将待回收的回退锚点映射为外部快照异步清理目标列表。
 func (a *acpRollbackStrategy) BuildPurgeTargets(anchors []contracts.TurnRollbackAnchor) []contracts.HarnessStoragePurgeTarget {
 	if a == nil || a.sess == nil || len(anchors) == 0 {
 		return nil

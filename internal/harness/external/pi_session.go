@@ -78,65 +78,65 @@ type piSession struct {
 	cmdSeq      atomic.Uint64                 // 递增生成 RPC 请求关联 ID 的原子计数器
 	pendingCmds map[string]chan piRPCResponse // 等待响应的在途 RPC 命令路由表
 
-	steerMu                 sync.Mutex                   // 串行化策略同步与 steer，不占用 Actor
-	steerMerge              atomic.Bool                  // 宿主策略，零值逐条
-	stateMu                 sync.Mutex                   // 保护会话运行态、用量累计与审批表
-	locale                  string                       // 会话请求语言偏好（缺省回落默认语言）
-	externalSessionID       string                       // Pi 返回的外部会话 ID 或会话文件路径
-	sessionFile             string                       // Pi 外部会话持久化 JSONL 文件路径
-	modelProvider           string                       // 当前激活的模型提供商 ID
-	modelID                 string                       // 当前激活的模型 ID
-	contextWindowMax        uint64                       // 当前模型上下文窗口上限（Tokens）
-	thinkingLevel           string                       // 当前激活思考深度（off..max）
-	availableThinkingLevels []string                     // 当前模型真实支持的思考深度档位列表
-	modelThinkingLevels     map[string][]string          // 已探测的按模型粒度思考深度缓存（key 为小写 provider/modelID）
-	configReady             bool                         // 初始模型与思考档位探测完成后，才允许推送配置快照
-	availableModels         []piModelEntry               // 当前会话可用模型目录快照
-	steeringMode            string                       // 当前引导排队策略（one-at-a-time / all）
-	followUpMode            string                       // 当前追问排队策略（one-at-a-time / all）
-	autoCompactionEnabled   bool                         // 是否开启自动上下文压缩
-	permissionMode          string                       // 当前有效权限模式（plan / default / accept-edits / yolo）
-	bridgeAttempted         bool                         // 是否尝试注入 verdor_bridge 扩展
-	bridgeReady             bool                         // verdor_bridge 扩展是否已回传就绪状态
-	bridgeMCPRegistered     bool                         // verdor_bridge 是否成功注册 Verdor MCP Server
-	bridgeHasSetActiveTools bool                         // verdor_bridge 是否支持运行中切换活跃工具集
-	bridgeError             string                       // 桥接扩展启动期报告的错误摘要
-	bridgeReadyOnce         sync.Once                    // 确保 bridgeReadyCh 仅关闭一次
-	bridgeReadyCh           chan struct{}                // 等待 verdor-bridge-ready 握手的通知通道
-	rewindWaiter            chan piBridgeRewindResult    // 等待 /verdor-rewind 扩展回执的单飞通道（受 stateMu 保护）
-	isoMode                 string                       // 会话生效的隔离模式（verdor_managed / passthrough）
-	supportsSkillIsolation  bool                         // 本次会话是否启用了项目/托管 Skill 隔离
-	hasFallbackMCP          bool                         // 是否生成了降级态 mcp.json 配置
-	registeredReposSummary  string                       // 温和注入首轮提示的轻量项目库摘要
-	summaryInjected         bool                         // 标记项目库摘要是否已随首轮提示注入
-	systemPromptInjected    bool                         // 是否已在进程启动期通过 --append-system-prompt 注入上下文
-	appendSystemPromptFile  string                       // 启动期创建的临时系统提示文件（Close 时清理）
-	activeTurnID            string                       // 当前运行中回合 ID；空闲时为空
-	turnSettled             bool                         // 标识当前回合是否已向事件流发送过终态结算
-	forkInspecting          bool                         // 标识正在执行内部 Fork 分叉检查（暂缓覆写源会话 externalID/sessionFile）
-	abortRequested          bool                         // 标识当前回合曾显式触发过中断请求
-	sawAborted              bool                         // 标识事件流中是否收到过中止信号
-	lastError               string                       // 记录当前回合收集到的最近错误消息
-	closing                 bool                         // 标识会话是否处于主动 Close 收尾流程
-	pendingMsgUsage         *contracts.UsageTotals       // 暂存尚未由 message_end/turn_end 确认的消息增量用量
-	turnUsage               contracts.UsageTotals        // 当前回合累计的 Token 与费用汇总
-	hasTurnUsage            bool                         // 标识 turnUsage 是否记录过有效用量数据
-	pendingApprovals        map[string]piPendingApproval // 等待调用方 ResolveApproval 的交互 UI 请求表
-	toolStartTimes          map[string]time.Time         // 记录各工具调用启动时间以补齐执行耗时
-	toolPartialOutput       map[string]string            // 追踪无 delta 仅推全量局部输出的工具上次前缀
-	streamTextByIdx         map[int]string               // 追踪缺失/补偿文本块的累计前缀（防重叠重复发射）
-	streamThinkingByIdx     map[int]string                  // 追踪思考块的累计前缀
-	toolArgTracker          *harness.ToolArgStreamTracker   // 统一工具参数流式追踪器（占位、路径补全与长编辑进度节流）
-	queuedSteering          []string                     // 最近一次 queue_update 返回的待投递 steer 列表
-	queuedFollowUp          []string                     // 最近一次 queue_update 返回的待投递 followUp 列表
-	pendingSteers           []piPendingSteer             // 已发往 Pi 且尚未收到小轮边界 user 消息消费确认的插入记录（BUG 0147）
-	cachedCommands          []*corev1.SlashCommandInfo   // 最近一次 get_commands 拉取并过滤后的命令缓存
-	bgPromoteAfter          time.Duration                // 普通同步命令晋升阈值（解析自 bgtrack_promote_after_ms）
-	bgClock                 bgtrack.Clock                // 可选时钟注入（仅单测使用；生产为 nil 回退 RealClock）
-	bgTracker               *bgtrack.Tracker             // 外部长耗时终端与扩展后台任务追踪状态机（按需懒初始化，Close 时释放）
-	bgAdapter               *bgtrack.PiAdapter           // Pi 工具与 verdor-bg-task 状态槽适配器
-	planTracker             *plan.Tracker                // 多引擎步骤进度薄封装状态机（按需懒初始化，design/0075）
-	claudeTasks             *plan.ClaudeTaskTracker      // 兼容 pi-tasks 增量 TaskCreate/TaskUpdate/TaskList 的归约器（design/0075）
+	steerMu                 sync.Mutex                    // 串行化策略同步与 steer，不占用 Actor
+	steerMerge              atomic.Bool                   // 宿主策略，零值逐条
+	stateMu                 sync.Mutex                    // 保护会话运行态、用量累计与审批表
+	locale                  string                        // 会话请求语言偏好（缺省回落默认语言）
+	externalSessionID       string                        // Pi 返回的外部会话 ID 或会话文件路径
+	sessionFile             string                        // Pi 外部会话持久化 JSONL 文件路径
+	modelProvider           string                        // 当前激活的模型提供商 ID
+	modelID                 string                        // 当前激活的模型 ID
+	contextWindowMax        uint64                        // 当前模型上下文窗口上限（Tokens）
+	thinkingLevel           string                        // 当前激活思考深度（off..max）
+	availableThinkingLevels []string                      // 当前模型真实支持的思考深度档位列表
+	modelThinkingLevels     map[string][]string           // 已探测的按模型粒度思考深度缓存（key 为小写 provider/modelID）
+	configReady             bool                          // 初始模型与思考档位探测完成后，才允许推送配置快照
+	availableModels         []piModelEntry                // 当前会话可用模型目录快照
+	steeringMode            string                        // 当前引导排队策略（one-at-a-time / all）
+	followUpMode            string                        // 当前追问排队策略（one-at-a-time / all）
+	autoCompactionEnabled   bool                          // 是否开启自动上下文压缩
+	permissionMode          string                        // 当前有效权限模式（plan / default / accept-edits / yolo）
+	bridgeAttempted         bool                          // 是否尝试注入 verdor_bridge 扩展
+	bridgeReady             bool                          // verdor_bridge 扩展是否已回传就绪状态
+	bridgeMCPRegistered     bool                          // verdor_bridge 是否成功注册 Verdor MCP Server
+	bridgeHasSetActiveTools bool                          // verdor_bridge 是否支持运行中切换活跃工具集
+	bridgeError             string                        // 桥接扩展启动期报告的错误摘要
+	bridgeReadyOnce         sync.Once                     // 确保 bridgeReadyCh 仅关闭一次
+	bridgeReadyCh           chan struct{}                 // 等待 verdor-bridge-ready 握手的通知通道
+	rewindWaiter            chan piBridgeRewindResult     // 等待 /verdor-rewind 扩展回执的单飞通道（受 stateMu 保护）
+	isoMode                 string                        // 会话生效的隔离模式（verdor_managed / passthrough）
+	supportsSkillIsolation  bool                          // 本次会话是否启用了项目/托管 Skill 隔离
+	hasFallbackMCP          bool                          // 是否生成了降级态 mcp.json 配置
+	registeredReposSummary  string                        // 温和注入首轮提示的轻量项目库摘要
+	summaryInjected         bool                          // 标记项目库摘要是否已随首轮提示注入
+	systemPromptInjected    bool                          // 是否已在进程启动期通过 --append-system-prompt 注入上下文
+	appendSystemPromptFile  string                        // 启动期创建的临时系统提示文件（Close 时清理）
+	activeTurnID            string                        // 当前运行中回合 ID；空闲时为空
+	turnSettled             bool                          // 标识当前回合是否已向事件流发送过终态结算
+	forkInspecting          bool                          // 标识正在执行内部 Fork 分叉检查（暂缓覆写源会话 externalID/sessionFile）
+	abortRequested          bool                          // 标识当前回合曾显式触发过中断请求
+	sawAborted              bool                          // 标识事件流中是否收到过中止信号
+	lastError               string                        // 记录当前回合收集到的最近错误消息
+	closing                 bool                          // 标识会话是否处于主动 Close 收尾流程
+	pendingMsgUsage         *contracts.UsageTotals        // 暂存尚未由 message_end/turn_end 确认的消息增量用量
+	turnUsage               contracts.UsageTotals         // 当前回合累计的 Token 与费用汇总
+	hasTurnUsage            bool                          // 标识 turnUsage 是否记录过有效用量数据
+	pendingApprovals        map[string]piPendingApproval  // 等待调用方 ResolveApproval 的交互 UI 请求表
+	toolStartTimes          map[string]time.Time          // 记录各工具调用启动时间以补齐执行耗时
+	toolPartialOutput       map[string]string             // 追踪无 delta 仅推全量局部输出的工具上次前缀
+	streamTextByIdx         map[int]string                // 追踪缺失/补偿文本块的累计前缀（防重叠重复发射）
+	streamThinkingByIdx     map[int]string                // 追踪思考块的累计前缀
+	toolArgTracker          *harness.ToolArgStreamTracker // 统一工具参数流式追踪器（占位、路径补全与长编辑进度节流）
+	queuedSteering          []string                      // 最近一次 queue_update 返回的待投递 steer 列表
+	queuedFollowUp          []string                      // 最近一次 queue_update 返回的待投递 followUp 列表
+	pendingSteers           []piPendingSteer              // 已发往 Pi 且尚未收到小轮边界 user 消息消费确认的插入记录（BUG 0147）
+	cachedCommands          []*corev1.SlashCommandInfo    // 最近一次 get_commands 拉取并过滤后的命令缓存
+	bgPromoteAfter          time.Duration                 // 普通同步命令晋升阈值（解析自 bgtrack_promote_after_ms）
+	bgClock                 bgtrack.Clock                 // 可选时钟注入（仅单测使用；生产为 nil 回退 RealClock）
+	bgTracker               *bgtrack.Tracker              // 外部长耗时终端与扩展后台任务追踪状态机（按需懒初始化，Close 时释放）
+	bgAdapter               *bgtrack.PiAdapter            // Pi 工具与 verdor-bg-task 状态槽适配器
+	planTracker             *plan.Tracker                 // 多引擎步骤进度薄封装状态机（按需懒初始化，design/0075）
+	claudeTasks             *plan.ClaudeTaskTracker       // 兼容 pi-tasks 增量 TaskCreate/TaskUpdate/TaskList 的归约器（design/0075）
 
 	exitMu      sync.Mutex    // 保护 exitErr 写入与读取的互斥锁
 	exitErr     error         // mp.Wait() 返回的子进程退出状态错误
@@ -149,10 +149,12 @@ func (s *piSession) processGroupID() int {
 	return s.pgid
 }
 
+// Kind 实现 [contracts.HarnessSession]，返回 Pi 引擎枚举类型。
 func (s *piSession) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_PI
 }
 
+// Capabilities 实现 [contracts.HarnessSession]，按当前运行态扩展与隔离就绪状态返回能力位图。
 func (s *piSession) Capabilities() *corev1.HarnessCapabilities {
 	s.stateMu.Lock()
 	caps := piCapabilitiesForRuntime(s.supportsSkillIsolation, s.bridgeMCPRegistered || s.hasFallbackMCP, s.bridgeReady)
@@ -160,12 +162,14 @@ func (s *piSession) Capabilities() *corev1.HarnessCapabilities {
 	return caps
 }
 
+// ExternalSessionID 实现 [contracts.HarnessSession]，线程安全地返回当前 Pi 会话标识。
 func (s *piSession) ExternalSessionID() string {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	return s.externalSessionID
 }
 
+// Events 实现 [contracts.HarnessSession]，返回只读规范事件流通道。
 func (s *piSession) Events() <-chan contracts.CanonicalEvent {
 	return s.events
 }
@@ -184,6 +188,7 @@ func (s *piSession) SyncPlansState(plans []*corev1.SessionPlanSnapshot) {
 	}
 }
 
+// StartTurn 实现 [contracts.HarnessSession]，按需同步模型后向 Pi RPC 进程提交新一轮 Prompt。
 func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -305,6 +310,7 @@ func (s *piSession) SetSteerMerge(merge bool) {
 	s.steerMerge.Store(merge)
 }
 
+// Steer 实现 [contracts.HarnessSession]，读取当前活跃回合 ID 并委托 [piSession.SteerTurn] 发送同轮引导。
 func (s *piSession) Steer(ctx context.Context, text string) error {
 	return s.SteerTurn(ctx, s.currentTurnID(), text)
 }
@@ -425,6 +431,7 @@ func checkPiQueueDisposition(command string, data json.RawMessage) error {
 	return err
 }
 
+// FollowUp 实现 [contracts.HarnessSession]，向 Pi RPC 进程提交 follow_up 指令并校验队列处置状态。
 func (s *piSession) FollowUp(ctx context.Context, text string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -445,6 +452,7 @@ func (s *piSession) FollowUp(ctx context.Context, text string) error {
 	return checkPiQueueDisposition("follow_up", resp.Data)
 }
 
+// Interrupt 实现 [contracts.HarnessSession]，向 Pi RPC 进程发送 abort 中断当前活跃回合。
 func (s *piSession) Interrupt(ctx context.Context, _ string, _ string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -490,6 +498,7 @@ func (s *piSession) Compact(ctx context.Context, instructions string) (*contract
 	}, nil
 }
 
+// ResolveApproval 实现 [contracts.HarnessSession]，将宿主审批裁决及可选参数改写回传至 Pi 扩展交互。
 func (s *piSession) ResolveApproval(_ context.Context, approvalID string, decision contracts.ApprovalDecision) error {
 	if strings.TrimSpace(approvalID) == "" {
 		return fmt.Errorf("%w: approval_id is required", contracts.ErrInvalidArgument)

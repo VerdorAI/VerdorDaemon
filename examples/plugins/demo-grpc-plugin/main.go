@@ -46,6 +46,7 @@ func newDemoGrpcPlugin() *demoGrpcPlugin {
 // ToolProvider 接口实现
 // ==============================
 
+// Tools 实现 [pluginsdk.ToolProvider]，声明演示只读与需人工审批的任务管理 AI 工具。
 func (p *demoGrpcPlugin) Tools() []*pluginv1.ToolDefinition {
 	return []*pluginv1.ToolDefinition{
 		{
@@ -63,6 +64,7 @@ func (p *demoGrpcPlugin) Tools() []*pluginv1.ToolDefinition {
 	}
 }
 
+// CallTool 实现 [pluginsdk.ToolProvider]，执行 `list_tasks` 或 `create_task` 并向宿主推送视图补丁。
 func (p *demoGrpcPlugin) CallTool(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
 	switch req.GetToolName() {
 	case "list_tasks":
@@ -122,6 +124,7 @@ func (p *demoGrpcPlugin) CallTool(ctx context.Context, host *pluginsdk.HostClien
 // ViewProvider 接口实现
 // ==============================
 
+// GetView 实现 [pluginsdk.ViewProvider]，返回演示任务看板的声明式 SDUI 视图文档与运行状态。
 func (p *demoGrpcPlugin) GetView(_ context.Context, _ *pluginsdk.HostClient, req *pluginv1.GetViewRequest) (*pluginv1.GetViewResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -182,6 +185,7 @@ func (p *demoGrpcPlugin) GetView(_ context.Context, _ *pluginsdk.HostClient, req
 	}, nil
 }
 
+// InvokeAction 实现 [pluginsdk.ViewProvider]，响应表格行展开 Sheet 或新增演示任务按钮动作。
 func (p *demoGrpcPlugin) InvokeAction(_ context.Context, _ *pluginsdk.HostClient, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
 	switch req.GetActionId() {
 	case "open_task_detail":
@@ -220,6 +224,7 @@ func (p *demoGrpcPlugin) InvokeAction(_ context.Context, _ *pluginsdk.HostClient
 // LinkCard、TUI 与看板能力实现
 // ==============================
 
+// ResolveLinkCard 实现 [pluginsdk.LinkCardProvider]，匹配并解析演示任务 URL 的悬浮引用卡片。
 func (p *demoGrpcPlugin) ResolveLinkCard(_ context.Context, _ *pluginsdk.HostClient, req *pluginv1.ResolveLinkCardRequest) (*pluginv1.ResolveLinkCardResponse, error) {
 	if !strings.HasPrefix(req.GetUrl(), "https://demo.verdor.dev/tasks/") {
 		return &pluginv1.ResolveLinkCardResponse{Matched: false}, nil
@@ -243,6 +248,7 @@ func (p *demoGrpcPlugin) ResolveLinkCard(_ context.Context, _ *pluginsdk.HostCli
 	}, nil
 }
 
+// RenderTui 实现 [pluginsdk.TuiCanvasProvider]，输出全量终端帧或基于光标移动的行级脏行差分。
 func (p *demoGrpcPlugin) RenderTui(_ context.Context, _ *pluginsdk.HostClient, req *pluginv1.RenderTuiRequest) (*pluginv1.RenderTuiResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -288,6 +294,7 @@ func (p *demoGrpcPlugin) RenderTui(_ context.Context, _ *pluginsdk.HostClient, r
 	}, nil
 }
 
+// GetBoardStatus 实现 [pluginsdk.BoardStatusProvider]，向实况看板回报当前未完成演示任务计数。
 func (p *demoGrpcPlugin) GetBoardStatus(_ context.Context, _ *pluginsdk.HostClient, _ *pluginv1.GetBoardStatusRequest) (*pluginv1.GetBoardStatusResponse, error) {
 	p.mu.Lock()
 	openCount := 0

@@ -131,34 +131,34 @@ type HarnessAccountAuthConfig struct {
 // ResolvedHarnessAccount 承载供驱动、认证与配额探针使用的内存态已解析账号运行时上下文。
 // Env 仅存于内存栈且标记 json:"-"，严禁序列化落盘或输出至日志。
 type ResolvedHarnessAccount struct {
-	ProviderID  string            `json:"provider_id"`
-	AccountID   string            `json:"account_id"`
-	Label       string            `json:"label"`
-	Kind        string            `json:"kind"`
-	AuthMode    string            `json:"auth_mode"`
-	IsolatedDir string            `json:"isolated_dir,omitempty"`
-	Env         map[string]string `json:"-"`
+	ProviderID  string            `json:"provider_id"`            // 规范化智能体标识
+	AccountID   string            `json:"account_id"`             // 规范化账号标识（"default" 或 "acct_*"）
+	Label       string            `json:"label"`                  // 账号可读别名
+	Kind        string            `json:"kind"`                   // 账号形态（host_default / managed_isolated / env_profile）
+	AuthMode    string            `json:"auth_mode"`              // 鉴权方式（oauth / env_profile）
+	IsolatedDir string            `json:"isolated_dir,omitempty"` // 托管账号专属的 0700 隔离目录绝对路径
+	Env         map[string]string `json:"-"`                      // 展开后的内存态子进程环境变量（严禁落盘或打印）
 }
 
 // CreateHarnessAccountSpec 描述创建托管独立账号的规范参数。
 type CreateHarnessAccountSpec struct {
-	ProviderID         string
-	Label              string
-	Kind               string
-	AuthMode           string
-	Env                map[string]string
-	CopyModelsTemplate bool
-	SetAsDefault       bool
+	ProviderID         string            // 目标引擎规范标识
+	Label              string            // 面向用户展示的新账号别名
+	Kind               string            // 账号形态（managed_isolated / env_profile）
+	AuthMode           string            // 认证方式（oauth / env_profile）
+	Env                map[string]string // env_profile 模式初始写入的加密环境变量映射
+	CopyModelsTemplate bool              // 是否从宿主默认配置复制模型模板（不含敏感凭据）
+	SetAsDefault       bool              // 创建成功后是否立即设为该引擎默认账号
 }
 
 // UpdateHarnessAccountSpec 描述增量更新账号别名、启停或环境变量凭据的规范参数。
 type UpdateHarnessAccountSpec struct {
-	ProviderID   string
-	AccountID    string
-	Label        *string
-	Enabled      *bool
-	Env          map[string]string
-	UnsetEnvKeys []string
+	ProviderID   string            // 目标引擎规范标识
+	AccountID    string            // 待更新账号标识
+	Label        *string           // 可选更新展示别名
+	Enabled      *bool             // 可选更新启用开关
+	Env          map[string]string // 可选合并写入的新增或覆盖环境变量键值
+	UnsetEnvKeys []string          // 可选从 auth.json 中移除的环境变量键列表
 }
 
 // HarnessAccountConfigManager 是可选扩展接口，供支持多账号配置与托管迁移的 ConfigManager 实现（design/0068）。

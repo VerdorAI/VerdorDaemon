@@ -69,6 +69,7 @@ func externalOverrideMapKey(workspaceRoot, originKey string) string {
 	return strings.TrimSpace(workspaceRoot) + "\x00" + strings.TrimSpace(originKey)
 }
 
+// UpsertExternalDiscoveryOverride 实现 [contracts.ExternalDiscoveryOverrideStore]，在内存中写入或递进修订外部发现覆写记录。
 func (m *memoryExternalOverrideStore) UpsertExternalDiscoveryOverride(
 	_ context.Context,
 	rec *contracts.ExternalDiscoveryOverride,
@@ -102,6 +103,7 @@ func (m *memoryExternalOverrideStore) UpsertExternalDiscoveryOverride(
 	return &out, nil
 }
 
+// GetExternalDiscoveryOverride 实现 [contracts.ExternalDiscoveryOverrideStore]，按工作区与源键查询内存覆写记录副本。
 func (m *memoryExternalOverrideStore) GetExternalDiscoveryOverride(
 	_ context.Context,
 	workspaceRoot, originKey string,
@@ -117,6 +119,7 @@ func (m *memoryExternalOverrideStore) GetExternalDiscoveryOverride(
 	return &cp, nil
 }
 
+// ListExternalDiscoveryOverrides 实现 [contracts.ExternalDiscoveryOverrideStore]，返回指定工作区生效的全部有序内存覆写记录。
 func (m *memoryExternalOverrideStore) ListExternalDiscoveryOverrides(
 	_ context.Context,
 	workspaceRoot string,
@@ -144,6 +147,7 @@ func (m *memoryExternalOverrideStore) ListExternalDiscoveryOverrides(
 	return out, nil
 }
 
+// DeleteExternalDiscoveryOverride 实现 [contracts.ExternalDiscoveryOverrideStore]，从内存中删除目标外部发现覆写记录。
 func (m *memoryExternalOverrideStore) DeleteExternalDiscoveryOverride(
 	_ context.Context,
 	workspaceRoot, originKey string,

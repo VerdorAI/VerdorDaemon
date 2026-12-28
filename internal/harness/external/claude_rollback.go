@@ -28,6 +28,7 @@ type claudeRollbackStrategy struct {
 
 var _ contracts.RollbackStrategy = (*claudeRollbackStrategy)(nil)
 
+// Capabilities 实现 [contracts.RollbackStrategy]，声明 Claude Code 支持无损分叉回退且无需回合前外部捕获。
 func (r *claudeRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabilities {
 	return contracts.RollbackStrategyCapabilities{
 		SupportsConversation:   true,
@@ -35,6 +36,7 @@ func (r *claudeRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabi
 	}
 }
 
+// BeforeTurn 实现 [contracts.RollbackStrategy]，记录当前会话末条消息 UUID 作为回合前回退锚点。
 func (r *claudeRollbackStrategy) BeforeTurn(_ context.Context, turnIndex int, turnID string) (*contracts.TurnRollbackAnchor, error) {
 	if r == nil || r.sess == nil || r.sess.isClosed() {
 		return nil, nil
@@ -62,6 +64,7 @@ func (r *claudeRollbackStrategy) BeforeTurn(_ context.Context, turnIndex int, tu
 	}, nil
 }
 
+// Rollback 实现 [contracts.RollbackStrategy]，非破坏性复制源 JSONL 前缀至新外部会话并重启接续。
 func (r *claudeRollbackStrategy) Rollback(
 	ctx context.Context,
 	isFirstTurn bool,
@@ -119,6 +122,7 @@ func (r *claudeRollbackStrategy) Rollback(
 	}, nil
 }
 
+// Redo 实现 [contracts.RollbackStrategy]，切回回退前保留的原外部会话并标记临时分叉文件待清理。
 func (r *claudeRollbackStrategy) Redo(
 	ctx context.Context,
 	token contracts.RollbackRedoToken,
@@ -153,6 +157,7 @@ func (r *claudeRollbackStrategy) Redo(
 	}, nil
 }
 
+// BuildPurgeTargets 实现 [contracts.RollbackStrategy]，将废弃的分叉快照映射为 Claude 磁盘清理目标列表。
 func (r *claudeRollbackStrategy) BuildPurgeTargets(anchors []contracts.TurnRollbackAnchor) []contracts.HarnessStoragePurgeTarget {
 	if r == nil || r.sess == nil || len(anchors) == 0 {
 		return nil

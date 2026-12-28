@@ -19,9 +19,9 @@ import (
 
 // 首期受支持的 BCP-47 语言标识常量及默认兜底语言。
 const (
-	LocaleEnUS    = "en-US" // 美式英文（未知语言与默认兜底）
-	LocaleZhCN    = "zh-CN" // 简体中文
-	DefaultLocale = LocaleEnUS
+	LocaleEnUS    = "en-US"    // 美式英文（未知语言与默认兜底）
+	LocaleZhCN    = "zh-CN"    // 简体中文
+	DefaultLocale = LocaleEnUS // 默认兜底语言标识（en-US）
 )
 
 //go:embed locales/*.json
@@ -180,10 +180,10 @@ func RenderError[R ~string](locale string, reason R, params map[string]string) s
 // ==============================
 
 const (
-	maxLocaleHeaderBytes    = 35
-	maxLocalizedMsgRunes    = 300
-	localeFilePrefix        = "locales/"
-	localeFileSuffix        = ".json"
+	maxLocaleHeaderBytes = 35
+	maxLocalizedMsgRunes = 300
+	localeFilePrefix     = "locales/"
+	localeFileSuffix     = ".json"
 )
 
 var (

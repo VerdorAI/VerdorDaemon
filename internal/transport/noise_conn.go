@@ -72,13 +72,13 @@ type NoiseNKResponderConn struct {
 	writeDeadline       time.Time          // 当前写截止时间（零值表示回落至 defaultWriteTimeout）
 	defaultWriteTimeout time.Duration      // 未显式设置 writeDeadline 时的单分片兜底写超时（防半开死链占锁，BUG 0184）
 	readGen             uint64             // 在途读操作代次号
-	readCancel    context.CancelFunc // 正在阻塞的读操作取消器
-	readTimer     *time.Timer        // 在途读截止时间定时器
-	readTimedOut  bool               // 标记当前在途读因 SetReadDeadline / SetDeadline 被打断
-	writeGen      uint64             // 在途写操作代次号
-	writeCancel   context.CancelFunc // 正在阻塞的写操作取消器
-	writeTimer    *time.Timer        // 在途写截止时间定时器
-	writeTimedOut bool               // 标记当前在途写因 SetWriteDeadline / SetDeadline 被打断
+	readCancel          context.CancelFunc // 正在阻塞的读操作取消器
+	readTimer           *time.Timer        // 在途读截止时间定时器
+	readTimedOut        bool               // 标记当前在途读因 SetReadDeadline / SetDeadline 被打断
+	writeGen            uint64             // 在途写操作代次号
+	writeCancel         context.CancelFunc // 正在阻塞的写操作取消器
+	writeTimer          *time.Timer        // 在途写截止时间定时器
+	writeTimedOut       bool               // 标记当前在途写因 SetWriteDeadline / SetDeadline 被打断
 
 	closed    atomic.Bool // 标识连接是否已关闭
 	closeOnce sync.Once   // 确保 Close 幂等执行
@@ -328,8 +328,11 @@ type relayNetAddr struct {
 	address string // 逻辑端点地址描述
 }
 
+// Network 实现 [net.Addr]，返回逻辑协议名称。
 func (a relayNetAddr) Network() string { return a.network }
-func (a relayNetAddr) String() string  { return a.address }
+
+// String 实现 [net.Addr]，返回逻辑端点地址描述。
+func (a relayNetAddr) String() string { return a.address }
 
 func (c *NoiseNKResponderConn) beginReadIO() (context.Context, uint64, bool) {
 	c.deadlineMu.Lock()

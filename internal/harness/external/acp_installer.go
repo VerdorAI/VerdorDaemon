@@ -42,7 +42,7 @@ const (
 	directNPMCacheFileName      = "acp-npm-direct.json"
 	defaultRegistryTTL          = 6 * time.Hour
 	directNPMFetchTimeout       = 10 * time.Second
-	maxDirectNPMResponseBytes   = 1 * 1024 * 1024 // npm 版本元信息响应严格上限 1 MiB
+	maxDirectNPMResponseBytes   = 1 * 1024 * 1024   // npm 版本元信息响应严格上限 1 MiB
 	maxArchiveBytes             = 512 * 1024 * 1024 // 单次下载严格上限 512 MiB
 	maxExtractedFileBytes       = 512 * 1024 * 1024 // 单文件解压防 zip bomb 上限 512 MiB
 	maxExtractedFiles           = 4096              // 单包解压文件数上限
@@ -518,7 +518,7 @@ func (i *ACPManagedInstaller) CheckHarnessCatalogUpdates(ctx context.Context, fo
 		latest := ""
 		distKind := p.InstallCarrier
 		if p.UsesDirectNPMManagedInstall() {
-			// 单条 npm 查询失败仅降级留空/读旧缓存，绝不阻断其余 24 款官方 Registry 条目（plan/0092 P1-5）。
+			// 单条 npm 查询失败仅降级留空/读旧缓存，绝不阻断其余 24 款官方 Registry 条目（design/0046）。
 			if ver, npmErr := i.fetchDirectNPMLatestVersion(ctx, p, forceRefresh); npmErr == nil {
 				latest = strings.TrimSpace(ver)
 			}
@@ -563,6 +563,7 @@ type installCodeError struct {
 	msg  string
 }
 
+// Error 实现 [error]，返回带结构化错误码前缀的安装失败描述。
 func (e *installCodeError) Error() string {
 	return e.code + ": " + e.msg
 }

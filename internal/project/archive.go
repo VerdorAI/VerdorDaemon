@@ -11,15 +11,11 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
+// ==============================
+// 导出项目归档投影摘除与恢复方法（design/0042）
+// ==============================
+
 var _ contracts.ProjectProjectionManager = (*Manager)(nil)
-
-type projectionAction uint8
-
-const (
-	restoreProjection projectionAction = iota
-	archiveUnusedProjection
-	archiveExplicitProject
-)
 
 // WithStableArchiveTopology 在检查工作树归属到移除之间阻止新增挂载和会话换绑。
 // 锁序与 AddWorkspaceToSession 一致；回调不得再次取得项目拓扑锁。
@@ -42,6 +38,18 @@ func (m *Manager) ArchiveProjectProjection(ctx context.Context, id string) error
 func (m *Manager) RestoreProjectProjection(ctx context.Context, id string, targets map[string]string) error {
 	return m.updateProjection(ctx, id, restoreProjection, targets)
 }
+
+// ==============================
+// 私有投影变更状态机与逆序回滚辅助
+// ==============================
+
+type projectionAction uint8
+
+const (
+	restoreProjection projectionAction = iota
+	archiveUnusedProjection
+	archiveExplicitProject
+)
 
 func (m *Manager) updateProjection(ctx context.Context, id string, action projectionAction, targets map[string]string) error {
 	id = strings.TrimSpace(id)

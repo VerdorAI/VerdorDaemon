@@ -680,6 +680,7 @@ type agentMarketplaceIndexError struct {
 	cause error
 }
 
+// Error 实现 [error]，返回底层 Agent 市场索引拉取或解析错误文本。
 func (e *agentMarketplaceIndexError) Error() string {
 	if e == nil || e.cause == nil {
 		return ""
@@ -687,6 +688,7 @@ func (e *agentMarketplaceIndexError) Error() string {
 	return e.cause.Error()
 }
 
+// Unwrap 返回被包装的底层原始错误以支持 errors.Is / errors.As 判定。
 func (e *agentMarketplaceIndexError) Unwrap() error {
 	if e == nil {
 		return nil

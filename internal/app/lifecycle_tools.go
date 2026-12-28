@@ -65,7 +65,7 @@ func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, sett
 
 	publisherRequires := []ctxkey.Key{transport.PluginKeyUDS}
 
-	// Direct TLS TCP 热启停控制器（design/0082）：
+	// Direct TLS TCP 热启停控制器（design/0085）：
 	// 仅在非 --ephemeral 模式下挂接，彻底移出 publisherRequires；监听失败仅告警降级 Relay-only，绝不阻塞本机 UDS 与 endpoint.json 发布。
 	if !r.deps.Ephemeral && r.directCtrl != nil {
 		if err := baseApp.RegisterTool(application.PluginInfo{
@@ -125,6 +125,7 @@ type runtimeCoreTool struct {
 
 const defaultExternalMCPReapInterval = 2 * time.Minute
 
+// Start 实现 bamboo-base 工具插件启动接口，按序启动 MCP Bridge 网关、外部 MCP 闲置回收协程、Git 触发器与 Webhook 监听器。
 func (t *runtimeCoreTool) Start(ctx context.Context) *apperr.Error {
 	if t.rt.mcpBridge != nil && t.rt.mcpBridge.EndpointURL() == "" {
 		if err := t.rt.mcpBridge.Start(ctx); err != nil {
@@ -167,6 +168,7 @@ func (t *runtimeCoreTool) Start(ctx context.Context) *apperr.Error {
 	return nil
 }
 
+// Stop 实现 bamboo-base 工具插件停止接口，逆序优雅关闭 Webhook、Git 触发器、插件经纪人、核心会话池、引擎连接池、MCP 网关与进程监管器。
 func (t *runtimeCoreTool) Stop(ctx context.Context) *apperr.Error {
 	if t.reapStopCh != nil {
 		close(t.reapStopCh)
@@ -223,6 +225,7 @@ type endpointPublisherTool struct {
 	endpointPath string   // endpoint.json 的落盘路径
 }
 
+// Start 实现 bamboo-base 工具插件启动接口，在常驻模式下原子发布 endpoint.json、清扫历史孤儿进程并关闭 Ready 通道。
 func (t *endpointPublisherTool) Start(ctx context.Context) *apperr.Error {
 	if !t.rt.deps.Ephemeral {
 		rec := contracts.EndpointRecord{
@@ -245,6 +248,7 @@ func (t *endpointPublisherTool) Start(ctx context.Context) *apperr.Error {
 	return nil
 }
 
+// Stop 实现 bamboo-base 工具插件停止接口，在常驻模式下按当前 daemon_epoch 校验并安全移除 endpoint.json。
 func (t *endpointPublisherTool) Stop(_ context.Context) *apperr.Error {
 	if !t.rt.deps.Ephemeral {
 		if err := RemoveEndpointIfEpoch(t.endpointPath, t.rt.daemonEpoch); err != nil {

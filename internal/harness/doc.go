@@ -1,21 +1,54 @@
-// Package harness 定义 VerdorDaemon 的多执行引擎驱动抽象接口、共享依赖注入与会话路由注册表。
+// Package harness 定义 VerdorDaemon 的多执行引擎驱动抽象接口、共享依赖注入、
+// 统一事件发射与流式切帧原语、回退/清理薄封装协调器、多账号与配额扩展接口以及会话路由注册表。
 //
-// 本包依据 spec/0002、design/0003、design/0032、design/0039 与 research/0012 处于守护进程运行时编排层（`internal/app`、`internal/daemon`）
-// 与具体执行引擎适配器（`internal/harness/bamboo` 与 `internal/harness/external`）之间，
-// 对上统一实现 [contracts.HarnessProvider] 契约，对下通过 [Driver]、[WarmupDriver]、[PoolInvalidatableDriver] 与 [PoolStatsDriver]
-// 接口纳管内生 Bamboo 及外部 ACP、Antigravity 与 Pi 执行引擎。
+// 本包依据 spec/0002、design/0003、design/0032、design/0039、design/0040、design/0042、
+// design/0043、design/0046、design/0050、design/0056、design/0066、design/0068、design/0075、
+// design/0081、design/0089、design/0093、research/0012、incidents/0006 与 incidents/0019，
+// 处于守护进程运行时编排层（`internal/app`、`internal/daemon`）与具体执行引擎适配器
+// （`internal/harness/bamboo` 与 `internal/harness/external`）之间，对上统一实现
+// [contracts.HarnessProvider] 契约，对下纳管内生 Bamboo 及外部 Claude Code、Codex、
+// Antigravity、Pi Coding Agent 与多款精选原生态 ACP 执行引擎。
 //
-// # 核心类型与接口
+// # 核心接口与扩展能力分层
 //
-//   - [Driver]：各具体执行引擎适配器必须实现的统一驱动接口，提供引擎类型标识（[Driver.Kind]）、可用性与能力探测（[Driver.Probe]）及会话开启（[Driver.Open]）能力；
-//   - [WarmupDriver] / [PoolInvalidatableDriver] / [PoolStatsDriver]：可选驱动扩展接口，分别支持开局零/低开销配置项预热、按凭据变更清理共享连接池以及暴露多进程复用统计；
-//   - [DriverDeps]：向各驱动注入共享的宿主配置管理器（[DriverDeps.Config]）、受管进程监管器（[DriverDeps.Supervisor]）、项目路径授权接口及外部子进程连接池参数；
-//   - [Registry]：线程安全的驱动注册表与调度中心，通过 [NewRegistry] 构造，并提供 [Registry.Register]、[Registry.ListHarnesses] 与 [Registry.OpenSession]；
-//   - [EventEmitter] 与 [ScopedEmitter]：线程安全的 [contracts.CanonicalEvent] 统一发射器，提供三段式无死锁并发关闭、按作用域隔离的流式文本防重与单回合结算幂等守卫；
-//   - [OutputNormalizer]、[StreamUTF8Chunks]、[ReadLineFrames] 与 [ReadSSEFrames]：与进程和锁解耦的可插拔多形态输出切帧与归一化原语（突破 64 KiB 截断并附带 [DefaultMaxFrameBytes] 内存护栏）；
-//   - [FormatPromptWithContext]：面向非原生多模态协议的 [contracts.TurnInput] 引用拼装与二进制附件能力门禁；
-//   - [TransportStrategy] 与 [StrategyDriver]：单引擎内部按显式配置或会话选项路由多种协议（如 ACP / RPC / stream-json / SSE）的薄路由驱动，全量透传预热与连接池回收并原样保留底层会话可选扩展接口；
-//   - [HarnessKindKey]：将 [corev1.HarnessKind] 枚举映射为 `settings.json` 中使用的规范 `snake_case` 键名。
+//   - 基础驱动与目录解耦（design/0003 & design/0046）：[Driver] 定义引擎类型（[Driver.Kind]）、
+//     探测（[Driver.Probe]）与建会（[Driver.Open]）契约；[ProviderIDDriver]、[CatalogOrderDriver]
+//     与 [CatalogMetadataStrategy]（[CatalogMetadata]）实现按 `provider_id` 解耦多 ACP 精选目录与有序展示；
+//   - 预热、连接池与健康治理（design/0032 & incidents/0019）：[WarmupDriver]、[WarmupStrategy]、
+//     [PoolInvalidatableDriver]、[PoolStatsDriver] 与 [PoolHealthDriver] 分别承接开局配置项预热、
+//     凭据或代理变更时的连接池失效、复用进程统计，以及空闲进程淘汰、FD 巡检与强关回收；
+//   - 多账号与订阅配额扩展（design/0056、design/0066 & design/0068）：[AccountWarmupDriver]、
+//     [AccountPoolInvalidatableDriver]、[QuotaProbeDriver]、[AccountQuotaProbeDriver] 与
+//     [MultiAccountSupportForProvider] 支撑多账号隔离预热、按账号回收连接池与只读配额探测；
+//   - 跨渠道接续与协议路由（design/0039 & design/0050）：[ContinuationDriver]、[ComputeRecipientFingerprint]
+//     与 [DefaultNamespaceKey] 计算接续指纹与命名空间；[TransportStrategy]、[StrategyDriver] 与
+//     [DefaultProtocolSelector] 在单引擎内按配置路由多传输协议（如原生 RPC / ACP / stream-json），
+//     并支持动态广播全链路网络代理（[StrategyDriver.SetNetworkProxy]，design/0089）；
+//   - 注册表与共享依赖：[DriverDeps] 注入配置管理器、进程监管器、项目授权器、网络代理管理器、
+//     内置工具路由器及连接池参数；[Registry]（由 [NewRegistry] 构造）维护并发安全的驱动路由与配置指纹探测缓存，
+//     [HarnessKindKey] 将 [corev1.HarnessKind] 映射为 `settings.json` 规范键名。
+//
+// # 事件发射、流式切帧与工具入参追踪（design/0039）
+//
+//   - [EventEmitter] 与 [ScopedEmitter]：线程安全的 [contracts.CanonicalEvent] 统一发射器，
+//     默认事件缓冲容量 [DefaultEventBufferSize]（256），提供三段式无死锁并发关闭、
+//     按作用域隔离的流式文本防重与单回合结算幂等守卫；
+//   - [OutputNormalizer]、[PlainTextNormalizer]、[JSONLineNormalizerFunc]、[StreamUTF8Chunks]、
+//     [ReadLineFrames] 与 [ReadSSEFrames]（[SSEEvent]）：与进程和锁解耦的多形态输出切帧原语，
+//     突破 64 KiB 截断并附带 [DefaultMaxFrameBytes]（16 MiB）内存护栏与 [ErrFrameTooLarge] 哨兵错误；
+//   - [FormatPromptWithContext]（[PromptFormatOptions]）：面向非原生多模态协议的上下文引用拼装与附件门禁；
+//   - [ToolArgStreamTracker]（[ToolArgStreamTrackerOptions]）及 [IsStreamingEditTool]、
+//     [IsRicherToolInput]、[IsStubToolInput]、[PreserveToolPath]、[ToolInputPath]、[ToolPathKey]：
+//     按时间/字节节流（[DefaultToolEditProgressMinElapsed] 等）追踪流式编辑工具入参增量并防止路径退化丢失。
+//
+// # 对话回退、文件检查点与外部快照异步清理（design/0040、design/0042 & design/0043）
+//
+//   - [RollbackCoordinator] 与 [NewRollbackCoordinatorFactory]：向 `SessionActor` 屏蔽各引擎差异，
+//     集中实现 Turn 1 免备份短路、`0..50` 滑动窗口裁剪、持久化 `redoStack` 与新回合覆盖排空，
+//     输出 [RollbackOutcome] 与 [RedoOutcome]；不支持对话回退的引擎可使用 [UnsupportedRollbackStrategy]；
+//   - [ExternalPurgeWorker]（配置 [ExternalPurgeWorkerOption]）、[CollectAllRollbackPurges] 与
+//     [PruneAllWorkspaceCheckpoints]：消费 `pending_external_purges` 发件箱在后台异步销毁废弃的外部预分叉会话、
+//     归档外部存储与工作区文件检查点，保护 SQLite WAL 并避免阻塞用户主流程。
 //
 // # 典型用法
 //
@@ -43,35 +76,13 @@
 //	}
 //	defer sess.Close(ctx)
 //
-// # 动态探测、配置指纹与缓存回退
+// # 动态探测、路由约束与并发边界
 //
-// [Registry.ListHarnesses] 在每次调用时先从 [DriverDeps.Config] 加载最新的 `settings.json` 引擎配置映射，
-// 并按 [corev1.HarnessKind] 数值升序并发探测所有已注册驱动，保证返回切片顺序稳定、确定。
-// 内部缓存按引擎类型记录上次探测结果及对应 [contracts.HarnessConfigEntry] 的配置指纹（JSON 序列化字符串，序列化异常时回退关键字段拼接）；
-// 仅当 `forceProbe` 为 `false`、配置指纹未变化且缓存命中时直接返回深拷贝副本，否则重新执行驱动探测。
-// 通过 [Registry.Register] 新增或替换驱动时会立即清除该引擎类型的缓存条目。
-//
-// 在调用 [Registry.OpenSession] 打开会话之前，注册表会先使用非强制探测校验引擎可用性；
-// 若命中缓存且结果为不可用，会自动以 `forceProbe = true` 触发一次回退重探，使宿主机新安装或修复的命令行二进制得以立即生效。
-// 具体的可执行文件路径解析与目录检索（如读取 `settings.json` 覆盖路径、检索 `PATH` 及 `~/.local/bin` 等目录）由各 [Driver] 适配器实现。
-//
-// # 能力位图与配置强制约束
-//
-// [corev1.HarnessInfo] 中的 `Capabilities`（[corev1.HarnessCapabilities]）由驱动在 [Driver.Probe] 与会话创建阶段据实声明，
-// 用于告知上层是否支持流式输出、工具审批、审批参数改写、实时引导（Steer）、追问队列（FollowUp）及会话恢复等特性；
-// 若驱动返回空 `Kind`、空 `Id` 或 `nil` 能力位图，注册表会自动补全标准枚举值、规范键名与非 nil 零值位图。
-// 当 `settings.json` 将某引擎显式设为 `Enabled: false` 时，注册表会在聚合探测层面强制覆盖 `Available = false` 并填充不可用原因，防止驱动上报假阳性可用状态。
-//
-// # 会话路由与无静默降级契约
-//
-// [Registry.OpenSession] 严格按照调用方指定的 [contracts.OpenSessionOptions.HarnessKind] 路由，绝不静默降级或自动切换至其他已注册可用引擎。
-// 当请求类型为未指定（`HARNESS_KIND_UNSPECIFIED`）、对应驱动未注册、在配置中显式禁用，
-// 或经回退强制重探后仍不可用时，均直接返回包裹 [contracts.ErrPreconditionFailed] 的错误，方便上层通过 `errors.Is` 识别。
-//
-// # 并发安全与资源边界
-//
-// [Registry] 使用内部读写锁保护驱动映射与探测缓存，支持多 goroutine 并发调用 [Registry.Register]、[Registry.ListHarnesses] 与 [Registry.OpenSession]；
-// 所有流入驱动的配置条目与流出调用方的探测快照均经过深拷贝隔离，调用方修改返回的 [corev1.HarnessInfo] 不会污染内部缓存。
-// 传入已取消或超时的 `ctx` 时，[Registry.ListHarnesses] 与 [Registry.OpenSession] 立即返回 `ctx.Err()`。
-// [Registry] 本身不持有后台 goroutine，打开后的 [contracts.HarnessSession] 及其底层资源由调用方负责通过 `Close` 释放。
+//   - 配置指纹缓存与回退重探：[Registry.ListHarnesses] 按稳定顺序并发探测全部驱动，仅在非强制且配置指纹未变时
+//     返回深拷贝缓存；[Registry.OpenSession] 命中“不可用”缓存时会自动执行一次强制重探以即时发现新安装二进制；
+//     当配置显式禁用某引擎时强制覆盖 `Available = false`；
+//   - 零静默降级：[Registry.OpenSession] 严禁静默切换至其他引擎，目标未指定、未注册、已禁用或重探仍不可用时
+//     统一返回包裹 [contracts.ErrPreconditionFailed] 的错误；
+//   - 并发与资源归属：[Registry]、[EventEmitter]、[RollbackCoordinator] 与 [ExternalPurgeWorker]
+//     均并发安全，流出调用方的快照均深拷贝隔离；打开后的 [contracts.HarnessSession] 由调用方负责 `Close`。
 package harness

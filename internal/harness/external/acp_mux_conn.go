@@ -42,45 +42,45 @@ var (
 //   - acpMuxPool.mu → acpMuxConnection.mu → acpSession.mu；
 //   - 持有 mu 期间严禁启动子进程、发起任何 ACP RPC 或回调 pool 方法。
 type acpMuxConnection struct {
-	key                    ACPBucketKey               // 所属隔离指纹桶键
-	bucketHash             string                     // 隔离指纹桶稳定摘要，供会话 PoolMetadata 上报
-	poolWorkDir            string                     // 共享池进程专属洁净空临时工作目录（停机或退出后清理）
-	createdAt              time.Time                  // 底层外部进程拉起时刻，用于跨代老化轮转判定
-	proc                   *supervisor.ManagedProcess // 受监管的子进程组句柄
-	stdinW                 *os.File                   // 写入子进程标准输入的管道句柄
-	stdoutR                *os.File                   // 读取子进程标准输出的管道句柄
-	stderrBuf              *tailBuffer                // 子进程标准错误输出尾部诊断缓冲
-	conn                   *acp.ClientSideConnection  // 共享 stdio ACP 双向客户端连接
-	initResp               acp.InitializeResponse     // Initialize 握手返回的代理能力快照
-	supportsClose          bool                       // 代理是否声明支持 session/close
-	supportsDelete         bool                       // 代理是否声明支持 session/delete
-	supportsFork           bool                       // 代理是否声明支持 session/fork（用于零损预分叉回退）
-	supportsOptions        bool                       // 代理是否声明支持不稳定接口 session/options 探测默认配置项
-	supportsAdditionalDirs bool                       // 代理是否声明支持会话级 AdditionalDirectories
-	supportsPromptImage    bool                       // 代理在 initialize 中是否声明支持内联图片 Prompt 块
-	supportsResume         bool                       // 代理是否声明支持 session/resume
-	supportsLoad           bool                       // 代理是否声明支持 session/load
+	key                    ACPBucketKey                    // 所属隔离指纹桶键
+	bucketHash             string                          // 隔离指纹桶稳定摘要，供会话 PoolMetadata 上报
+	poolWorkDir            string                          // 共享池进程专属洁净空临时工作目录（停机或退出后清理）
+	createdAt              time.Time                       // 底层外部进程拉起时刻，用于跨代老化轮转判定
+	proc                   *supervisor.ManagedProcess      // 受监管的子进程组句柄
+	stdinW                 *os.File                        // 写入子进程标准输入的管道句柄
+	stdoutR                *os.File                        // 读取子进程标准输出的管道句柄
+	stderrBuf              *tailBuffer                     // 子进程标准错误输出尾部诊断缓冲
+	conn                   *acp.ClientSideConnection       // 共享 stdio ACP 双向客户端连接
+	initResp               acp.InitializeResponse          // Initialize 握手返回的代理能力快照
+	supportsClose          bool                            // 代理是否声明支持 session/close
+	supportsDelete         bool                            // 代理是否声明支持 session/delete
+	supportsFork           bool                            // 代理是否声明支持 session/fork（用于零损预分叉回退）
+	supportsOptions        bool                            // 代理是否声明支持不稳定接口 session/options 探测默认配置项
+	supportsAdditionalDirs bool                            // 代理是否声明支持会话级 AdditionalDirectories
+	supportsPromptImage    bool                            // 代理在 initialize 中是否声明支持内联图片 Prompt 块
+	supportsResume         bool                            // 代理是否声明支持 session/resume
+	supportsLoad           bool                            // 代理是否声明支持 session/load
 	enableElicitation      bool                            // 本连接是否启用 ACP Elicitation（默认 false，关闭时拒绝入站征询）
 	enableTerminalHost     bool                            // 本连接是否启用 ACP terminal/* 客户端只读终端代管能力
 	managedTerminal        contracts.ManagedTerminalRunner // 反转注入的 ACP 受管终端代管器（严禁直接依赖 internal/background）
 
-	mu                sync.RWMutex                               // 保护下方连接级状态、路由表、首探单飞与槽位计数
-	httpMCPVerified   bool                                       // 标记本连接是否已通过显式声明或实测回连确认支持 HTTP MCP
-	probeInFlight     chan struct{}                              // 非空时表示已有单飞协程正在锁外执行首次 HTTP MCP 回连探针
-	openedSessions    int                                        // 累计在本连接上发起的新建/恢复/预热会话次数（含 Warmup）
-	sessions          map[acp.SessionId]*acpSession              // 按对端 SessionId 索引的活跃逻辑会话路由表
-	childSessions     map[acp.SessionId]*acpSubagentBinding      // 按子代理 SessionId 索引的受限外部子会话路由表
-	terminalOwners    map[string]string                          // 全局多租户受管终端归属表（terminalID -> acpSessionID）
+	mu                sync.RWMutex                                // 保护下方连接级状态、路由表、首探单飞与槽位计数
+	httpMCPVerified   bool                                        // 标记本连接是否已通过显式声明或实测回连确认支持 HTTP MCP
+	probeInFlight     chan struct{}                               // 非空时表示已有单飞协程正在锁外执行首次 HTTP MCP 回连探针
+	openedSessions    int                                         // 累计在本连接上发起的新建/恢复/预热会话次数（含 Warmup）
+	sessions          map[acp.SessionId]*acpSession               // 按对端 SessionId 索引的活跃逻辑会话路由表
+	childSessions     map[acp.SessionId]*acpSubagentBinding       // 按子代理 SessionId 索引的受限外部子会话路由表
+	terminalOwners    map[string]string                           // 全局多租户受管终端归属表（terminalID -> acpSessionID）
 	earlyChildUpdates map[acp.SessionId][]acp.SessionNotification // 先于 subagent_update/SessionReference 到达的子代理前置事件缓冲
-	earlyChildOrder   []acp.SessionId                            // 前置事件缓冲的子会话插入顺序，用于超限 FIFO 淘汰
-	closingSessionIDs map[acp.SessionId]chan struct{}            // 正在执行 session/close 的外部会话屏障表，防止同 ID 并发 resume/load 冲突
-	reservedSlots     int                             // 已预占但尚未完成建会挂载（或正在 close/warmup）的槽位计数
-	emptySince        time.Time                       // sessions 与 reservedSlots 均归零时的空置起始时刻
-	draining          bool                            // 标记连接已失效退场，停止接纳新会话，待存量会话结束后回收
-	closing           bool                            // 标记连接已进入停机流程（由 Close 或 EvictIdle 原子认领）
-	exited            bool                            // 标记底层子进程已退出
-	exitErr           error                           // 底层子进程 Wait 返回的退出错误
-	closed            bool                            // 标记 watchProcess 已完成全部收尾收敛
+	earlyChildOrder   []acp.SessionId                             // 前置事件缓冲的子会话插入顺序，用于超限 FIFO 淘汰
+	closingSessionIDs map[acp.SessionId]chan struct{}             // 正在执行 session/close 的外部会话屏障表，防止同 ID 并发 resume/load 冲突
+	reservedSlots     int                                         // 已预占但尚未完成建会挂载（或正在 close/warmup）的槽位计数
+	emptySince        time.Time                                   // sessions 与 reservedSlots 均归零时的空置起始时刻
+	draining          bool                                        // 标记连接已失效退场，停止接纳新会话，待存量会话结束后回收
+	closing           bool                                        // 标记连接已进入停机流程（由 Close 或 EvictIdle 原子认领）
+	exited            bool                                        // 标记底层子进程已退出
+	exitErr           error                                       // 底层子进程 Wait 返回的退出错误
+	closed            bool                                        // 标记 watchProcess 已完成全部收尾收敛
 
 	procWaitDone     chan struct{}           // 底层 proc.Wait() 完成且状态写回后关闭
 	watchDone        chan struct{}           // watchProcess 完全收敛退出后关闭
@@ -96,6 +96,7 @@ type acpMuxClientHandler struct {
 	conn *acpMuxConnection
 }
 
+// SessionUpdate 实现 [acp.Client]，在共享复用连接上按 SessionId 隔离分发会话更新或暂存早到子代理帧。
 func (h *acpMuxClientHandler) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
 	if strings.TrimSpace(string(params.SessionId)) == "" {
 		return nil
@@ -107,6 +108,7 @@ func (h *acpMuxClientHandler) SessionUpdate(_ context.Context, params acp.Sessio
 	return handleACPSessionUpdate(sess, sub, params)
 }
 
+// RequestPermission 实现 [acp.Client]，在共享复用连接上按 SessionId 将权限请求隔离路由至对应逻辑会话。
 func (h *acpMuxClientHandler) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	if strings.TrimSpace(string(req.SessionId)) == "" {
 		return acp.RequestPermissionResponse{
@@ -122,6 +124,7 @@ func (h *acpMuxClientHandler) RequestPermission(ctx context.Context, req acp.Req
 	return handleACPRequestPermission(ctx, sess, sub, req)
 }
 
+// ReadTextFile 实现 [acp.Client]，在共享复用连接上按逻辑会话沙箱边界安全读取工作区文本文件。
 func (h *acpMuxClientHandler) ReadTextFile(_ context.Context, req acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
 	if strings.TrimSpace(string(req.SessionId)) == "" {
 		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "missing ACP sessionId"})
@@ -133,6 +136,7 @@ func (h *acpMuxClientHandler) ReadTextFile(_ context.Context, req acp.ReadTextFi
 	return handleACPReadTextFile(sess, sub, req)
 }
 
+// WriteTextFile 实现 [acp.Client]，在共享复用连接上按逻辑会话沙箱边界安全写入工作区文本文件。
 func (h *acpMuxClientHandler) WriteTextFile(_ context.Context, req acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
 	if strings.TrimSpace(string(req.SessionId)) == "" {
 		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "missing ACP sessionId"})
@@ -144,6 +148,7 @@ func (h *acpMuxClientHandler) WriteTextFile(_ context.Context, req acp.WriteText
 	return handleACPWriteTextFile(sess, sub, req)
 }
 
+// CreateTerminal 实现 [acp.Client]，在共享复用连接上为目标逻辑会话创建强只读受管命令终端。
 func (h *acpMuxClientHandler) CreateTerminal(ctx context.Context, req acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
 	if h == nil || h.conn == nil || !h.conn.enableTerminalHost || h.conn.managedTerminal == nil {
 		return acp.CreateTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalCreate)
@@ -158,6 +163,7 @@ func (h *acpMuxClientHandler) CreateTerminal(ctx context.Context, req acp.Create
 	return handleACPCreateTerminal(ctx, sess, sub, h.conn, req)
 }
 
+// KillTerminal 实现 [acp.Client]，校验多租户终端归属后终止目标受管命令进程组。
 func (h *acpMuxClientHandler) KillTerminal(ctx context.Context, req acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
 	if h == nil || h.conn == nil {
 		return acp.KillTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalKill)
@@ -172,6 +178,7 @@ func (h *acpMuxClientHandler) KillTerminal(ctx context.Context, req acp.KillTerm
 	return acp.KillTerminalResponse{}, nil
 }
 
+// ReleaseTerminal 实现 [acp.Client]，校验多租户终端归属后释放目标受管终端句柄。
 func (h *acpMuxClientHandler) ReleaseTerminal(ctx context.Context, req acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
 	if h == nil || h.conn == nil {
 		return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalRelease)
@@ -186,6 +193,7 @@ func (h *acpMuxClientHandler) ReleaseTerminal(ctx context.Context, req acp.Relea
 	return acp.ReleaseTerminalResponse{}, nil
 }
 
+// TerminalOutput 实现 [acp.Client]，校验多租户终端归属后返回目标受管终端的输出快照。
 func (h *acpMuxClientHandler) TerminalOutput(ctx context.Context, req acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
 	if h == nil || h.conn == nil {
 		return acp.TerminalOutputResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalOutput)
@@ -201,6 +209,7 @@ func (h *acpMuxClientHandler) TerminalOutput(ctx context.Context, req acp.Termin
 	return buildACPTerminalOutputResponse(output, truncated, exitCode, signal), nil
 }
 
+// WaitForTerminalExit 实现 [acp.Client]，校验多租户终端归属后等待受管终端退出。
 func (h *acpMuxClientHandler) WaitForTerminalExit(ctx context.Context, req acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
 	if h == nil || h.conn == nil {
 		return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
@@ -216,6 +225,7 @@ func (h *acpMuxClientHandler) WaitForTerminalExit(ctx context.Context, req acp.W
 	return buildACPWaitForTerminalExitResponse(exitCode, signal), nil
 }
 
+// CreateElicitation 实现 [acp.Client]，按会话范围路由交互请求；多租户下存在歧义的请求级交互保守拒绝。
 func (h *acpMuxClientHandler) CreateElicitation(ctx context.Context, req acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
 	if !h.conn.enableElicitation {
 		return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
@@ -243,6 +253,7 @@ func (h *acpMuxClientHandler) CreateElicitation(ctx context.Context, req acp.Cre
 	return handleACPCreateElicitation(ctx, sess, sub, req)
 }
 
+// CompleteElicitation 实现 [acp.Client]，在共享连接所挂会话中定位并收敛对应 Elicitation 交互。
 func (h *acpMuxClientHandler) CompleteElicitation(_ context.Context, params acp.CompleteElicitationNotification) error {
 	if params.ElicitationId == "" {
 		return nil
@@ -1267,6 +1278,7 @@ func (c *acpMuxConnection) warmupSessionConfigOptions(
 	return opts, nil
 }
 
+// Close 幂等关闭共享 ACP 复用连接、关闭子进程标准输入并清理底层进程树。
 func (c *acpMuxConnection) Close(ctx context.Context) error {
 	var closeErr error
 	c.closeOnce.Do(func() {

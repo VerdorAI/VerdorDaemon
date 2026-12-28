@@ -455,6 +455,7 @@ func newDiffLRUCache(capacity int) *diffLRUCache {
 	}
 }
 
+// Get 查询指定 (artifactID, fromVersion, toVersion) 的缓存 Diff 响应并返回深拷贝副本。
 func (c *diffLRUCache) Get(key diffCacheKey) (*corev1.GetArtifactDiffResponse, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -469,6 +470,7 @@ func (c *diffLRUCache) Get(key diffCacheKey) (*corev1.GetArtifactDiffResponse, b
 	return cloned, true
 }
 
+// Put 将 Diff 响应深拷贝写入 LRU 缓存，超出容量上限时淘汰最久未使用的队尾条目。
 func (c *diffLRUCache) Put(key diffCacheKey, val *corev1.GetArtifactDiffResponse) {
 	if val == nil {
 		return
@@ -498,6 +500,7 @@ func (c *diffLRUCache) Put(key diffCacheKey, val *corev1.GetArtifactDiffResponse
 	}
 }
 
+// InvalidateArtifact 清除指定 artifactID 关联的全部历史版本对比缓存项。
 func (c *diffLRUCache) InvalidateArtifact(artifactID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -510,6 +513,7 @@ func (c *diffLRUCache) InvalidateArtifact(artifactID string) {
 	}
 }
 
+// Len 返回当前缓存中的 Diff 条目总数。
 func (c *diffLRUCache) Len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

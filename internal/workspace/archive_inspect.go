@@ -15,34 +15,34 @@ import (
 )
 
 // ==============================
-// 导出归档只读轻量预检原语（design/0042 · plan/0085 1B.2 · BUG 0185）
+// 导出归档只读轻量预检原语（design/0042）
 // ==============================
 
 // MainRepoStatus 表示直挂主仓（is_worktree == false）的轻量只读工作区状态摘要，
 // 仅用于在归档确认弹窗阶段 3 温和提醒未提交改动，绝不阻断会话归档（design/0042 §1）。
 type MainRepoStatus struct {
-	CurrentBranch      string
-	IsDirty            bool
-	ChangedFileCount   uint32
-	UntrackedFileCount uint32
-	StatusUnavailable  bool
+	CurrentBranch      string // 当前检出分支名（分离头指针或未知时为空）
+	IsDirty            bool   // 是否存在未提交改动或未跟踪文件
+	ChangedFileCount   uint32 // 已跟踪文件的修改/增删数量
+	UntrackedFileCount uint32 // 未被 .gitignore 忽略的未跟踪文件数量
+	StatusUnavailable  bool   // 目录不可达、非 Git 仓或探测超时时为 true（绝不阻断归档）
 }
 
 // WorktreeReadiness 表示受管工作树（is_worktree == true）的只读归档就绪度与风险评估结果，
 // 供上层归档预检 RPC 展示阶段 4 风险明细与处置选项（design/0042 §2.1）。
 type WorktreeReadiness struct {
-	WorktreeBranch     string
-	MainBranch         string
-	AheadCount         int32
-	BehindCount        int32
-	IsDirty            bool
-	ChangedFileCount   uint32
-	UntrackedFileCount uint32
-	DirMissing         bool
-	CanSnapshot        bool
-	RiskReasonCode     string
-	RiskDetail         string
-	SkippedEntries     []string
+	WorktreeBranch     string   // 工作树当前分支名称
+	MainBranch         string   // 主仓库默认主分支名称
+	AheadCount         int32    // 工作树相对主分支领先的提交数
+	BehindCount        int32    // 工作树相对主分支落后的提交数
+	IsDirty            bool     // 工作树是否存在未提交或未跟踪改动
+	ChangedFileCount   uint32   // 已跟踪文件的修改/增删数量
+	UntrackedFileCount uint32   // 未跟踪常规文件数量
+	DirMissing         bool     // 工作树物理目录是否已缺失
+	CanSnapshot        bool     // 是否具备安全捕获归档快照的条件
+	RiskReasonCode     string   // 无法拍快照或存在高危项时的受控原因码（如 MISSING_DIR、MERGE_CONFLICT）
+	RiskDetail         string   // 面向用户的脱敏风险补充说明
+	SkippedEntries     []string // 超体积或受限而无法纳入补丁的跳过路径列表
 }
 
 // InspectMainRepoStatus 对直挂主仓执行只读轻量状态探测（内部施加 3s 超时）。
@@ -394,6 +394,7 @@ type archiveByteCounter struct {
 	overflow bool
 }
 
+// Write 实现 [io.Writer]，累加命令输出字节并在超过限制时触发 [ArchiveErrPatchTooLarge] 中止子进程。
 func (c *archiveByteCounter) Write(p []byte) (int, error) {
 	if c.count+len(p) > c.limit {
 		c.overflow = true

@@ -10,6 +10,10 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
+// ==============================
+// 导出虚拟工作区预设仓储方法（design/0051）
+// ==============================
+
 // ListWorkspacePresets 用单条查询读取完整清单，避免并发更新混入不同版本的成员。
 func (s *SQLiteStore) ListWorkspacePresets(ctx context.Context) ([]*contracts.WorkspacePresetRecord, error) {
 	return s.queryWorkspacePresets(ctx, "")
@@ -132,6 +136,10 @@ func (s *SQLiteStore) SaveWorkspacePreset(ctx context.Context, rec contracts.Wor
 	}
 	return &rec, nil
 }
+
+// ==============================
+// 私有虚拟工作区预设查询与版本核验辅助
+// ==============================
 
 func checkPresetRevision(ctx context.Context, tx *sql.Tx, id string, expected uint64) error {
 	var revision uint64

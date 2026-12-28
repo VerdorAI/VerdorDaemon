@@ -137,29 +137,29 @@ type Runtime struct {
 	hostname    string      // 节点对外展示主机名
 	socketPath  string      // 实际绑定监听的 UDS 路径
 
-	app             *application.App              // 底层 bamboo-base 应用调度器
-	supervisor      *supervisor.ProcessSupervisor // 进程组隔离与回收监管器
-	background      *background.BackgroundManager // 后台进程与终端任务管理器
-	noticeBus       *daemon.NoticeBus             // 全局系统通知事件总线
-	callbackBus     *daemon.CallbackBus           // 纯内存瞬时回调事件总线（CallbackService）
-	projects        contracts.ProjectManager      // 虚拟项目空间与项目库白名单管理器
-	skills          contracts.SkillRegistry       // 多源动态 Skill 注册表
-	mcpBridge       contracts.MCPBridge           // 会话作用域 verdor-mcp-bridge 聚合网关
-	mcpRouter       *mcpbridge.Router             // 统一第一方与受管工具路由器（供观测接线与静态全集验收）
-	externalMCPPool *mcpbridge.ExternalMCPPool    // 守护进程级外部 MCP 单例复用池
-	mcpToolAdapter  *daemon.DaemonMCPToolAdapter  // 面向 MCPBridge 暴露 request_project_mount 与插件工具的适配器
-	corePool        *daemon.DaemonCorePool        // 多会话 Actor 池核心调度器
-	pluginBroker    *plugin.Broker                // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
-	browserMgr      *browser.Manager              // Daemon 统一内置浏览器与受控唯一 Cookie 管理器
-	browserHub      *browser.ClientBridgeHub      // 在线桌面端 Browser Use 双向控制枢纽（design/0061）
-	computerHub     *computer.BridgeHub           // 在线桌面端 Computer Use 本机控制中枢（design/0062）
-	automationSvc   *automation.Service           // 常驻自动化计划管理与调度业务服务（design/0065）
-	artifactSvc     *artifact.Service             // 产物子系统 CAS、版本与统一评论领域服务（design/0071）
-	artifactTools   *mcpbridge.ArtifactToolProvider // 产物与统一评论 13 工具提供者（MCP 网关与内生 Bamboo 共用）
-	gitTrigger      *automation.GitTriggerWatcher // 常驻本地 Git 分支推进监听器（零 .git/hooks，仅非 --ephemeral 启用）
+	app             *application.App                   // 底层 bamboo-base 应用调度器
+	supervisor      *supervisor.ProcessSupervisor      // 进程组隔离与回收监管器
+	background      *background.BackgroundManager      // 后台进程与终端任务管理器
+	noticeBus       *daemon.NoticeBus                  // 全局系统通知事件总线
+	callbackBus     *daemon.CallbackBus                // 纯内存瞬时回调事件总线（CallbackService）
+	projects        contracts.ProjectManager           // 虚拟项目空间与项目库白名单管理器
+	skills          contracts.SkillRegistry            // 多源动态 Skill 注册表
+	mcpBridge       contracts.MCPBridge                // 会话作用域 verdor-mcp-bridge 聚合网关
+	mcpRouter       *mcpbridge.Router                  // 统一第一方与受管工具路由器（供观测接线与静态全集验收）
+	externalMCPPool *mcpbridge.ExternalMCPPool         // 守护进程级外部 MCP 单例复用池
+	mcpToolAdapter  *daemon.DaemonMCPToolAdapter       // 面向 MCPBridge 暴露 request_project_mount 与插件工具的适配器
+	corePool        *daemon.DaemonCorePool             // 多会话 Actor 池核心调度器
+	pluginBroker    *plugin.Broker                     // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
+	browserMgr      *browser.Manager                   // Daemon 统一内置浏览器与受控唯一 Cookie 管理器
+	browserHub      *browser.ClientBridgeHub           // 在线桌面端 Browser Use 双向控制枢纽（design/0061）
+	computerHub     *computer.BridgeHub                // 在线桌面端 Computer Use 本机控制中枢（design/0062）
+	automationSvc   *automation.Service                // 常驻自动化计划管理与调度业务服务（design/0065）
+	artifactSvc     *artifact.Service                  // 产物子系统 CAS、版本与统一评论领域服务（design/0071）
+	artifactTools   *mcpbridge.ArtifactToolProvider    // 产物与统一评论 13 工具提供者（MCP 网关与内生 Bamboo 共用）
+	gitTrigger      *automation.GitTriggerWatcher      // 常驻本地 Git 分支推进监听器（零 .git/hooks，仅非 --ephemeral 启用）
 	webhookCtrl     *transport.WebhookServerController // 可选独立通用 Webhook HTTP 监听控制器（默认关闭，仅非 --ephemeral 启用）
 	hubCtrl         *hubRelayController                // 可热重载的 VerdorHub 中继插件生命周期控制器
-	directCtrl      *DirectTLSController               // 按需热启停 Direct TLS 监听器与 15s 网卡巡检控制器（design/0082）
+	directCtrl      *DirectTLSController               // 按需热启停 Direct TLS 监听器与 15s 网卡巡检控制器（design/0085）
 	proxyMgr        *netproxy.Manager                  // 全链路网络代理中枢（design/0089）
 
 	mu         sync.RWMutex  // 保护运行时可变状态（directAddr、socketPath、app、hostLock）
@@ -1579,17 +1579,17 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			NoticeBus:            r.noticeBus,
 			OnAuthChanged:        usageMgr.InvalidateProvider,
 			OnAccountAuthChanged: usageMgr.InvalidateAccount,
-			DaemonID:           r.daemonID,
-			DaemonEpoch:        r.daemonEpoch,
-			Hostname:           r.hostname,
-			DaemonVersion:      r.deps.DaemonVersion,
-			Ephemeral:          r.deps.Ephemeral,
-			InstallProbe:       r.probeInstallInfo,
-			ActiveTurnCounter:  r.corePool.ActiveTurnCount,
-			RunningTaskCounter: r.background.RunningTaskCount,
-			RestartFunc:        r.restartSelf,
-			UpdateOps:          r.deps.UpdateOps,
-			DirectController:   r.directCtrl,
+			DaemonID:             r.daemonID,
+			DaemonEpoch:          r.daemonEpoch,
+			Hostname:             r.hostname,
+			DaemonVersion:        r.deps.DaemonVersion,
+			Ephemeral:            r.deps.Ephemeral,
+			InstallProbe:         r.probeInstallInfo,
+			ActiveTurnCounter:    r.corePool.ActiveTurnCount,
+			RunningTaskCounter:   r.background.RunningTaskCount,
+			RestartFunc:          r.restartSelf,
+			UpdateOps:            r.deps.UpdateOps,
+			DirectController:     r.directCtrl,
 		}),
 		Notice:     daemon.NewNoticeServer(r.noticeBus),
 		Callback:   daemon.NewCallbackServer(r.callbackBus),
@@ -1995,6 +1995,7 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 
 type nativeToolObserverFunc func(contracts.NativeToolEvent)
 
+// OnNativeToolEvent 实现 [contracts.NativeToolObserver]，将原生内置工具执行事件转发至底层观测函数。
 func (f nativeToolObserverFunc) OnNativeToolEvent(ev contracts.NativeToolEvent) {
 	if f != nil {
 		f(ev)
@@ -2005,6 +2006,7 @@ type appComputerTurnStarter struct {
 	pool *daemon.DaemonCorePool
 }
 
+// StartComputerTurn 实现本机 Computer Use 回合启动器契约，将受控顶层回合提交委托给 [daemon.DaemonCorePool.StartComputerTurn]。
 func (s *appComputerTurnStarter) StartComputerTurn(ctx context.Context, req computer.ComputerStartTurnInput) (computer.ComputerStartTurnResult, error) {
 	if s == nil || s.pool == nil {
 		return computer.ComputerStartTurnResult{}, contracts.ErrComputerUnavailable

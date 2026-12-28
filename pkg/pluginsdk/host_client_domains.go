@@ -426,6 +426,7 @@ type ArtifactClient struct {
 	host *HostClient
 }
 
+// ListScopedArtifacts 列举当前调用作用域内对插件可见的产物摘要列表。
 func (a *ArtifactClient) ListScopedArtifacts(ctx context.Context, req *pluginv1.ListScopedArtifactsRequest) (*pluginv1.ListScopedArtifactsResponse, error) {
 	if err := a.host.requireConnected(); err != nil {
 		return nil, err
@@ -433,6 +434,7 @@ func (a *ArtifactClient) ListScopedArtifacts(ctx context.Context, req *pluginv1.
 	return a.host.client.ListScopedArtifacts(a.host.withToken(ctx), req)
 }
 
+// GetScopedArtifact 读取当前作用域内指定产物的元数据与最新版本信息。
 func (a *ArtifactClient) GetScopedArtifact(ctx context.Context, req *pluginv1.GetScopedArtifactRequest) (*pluginv1.GetScopedArtifactResponse, error) {
 	if err := a.host.requireConnected(); err != nil {
 		return nil, err
@@ -440,6 +442,7 @@ func (a *ArtifactClient) GetScopedArtifact(ctx context.Context, req *pluginv1.Ge
 	return a.host.client.GetScopedArtifact(a.host.withToken(ctx), req)
 }
 
+// GetScopedArtifactVersion 读取当前作用域内指定产物的特定历史版本清单与元数据。
 func (a *ArtifactClient) GetScopedArtifactVersion(ctx context.Context, req *pluginv1.GetScopedArtifactVersionRequest) (*pluginv1.GetScopedArtifactVersionResponse, error) {
 	if err := a.host.requireConnected(); err != nil {
 		return nil, err
@@ -447,6 +450,7 @@ func (a *ArtifactClient) GetScopedArtifactVersion(ctx context.Context, req *plug
 	return a.host.client.GetScopedArtifactVersion(a.host.withToken(ctx), req)
 }
 
+// ReadBlobChunk 按不超过 1 MiB 的分片顺序只读拉取产物 CAS 二进制内容块。
 func (a *ArtifactClient) ReadBlobChunk(ctx context.Context, req *pluginv1.ReadArtifactBlobChunkRequest) (*pluginv1.ReadArtifactBlobChunkResponse, error) {
 	if err := a.host.requireConnected(); err != nil {
 		return nil, err
@@ -454,6 +458,7 @@ func (a *ArtifactClient) ReadBlobChunk(ctx context.Context, req *pluginv1.ReadAr
 	return a.host.client.ReadArtifactBlobChunk(a.host.withToken(ctx), req)
 }
 
+// UploadBlobChunk 上传单个产物二进制内容分片至宿主暂存区，供后续创建或更新产物引用。
 func (a *ArtifactClient) UploadBlobChunk(ctx context.Context, req *pluginv1.UploadPluginArtifactBlobChunkRequest) (*pluginv1.UploadPluginArtifactBlobChunkResponse, error) {
 	if err := a.host.requireConnected(); err != nil {
 		return nil, err
@@ -461,6 +466,7 @@ func (a *ArtifactClient) UploadBlobChunk(ctx context.Context, req *pluginv1.Uplo
 	return a.host.client.UploadPluginArtifactBlobChunk(a.host.withToken(ctx), req)
 }
 
+// CreateArtifact 在当前调用作用域内创建新产物并提交初始版本文件清单。
 func (a *ArtifactClient) CreateArtifact(ctx context.Context, req *pluginv1.CreatePluginArtifactRequest) (*pluginv1.CreatePluginArtifactResponse, error) {
 	if err := a.host.requireConnected(); err != nil {
 		return nil, err
@@ -468,6 +474,7 @@ func (a *ArtifactClient) CreateArtifact(ctx context.Context, req *pluginv1.Creat
 	return a.host.client.CreatePluginArtifact(a.host.withToken(ctx), req)
 }
 
+// UpdateArtifact 为当前作用域内已有产物提交新版本快照（不静默写回关联工作区文件）。
 func (a *ArtifactClient) UpdateArtifact(ctx context.Context, req *pluginv1.UpdatePluginArtifactRequest) (*pluginv1.UpdatePluginArtifactResponse, error) {
 	if err := a.host.requireConnected(); err != nil {
 		return nil, err
@@ -475,6 +482,7 @@ func (a *ArtifactClient) UpdateArtifact(ctx context.Context, req *pluginv1.Updat
 	return a.host.client.UpdatePluginArtifact(a.host.withToken(ctx), req)
 }
 
+// ListScopedComments 列举当前作用域内目标产物关联的评论线程与消息列表。
 func (a *ArtifactClient) ListScopedComments(ctx context.Context, req *pluginv1.ListScopedCommentsRequest) (*pluginv1.ListScopedCommentsResponse, error) {
 	if err := a.host.requireConnected(); err != nil {
 		return nil, err
@@ -482,6 +490,7 @@ func (a *ArtifactClient) ListScopedComments(ctx context.Context, req *pluginv1.L
 	return a.host.client.ListScopedComments(a.host.withToken(ctx), req)
 }
 
+// ReplyScopedComment 向当前作用域内的指定评论线程追加回复消息。
 func (a *ArtifactClient) ReplyScopedComment(ctx context.Context, req *pluginv1.ReplyScopedCommentRequest) (*pluginv1.ReplyScopedCommentResponse, error) {
 	if err := a.host.requireConnected(); err != nil {
 		return nil, err
@@ -489,6 +498,7 @@ func (a *ArtifactClient) ReplyScopedComment(ctx context.Context, req *pluginv1.R
 	return a.host.client.ReplyScopedComment(a.host.withToken(ctx), req)
 }
 
+// ResolveScopedComment 将当前作用域内指定的评论线程标记为已解决或重新打开。
 func (a *ArtifactClient) ResolveScopedComment(ctx context.Context, req *pluginv1.ResolveScopedCommentRequest) (*pluginv1.ResolveScopedCommentResponse, error) {
 	if err := a.host.requireConnected(); err != nil {
 		return nil, err

@@ -14,6 +14,10 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
+// ==============================
+// 导出归档工作树恢复入口（design/0042）
+// ==============================
+
 // RestoreCleanWorktreeOnMain 基于主仓库最新主分支新建全新干净隔离工作树，不读取任何归档补丁或保护引用。
 // 适用于无快照（强制移除 / 归档前目录缺失）或 30 天快照已到期释放后的恢复场景（design/0042 §4.2）。
 func RestoreCleanWorktreeOnMain(ctx context.Context, originPath, mainBranch, targetBranch string) (string, error) {
@@ -32,6 +36,10 @@ func RestoreCleanWorktreeOnMain(ctx context.Context, originPath, mainBranch, tar
 	}
 	return createArchiveRecoveryWorktree(o, branch, base)
 }
+
+// ==============================
+// 私有恢复分支校验与工作树创建辅助
+// ==============================
 
 func hasNoRestorableSnapshot(m *corev1.ArchiveGitMountSnapshot) bool {
 	if m == nil {

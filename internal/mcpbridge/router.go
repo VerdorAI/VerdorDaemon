@@ -620,6 +620,7 @@ func newRouterExecutionHandle(
 	}
 }
 
+// ExecutionID 实现 [contracts.NativeToolExecutionHandle]，返回本次第一方内置工具执行的唯一关联标识。
 func (h *routerExecutionHandle) ExecutionID() string {
 	if h == nil {
 		return ""
@@ -627,6 +628,7 @@ func (h *routerExecutionHandle) ExecutionID() string {
 	return h.executionID
 }
 
+// UpdatePhase 实现 [contracts.NativeToolExecutionHandle]，更新执行阶段与强类型元信息并锁外通知观察者。
 func (h *routerExecutionHandle) UpdatePhase(phase corev1.NativeToolPhase, meta *corev1.ToolInvocationMeta) {
 	if h == nil {
 		return

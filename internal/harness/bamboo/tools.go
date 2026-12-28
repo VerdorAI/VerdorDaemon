@@ -234,8 +234,10 @@ func buildComputerTurnTools(opts contracts.OpenSessionOptions, auth *contracts.C
 	}
 }
 
+// IsConcurrencySafe 实现 [bambootool.ConcurrencySafeTool]，返回该 Computer Use 工具是否允许并发调度。
 func (t *computerBridgeTool) IsConcurrencySafe(_ json.RawMessage) bool { return t.concurrency }
 
+// Info 实现 [bambootool.Tool]，返回对应 Computer Use 桥接工具的元信息与参数 Schema。
 func (t *computerBridgeTool) Info() bambootool.ToolInfo {
 	return bambootool.ToolInfo{
 		Name:               t.name,
@@ -245,6 +247,7 @@ func (t *computerBridgeTool) Info() bambootool.ToolInfo {
 	}
 }
 
+// Execute 实现 [bambootool.Tool]，校验逐轮 Computer 令牌并经统一路由器执行受控单窗动作。
 func (t *computerBridgeTool) Execute(ctx context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
 	// C2 硬门禁（fail-closed）：未注入逐轮令牌校验器或路由器时直接拒绝，绝不绕过吊销屏障。
 	if strings.TrimSpace(t.token) == "" || t.tokenAuth == nil || t.router == nil {
@@ -336,8 +339,10 @@ type workspaceListDirTool struct {
 	rootDir string
 }
 
+// IsConcurrencySafe 实现 [bambootool.ConcurrencySafeTool]，只读目录列举可安全并发执行。
 func (t *workspaceListDirTool) IsConcurrencySafe() bool { return true }
 
+// Info 实现 [bambootool.Tool]，返回 `list_workspace_dir` 工具元信息与 Schema。
 func (t *workspaceListDirTool) Info() bambootool.ToolInfo {
 	return bambootool.ToolInfo{
 		Name:        "list_workspace_dir",
@@ -355,6 +360,7 @@ func (t *workspaceListDirTool) Info() bambootool.ToolInfo {
 	}
 }
 
+// Execute 实现 [bambootool.Tool]，在 os.OpenRoot 工作区边界内安全列举目标子目录。
 func (t *workspaceListDirTool) Execute(_ context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
 	var args struct {
 		Path string `json:"path"`
@@ -406,8 +412,10 @@ type workspaceReadFileTool struct {
 	rootDir string
 }
 
+// IsConcurrencySafe 实现 [bambootool.ConcurrencySafeTool]，只读文件读取可安全并发执行。
 func (t *workspaceReadFileTool) IsConcurrencySafe() bool { return true }
 
+// Info 实现 [bambootool.Tool]，返回 `read_workspace_file` 工具元信息与 Schema。
 func (t *workspaceReadFileTool) Info() bambootool.ToolInfo {
 	return bambootool.ToolInfo{
 		Name:        "read_workspace_file",
@@ -426,6 +434,7 @@ func (t *workspaceReadFileTool) Info() bambootool.ToolInfo {
 	}
 }
 
+// Execute 实现 [bambootool.Tool]，在 os.OpenRoot 边界内只读读取上限 128 KiB 的工作区文件。
 func (t *workspaceReadFileTool) Execute(_ context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
 	var args struct {
 		Path string `json:"path"`
@@ -470,6 +479,7 @@ type pluginBridgeTool struct {
 	tracker       *toolTrackingBambooClient
 }
 
+// Info 实现 [bambootool.Tool]，将已授权插件工具规格转换为 bamboo-agent 工具声明。
 func (t *pluginBridgeTool) Info() bambootool.ToolInfo {
 	schema := bambootool.InputSchema{Type: "object"}
 	if strings.TrimSpace(t.spec.InputSchemaJSON) != "" {
@@ -489,6 +499,7 @@ func (t *pluginBridgeTool) Info() bambootool.ToolInfo {
 	}
 }
 
+// Execute 实现 [bambootool.Tool]，委托插件运行时执行已授权的插件 AI 工具并返回文本结果。
 func (t *pluginBridgeTool) Execute(ctx context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
 	if t.runtime == nil {
 		return &bambootool.ToolResult{Content: "plugin runtime unavailable", IsError: true}, nil
@@ -527,10 +538,12 @@ var (
 	_ bambootool.ConcurrencySafeTool = (*nativeBridgeTool)(nil)
 )
 
+// IsConcurrencySafe 实现 [bambootool.ConcurrencySafeTool]，按工具目录只读标记决定并发安全性。
 func (t *nativeBridgeTool) IsConcurrencySafe(_ json.RawMessage) bool {
 	return t.readOnly
 }
 
+// Info 实现 [bambootool.Tool]，将第一方内建工具定义转换为 bamboo-agent 工具声明。
 func (t *nativeBridgeTool) Info() bambootool.ToolInfo {
 	schema := bambootool.InputSchema{Type: "object"}
 	if strings.TrimSpace(t.def.InputSchemaJSON) != "" {
@@ -547,6 +560,7 @@ func (t *nativeBridgeTool) Info() bambootool.ToolInfo {
 	}
 }
 
+// Execute 实现 [bambootool.Tool]，弹出真实 L0 ToolCallID 并经 ScopedNativeRouter 执行第一方内建工具。
 func (t *nativeBridgeTool) Execute(ctx context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
 	if t.router == nil {
 		return &bambootool.ToolResult{Content: "native tool router unavailable", IsError: true}, nil
@@ -591,8 +605,10 @@ var (
 	_ bambootool.ConcurrencySafeTool = (*updateStepsTool)(nil)
 )
 
+// IsConcurrencySafe 实现 [bambootool.ConcurrencySafeTool]，五态步骤进度更新并发安全且免审批。
 func (t *updateStepsTool) IsConcurrencySafe(_ json.RawMessage) bool { return true }
 
+// Info 实现 [bambootool.Tool]，返回 `update_steps` 内置步骤进度工具声明与参数 Schema。
 func (t *updateStepsTool) Info() bambootool.ToolInfo {
 	return bambootool.ToolInfo{
 		Name:        updateStepsToolName,
@@ -619,6 +635,7 @@ func (t *updateStepsTool) Info() bambootool.ToolInfo {
 	}
 }
 
+// Execute 实现 [bambootool.Tool]，解析步骤清单为规范五态快照并以最高权威优先级提交回调。
 func (t *updateStepsTool) Execute(_ context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
 	nowMs := time.Now().UnixMilli()
 	snap, ok := plan.ParseToolPlan("", "", updateStepsToolName, input, nil, nowMs)

@@ -60,6 +60,7 @@ type piUsageCost struct {
 	Total      float64 `json:"total"`      // 累计总费用（美元）
 }
 
+// UnmarshalJSON 实现 [json.Unmarshaler]，兼容解析分项费用对象或单总计浮点数值。
 func (c *piUsageCost) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {

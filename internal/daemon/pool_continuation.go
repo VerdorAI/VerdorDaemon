@@ -36,6 +36,7 @@ const (
 // ContinuationSummarizer 定义跨渠道接续摘要所需的平台摘要只读探针与授权签发接口（由 *platformai.Runner 实现）。
 type ContinuationSummarizer interface {
 	continuationSummaryRunner
+	// InspectContextSummary 探测当前平台摘要模型是否已配置可用，并返回脱敏后的摘要接收方信息。
 	InspectContextSummary(ctx context.Context) (*platformai.ContextSummaryRecipient, error)
 }
 

@@ -239,6 +239,7 @@ type previewSSRFRoundTripper struct {
 	base http.RoundTripper
 }
 
+// RoundTrip 实现 [http.RoundTripper]，将底层 netproxy 的 SSRF 拒绝错误统一包装为本包哨兵错误。
 func (rt *previewSSRFRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := rt.base.RoundTrip(req)
 	if err == nil {

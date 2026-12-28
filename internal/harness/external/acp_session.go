@@ -186,11 +186,11 @@ type acpSession struct {
 	closedCh        chan struct{} // Close 或父进程退出时立即关闭的停机广播通道
 	explicitCloseCh chan struct{} // 仅由外部调用 Close() 主动抛弃会话时关闭，用于解除 emit 阻塞且不丢弃崩溃终态事件（受 mu 懒初始化）
 	eventsClosed    chan struct{} // events 通道关闭前先关闭的解除阻塞信号通道
-	procWaitDone chan struct{} // 进程退出且 proc.Wait() 完成后关闭的通道（共享模式下引用 sharedConn.procWaitDone）
-	watchDone    chan struct{} // 1:1 独占模式 watchProcess 协程完全退出后关闭的通道
-	closeOnce    sync.Once     // 确保 Close 幂等执行一次的同步原语
-	closedChOnce sync.Once     // 确保 closedCh 仅关闭一次的同步原语
-	eventsOnce   sync.Once     // 确保 eventsClosed 与 events 仅关闭一次的同步原语
+	procWaitDone    chan struct{} // 进程退出且 proc.Wait() 完成后关闭的通道（共享模式下引用 sharedConn.procWaitDone）
+	watchDone       chan struct{} // 1:1 独占模式 watchProcess 协程完全退出后关闭的通道
+	closeOnce       sync.Once     // 确保 Close 幂等执行一次的同步原语
+	closedChOnce    sync.Once     // 确保 closedCh 仅关闭一次的同步原语
+	eventsOnce      sync.Once     // 确保 eventsClosed 与 events 仅关闭一次的同步原语
 }
 
 // ==============================
@@ -208,10 +208,12 @@ func (s *acpSession) allowsPromptImage() bool {
 	return !s.promptImageKnown || s.supportsPromptImage
 }
 
+// Kind 实现 [contracts.HarnessSession]，返回该 ACP 会话归属的引擎枚举类型。
 func (s *acpSession) Kind() corev1.HarnessKind {
 	return s.kind
 }
 
+// Capabilities 实现 [contracts.HarnessSession]，返回当前 ACP 会话能力位图的深拷贝。
 func (s *acpSession) Capabilities() *corev1.HarnessCapabilities {
 	if s.caps == nil {
 		return &corev1.HarnessCapabilities{}
@@ -219,12 +221,14 @@ func (s *acpSession) Capabilities() *corev1.HarnessCapabilities {
 	return proto.Clone(s.caps).(*corev1.HarnessCapabilities)
 }
 
+// ExternalSessionID 实现 [contracts.HarnessSession]，线程安全地返回对端 ACP 外部会话标识。
 func (s *acpSession) ExternalSessionID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.externalSessionID
 }
 
+// ConfigOptions 实现 [contracts.ConfigOptionsSession]，返回当前会话动态配置项列表的深拷贝。
 func (s *acpSession) ConfigOptions() []*corev1.SessionConfigOption {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -302,6 +306,7 @@ func (s *acpSession) applyCurrentModeUpdate(rawModeID string) ([]*corev1.Session
 	return contracts.CloneSessionConfigOptions(s.configOptions), true
 }
 
+// SetConfigOption 实现 [contracts.ConfigOptionsSession]，向对端 ACP 代理应用指定配置项变更并刷新本地快照。
 func (s *acpSession) SetConfigOption(ctx context.Context, optionID, value string, boolVal, isBool bool) ([]*corev1.SessionConfigOption, error) {
 	trimmedID := strings.TrimSpace(optionID)
 	if trimmedID == "" {
@@ -486,6 +491,7 @@ func (s *acpSession) PGID() int {
 	return s.proc.Record.PGID
 }
 
+// Events 实现 [contracts.HarnessSession]，返回会话只读规范事件流通道。
 func (s *acpSession) Events() <-chan contracts.CanonicalEvent {
 	return s.events
 }
@@ -496,6 +502,7 @@ func (s *acpSession) PreflightsDecisionReply() bool {
 	return true
 }
 
+// StartTurn 实现 [contracts.HarnessSession]，前置校验图像能力并向对端 ACP 代理发起新一轮 Prompt 执行。
 func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return contracts.TurnHandle{}, ctx.Err()
@@ -510,7 +517,7 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 		return contracts.TurnHandle{}, fmt.Errorf("%w: ACP session is closed", contracts.ErrPreconditionFailed)
 	}
 
-	// 严禁在写入 s.activeTurn 后再因构块失败早退，前置校验图像能力并构块，杜绝会话永久锁死（plan/0092 P0-4）。
+	// 严禁在写入 s.activeTurn 后再因构块失败早退，前置校验图像能力并构块，杜绝会话永久锁死（design/0046）。
 	blocks, blockErr := buildACPPromptBlocksWithCapabilities(input, s.allowsPromptImage())
 	if blockErr != nil {
 		return contracts.TurnHandle{}, blockErr
@@ -652,7 +659,7 @@ func (s *acpSession) finishTurnAfterPrompt(
 	resp acp.PromptResponse,
 	err error,
 ) {
-	// 反应式图像降级重试（plan/0092 P0-4）：当连接级 initialize 曾允许图片，但当前切换到的模型不支持视觉输入
+	// 反应式图像降级重试（design/0046）：当连接级 initialize 曾允许图片，但当前切换到的模型不支持视觉输入
 	// 且对端在尚未产出任何输出前即以 -32602 拒单时，若存在本地文件路径则自动降级为 ResourceLinkBlock 透明重试一次；
 	// 纯内存图无本地路径时转化为清晰的 ErrUnsupported。
 	if err != nil && !turn.isInterrupted() && hasACPImageBlocks(blocks) && isACPImageUnsupportedError(err) {
@@ -994,6 +1001,7 @@ func (s *acpSession) settleTurnWithOptions(
 	})
 }
 
+// FollowUp 实现 [contracts.HarnessSession]，ACP 追问统一由宿主排队调度，本方法固定返回 [contracts.ErrUnsupported]。
 func (s *acpSession) FollowUp(_ context.Context, _ string) error {
 	return contracts.ErrUnsupported
 }
@@ -1008,6 +1016,7 @@ func (s *acpSession) IsUnusable() bool {
 	return s.closed || s.exited || (s.boundary != nil && s.activeTurn == nil)
 }
 
+// Interrupt 实现 [contracts.HarnessSession]，取消挂起审批并向对端发送 ACP Cancel 通知及挂起超时兜底。
 func (s *acpSession) Interrupt(ctx context.Context, turnID string, _ string) error {
 	s.mu.Lock()
 	turn := s.activeTurn
@@ -1055,6 +1064,7 @@ func (s *acpSession) Interrupt(ctx context.Context, turnID string, _ string) err
 	return cancelErr
 }
 
+// ResolveApproval 实现 [contracts.HarnessSession]，将宿主裁决结果回传至等待中的 ACP 权限或 Elicitation 请求。
 func (s *acpSession) ResolveApproval(_ context.Context, approvalID string, decision contracts.ApprovalDecision) error {
 	s.mu.Lock()
 	pending, ok := s.pendingApprovals[approvalID]
@@ -1447,6 +1457,7 @@ func (s *acpSession) completeElicitation(elicitationID acp.ElicitationId) bool {
 	return true
 }
 
+// Close 实现 [contracts.HarnessSession]，幂等收尾对端会话、释放共享连接槽位或终止独占进程树并收敛事件流。
 func (s *acpSession) Close(ctx context.Context) error {
 	var closeErr error
 	s.closeOnce.Do(func() {

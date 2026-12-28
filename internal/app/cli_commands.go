@@ -199,6 +199,7 @@ func (w *rotatingLogWriter) openOrRotateLocked() error {
 	return nil
 }
 
+// Write 实现 [io.Writer]，对日志正文执行脱敏并在超出单文件体积上限时以非符号链接校验安全滚动切换至备份文件（design/0077）。
 func (w *rotatingLogWriter) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -233,6 +234,7 @@ func (w *rotatingLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Close 实现 [io.Closer]，幂等关闭当前打开的滚动日志文件句柄。
 func (w *rotatingLogWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

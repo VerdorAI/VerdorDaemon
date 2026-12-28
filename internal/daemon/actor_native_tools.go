@@ -222,12 +222,12 @@ type nativeExecRecord struct {
 // nativeToolCorrelator 维护单会话、单回合有界的父主线 + 外部子代理统一双平面归并池（design/0093 §工作方式.4）。
 // 本结构仅在 SessionActor 单事件循环协程内访问，零锁开销。
 type nativeToolCorrelator struct {
-	slotsByKey                 map[string]*harnessToolSlot
-	pendingHarnessSlots        map[l1MatchKey][]*harnessToolSlot
-	byExecID                   map[string]*nativeExecRecord
-	earlyNative                map[l1MatchKey][]*nativeExecRecord
-	execOrder                  []string
-	subagentUnattributedTools  map[string]bool
+	slotsByKey                map[string]*harnessToolSlot
+	pendingHarnessSlots       map[l1MatchKey][]*harnessToolSlot
+	byExecID                  map[string]*nativeExecRecord
+	earlyNative               map[l1MatchKey][]*nativeExecRecord
+	execOrder                 []string
+	subagentUnattributedTools map[string]bool
 }
 
 func newNativeToolCorrelator() *nativeToolCorrelator {
@@ -240,6 +240,7 @@ func newNativeToolCorrelator() *nativeToolCorrelator {
 	}
 }
 
+// Reset 清空原生工具通道关联器在当前回合累积的全部映射与挂起队列，供新回合或休眠复位复用。
 func (c *nativeToolCorrelator) Reset() {
 	if c == nil {
 		return

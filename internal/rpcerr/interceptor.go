@@ -73,9 +73,10 @@ func StreamServerInterceptor(settingsLocale SettingsLocaleProvider) grpc.StreamS
 
 type localeServerStream struct {
 	grpc.ServerStream
-	ctx context.Context
+	ctx context.Context // 已注入规范化请求 locale 缓存的上下文
 }
 
+// Context 返回附带已协商 locale 缓存的流上下文，供下游流式处理器读取。
 func (s *localeServerStream) Context() context.Context {
 	return s.ctx
 }

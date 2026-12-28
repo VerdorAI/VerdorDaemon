@@ -43,6 +43,7 @@ func newACPOutputBuffer(limit int64) *acpOutputBuffer {
 	}
 }
 
+// Write 向 ACP 输出缓冲追加字节切片，超出字节上限时按 UTF-8 字符边界安全截断头部并标记已截断。
 func (b *acpOutputBuffer) Write(p []byte) {
 	if len(p) == 0 {
 		return
@@ -61,6 +62,7 @@ func (b *acpOutputBuffer) Write(p []byte) {
 	}
 }
 
+// Snapshot 线程安全地返回当前缓冲输出文本及是否曾发生头部截断的标志。
 func (b *acpOutputBuffer) Snapshot() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -140,30 +142,30 @@ func (m *BackgroundManager) StartManagedCommand(_ context.Context, spec contract
 	nowMs := time.Now().UnixMilli()
 	taskID := "bg_" + uuid.NewString()
 	task := &managedTask{
-		id:             taskID,
-		sessionID:      sessionID,
-		workspaceRoot:  wsRoot,
-		scope:          corev1.TaskScope_TASK_SCOPE_SESSION,
-		category:       corev1.TaskCategory_TASK_CATEGORY_ACP_HOSTED_TERMINAL,
-		logFormat:      corev1.TaskLogFormat_TASK_LOG_FORMAT_ANSI_STREAM,
-		kind:           "acp_terminal",
-		command:        cmdSummary,
-		title:          title,
-		sourceEngine:   sourceEngine,
-		toolCallID:     strings.TrimSpace(spec.ToolCallID),
-		subagentID:     strings.TrimSpace(spec.SubagentID),
-		createdUnixMs:  nowMs,
-		updatedUnixMs:  nowMs,
-		cmd:            cmd,
-		pid:            pid,
-		pgid:           pgid,
-		ring:           NewByteRingBuffer(m.ringBufferBytes),
-		sanitizer:      m.newStreamSanitizer(sessionID),
-		acpOut:         newACPOutputBuffer(spec.OutputByteLimit),
-		status:         corev1.TaskStatus_TASK_STATUS_RUNNING,
-		promoted:       false,
-		subs:           make(map[uint64]*backgroundSubscriber),
-		done:           make(chan struct{}),
+		id:            taskID,
+		sessionID:     sessionID,
+		workspaceRoot: wsRoot,
+		scope:         corev1.TaskScope_TASK_SCOPE_SESSION,
+		category:      corev1.TaskCategory_TASK_CATEGORY_ACP_HOSTED_TERMINAL,
+		logFormat:     corev1.TaskLogFormat_TASK_LOG_FORMAT_ANSI_STREAM,
+		kind:          "acp_terminal",
+		command:       cmdSummary,
+		title:         title,
+		sourceEngine:  sourceEngine,
+		toolCallID:    strings.TrimSpace(spec.ToolCallID),
+		subagentID:    strings.TrimSpace(spec.SubagentID),
+		createdUnixMs: nowMs,
+		updatedUnixMs: nowMs,
+		cmd:           cmd,
+		pid:           pid,
+		pgid:          pgid,
+		ring:          NewByteRingBuffer(m.ringBufferBytes),
+		sanitizer:     m.newStreamSanitizer(sessionID),
+		acpOut:        newACPOutputBuffer(spec.OutputByteLimit),
+		status:        corev1.TaskStatus_TASK_STATUS_RUNNING,
+		promoted:      false,
+		subs:          make(map[uint64]*backgroundSubscriber),
+		done:          make(chan struct{}),
 	}
 
 	delay := m.getPromoteDelay()

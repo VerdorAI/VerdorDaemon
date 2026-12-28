@@ -21,6 +21,7 @@ type codexRollbackStrategy struct {
 
 var _ contracts.RollbackStrategy = (*codexRollbackStrategy)(nil)
 
+// Capabilities 实现 [contracts.RollbackStrategy]，声明 Codex 原生支持线程分叉回退且无需回合前外部备份。
 func (r *codexRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabilities {
 	return contracts.RollbackStrategyCapabilities{
 		SupportsConversation:   true,
@@ -28,6 +29,7 @@ func (r *codexRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabil
 	}
 }
 
+// BeforeTurn 实现 [contracts.RollbackStrategy]，记录上一已完成远端回合标识作为回合前回退锚点。
 func (r *codexRollbackStrategy) BeforeTurn(_ context.Context, turnIndex int, turnID string) (*contracts.TurnRollbackAnchor, error) {
 	if r == nil || r.sess == nil || r.sess.isClosed() {
 		return nil, nil
@@ -50,6 +52,7 @@ func (r *codexRollbackStrategy) BeforeTurn(_ context.Context, turnIndex int, tur
 	}, nil
 }
 
+// Rollback 实现 [contracts.RollbackStrategy]，Turn 1 走 thread/start，后续回合走 thread/fork 无损切至目标分支。
 func (r *codexRollbackStrategy) Rollback(
 	ctx context.Context,
 	isFirstTurn bool,
@@ -123,6 +126,7 @@ func (r *codexRollbackStrategy) Rollback(
 	}, nil
 }
 
+// Redo 实现 [contracts.RollbackStrategy]，经 thread/resume 切回原线程并标记临时分叉线程待异步清理。
 func (r *codexRollbackStrategy) Redo(
 	ctx context.Context,
 	token contracts.RollbackRedoToken,
@@ -173,6 +177,7 @@ func (r *codexRollbackStrategy) Redo(
 	}, nil
 }
 
+// BuildPurgeTargets 实现 [contracts.RollbackStrategy]，将废弃的 Codex 线程锚点映射为外部清理目标列表。
 func (r *codexRollbackStrategy) BuildPurgeTargets(anchors []contracts.TurnRollbackAnchor) []contracts.HarnessStoragePurgeTarget {
 	if r == nil || r.sess == nil || len(anchors) == 0 {
 		return nil

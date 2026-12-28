@@ -269,6 +269,7 @@ type limitedBuffer struct {
 	max int
 }
 
+// Write 实现 [io.Writer]，在不超过容量上限的前提下截断写入字节并返回原始长度以避免写入方报错。
 func (l *limitedBuffer) Write(p []byte) (int, error) {
 	if l.buf.Len() < l.max {
 		remain := l.max - l.buf.Len()

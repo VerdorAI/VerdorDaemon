@@ -21,6 +21,7 @@ type windowsJobHandle struct {
 	handle windows.Handle // Windows Job Object 内核句柄，关闭时连带终止关联进程树
 }
 
+// Close 幂等关闭 Windows Job Object 句柄并触发关联进程树回收。
 func (j *windowsJobHandle) Close() error {
 	if j == nil || j.handle == 0 {
 		return nil

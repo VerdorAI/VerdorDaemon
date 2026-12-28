@@ -84,6 +84,7 @@ func sanitizeCookieRecord(rec CookieRecord, nowUnix float64) (CookieRecord, bool
 	return rec, true
 }
 
+// ReplaceAll 用清洗后的 Cookie 列表全量替换内存与磁盘快照，并返回实际保留的有效条数。
 func (s *cookieStore) ReplaceAll(records []CookieRecord, now time.Time) (int, error) {
 	nowUnix := float64(now.Unix())
 	next := make(map[string]CookieRecord, len(records))
@@ -106,6 +107,7 @@ func (s *cookieStore) ReplaceAll(records []CookieRecord, now time.Time) (int, er
 	return len(snapshot), nil
 }
 
+// Upsert 清洗并增量合并 Cookie 记录至内存与磁盘快照，返回本次成功合并的条数。
 func (s *cookieStore) Upsert(records []CookieRecord, now time.Time) (int, error) {
 	nowUnix := float64(now.Unix())
 	added := 0
@@ -128,6 +130,7 @@ func (s *cookieStore) Upsert(records []CookieRecord, now time.Time) (int, error)
 	return added, nil
 }
 
+// Clear 清空内存 Cookie 缓存并安全删除非符号链接的磁盘持久化文件。
 func (s *cookieStore) Clear() error {
 	s.mu.Lock()
 	s.items = make(map[string]CookieRecord)
@@ -146,6 +149,7 @@ func (s *cookieStore) Clear() error {
 	return nil
 }
 
+// Snapshot 返回在 now 时刻未过期的全部有序 Cookie 副本。
 func (s *cookieStore) Snapshot(now time.Time) []CookieRecord {
 	nowUnix := float64(now.Unix())
 	s.mu.RLock()

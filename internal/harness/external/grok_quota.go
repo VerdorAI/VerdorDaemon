@@ -81,6 +81,7 @@ type grokMoneyAmount struct {
 	Valid bool
 }
 
+// UnmarshalJSON 实现 [json.Unmarshaler]，兼容解析数值、数值字符串或含 val 字段的金额对象。
 func (a *grokMoneyAmount) UnmarshalJSON(data []byte) error {
 	trimmed := strings.TrimSpace(string(data))
 	if trimmed == "" || trimmed == "null" {
@@ -223,21 +224,21 @@ func probeGrokQuota(
 		return buildGrokPayAsYouGoSnapshot(displayName, iconKey, now), nil
 	}
 	return &corev1.ProviderQuotaSnapshot{
-		ProviderId:      "grok",
-		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_ACP,
-		DisplayName:     displayName,
-		IconKey:         iconKey,
-		AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-		SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
-		FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
+		ProviderId:          "grok",
+		HarnessKind:         corev1.HarnessKind_HARNESS_KIND_ACP,
+		DisplayName:         displayName,
+		IconKey:             iconKey,
+		AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+		SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+		FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
 		PlanLabel:           formatGrokPlanLabel(extractGrokSubscriptionTier(subInfo, nil)),
 		AccountIdentityHash: contracts.ComputeQuotaAccountIdentityHash("grok", authInfo.Email),
 		MaskedAccount:       maskEmailIfPresent(authInfo.Email),
 		DataSource:          "rpc",
-		FetchedAtUnixMs: now,
-		WindowsComplete: proto.Bool(false),
-		DiagnosticCode:  "NO_VALID_WINDOWS",
-		StatusMessage:   i18n.T(loc, "harness.quota_grok_empty", nil),
+		FetchedAtUnixMs:     now,
+		WindowsComplete:     proto.Bool(false),
+		DiagnosticCode:      "NO_VALID_WINDOWS",
+		StatusMessage:       i18n.T(loc, "harness.quota_grok_empty", nil),
 	}, nil
 }
 
@@ -420,19 +421,19 @@ func classifyGrokBillingErrorLocalized(
 	// 429 限流 -> 标记 RATE_LIMITED，交由 QuotaManager 触发退避并保留旧窗。
 	if strings.Contains(detail, "429") || strings.Contains(detail, "rate limit") || strings.Contains(detail, "too many requests") {
 		return &corev1.ProviderQuotaSnapshot{
-			ProviderId:      "grok",
-			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_ACP,
-			DisplayName:     displayName,
-			IconKey:         iconKey,
-			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+			ProviderId:          "grok",
+			HarnessKind:         corev1.HarnessKind_HARNESS_KIND_ACP,
+			DisplayName:         displayName,
+			IconKey:             iconKey,
+			AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+			SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
 			FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_RATE_LIMITED,
 			AccountIdentityHash: contracts.ComputeQuotaAccountIdentityHash("grok", authInfo.Email),
 			MaskedAccount:       maskEmailIfPresent(authInfo.Email),
 			DataSource:          "rpc",
-			FetchedAtUnixMs: nowMs,
-			DiagnosticCode:  "UPSTREAM_429",
-			StatusMessage:   i18n.T(loc, "harness.quota_grok_rate_limited", nil),
+			FetchedAtUnixMs:     nowMs,
+			DiagnosticCode:      "UPSTREAM_429",
+			StatusMessage:       i18n.T(loc, "harness.quota_grok_rate_limited", nil),
 		}
 	}
 
@@ -458,19 +459,19 @@ func classifyGrokBillingErrorLocalized(
 	}
 
 	return &corev1.ProviderQuotaSnapshot{
-		ProviderId:      "grok",
-		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_ACP,
-		DisplayName:     displayName,
-		IconKey:         iconKey,
-		AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-		SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+		ProviderId:          "grok",
+		HarnessKind:         corev1.HarnessKind_HARNESS_KIND_ACP,
+		DisplayName:         displayName,
+		IconKey:             iconKey,
+		AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+		SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
 		FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
 		AccountIdentityHash: contracts.ComputeQuotaAccountIdentityHash("grok", authInfo.Email),
 		MaskedAccount:       maskEmailIfPresent(authInfo.Email),
 		DataSource:          "rpc",
-		FetchedAtUnixMs: nowMs,
-		DiagnosticCode:  "RPC_UNAVAILABLE",
-		StatusMessage:   i18n.T(loc, "harness.quota_grok_unavailable", nil),
+		FetchedAtUnixMs:     nowMs,
+		DiagnosticCode:      "RPC_UNAVAILABLE",
+		StatusMessage:       i18n.T(loc, "harness.quota_grok_unavailable", nil),
 	}
 }
 
@@ -542,21 +543,21 @@ func parseGrokBillingSnapshot(
 	}
 
 	return &corev1.ProviderQuotaSnapshot{
-		ProviderId:      "grok",
-		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_ACP,
-		DisplayName:     displayName,
-		IconKey:         iconKey,
-		AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-		SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
-		FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_OK,
+		ProviderId:          "grok",
+		HarnessKind:         corev1.HarnessKind_HARNESS_KIND_ACP,
+		DisplayName:         displayName,
+		IconKey:             iconKey,
+		AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+		SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+		FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_OK,
 		PlanLabel:           planLabel,
 		AccountIdentityHash: contracts.ComputeQuotaAccountIdentityHash("grok", authInfo.Email),
 		MaskedAccount:       maskEmailIfPresent(authInfo.Email),
 		Windows:             []*corev1.QuotaWindow{win},
-		ExtraUsage:      extra,
-		DataSource:      "rpc",
-		FetchedAtUnixMs: nowMs,
-		WindowsComplete: proto.Bool(true),
+		ExtraUsage:          extra,
+		DataSource:          "rpc",
+		FetchedAtUnixMs:     nowMs,
+		WindowsComplete:     proto.Bool(true),
 	}
 }
 

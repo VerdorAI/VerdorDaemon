@@ -7,12 +7,9 @@ import (
 	"unicode/utf16"
 )
 
-const (
-	ioReparseTagMountPoint    = 0xA0000003
-	maxReparseDataBufferBytes = 16 * 1024
-	reparseHeaderBytes        = 8
-	mountPointSubHeaderBytes  = 8
-)
+// ==============================
+// 导出 Windows Junction 重解析点缓冲区构造
+// ==============================
 
 // BuildMountPointReparseBuffer 按 MS-FSCC 2.1.2.1 编码本地 Junction 目标。
 // 空目标或超过 16 KiB 时返回错误；UNC 分流和业务错误分类由调用方负责。
@@ -52,3 +49,14 @@ func BuildMountPointReparseBuffer(targetPath string) ([]byte, error) {
 	}
 	return buf, nil
 }
+
+// ==============================
+// 私有 MS-FSCC 重解析点协议常量
+// ==============================
+
+const (
+	ioReparseTagMountPoint    = 0xA0000003
+	maxReparseDataBufferBytes = 16 * 1024
+	reparseHeaderBytes        = 8
+	mountPointSubHeaderBytes  = 8
+)

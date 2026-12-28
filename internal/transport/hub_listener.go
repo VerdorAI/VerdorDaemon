@@ -41,17 +41,17 @@ type HubVirtualListenerOptions struct {
 //     供 [ConnectHTTP1Handler] 承接浏览器侧 Connect Protocol v1 JSON 请求；
 //   - 其他非法首字节、超时连接或在禁用 HTTP/1.1 开关下的 `POST ` 流会被立即关闭，不影响同一 yamux 会话上的其他逻辑流。
 type HubVirtualListener struct {
-	addr                   net.Addr       // 虚拟监听器的逻辑地址标识
-	acceptCh               chan net.Conn  // 待 gRPC Server 通过 Accept 消费的 HTTP/2 逻辑流队列
-	http1AcceptCh          chan net.Conn  // 待 HTTP/1.1 Server 通过 HTTP1Listener 消费的 Connect 逻辑流队列
-	closeCh                chan struct{}  // 主监听器永久关闭通知通道（绝不关闭 acceptCh 以免并发写入 panic）
-	http1CloseCh           chan struct{}  // HTTP/1.1 子监听器关闭通知通道（可早于主监听器独立关闭，主关闭时联动关闭）
-	sniffSem               chan struct{}  // 限制并发嗅探协程数防慢连接风暴
-	disableHTTP1           bool           // 回滚开关：禁用 HTTP/1.1 分支
-	sniffTimeout           time.Duration  // 单流首字节嗅探超时
-	keepAliveInterval      time.Duration  // yamux 服务端保活探测间隔
-	connectionWriteTimeout time.Duration  // yamux 控制写与 Ping ACK 超时预算
-	logger                 *slog.Logger   // 结构化诊断日志器
+	addr                   net.Addr      // 虚拟监听器的逻辑地址标识
+	acceptCh               chan net.Conn // 待 gRPC Server 通过 Accept 消费的 HTTP/2 逻辑流队列
+	http1AcceptCh          chan net.Conn // 待 HTTP/1.1 Server 通过 HTTP1Listener 消费的 Connect 逻辑流队列
+	closeCh                chan struct{} // 主监听器永久关闭通知通道（绝不关闭 acceptCh 以免并发写入 panic）
+	http1CloseCh           chan struct{} // HTTP/1.1 子监听器关闭通知通道（可早于主监听器独立关闭，主关闭时联动关闭）
+	sniffSem               chan struct{} // 限制并发嗅探协程数防慢连接风暴
+	disableHTTP1           bool          // 回滚开关：禁用 HTTP/1.1 分支
+	sniffTimeout           time.Duration // 单流首字节嗅探超时
+	keepAliveInterval      time.Duration // yamux 服务端保活探测间隔
+	connectionWriteTimeout time.Duration // yamux 控制写与 Ping ACK 超时预算
+	logger                 *slog.Logger  // 结构化诊断日志器
 
 	mu          sync.Mutex                  // 保护 closed、http1Closed 与 sessions 集合
 	closed      bool                        // 标识主监听器是否已永久关闭
@@ -304,7 +304,7 @@ const (
 
 var (
 	http2ClientPrefaceBytes = []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n") // 24 字节 HTTP/2 客户端连接序言
-	http1PostPrefixBytes    = []byte("POST ")                          // 5 字节 HTTP/1.1 Connect POST 请求前缀
+	http1PostPrefixBytes    = []byte("POST ")                            // 5 字节 HTTP/1.1 Connect POST 请求前缀
 )
 
 type hubStreamProtocol uint8
@@ -451,9 +451,14 @@ type hubHTTP1SubListener struct {
 	parent *HubVirtualListener
 }
 
+// Accept 阻塞等待并返回下一条匹配 HTTP/1.1 `POST ` 前缀的逻辑流。
 func (s *hubHTTP1SubListener) Accept() (net.Conn, error) { return s.parent.acceptHTTP1() }
-func (s *hubHTTP1SubListener) Close() error              { return s.parent.closeHTTP1() }
-func (s *hubHTTP1SubListener) Addr() net.Addr            { return s.parent.Addr() }
+
+// Close 仅关闭 HTTP/1.1 子监听器并排空其队列，不影响主 HTTP/2 监听路径。
+func (s *hubHTTP1SubListener) Close() error { return s.parent.closeHTTP1() }
+
+// Addr 返回父虚拟监听器的逻辑地址标识。
+func (s *hubHTTP1SubListener) Addr() net.Addr { return s.parent.Addr() }
 
 // peekedConn 将首字节嗅探阶段预读的字节无损重放给上层协议解析器，随后直接透传底层 [net.Conn]。
 type peekedConn struct {
@@ -505,6 +510,7 @@ type yamuxDiagnosticLogWriter struct {
 	logger *slog.Logger
 }
 
+// Write 实现 [io.Writer]，过滤 yamux 正常关停噪音并将异常告警行转发至结构化 slog。
 func (w *yamuxDiagnosticLogWriter) Write(p []byte) (int, error) {
 	total := len(p)
 	if w == nil || w.logger == nil || total == 0 {

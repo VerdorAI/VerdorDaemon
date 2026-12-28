@@ -44,22 +44,24 @@ var (
 // ComputerControlState 描述本机桌面单窗口租约当前所处的控制状态。
 type ComputerControlState string
 
+// 本机桌面控制租约状态枚举值（design/0062）。
 const (
-	ComputerControlStateIdle                 ComputerControlState = "idle"
-	ComputerControlStateActive               ComputerControlState = "active"
-	ComputerControlStateAwaitingConfirmation ComputerControlState = "awaiting_confirmation"
-	ComputerControlStatePausedByHuman        ComputerControlState = "paused_by_human"
-	ComputerControlStateStopped              ComputerControlState = "stopped"
-	ComputerControlStateUnknown              ComputerControlState = "unknown"
+	ComputerControlStateIdle                 ComputerControlState = "idle"                  // 无活跃窗口租约
+	ComputerControlStateActive               ComputerControlState = "active"                // 已绑定单窗口租约且处于受控操作态
+	ComputerControlStateAwaitingConfirmation ComputerControlState = "awaiting_confirmation" // 等待用户本机确认高危操作或首次应用授权
+	ComputerControlStatePausedByHuman        ComputerControlState = "paused_by_human"       // 用户人工接管或窗口失焦导致的暂停态
+	ComputerControlStateStopped              ComputerControlState = "stopped"               // 已被用户显式停止或超时撤销，不可恢复
+	ComputerControlStateUnknown              ComputerControlState = "unknown"               // 派发边界异常导致的未知状态，禁止自动重试
 )
 
 // ComputerDeliveryOutcome 描述单次有副作用动作在派发边界的最终确认状态。
 type ComputerDeliveryOutcome string
 
+// 本机桌面操作派发边界确认枚举值（design/0062）。
 const (
-	ComputerDeliveryNotDispatched ComputerDeliveryOutcome = "not_dispatched"
-	ComputerDeliveryDispatched    ComputerDeliveryOutcome = "dispatched"
-	ComputerDeliveryUnknown       ComputerDeliveryOutcome = "unknown"
+	ComputerDeliveryNotDispatched ComputerDeliveryOutcome = "not_dispatched" // 动作尚未越过派发点，可安全重试或报错
+	ComputerDeliveryDispatched    ComputerDeliveryOutcome = "dispatched"     // 动作已明确投递至操作系统窗口
+	ComputerDeliveryUnknown       ComputerDeliveryOutcome = "unknown"        // 跨派发点断连导致结果未知，禁止自动补发
 )
 
 // ==============================
@@ -141,42 +143,42 @@ type ComputerTurnTokenBinding struct {
 // ComputerTurnCredential 封装仅限本轮顶层执行通道使用的 Loopback MCP 一次性凭据。
 // 明文 Token 禁止写入提示词、日志、消息历史或持久化存储。
 type ComputerTurnCredential struct {
-	Token       string                   `json:"-"`
-	EndpointURL string                   `json:"-"`
-	Binding     ComputerTurnTokenBinding `json:"-"`
+	Token       string                   `json:"-"` // 逐轮签发的高熵一次性 Loopback 令牌
+	EndpointURL string                   `json:"-"` // 绑定的本机 MCP 网关端点地址
+	Binding     ComputerTurnTokenBinding `json:"-"` // 凭据绑定的会话、回合、租约与连接代际上下文
 }
 
 // ComputerStatusSummary 描述本机桌面控制能力与当前占用的脱敏摘要。
 type ComputerStatusSummary struct {
-	ComputerUseEnabled  bool
-	ImagesEnabled       bool
-	LocalClientAttached bool
-	ActiveLeaseID       string
-	ActiveSessionID     string
-	ActiveTurnID        string
-	State               ComputerControlState
-	ControlEpoch        uint64
-	TargetAlias         string
-	MissingRequirements []string
-	AllowedApps         []string
+	ComputerUseEnabled  bool                 // 宿主机设置是否开启本机桌面控制总开关
+	ImagesEnabled       bool                 // 是否允许单窗截图随观察发往模型
+	LocalClientAttached bool                 // 经过内核校验的本机桌面控制端是否在线
+	ActiveLeaseID       string               // 当前活跃单窗口租约 ID（空闲为空）
+	ActiveSessionID     string               // 持有当前活跃租约的会话 ID
+	ActiveTurnID        string               // 持有当前活跃租约的回合 ID
+	State               ComputerControlState // 当前桌面控制状态
+	ControlEpoch        uint64               // 单调递增的控制代次
+	TargetAlias         string               // 当前受控目标窗口的脱敏别名
+	MissingRequirements []string             // 缺失的系统权限或前置条件列表（如辅助功能/录屏权限）
+	AllowedApps         []string             // 已通过首次授权的软件规范化标识列表
 }
 
 // ComputerToolCallParams 封装通过受限网关鉴权后下发至桌面执行器的调用参数。
 type ComputerToolCallParams struct {
-	Auth          MCPCallAuthContext
-	Operation     string // "status" | "observe" | "act" | "release"
-	ArgumentsJSON string
-	IncludeImage  bool
+	Auth          MCPCallAuthContext // 通过逐次鉴权校验后的调用方身份上下文
+	Operation     string             // 动作类别（"status" | "observe" | "act" | "release"）
+	ArgumentsJSON string             // 原始工具入参 JSON
+	IncludeImage  bool               // 是否请求附带受控窗口截图
 }
 
 // ComputerToolCallOutcome 封装桌面执行器返回的结构化工具结果与可选已确认图像字节。
 type ComputerToolCallOutcome struct {
-	Delivery      ComputerDeliveryOutcome
-	ErrorCode     string
-	ErrorMessage  string
-	ResultJSON    string
-	ImagePNG      []byte
-	ImageMimeType string
+	Delivery      ComputerDeliveryOutcome // 动作派发边界的最终确认态
+	ErrorCode     string                  // 失败时的机器可读错误码
+	ErrorMessage  string                  // 失败时的可读说明
+	ResultJSON    string                  // 成功时的结构化回执 JSON
+	ImagePNG      []byte                  // 可选的单窗截图二进制图像载荷
+	ImageMimeType string                  // 截图 MIME 类型（如 image/png）
 }
 
 // ComputerBackend 定义与具体 gRPC 流或测试替身解耦的本机 Computer Use 控制仲裁契约。

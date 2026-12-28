@@ -51,6 +51,7 @@ func (h *acpClientHandler) resolveRoute(sid acp.SessionId) (*acpSession, *acpSub
 	return nil, nil, false
 }
 
+// SessionUpdate 实现 [acp.Client]，按 SessionId 将流式增量路由至主会话或已注册子代理，并对早到子代理事件做有界暂存。
 func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
 	sess, sub, ok := h.resolveRoute(params.SessionId)
 	if !ok {

@@ -415,6 +415,7 @@ type marketHTTPStatusError struct {
 	URL        string
 }
 
+// Error 实现 [error]，格式化上游市场源的非预期 HTTP 状态码与请求地址。
 func (e *marketHTTPStatusError) Error() string {
 	return fmt.Sprintf("http %d from %s", e.StatusCode, e.URL)
 }
@@ -424,6 +425,7 @@ type marketSizeLimitError struct {
 	Limit  int64
 }
 
+// Error 实现 [error]，格式化分发产物超出体积上限的诊断描述。
 func (e *marketSizeLimitError) Error() string {
 	return fmt.Sprintf("artifact size %d exceeds %d bytes limit", e.Actual, e.Limit)
 }

@@ -1095,6 +1095,7 @@ type limitedBuffer struct {
 	max int
 }
 
+// Write 实现 [io.Writer]，在最大字节上限内缓冲输出，超限部分静默丢弃防阻塞。
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	rem := b.max - b.buf.Len()
 	if rem > 0 {
@@ -1107,6 +1108,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// String 返回已缓冲的字符串内容。
 func (b *limitedBuffer) String() string {
 	return b.buf.String()
 }

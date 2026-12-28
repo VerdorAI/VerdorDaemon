@@ -60,12 +60,13 @@ func ExtractBrowserTempReleaseCompletedReason(pauseReason string) (string, bool)
 // BrowserControlState 描述受管内置浏览器标签页的控制归属状态。
 type BrowserControlState string
 
+// 受管内置浏览器标签页的控制状态枚举值（design/0061 · design/0090）。
 const (
-	BrowserControlStateIdle            BrowserControlState = "idle"
-	BrowserControlStateAgentControlled BrowserControlState = "agent_controlled"
-	BrowserControlStateAgentStandby    BrowserControlState = "agent_standby"
-	BrowserControlStatePausedByHuman   BrowserControlState = "paused_by_human"
-	BrowserControlStatePausedByDevTool BrowserControlState = "paused_by_devtools"
+	BrowserControlStateIdle            BrowserControlState = "idle"               // 未处于智能体受控态的普通浏览标签
+	BrowserControlStateAgentControlled BrowserControlState = "agent_controlled"   // 智能体正积极操控中（输入锁定、展示受控光幕）
+	BrowserControlStateAgentStandby    BrowserControlState = "agent_standby"      // 单轮结束后的待命锁定态（保留会话归属，下轮可继续接管）
+	BrowserControlStatePausedByHuman   BrowserControlState = "paused_by_human"    // 用户点击接管或智能体主动临时释放后的人工操作态
+	BrowserControlStatePausedByDevTool BrowserControlState = "paused_by_devtools" // 开发者工具附着占用调试通道导致的互斥暂停态
 )
 
 // ==============================
@@ -74,43 +75,43 @@ const (
 
 // BrowserTabBinding 描述单个已绑定或受控的内置浏览器标签页摘要（脱敏，不含敏感查询参数）。
 type BrowserTabBinding struct {
-	TabID             string              `json:"tab_id"`
-	OwnerSessionID    string              `json:"owner_session_id"`
-	HandedOffFromUser bool                `json:"handed_off_from_user"`
-	ControlState      BrowserControlState `json:"control_state"`
-	ControlEpoch      uint64              `json:"control_epoch"`
-	DisplayHost       string              `json:"display_host"`
-	Title             string              `json:"title"`
-	PauseReason       string              `json:"pause_reason,omitempty"`
+	TabID             string              `json:"tab_id"`                 // 桌面端内置浏览器标签页唯一标识
+	OwnerSessionID    string              `json:"owner_session_id"`       // 当前占用该标签页的会话 ID
+	HandedOffFromUser bool                `json:"handed_off_from_user"`   // 是否由用户显式移交已有标签页而非智能体新建
+	ControlState      BrowserControlState `json:"control_state"`          // 当前控制归属状态
+	ControlEpoch      uint64              `json:"control_epoch"`          // 单调递增的控制代次（用于并发接管防竞态）
+	DisplayHost       string              `json:"display_host"`           // 脱敏后的当前页面主机名
+	Title             string              `json:"title"`                  // 当前页面标题
+	PauseReason       string              `json:"pause_reason,omitempty"` // 暂停或临时释放时的受控原因编码
 }
 
 // BrowserCommandRequest 描述从 Daemon MCP 工具下发至浏览器执行后端的单次原子指令。
 type BrowserCommandRequest struct {
-	RequestID            string
-	SessionID            string
-	TabID                string
-	Action               string
-	PayloadJSON          string
-	TimeoutMs            uint32
-	ExpectedControlEpoch uint64
+	RequestID            string // 单次指令调用唯一标识
+	SessionID            string // 发起调用的会话 ID
+	TabID                string // 目标浏览器标签页 ID（打开新标签时可为空）
+	Action               string // 标准浏览器动作名称（navigate/click/fill/scroll/snapshot 等）
+	PayloadJSON          string // 动作参数 JSON 载荷
+	TimeoutMs            uint32 // 单次动作执行超时毫秒预算
+	ExpectedControlEpoch uint64 // 期望的控制代次（防止在用户接管后执行迟到命令）
 }
 
 // BrowserCommandResponse 描述浏览器执行后端回传的结构化结果与可选截图字节。
 type BrowserCommandResponse struct {
-	RequestID    string
-	OK           bool
-	ErrorCode    string
-	ErrorMessage string
-	ResultJSON   string
-	ImagePNG     []byte
+	RequestID    string // 对应的指令请求标识
+	OK           bool   // 浏览器动作是否执行成功
+	ErrorCode    string // 失败时的机器可读错误码
+	ErrorMessage string // 失败时的可读说明文本
+	ResultJSON   string // 成功时的结构化回执 JSON（如 AXTree 快照、页面指标）
+	ImagePNG     []byte // 可选的页面截图 PNG 原始字节
 }
 
 // BrowserControlStatusSummary 描述指定会话当前可见的内置浏览器控制状态。
 type BrowserControlStatusSummary struct {
-	DesktopClientAvailable bool
-	BrowserUseEnabled      bool
-	FullCDPEnabled         bool
-	SessionTabs            []BrowserTabBinding
+	DesktopClientAvailable bool                // 当前是否存在可受控的在线 Electron 桌面端浏览器后端
+	BrowserUseEnabled      bool                // 宿主机设置是否已启用 Browser Use 总开关
+	FullCDPEnabled         bool                // 是否启用高级 CDP 调试透传能力
+	SessionTabs            []BrowserTabBinding // 当前归属于该会话的受控标签页绑定列表
 }
 
 // BrowserBackend 定义与传输协议解耦的内置浏览器执行后端纯契约（Phase 1 由 ClientBridgeHub 实现，

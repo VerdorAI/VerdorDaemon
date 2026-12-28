@@ -40,6 +40,7 @@ type acpSDKLogHandler struct {
 	groups   []string
 }
 
+// Enabled 实现 [slog.Handler]，按最小日志级别与默认全局 Handler 共同判定是否输出。
 func (h *acpSDKLogHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	if level < h.minLevel {
 		return false
@@ -47,6 +48,7 @@ func (h *acpSDKLogHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	return slog.Default().Handler().Enabled(ctx, level)
 }
 
+// Handle 实现 [slog.Handler]，对 ACP SDK 日志属性执行截断脱敏后转发至默认全局日志器。
 func (h *acpSDKLogHandler) Handle(ctx context.Context, r slog.Record) error {
 	if r.Level < h.minLevel {
 		return nil
@@ -70,6 +72,7 @@ func (h *acpSDKLogHandler) Handle(ctx context.Context, r slog.Record) error {
 	return target.Handle(ctx, sanitized)
 }
 
+// WithAttrs 实现 [slog.Handler]，返回附加截断后属性的派生日志处理器。
 func (h *acpSDKLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	nextAttrs := make([]slog.Attr, 0, len(h.attrs)+len(attrs))
 	nextAttrs = append(nextAttrs, h.attrs...)
@@ -83,6 +86,7 @@ func (h *acpSDKLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	}
 }
 
+// WithGroup 实现 [slog.Handler]，返回嵌套指定分组名的派生日志处理器。
 func (h *acpSDKLogHandler) WithGroup(name string) slog.Handler {
 	if strings.TrimSpace(name) == "" {
 		return h

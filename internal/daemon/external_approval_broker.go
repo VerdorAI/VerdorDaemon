@@ -38,6 +38,7 @@ func newExternalApprovalRegistry() *externalApprovalRegistry {
 	}
 }
 
+// Register 登记一条默认不随 YOLO 模式自动放行的外部工具挂起审批等待器。
 func (r *externalApprovalRegistry) Register(
 	approvalID string,
 	sessionID string,
@@ -47,6 +48,7 @@ func (r *externalApprovalRegistry) Register(
 	r.RegisterWithYOLOPolicy(approvalID, sessionID, false, onResolve, onCancel)
 }
 
+// RegisterWithYOLOPolicy 登记外部工具挂起审批等待器，并声明是否允许随切入 YOLO 模式自动放行。
 func (r *externalApprovalRegistry) RegisterWithYOLOPolicy(
 	approvalID string,
 	sessionID string,
@@ -88,6 +90,7 @@ func (r *externalApprovalRegistry) ListYOLOAutoApproveIDs(sessionID string) []st
 	return ids
 }
 
+// Remove 按 approvalID 移除尚未裁决的外部审批等待器；返回该条目原先是否存在。
 func (r *externalApprovalRegistry) Remove(approvalID string) bool {
 	if r == nil || strings.TrimSpace(approvalID) == "" {
 		return false
@@ -101,6 +104,7 @@ func (r *externalApprovalRegistry) Remove(approvalID string) bool {
 	return existed
 }
 
+// Resolve 原子摘除指定 approvalID 的等待器并同步派发用户裁决回调；未命中时返回 (false, nil)。
 func (r *externalApprovalRegistry) Resolve(
 	ctx context.Context,
 	approvalID string,
@@ -124,6 +128,7 @@ func (r *externalApprovalRegistry) Resolve(
 	return true, entry.onResolve(ctx, decision)
 }
 
+// CancelSession 摘除并取消归属于指定 sessionID 的全部挂起外部审批等待器，通知调用方以 err 退出。
 func (r *externalApprovalRegistry) CancelSession(sessionID string, err error) {
 	if r == nil || strings.TrimSpace(sessionID) == "" {
 		return
@@ -145,6 +150,7 @@ func (r *externalApprovalRegistry) CancelSession(sessionID string, err error) {
 	}
 }
 
+// CancelAll 摘除并取消注册表中的全部挂起外部审批等待器（用于池关闭时快速唤醒全部阻塞工具调用）。
 func (r *externalApprovalRegistry) CancelAll(err error) {
 	if r == nil {
 		return

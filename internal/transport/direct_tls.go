@@ -46,8 +46,9 @@ type DirectAuthResult struct {
 	PairSlotID   string         // 当 Kind == DirectAuthKindPairCode 时为待 CAS 核销的内存槽位 ID
 }
 
-// DirectAuthValidator 定义直连 TLS TCP 拦截器的结构化 Bearer 令牌校验接口（design/0082）。
+// DirectAuthValidator 定义直连 TLS TCP 拦截器的结构化 Bearer 令牌校验接口（design/0085）。
 type DirectAuthValidator interface {
+	// ValidateDirectBearer 校验直连入站 Bearer token 并返回命中的凭据上下文，未通过认证时返回 gRPC Unauthenticated 错误。
 	ValidateDirectBearer(ctx context.Context, token string, fullMethod string, isStream bool) (DirectAuthResult, error)
 }
 
@@ -79,7 +80,7 @@ func TokenProviderToDirectAuthValidator(provider TokenProvider) DirectAuthValida
 	})
 }
 
-// OriginFilterListener 在 TLS 握手前对底层 TCP 入站连接的源 IP 施加硬守卫（design/0082）：
+// OriginFilterListener 在 TLS 握手前对底层 TCP 入站连接的源 IP 施加硬守卫（design/0085）：
 // 当 allowPublicWAN 为 nil 或返回 false 时，仅放行 Loopback、RFC1918、RFC4193 ULA 与 Tailscale 源 IP；
 // 一切公网入站连接在进入 tls.NewListener 握手前即刻关闭并继续等待下一连接。
 type OriginFilterListener struct {

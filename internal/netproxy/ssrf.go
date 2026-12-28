@@ -31,6 +31,7 @@ var (
 
 // IPResolver 抽象 DNS 解析接口，便于单元测试注入确定性解析结果。
 type IPResolver interface {
+	// LookupNetIP 解析 host 对应的 IP 地址切片，network 遵循标准库 [net.Resolver.LookupNetIP] 约定。
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 }
 
@@ -51,22 +52,22 @@ type SSRFTransportOptions struct {
 }
 
 var (
-	fakeIPPrefix       = netip.MustParsePrefix("198.18.0.0/15")
-	fakeIPv6Prefixes   = []netip.Prefix{
+	fakeIPPrefix     = netip.MustParsePrefix("198.18.0.0/15")
+	fakeIPv6Prefixes = []netip.Prefix{
 		netip.MustParsePrefix("fc00::/18"),           // Clash / Mihomo 默认 fake-ip-range6
 		netip.MustParsePrefix("fdfe:dcba:9876::/64"), // Sing-box 默认 inet6_range
 	}
 	fakeIPReservedAddrs = map[netip.Addr]struct{}{
-		netip.MustParseAddr("198.18.0.0"):          {},
-		netip.MustParseAddr("198.18.0.1"):          {}, // TUN 默认网关 / 本机虚拟网卡地址
-		netip.MustParseAddr("198.18.0.2"):          {}, // TUN 默认内置 DNS 地址
-		netip.MustParseAddr("198.19.255.255"):      {}, // 网段广播地址
-		netip.MustParseAddr("fc00::"):              {},
-		netip.MustParseAddr("fc00::1"):             {},
-		netip.MustParseAddr("fc00::2"):             {},
-		netip.MustParseAddr("fdfe:dcba:9876::"):    {},
-		netip.MustParseAddr("fdfe:dcba:9876::1"):   {},
-		netip.MustParseAddr("fdfe:dcba:9876::2"):   {},
+		netip.MustParseAddr("198.18.0.0"):        {},
+		netip.MustParseAddr("198.18.0.1"):        {}, // TUN 默认网关 / 本机虚拟网卡地址
+		netip.MustParseAddr("198.18.0.2"):        {}, // TUN 默认内置 DNS 地址
+		netip.MustParseAddr("198.19.255.255"):    {}, // 网段广播地址
+		netip.MustParseAddr("fc00::"):            {},
+		netip.MustParseAddr("fc00::1"):           {},
+		netip.MustParseAddr("fc00::2"):           {},
+		netip.MustParseAddr("fdfe:dcba:9876::"):  {},
+		netip.MustParseAddr("fdfe:dcba:9876::1"): {},
+		netip.MustParseAddr("fdfe:dcba:9876::2"): {},
 	}
 	// listLocalInterfaceAddrs 返回宿主机各网卡当前已绑定的本机 IP 集合，供直连 Fake-IP 校验排除本机接口（可由单测注入）。
 	listLocalInterfaceAddrs = defaultLocalInterfaceAddrs
@@ -325,6 +326,7 @@ type ssrfDualPathRoundTripper struct {
 	cachedProxiedTr *http.Transport
 }
 
+// RoundTrip 实现 [http.RoundTripper]，按当前代理快照与绕过名单在直连锁定安全 IP 与代理防 Split-Horizon 路径间路由请求。
 func (r *ssrfDualPathRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil || req.URL == nil {
 		return nil, ErrSSRFInvalidURL

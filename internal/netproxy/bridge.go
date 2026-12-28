@@ -476,10 +476,12 @@ type bridgeContextDialer struct {
 	fn DialFunc
 }
 
+// Dial 实现 [proxy.Dialer]，使用带自环校验的拨号函数发起底层 TCP 连接。
 func (d bridgeContextDialer) Dial(network, addr string) (net.Conn, error) {
 	return d.fn(context.Background(), network, addr)
 }
 
+// DialContext 实现 [proxy.ContextDialer]，携带调用方上下文执行带自环校验的底层 TCP 拨号。
 func (d bridgeContextDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	return d.fn(ctx, network, addr)
 }
@@ -548,6 +550,7 @@ type bufferedConn struct {
 	reader *bufio.Reader
 }
 
+// Read 实现 [net.Conn]，优先消费 HTTP CONNECT 握手期间预读入缓冲区的剩余字节。
 func (c *bufferedConn) Read(p []byte) (int, error) {
 	return c.reader.Read(p)
 }

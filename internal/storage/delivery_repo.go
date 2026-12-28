@@ -10,6 +10,10 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
+// ==============================
+// 私有投递记录列定义与扫描辅助
+// ==============================
+
 var _ contracts.DeliveryStore = (*SQLiteStore)(nil)
 
 const deliveryColumns = `session_id, client_cmd_id, client_id, client_kind, intent, target_turn_id, text, state, turn_id, seq, payload_json`
@@ -27,6 +31,10 @@ func scanDelivery(row interface{ Scan(...any) error }) (contracts.DeliveryRecord
 	}
 	return r, nil
 }
+
+// ==============================
+// 导出运行中消息投递队列读写方法（design/0054）
+// ==============================
 
 // GetDelivery 查询原始受理记录及其当前状态；命令不存在时返回 nil, nil。
 func (s *SQLiteStore) GetDelivery(ctx context.Context, sessionID, cmdID string) (*contracts.DeliveryRecord, error) {

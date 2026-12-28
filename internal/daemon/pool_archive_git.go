@@ -237,12 +237,12 @@ type archivePreparedEntry struct {
 }
 
 type preparedArchiveBatch struct {
-	root          string
-	entries       []archivePreparedEntry
-	pinOrder      []string
-	pinByOrigin   map[string][]*workspace.StagedArchiveMount
+	root           string
+	entries        []archivePreparedEntry
+	pinOrder       []string
+	pinByOrigin    map[string][]*workspace.StagedArchiveMount
 	pinAliasByOrig map[string]string
-	pinnedGroups  [][]*workspace.StagedArchiveMount
+	pinnedGroups   [][]*workspace.StagedArchiveMount
 }
 
 func (b *preparedArchiveBatch) cleanup(ctx context.Context) {
@@ -340,9 +340,9 @@ func (p *DaemonCorePool) prepareArchiveBatch(
 		defer cancelBatch()
 
 		var (
-			errMu          sync.Mutex
-			fatalErr       error
-			fatalErrAlias  string
+			errMu         sync.Mutex
+			fatalErr      error
+			fatalErrAlias string
 		)
 		recordFatal := func(alias string, err error) {
 			errMu.Lock()
@@ -675,6 +675,10 @@ func (p *DaemonCorePool) discardArchiveAssets(ctx context.Context, snap *corev1.
 	}
 }
 
+// ==============================
+// 导出归档快照查询与工作树回收接口（design/0042）
+// ==============================
+
 // GetSessionArchiveSnapshot 默认仅返回元数据，补丁须显式请求，且只能读取当前快照中列出的挂载。
 func (p *DaemonCorePool) GetSessionArchiveSnapshot(ctx context.Context, req *corev1.GetSessionArchiveSnapshotRequest) (*corev1.GetSessionArchiveSnapshotResponse, error) {
 	store, err := p.archives(req.GetSessionId())
@@ -769,6 +773,10 @@ func (p *DaemonCorePool) ReclaimArchivedWorktree(ctx context.Context, req *corev
 	}
 	return p.reclaimArchive(ctx, store, rec, snap, req.ForceDiscardSkippedLargeFiles)
 }
+
+// ==============================
+// 私有工作树安全回收与红线核验辅助
+// ==============================
 
 func (p *DaemonCorePool) reclaimArchive(ctx context.Context, store contracts.SessionArchiveStore, r *contracts.SessionRecord, snap *corev1.SessionArchiveSnapshot, discard bool) (*corev1.ReclaimArchivedWorktreeResponse, error) {
 	if p.workspace == nil || snap.ArchivedUnixMs != r.ArchivedUnixMs || snap.FrozenLatestSeq != r.LatestSeq || (r.Pinned && isAutoArchive(ctx)) {

@@ -1,28 +1,36 @@
-// Package config 管理 ~/.verdor/daemon/ 与宿主机隔离目录的本地布局、宿主机实例锁、
-// 静态身份、端点发布、直连自签名 TLS 证书、严格 snake_case 配置文件、全局指令解析，
-// 以及对外提供 ConfigService gRPC 服务处理器。
+// Package config 管理 `~/.verdor/daemon/`（及 `VERDOR_HOME` 隔离根目录）的本地布局、宿主机实例锁、
+// 静态身份、端点发布、直连自签名 TLS 证书与元数据签名、严格 snake_case 配置文件、全局指令解析、
+// 多引擎原生模型配置双向同步（Codex / Claude Code / Pi）、多账号凭据管理、诊断日志脱敏导出，
+// 以及对外提供 `ConfigService` gRPC 服务处理器。
 //
-// 本包依据 spec/0004、design/0002、design/0030、design/0032、design/0033 与 design/0036 维护宿主机配置唯一真源，
-// 并遵守 incidents/0008（多节点热更新与配置脱敏边界）的安全回归约束。
+// 本包依据 spec/0004、design/0002、design/0030、design/0032、design/0033、design/0036、design/0037、
+// design/0058、design/0067、design/0068、design/0069、design/0077、design/0080、design/0085、
+// design/0087、design/0089 与 design/0092 维护宿主机配置唯一真源，并遵守 incidents/0007、
+// incidents/0008 与 incidents/0013 的权限边界、符号链接防御与局部更新防覆盖回归约束。
 //
 // # 核心类型与入口
 //
 // 典型使用入口通过 [NewManager] 创建线程安全且跨进程互斥的 [Manager]（实现 [contracts.ConfigManager] 契约）：
 //
-//   - 路径与目录布局：[ResolvePaths]、[ComputeHostHash]、[EnsureLayout] 与 [Option] 选项组
-//     （[WithHomeDir]、[WithMachineID]、[WithHostname]、[WithExtraTLSSANs]、[WithNow]）；
-//   - 宿主机生命周期组件：[HostLock]（基于 flock 的非阻塞互斥锁）、[LoadOrCreateIdentity]、
-//     [WriteEndpointAtomically]、[ReadEndpoint]、[RemoveEndpointIfOwned]；
-//   - 安全传输与全局指令：[EnsureDirectTLS]、[ReadDirectCertSHA256]、[ResolveGlobalInstruction]；
-//   - 多 Hub 中继与运行时钩子：[ResolveConfiguredHubRelays]、[NormalizeHubEndpoint]、[FormatRelayTokenPrefix]、
-//     [HubRelayMultiRuntimeHook]（统一聚合 `settings.hubs` 与 `auth.relay.nodes` 并按配置变更增量热重载）；
-//   - 配置读写与模型/凭据管理：[Manager.Settings]、[Manager.UpdateSettings]（含 `bamboo_capabilities`、
-//     `harness_pool` 与 `update` 频道配置；`allow_remote_update` 显式默认 `false` 且仅允许本地编辑开启）、
-//     [Manager.Models]、[Manager.UpsertModelProvider]、[Manager.Auth]、[Manager.SetProviderAuth]、
-//     [Manager.DeleteProviderAuth]、[Manager.ResolveModelAuth]、[Manager.UpdateHarnessConfig]、
-//     [Manager.ListMcpServers]、[DefaultProviderPresets] 与 [FetchProviderModelsFromUpstream]；
-//   - 脱敏视图与 RPC 处理器：[Manager.ConfigSummary]、[Manager.Diagnostics]、
-//     [NewConfigServiceHandler] 与 [ConfigServiceHandler]。
+//   - 路径与跨平台隔离布局：[ResolvePaths]、[ComputeHostHash]、[CanonicalPathForHash]、[ComputeRootHash]、
+//     [IsDefaultVerdorRoot]、[FitsUnixSocketBudget]、[EnsureLayout] 与 [Option] 选项组
+//     （[WithHomeDir]、[WithVerdorHome]、[WithMachineID]、[WithHostname]、[WithExtraTLSSANs]、[WithNow]）；
+//     Unix 严守 `0700`/`0600` 权限，Windows 通过受保护 NTFS DACL 与 SDDL 校验替代伪 POSIX 权限位并拒绝 Reparse Point（incidents/0013）；
+//   - 宿主机生命周期与直连安全：[HostLock]、[LoadOrCreateIdentity]、[WriteEndpointAtomically]、[ReadEndpoint]、
+//     [RemoveEndpointIfOwned]、[EnsureDirectTLS]、[ReadDirectCertSHA256]、[SignDirectMetadata]、
+//     [VerifyDirectMetadataSignature]（ECDSA P-256 签名，design/0085）与 [ResolveGlobalInstruction]；
+//   - 多 Hub 中继与运行期钩子：[ResolveConfiguredHubRelays]、[NormalizeHubEndpoint]、[FormatRelayTokenPrefix]、
+//     [HubRelayRuntimeHook]、[HubRelayMultiRuntimeHook]、[BrowserSettingsHook]、[ComputerSettingsHook]、
+//     [AutomationSettingsHook] 与 [PlatformAIHook]；
+//   - 配置读写、多账号与原生模型同步：[Manager.Settings]、[Manager.UpdateSettings]（涵盖 `bamboo_capabilities`、
+//     `harness_pool`、`update`、`direct`、`plugins` 市场发现与 `network_proxy`）、[Manager.Models]、
+//     [Manager.UpsertModelProvider]、[Manager.Auth]、[Manager.SetProviderAuth]、[Manager.ResolveModelAuth]、
+//     [DefaultProviderPresets] / [FetchProviderModelsFromUpstream]（[NewProviderConnectionTester]、[SetDefaultProviderProbeProxy]），
+//     以及 Codex `config.toml`（[ReadCodexNativeModelConfig]、[PatchCodexNativeModelConfig]、[SanitizeCodexConfigTOML]）、
+//     Claude Code `settings.json`（[ReadClaudeNativeModelConfig]、[PatchClaudeNativeModelConfig]）与
+//     Pi 只读 `models.json`（[ReadPiNativeModelConfig]、[LookupPiNativeContextWindow]）；
+//   - 脱敏视图、日志导出与 RPC 处理器：[Manager.ConfigSummary]、[Manager.Diagnostics]、
+//     [NewConfigServiceHandler]、[ConfigServiceHandler]（含 `ExportDiagnosticLogs` 4 MiB/8 MiB 脱敏导出、`DetectSystemProxy` / `TestNetworkProxy`、多账号与模型上下文映射接口）。
 //
 // # 典型用法
 //
@@ -50,44 +58,29 @@
 //
 // # 路径、权限与安全边界
 //
-// 本包管理的所有宿主机私有目录（RootDir、DaemonDir、hosts/<hosthash>、state、logs）
-// 强制使用 0700 权限；敏感文件（identity.json、auth.json、direct-key.pem 等），
-// 必须为当前用户所有、非符号链接的常规文件且无组/其他用户权限位（0600）。
+// 本包管理的所有宿主机私有目录（`RootDir`、`DaemonDir`、`hosts/<hosthash>`、`state`、`logs`）
+// 在 Unix 强制使用 `0700` 权限，敏感文件（`identity.json`、`auth.json`、`direct-key.pem` 等）必须为当前用户所有、
+// 非符号链接的常规文件且无组/其他用户权限位（`0600`）；Windows 上通过 NTFS DACL 拒绝 `Everyone` / `Anonymous` / NULL DACL 并拦截重解析点。
 // 发现权限过宽或符号链接逃逸时返回 [contracts.ErrConfigInvalid]，绝不自动篡改既有权限位掩盖风险。
 //
-// [NewManager] 与 [EnsureLayout] 刻意不会自动创建 AGENTS.md 或 ~/.verdor/desktop/ 目录。
-// [ValidateSocketPath] 要求 Unix 域套接字路径为绝对路径，且路径本身及其接管临时路径
-// （<socket>.tmp.<pid>）严格小于 [MaxSocketPathBytes]（100 UTF-8 字节），超出时直接返回
-// [contracts.ErrSocketPathTooLong]，绝不静默改写或回退至 /tmp。
+// [ValidateSocketPath] 在 Unix 要求 UDS 路径及其临时接管路径严格小于 [MaxSocketPathBytes]（100 UTF-8 字节），
+// Windows 校验规范 `\\.\pipe\<name>` 且不超过 [MaxNamedPipePathChars]（256 字符），绝不静默截断或回退至 `/tmp`。
 //
 // # 格式校验、凭据解析与全局指令优先级
 //
-// settings.json、models.json 与 auth.json 严格执行 snake_case 键名检查，拒绝出现任何
-// camelCase 键并返回 [contracts.ErrConfigInvalid]，但对外部 HTTP 请求头 headers、
-// 引擎选项 options、MCP 环境变量 env、auth extra 及 model_overrides 下的键名按透传边界保留。
-// models.json 中的未知提供商级字段保存于 [contracts.ModelProviderConfig.Extra] 并在写回时完整保留；
-// auth.json 按 relay、direct、models_provider 独立分区更新，互不覆盖。
+// `settings.json`、`models.json` 与 `auth.json` 严格执行 `snake_case` 键名检查（对外置透传键如 `headers`、`options`、`env`、
+// `extra`、`model_overrides` 按透传边界保留）；`auth.json` 按 `relay`、`direct`、`proxy`、`models_provider` 等分区独立更新，互不覆盖。
 //
-// [Manager.ResolveModelAuth] 遵循 auth.json models_provider 优先于 models.json providers[].api_key
-// 的查找优先级，严禁回退至 relay 或 direct 凭据，禁止 "!command" 命令执行凭据，
-// 严格展开 "${ENV_VAR}"（环境变量未设置或为空时返回 [contracts.ErrConfigInvalid]），
-// 并拒绝已过期的 OAuth 访问令牌（返回 [contracts.ErrPreconditionFailed]）。
+// [Manager.ResolveModelAuth] 遵循 `auth.json` `models_provider` 优先于 `models.json` `providers[].api_key` 的优先级，
+// 严禁回退至 `relay` 或 `direct` 凭据，禁止 `"!command"` 外壳命令凭据，严格展开 `"${ENV_VAR}"` 并拒绝过期 OAuth 令牌。
 //
-// [ResolveGlobalInstruction] 按 ~/.verdor/daemon/AGENTS.md → ~/.claude/CLAUDE.md →
-// ~/.agents/AGENTS.md 优先级解析全局指令。仅当 Lstat 确认候选文件不存在（ENOENT）时回退，
-// 存在空文件或纯空白文件即视为显式空指令并终止回退；悬空/环状符号链接、目录、不可读文件，
-// 或非 UTF-8 内容均立即返回 [contracts.ErrInstructionLoad]，且错误消息绝不泄漏文件内容。
+// [ResolveGlobalInstruction] 按 `~/.verdor/daemon/AGENTS.md` → `~/.claude/CLAUDE.md` → `~/.agents/AGENTS.md`
+// 优先级解析全局指令；仅当 `Lstat` 确认文件不存在（`ENOENT`）时回退，空文件视为显式空指令并终止回退。
 //
 // # 并发、跨进程锁与脱敏约束
 //
-// [Manager] 在读写与修改配置文件、生成身份和直连证书时，先获取进程内互斥锁 configMu，
-// 再对 ~/.verdor/daemon/.config.lock 加阻塞式排他 flock(2)，实现同进程多 goroutine 与跨进程并发安全；
-// 落盘均通过 [WriteFileAtomically] 经同目录临时文件、fsync 与原子 rename 完成。
-//
-// [HostLock] 在 daemon/hosts/<hosthash>/daemon.lock 上使用非阻塞排他锁（LOCK_EX|LOCK_NB）
-// 保障同宿主机单实例运行，冲突时立即返回 [contracts.ErrDaemonLocked]；解锁时保持锁文件不删除，
-// 确保后续竞争者围绕同一 inode 互斥。
-//
-// [Manager.ConfigSummary]、[Manager.Diagnostics] 与 [ConfigServiceHandler] 的公开响应视图，
-// 严禁包含任何明文 API 密钥、OAuth 令牌、中继/直连凭据或全局指令正文。
+// [Manager] 在读写与修改配置文件时先获取进程内互斥锁 `configMu`，再对 `.config.lock` 加阻塞式排他文件锁，
+// 落盘通过 [WriteFileAtomically] 经同目录临时文件、`fsync` 与原子重命名完成。
+// [Manager.ConfigSummary]、[Manager.Diagnostics]、[ConfigServiceHandler.ExportDiagnosticLogs] 与所有公开 RPC 响应
+// 严禁包含任何明文 API 密钥、OAuth 令牌、代理密码、中继/直连凭据或全局指令正文。
 package config

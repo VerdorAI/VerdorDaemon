@@ -1,16 +1,23 @@
-// Package importer 实现 Codex 与 Claude Code 插件及市场目录的探测、兼容性分析、
-// 安全资产转换与原子落盘安装。
+// Package importer 实现 Codex、Claude Code 插件与市场目录以及 Codex 静态精灵图集包的
+// 探测、兼容性分析、安全资产转换与原子落盘安装。
 //
-// 本包依据 spec/0005、design/0028 与 research/0017 实现外部插件免写代码的纯资产导入管线，
-// 负责在安装前拦截软链越界与未声明密钥，并将外部市场生态包转换为幽篁原生 `runtime.kind == "assets"` 插件。
+// 本包依据 spec/0005、design/0028、design/0089、design/0091 与 research/0017 实现外部插件
+// 免写代码的纯资产导入管线，负责在安装前拦截软链越界与未声明密钥，并将外部市场生态包或
+// Codex v1/v2 静态精灵图集转换为幽篁原生 `runtime.kind == "assets"`（含 `ui.window@v1` + `ui.sdui@v1`）插件。
 //
 // # 核心类型与入口
 //
-//   - [ResolveSource]：支持本地目录、本地市场目录、Git 仓库（含子目录片段）与官方/自定义市场索引（marketplace.json）的源解析；
-//   - [DetectMarketplace] / [ParseMarketplaceBytes] / [DetectPackage]：识别 Codex 与 Claude Code 生态目录结构及兼容组件；
-//   - [InspectResolvedSource]：生成只读兼容矩阵（[Inspection]、[CompatEntryWithStatus]、[EnvRequirement]、[McpPreview]）与插件 ID 冲突消解建议（[SuggestPluginID]）；
-//   - [MaterializeAndInstall] / [InstallOptions]：将 Skill 资产、MCP 配置、系统提示词片段与 `import-origin.json` 元数据原子安装到插件目录；
-//   - [ScanLocalExternalPlugins] / [LoadImportOrigin]：扫描本机已存在的外部生态插件（[Candidate]）及读取历史导入溯源清单（[ImportOriginFile]）。
+//   - [ResolveSource] / [ResolveSourceWithOptions]：支持本地目录、本地市场目录、Git 仓库（含子目录片段）
+//     与官方/自定义市场索引（`marketplace.json`）的源解析，并允许注入自定义 HTTP 客户端与全链路网络代理
+//     Git 环境变量（design/0089 §4.1）；
+//   - [DetectMarketplace] / [ParseMarketplaceBytes] / [DetectPackage]：识别 Codex 与 Claude Code 生态目录结构、
+//     完整整包组件与 Codex v1/v2 精灵图集包（`${CODEX_HOME:-~/.codex}/{pets,avatars}/*`，design/0091）；
+//   - [InspectResolvedSource]：生成只读兼容矩阵（[Inspection]、[CompatEntryWithStatus]、[EnvRequirement]、
+//     [McpPreview]）与插件 ID 冲突消解建议（[SuggestPluginID]）；
+//   - [MaterializeAndInstall] / [InstallOptions]：将 Skill 资产、MCP 配置、系统提示词片段、
+//     静态精灵图集及 `import-origin.json` 元数据原子安装到插件目录；
+//   - [ScanLocalExternalPlugins] / [LoadImportOrigin]：扫描本机已存在的外部生态插件与精灵图集包（[Candidate]）
+//     及读取历史导入溯源清单（[ImportOriginFile]）。
 //
 // # 典型用法
 //

@@ -89,7 +89,7 @@ func TestProbeACPPerModelEffortsViaSetter(t *testing.T) {
 	})
 
 	// 探测阶段跳过初始激活模型（gemini-4-neon），仅探测其余 3 个候选模型；
-	// 探测结束后补发 1 次切回初始模型，避免持久会话停留在最后探测的模型上（plan/0092 P1-4）。
+	// 探测结束后补发 1 次切回初始模型，避免持久会话停留在最后探测的模型上（design/0046）。
 	wantCalls := []string{"gemini-4-carbon", "gemini-helium", "gemini-pro-orchestrator-neon", "gemini-4-neon"}
 	if len(probedModels) != len(wantCalls) {
 		t.Fatalf("expected %d setModel calls (3 probes + 1 restore), got %d (%v)", len(wantCalls), len(probedModels), probedModels)

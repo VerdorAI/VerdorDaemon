@@ -38,7 +38,7 @@ func SanitizeSnapshot(in *corev1.ProviderQuotaSnapshot) *corev1.ProviderQuotaSna
 		return nil
 	}
 	// 优先保留探针脱敏前计算好的合法 32 位小写 hex account_identity_hash；
-	// 否则剥离非法值，并在 MaskedAccount 尚未脱敏时先兜底补算再执行掩码脱敏（design/0082）。
+	// 否则剥离非法值，并在 MaskedAccount 尚未脱敏时先兜底补算再执行掩码脱敏（design/0085）。
 	rawHash := strings.ToLower(strings.TrimSpace(out.AccountIdentityHash))
 	if contracts.IsValidQuotaAccountIdentityHash(rawHash) {
 		out.AccountIdentityHash = rawHash

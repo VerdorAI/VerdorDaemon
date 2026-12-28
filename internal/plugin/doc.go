@@ -2,7 +2,7 @@
 // HostCallbackService 权限代理以及面向 AI 工具、UI 视图和链接卡片的能力调度中心。
 //
 // 本包依据 spec/0005、spec/0010、design/0014、design/0015、design/0028、design/0071、design/0078、
-// design/0080、design/0087、design/0088 与 design/0091 统一编排五类插件运行形态
+// design/0080、design/0087、design/0088、design/0089 与 design/0091 统一编排五类插件运行形态
 // （外部 go-grpc-plugins 子进程 `grpc`、进程内 tetratelabs/wazero WASM 沙盒 `wasm`、
 // 现有 MCP 服务器适配 `mcp`、免代码纯资产包 `assets` 与官方保留的 `builtin` 直通通道），
 // 向上实现 [contracts.PluginToolRuntime] 与 [preview.PluginLinkCardResolver]，
@@ -89,9 +89,11 @@
 // # 反向代理、SSRF 防护与静态资源/终端帧沙盒
 //
 //   - [HostCallbackHub.HttpFetchForAuth]：强制验证 `host.http@v1` 与按规范化主机名校验的 `network:<hostname>`
-//     权限，复用 [preview.ValidatePreviewableWebURL] 与 [preview.IsBlockedIP] 阻断内网/回环 SSRF
+//     权限，结合 [netproxy.Manager] 全链路网络代理（design/0089）与双栈 Fake-IP SSRF 防护，
+//     并复用 [preview.ValidatePreviewableWebURL] 与 [preview.IsBlockedIP] 阻断内网/回环 SSRF
 //     （[WithCallbackAllowPrivateForTest] 仅限测试），默认超时 15s（上限 30s）、最多 3 次重定向并逐跳重检，
-//     单次响应读取上限 4 MiB；
+//     单次响应读取上限 4 MiB；外部 gRPC 子进程亦通过 [GrpcSupervisor.SetNetworkProxy] 仅在获授 `network:*`
+//     权限时按最小权限注入代理环境变量；
 //   - [HostCallbackHub.GetSecretForAuth] 与 [HostCallbackHub.GetSettingForAuth]：从插件隔离目录
 //     `<dataDir>/secrets.json` 与 `settings.json` 读取 `0600` 常规 JSON 文件（拒符号链接，绝不接触宿主机
 //     `auth.json`）；仅 `verdor-github` 的 `github_token` 在获授对应权限时可受控回落至 [SystemGHCLIAuthProvider]；

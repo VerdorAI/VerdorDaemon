@@ -136,6 +136,7 @@ type piRollbackStrategy struct {
 
 var _ contracts.RollbackStrategy = (*piRollbackStrategy)(nil)
 
+// Capabilities 实现 [contracts.RollbackStrategy]，声明 Pi 原生支持树导航/分叉回退且无需回合前外部备份。
 func (p *piRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabilities {
 	return contracts.RollbackStrategyCapabilities{
 		SupportsConversation:   true,
@@ -143,6 +144,7 @@ func (p *piRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabiliti
 	}
 }
 
+// BeforeTurn 实现 [contracts.RollbackStrategy]，查询当前 Pi 对话树叶节点 ID 作为回合前回退锚点。
 func (p *piRollbackStrategy) BeforeTurn(ctx context.Context, turnIndex int, turnID string) (*contracts.TurnRollbackAnchor, error) {
 	if p == nil || p.sess == nil || p.sess.isDone() {
 		return nil, nil
@@ -160,6 +162,7 @@ func (p *piRollbackStrategy) BeforeTurn(ctx context.Context, turnIndex int, turn
 	}, nil
 }
 
+// Rollback 实现 [contracts.RollbackStrategy]，优先经桥接扩展原位 navigateTree，否则走新会话或 fork 回退。
 func (p *piRollbackStrategy) Rollback(
 	ctx context.Context,
 	isFirstTurn bool,
@@ -230,6 +233,7 @@ func (p *piRollbackStrategy) Rollback(
 	}, nil
 }
 
+// Redo 实现 [contracts.RollbackStrategy]，切换回原会话文件或导航至原树叶节点以重做已回退分支。
 func (p *piRollbackStrategy) Redo(
 	ctx context.Context,
 	token contracts.RollbackRedoToken,
@@ -264,6 +268,7 @@ func (p *piRollbackStrategy) Redo(
 	return nil, fmt.Errorf("%w: pi redo token contains neither session file nor tree leaf anchor", contracts.ErrPreconditionFailed)
 }
 
+// BuildPurgeTargets 实现 [contracts.RollbackStrategy]，将废弃的 Pi 会话文件路径映射为外部清理目标列表。
 func (p *piRollbackStrategy) BuildPurgeTargets(anchors []contracts.TurnRollbackAnchor) []contracts.HarnessStoragePurgeTarget {
 	out := make([]contracts.HarnessStoragePurgeTarget, 0, len(anchors))
 	for _, a := range anchors {

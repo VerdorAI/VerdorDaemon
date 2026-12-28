@@ -54,7 +54,7 @@ type EndpointRecord struct {
 	DaemonID      string `json:"daemon_id"`       // 所属守护进程的持久化标识
 	DaemonEpoch   string `json:"daemon_epoch"`    // 当前守护进程启动代次标识，用于接管清理防误删校验
 	PID           int    `json:"pid"`             // 当前监听进程的操作系统 PID
-	Transport     string `json:"transport"`       // 传输类型，通常为 "unix" 或 "named_pipe"
+	Transport     string `json:"transport"`       // 传输类型，通常为 "unix" 或 "npipe"
 	Address       string `json:"address"`         // 监听地址（UDS 绝对路径或命名管道路径）
 	StartedUnixMs int64  `json:"started_unix_ms"` // 端点发布时的 Unix 毫秒时间戳
 }
@@ -99,7 +99,7 @@ func (b *DirectTLSBundle) ECDSAPrivateKey() (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
-// DirectEndpoint 描述宿主机网卡发现或用户配置的单个候选直连地址（design/0082）。
+// DirectEndpoint 描述宿主机网卡发现或用户配置的单个候选直连地址（design/0085）。
 type DirectEndpoint struct {
 	Kind string `json:"kind"` // "lan" | "tailscale" | "custom"
 	Addr string `json:"addr"` // "ip:port" 或 "[ipv6]:port"
@@ -113,7 +113,7 @@ type SignedDirectMetadata struct {
 	Sig        []byte           // ECDSA P-256 ASN.1 签名原始字节
 }
 
-// DirectStateRecord 描述 daemon/hosts/<hosthash>/direct_state.json 持久化的自动分配高位端口状态。
+// DirectStateRecord 描述 daemon/hosts/<hosthash>/direct_state.json 持久化的自动分配高位端口状态（design/0085）。
 type DirectStateRecord struct {
-	AutoListenPort int `json:"auto_listen_port"`
+	AutoListenPort int `json:"auto_listen_port"` // 持久化保存的自动分配直连监听高位端口（49152..65535）
 }

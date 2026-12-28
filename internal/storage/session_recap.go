@@ -10,6 +10,10 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
+// ==============================
+// 私有自动回顾表结构、触发器与解码辅助
+// ==============================
+
 // 结算锚点与消息同事务推进，不依赖异步任务到达顺序。历史变更留下水位，
 // 使清除前尚未读取输入的任务也无法借下一轮重新取回旧问答。
 const sessionRecapSchemaSQL = `
@@ -82,6 +86,10 @@ func snapshotRecap(ctx context.Context, tx *sql.Tx, id string) *corev1.SessionRe
 	recap, _ := decodeSessionRecap(raw)
 	return recap
 }
+
+// ==============================
+// 导出会话自动回顾与平台增强状态读写方法（design/0053 · design/0067）
+// ==============================
 
 // LoadSessionRecapInput 仅读取调度器明确授权的结算序号；不按范围扫描旧对话。
 func (s *SQLiteStore) LoadSessionRecapInput(ctx context.Context, id string, seqs []uint64) (*contracts.SessionRecapInput, error) {

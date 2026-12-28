@@ -45,53 +45,53 @@ var DefaultEd25519PublicKeyBase64 = "kgKB2NJ0Ue+V+4LeuSY1qygPvE0Us91iQGr3jLF8KUI
 
 // SourceEntry 描述单个按优先级排序的可调度下载源。
 type SourceEntry struct {
-	Kind     string `json:"kind"`
-	Label    string `json:"label"`
-	Priority int    `json:"priority"`
-	URL      string `json:"url"`
+	Kind     string `json:"kind"`     // 下载源类别标识（如 primary、mirror）
+	Label    string `json:"label"`    // 面向日志与诊断的可读来源标签
+	Priority int    `json:"priority"` // 调度优先级序号（数值越小越优先）
+	URL      string `json:"url"`      // 目标下载直链 URL
 }
 
 // AssetInfo 描述 `/update/api/v1/check` 返回的目标平台原生裸二进制元信息与校验摘要。
 type AssetInfo struct {
-	Filename     string        `json:"filename"`
-	OS           string        `json:"os"`
-	Arch         string        `json:"arch"`
-	Kind         string        `json:"kind"`
-	Format       string        `json:"format,omitempty"`
-	URL          string        `json:"url"`
-	Sources      []SourceEntry `json:"sources"`
-	Size         int64         `json:"size"`
-	SHA256       string        `json:"sha256"`
-	SignatureAlg string        `json:"signature_alg"`
-	Signature    string        `json:"signature"`
+	Filename     string        `json:"filename"`         // 目标平台裸二进制文件名（verdor-daemon-<version>-<os>-<arch>[.exe]）
+	OS           string        `json:"os"`               // 目标操作系统标识（与 runtime.GOOS 对应）
+	Arch         string        `json:"arch"`             // 目标 CPU 架构标识（与 runtime.GOARCH 对应）
+	Kind         string        `json:"kind"`             // 产物品类（如 binary）
+	Format       string        `json:"format,omitempty"` // 打包格式标识（仅允许空值或 "raw"）
+	URL          string        `json:"url"`              // 主下载直链（当 Sources 为空时作为唯一候选源）
+	Sources      []SourceEntry `json:"sources"`          // 按优先级排序的多下载源候选列表
+	Size         int64         `json:"size"`             // 预期文件字节数，供缺失 Content-Length 时估算进度
+	SHA256       string        `json:"sha256"`           // 64 位小写十六进制 SHA-256 完整性摘要
+	SignatureAlg string        `json:"signature_alg"`    // 离线签名算法标识（如 ed25519）
+	Signature    string        `json:"signature"`        // Base64 编码的二进制签名载荷
 }
 
 // CheckResponse 对应 `GET /update/api/v1/check` 返回的 JSON 契约。
 type CheckResponse struct {
-	App                 string     `json:"app"`
-	Channel             string     `json:"channel"`
-	HasUpdate           bool       `json:"has_update"`
-	UpdateUrgency       string     `json:"update_urgency"`
-	LatestVersion       string     `json:"latest_version"`
-	Mandatory           bool       `json:"mandatory"`
-	MinSupportedVersion string     `json:"min_supported_version"`
-	MinCoreProtocol     uint32     `json:"min_core_protocol"`
-	ReleaseNotes        string     `json:"release_notes"`
-	PublishedAt         string     `json:"published_at"`
-	HTMLURL             string     `json:"html_url"`
-	Asset               *AssetInfo `json:"asset"`
+	App                 string     `json:"app"`                   // 应用标识（固定查询 "daemon"）
+	Channel             string     `json:"channel"`               // 更新发布频道（stable、beta 等）
+	HasUpdate           bool       `json:"has_update"`            // 是否存在高于当前版本的可用更新
+	UpdateUrgency       string     `json:"update_urgency"`        // 更新紧急程度级别（如 optional、recommended、required）
+	LatestVersion       string     `json:"latest_version"`        // 远端最新可用语义化版本号
+	Mandatory           bool       `json:"mandatory"`             // 是否为强制升级版本
+	MinSupportedVersion string     `json:"min_supported_version"` // 服务端声明的最低受支持版本号
+	MinCoreProtocol     uint32     `json:"min_core_protocol"`     // 最低受支持的核心 gRPC 协议版本号
+	ReleaseNotes        string     `json:"release_notes"`         // 新版发行说明文本
+	PublishedAt         string     `json:"published_at"`          // 发行时间（RFC3339 字符串）
+	HTMLURL             string     `json:"html_url"`              // 面向用户浏览的发版详情页链接
+	Asset               *AssetInfo `json:"asset"`                 // 匹配当前平台的裸二进制下载元信息，无匹配时为 nil
 }
 
 // Options 控制自更新检查、验签与替换行为。
 type Options struct {
-	BaseURL         string
-	Channel         string
-	CurrentVersion  string
-	CoreProtocol    uint32
-	PublicKeyBase64 string
-	TargetBinary    string
-	HTTPClient      *http.Client
-	NetworkProxy    *netproxy.Manager
+	BaseURL         string            // 更新服务基地址；为空时依次回落 VERDOR_UPDATE_BASE_URL 与 DefaultUpdateOrigin
+	Channel         string            // 目标更新频道（空或 stable 归一为 stable；beta/preview/rc 归一为 beta）
+	CurrentVersion  string            // 当前运行版本号（允许带 v 前缀；为空时按 "0.1.0" 上报）
+	CoreProtocol    uint32            // 当前守护进程核心协议版本号，大于 0 时随查询上报
+	PublicKeyBase64 string            // 覆盖默认 Ed25519 验签公钥的 Base64 编码串
+	TargetBinary    string            // 待原子替换的目标可执行文件路径；为空时使用 os.Executable()
+	HTTPClient      *http.Client      // 可选自定义 HTTP 客户端；为 nil 时按代理配置自动构造受限客户端
+	NetworkProxy    *netproxy.Manager // 可选全链路网络代理中枢（绑定 ProfileApp）；为 nil 时回落全局注入实例
 }
 
 // WithNetworkProxy 返回绑定指定全链路网络代理中枢（ProfileApp）的 [Options] 副本。
@@ -123,11 +123,11 @@ func DownloadHTTPClient(mgr *netproxy.Manager) *http.Client {
 
 // SelfUpdateOutcome 描述一次完整 `SelfUpdate` 执行结果。
 type SelfUpdateOutcome struct {
-	Checked         CheckResponse `json:"checked"`
-	Updated         bool          `json:"updated"`
-	ReplacedBinary  string        `json:"replaced_binary,omitempty"`
-	SelectedSource  string        `json:"selected_source,omitempty"`
-	VerifiedEd25519 bool          `json:"verified_ed25519"`
+	Checked         CheckResponse `json:"checked"`                   // 版本检查阶段返回的原始响应
+	Updated         bool          `json:"updated"`                   // 是否实际下载验签并完成了二进制原子替换
+	ReplacedBinary  string        `json:"replaced_binary,omitempty"` // 被替换的目标二进制绝对路径
+	SelectedSource  string        `json:"selected_source,omitempty"` // 最终下载成功的候选源 URL
+	VerifiedEd25519 bool          `json:"verified_ed25519"`          // 本次更新是否通过了 Ed25519 离线签名校验
 }
 
 // ==============================
@@ -886,14 +886,15 @@ func downloadSingleSource(
 }
 
 type progressReader struct {
-	r               io.Reader
-	total           int64
-	downloaded      int64
-	lastPercent     int
-	hasReported     bool
-	onProgress      ProgressFunc
+	r           io.Reader
+	total       int64
+	downloaded  int64
+	lastPercent int
+	hasReported bool
+	onProgress  ProgressFunc
 }
 
+// Read 实现 [io.Reader]，在读取下载流的同时按单调递增百分比触发进度回调。
 func (p *progressReader) Read(buf []byte) (int, error) {
 	n, err := p.r.Read(buf)
 	if n > 0 {

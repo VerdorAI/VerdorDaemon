@@ -56,6 +56,7 @@ type continuationSummaryError struct {
 	Message string
 }
 
+// Error 实现 error 接口，返回已脱敏的面向用户错误描述。
 func (e *continuationSummaryError) Error() string {
 	return e.Message
 }
@@ -414,11 +415,11 @@ func buildSummaryChunksWithLocale(locale string, turns []PurifiedContinuationTur
 	}
 
 	var (
-		chunks     []summaryChunk
-		curParts   []string
-		curTokens  uint64
-		curStart   uint32
-		curEnd     uint32
+		chunks    []summaryChunk
+		curParts  []string
+		curTokens uint64
+		curStart  uint32
+		curEnd    uint32
 	)
 
 	flush := func() {

@@ -21,10 +21,10 @@ const defaultSystemDetectCacheTTL = 15 * time.Second
 
 // InitialEnvSnapshot 保存进程刚启动时的代理环境变量快照（防止后续操作污染系统探测结果）。
 type InitialEnvSnapshot struct {
-	HTTPProxy  string
-	HTTPSProxy string
-	AllProxy   string
-	NoProxy    string
+	HTTPProxy  string // 进程启动时捕获的 HTTP_PROXY / http_proxy 原始值
+	HTTPSProxy string // 进程启动时捕获的 HTTPS_PROXY / https_proxy 原始值
+	AllProxy   string // 进程启动时捕获的 ALL_PROXY / all_proxy 原始值
+	NoProxy    string // 进程启动时捕获的 NO_PROXY / no_proxy 原始值
 }
 
 var (
@@ -59,13 +59,13 @@ func captureProxyEnvFromLookup(lookup func(string) (string, bool)) InitialEnvSna
 
 // SystemProxyDetector 封装跨平台系统代理探测（带 15s TTL 缓存）。
 type SystemProxyDetector struct {
-	mu          sync.Mutex
-	cached      DetectedSystemProxy
-	cachedAt    time.Time
-	ttl         time.Duration
-	initialEnv  InitialEnvSnapshot
-	osDetectFn  func(ctx context.Context) DetectedSystemProxy
-	nowFn       func() time.Time
+	mu         sync.Mutex
+	cached     DetectedSystemProxy
+	cachedAt   time.Time
+	ttl        time.Duration
+	initialEnv InitialEnvSnapshot
+	osDetectFn func(ctx context.Context) DetectedSystemProxy
+	nowFn      func() time.Time
 }
 
 // NewSystemProxyDetector 创建默认跨平台系统代理探测器。

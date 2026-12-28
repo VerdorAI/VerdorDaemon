@@ -1,18 +1,22 @@
 // Package background 托管工作区级用户交互 PTY、会话级 Agent 后台 PTY、ACP 强只读受管终端、
 // 外部引擎观测异步任务/定时调度与有界滚存历史日志库。
 //
-// 本包依据 spec/0002、spec/0010、design/0001、design/0003、design/0081 与 research/0003/0045 面向内部运行时装配层
-// （如 internal/app）及 gRPC 服务层提供 [corev1.BackgroundServiceServer]、[contracts.AuthTerminalRunner]、
-// [contracts.ManagedTerminalRunner] 与 [contracts.SessionBackgroundSink] 的完整实现，
+// 本包依据 spec/0002、spec/0010、design/0001、design/0003、design/0081、design/0089、research/0003、
+// research/0045 与 incidents/0019 面向内部运行时装配层（如 internal/app）及 gRPC 服务层提供
+// [corev1.BackgroundServiceServer]、[contracts.AuthTerminalRunner]、[contracts.ManagedTerminalRunner]
+// 与 [contracts.SessionBackgroundSink] 的完整实现，
 // 依托 xpty 抽象伪终端与 [supervisor.ProcessSupervisor] 进程组（PGID / Job Object）隔离追踪，
 // 并严守不反向导入 internal/daemon、internal/storage 或 internal/automation 的分层红线。
 //
 // # 核心类型与协作路径
 //
 //   - [BackgroundManager]：后台任务与只读历史核心管理器，通过 [BackgroundManager.SetRuntimeDeps] 接入
-//     持久化仓储、[TaskLogStore]、虚拟路径脱敏钩子、自动化投影器与全局通知总线；
+//     持久化仓储、[TaskLogStore]、虚拟路径脱敏钩子、自动化投影器、全链路网络代理管理器
+//     （[netproxy.Manager]，仅对新派生 PTY/命令按作用域注入代理环境变量，绝不写入运行中终端，
+//     design/0089 §4.1）、外部引擎协议原生单任务直停路由器（`ExternalStopper`）与全局通知总线；
 //     通过 [ComputeTaskCapabilities] 对五类任务形态执行服务端权威能力计算，
-//     并在 ControlBackground 中对越权写入、视口抢占/调尺与不可直停请求返回结构化 CodedError 硬拒。
+//     并在 ControlBackground 中对越权写入、视口抢占/调尺与不可直停请求返回结构化 CodedError 硬拒；
+//     普通同步 ACP 受管命令受 10 秒晋升门禁保护，避免短耗时常规命令刷屏（design/0081）。
 //   - [TaskLogStore] 与 [StreamSanitizer]：基于 os.OpenRoot 与 0700/0600 权限的独立有界滚存日志库
 //     （单任务 4 MiB 上限 / 3 MiB UTF-8 安全尾部截断、单会话 24 MiB / 全节点 256 MiB LRU 淘汰），
 //     配合流式 UTF-8 跨块安全脱敏器保障内存 [ByteRingBuffer] 与磁盘文件 offset 1:1 严格对齐。
@@ -87,6 +91,11 @@
 //
 // 子进程退出后，后台读取协程获得最多 150 毫秒排空尾部输出，随后关闭 PTY 句柄、
 // 广播终态变更帧并关闭内部完成信号；主动终止任务时会等待最多 3 秒以确认任务完成。
+//
+// 遵循 incidents/0019 内存防线：任务进入终态后立即将内存 [ByteRingBuffer] 缩容至 64 KiB
+// （归还默认 2 MiB 堆占用同时保留认证 PTY 退出摘要可读），并按 30 分钟 TTL 与 32 条上限
+// 主动淘汰内存中无活跃订阅者的终态任务；淘汰统一通过 [IsTaskStatusActive] 保护运行中与调度中任务，
+// 已淘汰任务的只读日志回放自动无缝回退至磁盘 [TaskLogStore]。
 //
 // [BackgroundManager] 与 [ByteRingBuffer] 的全部导出方法均支持多 goroutine 并发安全调用。
 package background

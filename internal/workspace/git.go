@@ -507,7 +507,7 @@ func (m *Manager) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePat
 
 	args := []string{"worktree", "remove"}
 	if force {
-		// 双 --force 可稳定移除未干净、冲突态、空仓、已锁定或含子模块的异常独占工作树（plan/0085 1B.3）。
+		// 双 --force 可稳定移除未干净、冲突态、空仓、已锁定或含子模块的异常独占工作树（design/0042）。
 		args = append(args, "--force", "--force")
 	}
 	args = append(args, wtPath)

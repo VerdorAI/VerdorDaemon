@@ -12,6 +12,10 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
+// ==============================
+// 私有草稿键规范化与扫描辅助
+// ==============================
+
 var _ contracts.ComposerDraftStore = (*SQLiteStore)(nil)
 
 const maxComposerDraftKeyBytes = 256
@@ -84,6 +88,10 @@ func snapshotComposerDraft(ctx context.Context, q queryRower, sessionID string) 
 	}
 	return rec.ToProto()
 }
+
+// ==============================
+// 导出输入舱草稿读写与删除方法
+// ==============================
 
 // GetComposerDraft 按草稿键读取持久化草稿；不存在时返回 nil, nil。
 func (s *SQLiteStore) GetComposerDraft(ctx context.Context, draftKey string) (*contracts.ComposerDraftRecord, error) {

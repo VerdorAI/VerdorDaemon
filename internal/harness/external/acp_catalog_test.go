@@ -64,7 +64,7 @@ func TestCuratedACPProfiles_StrictCountAndExclusions(t *testing.T) {
 		t.Fatalf("open_source count = %d, want 6", groupCounts[corev1.HarnessGroup_HARNESS_GROUP_OPEN_SOURCE])
 	}
 
-	// 空 registry_id 严禁误命中无 RegistryID 的白名单直连 npm 条目（plan/0092 P1-5）。
+	// 空 registry_id 严禁误命中无 RegistryID 的白名单直连 npm 条目（design/0046）。
 	if matched, ok := LookupCuratedACPProfileByRegistryID(""); ok {
 		t.Fatalf("LookupCuratedACPProfileByRegistryID(\"\") unexpectedly matched %q", matched.ProviderID)
 	}

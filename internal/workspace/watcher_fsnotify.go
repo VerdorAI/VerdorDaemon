@@ -53,6 +53,7 @@ func newDirectoryWatcher(root *os.Root) (directoryWatcher, error) {
 	return w, nil
 }
 
+// Add 注册相对目录 rel 的监听（Linux 下通过 os.Root 打开目录并借 /proc/self/fd 锁定 inode）。
 func (w *fsnotifyDirectoryWatcher) Add(rel string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -86,6 +87,7 @@ func (w *fsnotifyDirectoryWatcher) Add(rel string) error {
 	return nil
 }
 
+// Remove 取消相对目录 rel 的监听并释放 Linux 侧持有的目录 FD。
 func (w *fsnotifyDirectoryWatcher) Remove(rel string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -104,6 +106,7 @@ func (w *fsnotifyDirectoryWatcher) Remove(rel string) error {
 	return nil
 }
 
+// WatchList 返回当前活跃监听的相对目录列表。
 func (w *fsnotifyDirectoryWatcher) WatchList() []string {
 	w.mu.Lock()
 	if w.closed {
@@ -143,6 +146,7 @@ func (w *fsnotifyDirectoryWatcher) WatchList() []string {
 	return dirs
 }
 
+// Close 基于 sync.Once 幂等关闭底层 fsnotify.Watcher、等待转发协程退出并释放全部目录 FD（incidents/0019）。
 func (w *fsnotifyDirectoryWatcher) Close() error {
 	w.closeOnce.Do(func() {
 		w.mu.Lock()
@@ -194,8 +198,11 @@ func (w *fsnotifyDirectoryWatcher) relativeEvent(name string) (string, bool) {
 	return filepath.ToSlash(rel), err == nil && filepath.IsLocal(rel)
 }
 
+// Events 返回已转为工作区相对路径的只读事件通道。
 func (w *fsnotifyDirectoryWatcher) Events() <-chan fsnotify.Event { return w.events }
-func (w *fsnotifyDirectoryWatcher) Errors() <-chan error          { return w.watcher.Errors }
+
+// Errors 返回底层 fsnotify 只读错误通道。
+func (w *fsnotifyDirectoryWatcher) Errors() <-chan error { return w.watcher.Errors }
 
 func (w *fsnotifyDirectoryWatcher) forward() {
 	defer close(w.done)

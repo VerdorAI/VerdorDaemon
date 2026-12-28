@@ -51,10 +51,10 @@ const (
 	hubFramePong             = "pong"
 	hubFrameRevokeNotice     = "revoke_notice"
 
-	hubRevokeReasonTokenRevoked           = "token_revoked"
-	hubRevokeReasonNodeRemoved            = "node_removed"
-	hubRevokeReasonReplacedByNewConn      = "replaced_by_new_connection"
-	hubMaxControlFrameBytes         int64 = 64 * 1024
+	hubRevokeReasonTokenRevoked            = "token_revoked"
+	hubRevokeReasonNodeRemoved             = "node_removed"
+	hubRevokeReasonReplacedByNewConn       = "replaced_by_new_connection"
+	hubMaxControlFrameBytes          int64 = 64 * 1024
 )
 
 // HubConnectorState 描述 [HubConnector] 控制连接器的当前运行状态。
@@ -75,13 +75,15 @@ type IdentityProvider func(ctx context.Context) (*contracts.HostIdentity, error)
 // DirectMetaProvider 动态返回已签名的直连候选端点与叶证书指纹快照（未开启直连或禁止向 Hub 上报时返回 nil）。
 type DirectMetaProvider func(ctx context.Context) *contracts.SignedDirectMetadata
 
-// HubEndpointsPusher 是支持向在线 VerdorHub 控制通道非阻塞推送 endpoints_updated 帧的可选扩展接口。
+// HubEndpointsPusher 是支持向在线 VerdorHub 控制通道非阻塞推送 endpoints_updated 帧的可选扩展接口（design/0085）。
 type HubEndpointsPusher interface {
+	// PushEndpointsUpdated 以非阻塞最新覆盖方式投递待推送的已签名直连元数据快照。
 	PushEndpointsUpdated(meta *contracts.SignedDirectMetadata)
 }
 
 // HubProxyNotifier 是支持响应网络代理配置变更并触发控制通道平滑重拨的可选扩展接口（design/0089 §4.1）。
 type HubProxyNotifier interface {
+	// OnNetworkProxyChanged 在目标 Hub 端点的有效出口代理路由发生变化时唤醒退避并平滑重连，返回是否实际触发重拨。
 	OnNetworkProxyChanged(ctx context.Context) bool
 }
 
@@ -1192,6 +1194,7 @@ var (
 	_ HubProxyNotifier           = (*hubRelayPlugin)(nil)
 )
 
+// OnNetworkProxyChanged 实现 [HubProxyNotifier]，将代理热变更通知转发至底层活跃 [HubConnector]。
 func (p *hubRelayPlugin) OnNetworkProxyChanged(ctx context.Context) bool {
 	if p == nil {
 		return false
@@ -1205,10 +1208,12 @@ func (p *hubRelayPlugin) OnNetworkProxyChanged(ctx context.Context) bool {
 	return false
 }
 
+// NotifyProxyChanged 以默认背景上下文触发代理变更平滑重拨。
 func (p *hubRelayPlugin) NotifyProxyChanged() bool {
 	return p.OnNetworkProxyChanged(context.Background())
 }
 
+// PushEndpointsUpdated 实现 [HubEndpointsPusher]，向底层 [HubConnector] 非阻塞推送最新签名直连元数据。
 func (p *hubRelayPlugin) PushEndpointsUpdated(meta *contracts.SignedDirectMetadata) {
 	if p == nil {
 		return
@@ -1253,6 +1258,7 @@ func toHubDirectEndpointHints(endpoints []contracts.DirectEndpoint) []hubDirectE
 	return out
 }
 
+// Start 实现 [application.RunnablePlugin]，初始化虚拟监听器、内部 gRPC 服务、HTTP/1.1 Connect 桥接并异步启动 [HubConnector]。
 func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 	logger := p.cfg.Logger
 	if logger == nil {
@@ -1365,6 +1371,7 @@ func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 	return nil
 }
 
+// Run 实现 [application.RunnablePlugin]，阻塞运行内部 gRPC Worker 插件直至生命周期结束。
 func (p *hubRelayPlugin) Run(lifetimeCtx context.Context) *apperr.Error {
 	p.mu.Lock()
 	inner := p.innerGRPC
@@ -1375,6 +1382,7 @@ func (p *hubRelayPlugin) Run(lifetimeCtx context.Context) *apperr.Error {
 	return inner.Run(lifetimeCtx)
 }
 
+// Quiesce 实现 [application.Quiescer]，优先停止控制通道接单并通知内部 gRPC 服务进入排空态。
 func (p *hubRelayPlugin) Quiesce(ctx context.Context) *apperr.Error {
 	p.mu.Lock()
 	conn := p.connector
@@ -1390,6 +1398,7 @@ func (p *hubRelayPlugin) Quiesce(ctx context.Context) *apperr.Error {
 	return nil
 }
 
+// Stop 实现 [application.RunnablePlugin]，按「控制面 → HTTP/1.1 Connect → gRPC → 数据隧道与虚拟监听器」顺序优雅收口全部资源。
 func (p *hubRelayPlugin) Stop(ctx context.Context) *apperr.Error {
 	p.mu.Lock()
 	conn := p.connector

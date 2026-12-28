@@ -201,6 +201,7 @@ type githubAPIError struct {
 	RetryAfter string
 }
 
+// Error 实现 [error]，按当前请求语种格式化 GitHub API 鉴权、限流或 HTTP 异常提示。
 func (e *githubAPIError) Error() string {
 	loc := pluginsdk.NormalizeLocale(e.Locale)
 	if e.StatusCode == http.StatusUnauthorized {
@@ -244,6 +245,7 @@ type hostHTTPTransport struct {
 	lastHeaders http.Header
 }
 
+// RoundTrip 实现 [http.RoundTripper]，剥离匿名占位令牌并经 host.http@v1 代理与凭据隔离 ETag 缓存发起请求。
 func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if tr.host == nil {
 		return nil, errors.New(t(tr.locale, "client.err_host_unavailable", nil))

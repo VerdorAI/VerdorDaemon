@@ -15,8 +15,10 @@ type proposeRepoRenameTool struct {
 	tracker *toolTrackingBambooClient
 }
 
+// IsConcurrencySafe 实现 [bambootool.ConcurrencySafeTool]，改名建议涉及人工审批，返回 false 串行执行。
 func (*proposeRepoRenameTool) IsConcurrencySafe() bool { return false }
 
+// Info 实现 [bambootool.Tool]，返回 `propose_project_rename` 工具声明与参数 Schema。
 func (*proposeRepoRenameTool) Info() bambootool.ToolInfo {
 	return bambootool.ToolInfo{
 		Name:        "propose_project_rename",
@@ -31,6 +33,7 @@ func (*proposeRepoRenameTool) Info() bambootool.ToolInfo {
 	}
 }
 
+// Execute 实现 [bambootool.Tool]，校验参数并通过回调提报项目展示名修改建议。
 func (t *proposeRepoRenameTool) Execute(ctx context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
 	_ = t.tracker.PopToolCallID("propose_project_rename", string(input))
 	var args struct {

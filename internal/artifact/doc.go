@@ -1,6 +1,6 @@
 // Package artifact 实现幽篁（Verdor）产物（Artifact）子系统的领域内核。
 //
-// 本包依据 design/0071、plan/0083、design/0055、design/0079 与 spec/0006/0007 构建，
+// 本包依据 design/0071、design/0055、design/0079 与 spec/0006、spec/0007 构建，
 // 仅依赖 Go 标准库、gen/verdor/core/v1、internal/contracts、internal/rpcerr 与 internal/i18n，
 // 严禁反向依赖 internal/daemon、internal/plugin 或 internal/mcpbridge，确保分层无环与纯 Go CGO_ENABLED=0 基线。
 //
@@ -14,5 +14,7 @@
 //   - 不可伪造真实 Diff（diff.go）：Markdown 顶级块切片 Diff、文件级 SHA-256 Diff、插件回调回退与 200 对 LRU 缓存；
 //   - Turn 级局部占用锁（lock.go）：拒直编、永不阻塞阅读与评论、支持 5 分钟无心跳惰性自动过期；
 //   - 评论跨版本重锚（reanchor.go）：按 block_text_hash -> quote_text -> offset 顺序重锚，失配绝不丢弃并置 missing=true；
-//   - 领域服务门面（service.go）：完整实现 [contracts.ArtifactServiceFacade]，串联双仓储、事件流 80ms 节流广播、工作区导入与 30 天过期回收 GC。
+//   - 领域服务门面（service.go）：完整实现 [contracts.ArtifactServiceFacade]，串联双仓储、
+//     严格单会话归属校验与已发送评论线程跨源草稿过滤、事件流 80ms 节流广播、
+//     工作区导入与恢复回写同步，以及 30 天过期回收 GC。
 package artifact

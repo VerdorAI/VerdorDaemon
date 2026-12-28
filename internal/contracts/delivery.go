@@ -6,23 +6,23 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
-// DeliveryRecord 保存运行中消息的原始命令、受理顺序、完整用户载荷与当前投递结果。
+// DeliveryRecord 保存运行中消息的原始命令、受理顺序、完整用户载荷与当前投递结果（design/0054）。
 type DeliveryRecord struct {
-	SessionID       string
-	ClientCmdID     string
-	ClientID        string
-	ClientKind      string
-	Intent          string
-	TargetTurnID    string // 原始目标回合
-	Text            string
-	State           string
-	TurnID          string // started 时绑定的后继回合
-	Seq             uint64 // 首次受理事件序号，状态变化时不更新
-	Mentions        []string
-	ModelProvider   string
-	ModelID         string
-	Attachments     []*corev1.TurnAttachment
-	IsDecisionReply bool
+	SessionID       string                   // 所属会话唯一标识
+	ClientCmdID     string                   // 客户端幂等命令 ID
+	ClientID        string                   // 发起投递的客户端实例标识
+	ClientKind      string                   // 发起客户端类型（desktop/web/cli/mobile）
+	Intent          string                   // 投递意图（steer 插队或 follow_up 排队）
+	TargetTurnID    string                   // 原始目标运行回合 ID
+	Text            string                   // 用户输入的提示正文
+	State           string                   // 当前投递状态（pending/dispatching/accepted/rejected/unknown/cleared）
+	TurnID          string                   // started 时绑定的后继回合 ID
+	Seq             uint64                   // 首次受理事件序号，状态变化时不更新
+	Mentions        []string                 // 本条消息携带的 @mention 引用路径列表
+	ModelProvider   string                   // 可选覆盖的模型供应商标识
+	ModelID         string                   // 可选覆盖的模型 ID
+	Attachments     []*corev1.TurnAttachment // 本条排队消息携带的富附件列表
+	IsDecisionReply bool                     // 标识该消息是否为对交互决策/提问的快速回复
 }
 
 // DeliveryStore 是会话存储可选的运行中消息投递能力。
@@ -39,13 +39,13 @@ type DeliveryStore interface {
 
 // CommittedTurnReceipt 表示已落盘 `user_turn_committed` 事件的权威命令回执（BUG 0135）。
 type CommittedTurnReceipt struct {
-	SessionID   string
-	TurnID      string
-	Seq         uint64
-	ClientCmdID string
-	ClientID    string
-	MessageID   string
-	Prompt      string
+	SessionID   string // 所属会话 ID
+	TurnID      string // 已提交回合唯一标识
+	Seq         uint64 // 落盘事件的单调递增序号
+	ClientCmdID string // 对应的客户端幂等命令 ID
+	ClientID    string // 发起提交的客户端实例 ID
+	MessageID   string // 落盘生成的用户消息 ID
+	Prompt      string // 原始用户提示文本
 }
 
 // CommittedTurnLookupStore 是会话存储可选的已提交回合幂等回溯能力，

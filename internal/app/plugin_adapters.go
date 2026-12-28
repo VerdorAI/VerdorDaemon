@@ -26,7 +26,7 @@ import (
 )
 
 // ==============================
-// 私有插件宿主窄领域适配器装配（plan/0063）
+// 私有插件宿主窄领域适配器装配（spec/0005 / design/0014 / design/0078）
 // ==============================
 
 // buildPluginDomainProviders 将 Daemon 内部各子系统封装为窄领域只读/受控写接口，
@@ -81,6 +81,7 @@ func (a *appArtifactTypeRegistry) broker() *plugin.Broker {
 	return b
 }
 
+// ListPluginArtifactTypes 实现 [contracts.ArtifactTypeRegistry]，列出当前工作区已启用插件注册的产物类型描述符。
 func (a *appArtifactTypeRegistry) ListPluginArtifactTypes(ctx context.Context, workspaceRoot string) []*corev1.ArtifactTypeDescriptor {
 	b := a.broker()
 	if b == nil {
@@ -89,6 +90,7 @@ func (a *appArtifactTypeRegistry) ListPluginArtifactTypes(ctx context.Context, w
 	return b.ListPluginArtifactTypes(ctx, workspaceRoot)
 }
 
+// GetPluginArtifactTypeGuidance 实现 [contracts.ArtifactTypeRegistry]，获取插件注册产物类型的创作指南与参考模板。
 func (a *appArtifactTypeRegistry) GetPluginArtifactTypeGuidance(ctx context.Context, typeName, referenceName, workspaceRoot, locale string) (*corev1.GetArtifactTypeGuidanceResponse, error) {
 	b := a.broker()
 	if b == nil {
@@ -97,6 +99,7 @@ func (a *appArtifactTypeRegistry) GetPluginArtifactTypeGuidance(ctx context.Cont
 	return b.GetPluginArtifactTypeGuidance(ctx, typeName, referenceName, workspaceRoot, locale)
 }
 
+// ValidatePluginArtifact 实现 [contracts.ArtifactTypeRegistry]，委托对应插件校验产物文件集的结构合法性。
 func (a *appArtifactTypeRegistry) ValidatePluginArtifact(ctx context.Context, pluginID, typeName string, formatVersion uint32, files []contracts.ArtifactTypeFilePreview, locale string) (*contracts.ArtifactTypeValidationResult, error) {
 	b := a.broker()
 	if b == nil {
@@ -105,6 +108,7 @@ func (a *appArtifactTypeRegistry) ValidatePluginArtifact(ctx context.Context, pl
 	return b.ValidatePluginArtifact(ctx, pluginID, typeName, formatVersion, files, locale)
 }
 
+// DiffPluginArtifact 实现 [contracts.ArtifactTypeRegistry]，委托对应插件计算两个产物版本之间的语义差异。
 func (a *appArtifactTypeRegistry) DiffPluginArtifact(ctx context.Context, pluginID, typeName string, fromFormat, toFormat uint32, fromFiles, toFiles []contracts.ArtifactTypeFilePreview, locale string) ([]*corev1.ArtifactDiffEntry, error) {
 	b := a.broker()
 	if b == nil {
@@ -113,6 +117,7 @@ func (a *appArtifactTypeRegistry) DiffPluginArtifact(ctx context.Context, plugin
 	return b.DiffPluginArtifact(ctx, pluginID, typeName, fromFormat, toFormat, fromFiles, toFiles, locale)
 }
 
+// MigratePluginArtifact 实现 [contracts.ArtifactTypeRegistry]，委托对应插件将产物文件从旧格式版本迁移至新格式版本。
 func (a *appArtifactTypeRegistry) MigratePluginArtifact(ctx context.Context, pluginID, typeName string, fromFormat, toFormat uint32, files []contracts.ArtifactTypeFilePreview, locale string) (bool, uint32, []*corev1.ArtifactFileInput, error) {
 	b := a.broker()
 	if b == nil {
@@ -121,6 +126,7 @@ func (a *appArtifactTypeRegistry) MigratePluginArtifact(ctx context.Context, plu
 	return b.MigratePluginArtifact(ctx, pluginID, typeName, fromFormat, toFormat, files, locale)
 }
 
+// ExportPluginArtifact 实现 [contracts.ArtifactTypeRegistry]，委托对应插件将产物导出为目标格式文件。
 func (a *appArtifactTypeRegistry) ExportPluginArtifact(ctx context.Context, pluginID, artifactID string, version uint64, typeName string, formatVersion uint32, exportFormat string, files []contracts.ArtifactTypeFilePreview, locale string) (*contracts.ArtifactTypeExportResult, error) {
 	b := a.broker()
 	if b == nil {
@@ -144,6 +150,7 @@ type pluginHostAdapter struct {
 // 1. PluginScopeResolver（调用作用域绑定真源）
 // ==============================
 
+// ResolveInvocationScope 实现 [plugin.PluginScopeResolver]，依据会话或工作区根路径解析本次插件调用授权的项目与挂载白名单。
 func (a *pluginHostAdapter) ResolveInvocationScope(ctx context.Context, workspaceRoot, sessionID string) (plugin.InvocationScope, error) {
 	scope := plugin.InvocationScope{
 		BoundSessionID: strings.TrimSpace(sessionID),
@@ -184,6 +191,7 @@ func (a *pluginHostAdapter) ResolveInvocationScope(ctx context.Context, workspac
 // 2. PluginSessionReader（host.session_read@v1 脱敏投影）
 // ==============================
 
+// GetSessionContext 实现 [plugin.PluginSessionReader]，校验项目作用域后返回脱敏后的会话上下文投影。
 func (a *pluginHostAdapter) GetSessionContext(ctx context.Context, projectID, sessionID string) (*pluginv1.PluginSessionContext, error) {
 	if a.runtime.corePool == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "session pool unavailable"))
@@ -224,6 +232,7 @@ func (a *pluginHostAdapter) GetSessionContext(ctx context.Context, projectID, se
 	}, nil
 }
 
+// GetSessionRuntimeState 实现 [plugin.PluginSessionReader]，返回指定会话的实时回合状态、待审批数与排队深度投影。
 func (a *pluginHostAdapter) GetSessionRuntimeState(ctx context.Context, projectID, sessionID string) (*pluginv1.PluginSessionRuntimeState, error) {
 	if a.runtime.corePool == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "session pool unavailable"))
@@ -261,18 +270,19 @@ func (a *pluginHostAdapter) GetSessionRuntimeState(ctx context.Context, projectI
 		steerCap = caps.GetSteerCapability().String()
 	}
 	return &pluginv1.PluginSessionRuntimeState{
-		SessionId:           s.GetSessionId(),
-		Phase:               phase,
-		IsRunning:           isRunning,
-		ActiveTurnId:        activeTurn,
+		SessionId:            s.GetSessionId(),
+		Phase:                phase,
+		IsRunning:            isRunning,
+		ActiveTurnId:         activeTurn,
 		PendingApprovalCount: uint32(len(snap.GetPendingApprovals())),
-		QueuedDeliveryCount: queued,
-		ControlMode:         s.GetControlMode().String(),
-		SteerCapability:     steerCap,
-		UpdatedUnixMs:       s.GetUpdatedUnixMs(),
+		QueuedDeliveryCount:  queued,
+		ControlMode:          s.GetControlMode().String(),
+		SteerCapability:      steerCap,
+		UpdatedUnixMs:        s.GetUpdatedUnixMs(),
 	}, nil
 }
 
+// ListScopedSessions 实现 [plugin.PluginSessionReader]，按游标分页列举当前授权项目范围内的会话摘要。
 func (a *pluginHostAdapter) ListScopedSessions(ctx context.Context, projectID string, includeArchived bool, limit uint32, cursor string) ([]*pluginv1.PluginSessionSummary, string, error) {
 	if a.runtime.corePool == nil {
 		return nil, "", pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "session pool unavailable"))
@@ -331,6 +341,7 @@ func (a *pluginHostAdapter) ListScopedSessions(ctx context.Context, projectID st
 	return all[offset:end], nextCursor, nil
 }
 
+// GetSessionRecap 实现 [plugin.PluginSessionReader]，读取指定会话的自动回顾摘要投影；未生成时返回 found=false。
 func (a *pluginHostAdapter) GetSessionRecap(ctx context.Context, projectID, sessionID string) (*pluginv1.PluginSessionRecap, bool, error) {
 	if a.runtime.corePool == nil {
 		return nil, false, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "session pool unavailable"))
@@ -363,6 +374,7 @@ func (a *pluginHostAdapter) GetSessionRecap(ctx context.Context, projectID, sess
 	}, true, nil
 }
 
+// ListSessionCommands 实现 [plugin.PluginSessionReader]，列举指定会话当前可见的斜杠命令清单。
 func (a *pluginHostAdapter) ListSessionCommands(ctx context.Context, projectID, sessionID string) ([]*pluginv1.PluginVisibleCommand, error) {
 	if a.runtime.corePool == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "session pool unavailable"))
@@ -393,6 +405,7 @@ func (a *pluginHostAdapter) ListSessionCommands(ctx context.Context, projectID, 
 	return out, nil
 }
 
+// ListSubSessions 实现 [plugin.PluginSessionReader]，列举指定父会话直属派生的子会话摘要列表。
 func (a *pluginHostAdapter) ListSubSessions(ctx context.Context, projectID, parentSessionID string, limit uint32) ([]*pluginv1.PluginSubSessionSummary, error) {
 	if a.runtime.corePool == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "session pool unavailable"))
@@ -430,6 +443,7 @@ func (a *pluginHostAdapter) ListSubSessions(ctx context.Context, projectID, pare
 // 3. PluginProjectReader（host.project@v1 虚拟别名脱敏）
 // ==============================
 
+// GetProjectTopology 实现 [plugin.PluginProjectReader]，返回隐藏原始磁盘路径后的虚拟项目与挂载别名拓扑。
 func (a *pluginHostAdapter) GetProjectTopology(ctx context.Context, projectID string) (*pluginv1.PluginProjectTopology, error) {
 	if a.projectMgr == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "project manager unavailable"))
@@ -495,6 +509,7 @@ func (a *pluginHostAdapter) resolveMountTarget(ctx context.Context, projectID, m
 	return "", "", false, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_NOT_FOUND, "mount not found"))
 }
 
+// ListWorkspaceDirectory 实现 [plugin.PluginWorkspaceReader]，按挂载 ID 分页列举工作区相对目录条目。
 func (a *pluginHostAdapter) ListWorkspaceDirectory(ctx context.Context, projectID, mountID, relativePath string, limit uint32, cursor string) (*pluginv1.ListWorkspaceDirectoryResponse, error) {
 	if a.runtime.deps.Workspace == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "workspace manager unavailable"))
@@ -555,6 +570,7 @@ func (a *pluginHostAdapter) ListWorkspaceDirectory(ctx context.Context, projectI
 	}, nil
 }
 
+// ReadWorkspaceFile 实现 [plugin.PluginWorkspaceReader]，在挂载沙盒内按字节与行号范围只读读取工作区文件。
 func (a *pluginHostAdapter) ReadWorkspaceFile(ctx context.Context, projectID, mountID, relativePath string, maxBytes, startLine, endLine uint32) (*pluginv1.ReadWorkspaceFileResponse, error) {
 	if a.runtime.deps.Workspace == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "workspace manager unavailable"))
@@ -601,6 +617,7 @@ func (a *pluginHostAdapter) ReadWorkspaceFile(ctx context.Context, projectID, mo
 	}, nil
 }
 
+// CompleteWorkspaceMention 实现 [plugin.PluginWorkspaceReader]，在指定挂载仓库内执行文件与目录 @-Mention 补全。
 func (a *pluginHostAdapter) CompleteWorkspaceMention(ctx context.Context, projectID, mountID, query string, limit uint32) ([]*pluginv1.PluginWorkspaceMentionCandidate, error) {
 	if a.runtime.deps.Workspace == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "workspace manager unavailable"))
@@ -628,6 +645,7 @@ func (a *pluginHostAdapter) CompleteWorkspaceMention(ctx context.Context, projec
 	return out, nil
 }
 
+// ApplyWorkspaceEdit 实现 [plugin.PluginWorkspaceWriter]，严格遵循 expected_sha256 乐观锁写入工作区文件并永久禁止强制覆盖。
 func (a *pluginHostAdapter) ApplyWorkspaceEdit(ctx context.Context, projectID, mountID, relativePath, newContent, expectedSHA256 string, createNew bool) (string, int64, error) {
 	if a.runtime.deps.Workspace == nil {
 		return "", 0, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "workspace manager unavailable"))
@@ -650,6 +668,7 @@ func (a *pluginHostAdapter) ApplyWorkspaceEdit(ctx context.Context, projectID, m
 	return resp.GetSha256(), int64(resp.GetTotalBytes()), nil
 }
 
+// GetGitSummary 实现 [plugin.PluginGitReader]，返回指定挂载仓库的脱敏 Git 状态、未推送提交与远端标识摘要。
 func (a *pluginHostAdapter) GetGitSummary(ctx context.Context, projectID, mountID string) (*pluginv1.PluginGitSummary, error) {
 	if a.runtime.deps.Workspace == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "workspace manager unavailable"))
@@ -711,6 +730,7 @@ func (a *pluginHostAdapter) GetGitSummary(ctx context.Context, projectID, mountI
 	}, nil
 }
 
+// GetWorkspaceFileDiff 实现 [plugin.PluginGitReader]，查询指定挂载内单个文件的暂存区或工作树 Unified Diff。
 func (a *pluginHostAdapter) GetWorkspaceFileDiff(ctx context.Context, projectID, mountID, relativePath string, staged bool, contextLines, maxBytes uint32) (*pluginv1.GetWorkspaceFileDiffResponse, error) {
 	if a.runtime.deps.Workspace == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "workspace manager unavailable"))
@@ -734,6 +754,7 @@ func (a *pluginHostAdapter) GetWorkspaceFileDiff(ctx context.Context, projectID,
 	}, nil
 }
 
+// ListWorktreeTopology 实现 [plugin.PluginGitReader]，以脱敏逻辑别名形式返回指定挂载仓库的 Worktree 列表。
 func (a *pluginHostAdapter) ListWorktreeTopology(ctx context.Context, projectID, mountID string) ([]*pluginv1.PluginWorktreeEntry, error) {
 	if a.runtime.deps.Workspace == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "workspace manager unavailable"))
@@ -773,6 +794,7 @@ func (a *pluginHostAdapter) ListWorktreeTopology(ctx context.Context, projectID,
 	return out, nil
 }
 
+// ExecuteGitOperation 实现 [plugin.PluginGitWriter]，执行经宿主审批放行的暂存、提交或新建 Worktree 操作。
 func (a *pluginHostAdapter) ExecuteGitOperation(ctx context.Context, projectID, mountID string, req *pluginv1.RequestGitOperationRequest) (*pluginv1.RequestGitOperationResponse, error) {
 	if a.runtime.deps.Workspace == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "workspace manager unavailable"))
@@ -823,6 +845,7 @@ func (a *pluginHostAdapter) ExecuteGitOperation(ctx context.Context, projectID, 
 // 5. PluginUsageReader（host.usage@v1 强剥离账号、诊断码与 top_sessions）
 // ==============================
 
+// GetUsageSummary 实现 [plugin.PluginUsageReader]，按项目或全局范围返回剥离隐私标识后的 Token 与费用消耗汇总。
 func (a *pluginHostAdapter) GetUsageSummary(ctx context.Context, scope pluginv1.PluginUsageScope, projectID string, windowDays int64) (*pluginv1.GetUsageSummaryResponse, error) {
 	if a.usageMgr == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "usage manager unavailable"))
@@ -884,6 +907,7 @@ func (a *pluginHostAdapter) GetUsageSummary(ctx context.Context, scope pluginv1.
 	return resp, nil
 }
 
+// GetProviderQuota 实现 [plugin.PluginUsageReader]，返回剥离账号、诊断码与高频会话后的智能体配额窗口快照。
 func (a *pluginHostAdapter) GetProviderQuota(ctx context.Context, providerID string) ([]*pluginv1.PluginProviderQuota, error) {
 	if a.usageMgr == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "usage manager unavailable"))
@@ -906,10 +930,10 @@ func (a *pluginHostAdapter) GetProviderQuota(ctx context.Context, providerID str
 				continue
 			}
 			windows = append(windows, &pluginv1.PluginQuotaWindow{
-				WindowId:      w.GetWindowId(),
-				Label:         w.GetLabel(),
-				UsedRatio:     w.GetUsedPercent() / 100.0,
-				ResetsUnixMs:  w.GetResetsAtUnixMs(),
+				WindowId:     w.GetWindowId(),
+				Label:        w.GetLabel(),
+				UsedRatio:    w.GetUsedPercent() / 100.0,
+				ResetsUnixMs: w.GetResetsAtUnixMs(),
 			})
 		}
 		// 严守红线：强制剥离 masked_account、diagnostic_code 与 top_sessions。
@@ -923,6 +947,7 @@ func (a *pluginHostAdapter) GetProviderQuota(ctx context.Context, providerID str
 	return out, nil
 }
 
+// RequestQuotaRefresh 实现 [plugin.PluginUsageReader]，触发对指定智能体服务商的受控非强制配额刷新。
 func (a *pluginHostAdapter) RequestQuotaRefresh(ctx context.Context, providerID string) error {
 	if a.usageMgr == nil {
 		return pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "usage manager unavailable"))
@@ -938,6 +963,7 @@ func (a *pluginHostAdapter) RequestQuotaRefresh(ctx context.Context, providerID 
 // 6. PluginCatalogReader（host.catalog@v1 纯缓存 & 强脱敏）
 // ==============================
 
+// GetHostCatalog 实现 [plugin.PluginCatalogReader]，返回宿主版本、支持能力列表、引擎与模型配置只读目录摘要。
 func (a *pluginHostAdapter) GetHostCatalog(ctx context.Context) (*pluginv1.GetHostCatalogResponse, error) {
 	resp := &pluginv1.GetHostCatalogResponse{
 		HostVersion:         a.runtime.deps.DaemonVersion,
@@ -983,6 +1009,7 @@ func (a *pluginHostAdapter) GetHostCatalog(ctx context.Context) (*pluginv1.GetHo
 	return resp, nil
 }
 
+// ResolveModelMetadata 实现 [plugin.PluginCatalogReader]，从本地模型目录解析指定服务商与模型的上下文窗和能力元数据。
 func (a *pluginHostAdapter) ResolveModelMetadata(_ context.Context, providerID, modelID string) (*pluginv1.PluginModelMetadata, bool, error) {
 	if a.modelCatalog == nil {
 		return nil, false, nil
@@ -1010,6 +1037,7 @@ func (a *pluginHostAdapter) ResolveModelMetadata(_ context.Context, providerID, 
 	}, true, nil
 }
 
+// ListAvailableSkills 实现 [plugin.PluginCatalogReader]，列举当前项目或会话作用域内可用的技能摘要列表。
 func (a *pluginHostAdapter) ListAvailableSkills(ctx context.Context, projectID, sessionID, query string, limit uint32) ([]*pluginv1.PluginSkillSummary, error) {
 	if a.runtime.skills == nil {
 		return nil, nil
@@ -1047,6 +1075,7 @@ func (a *pluginHostAdapter) ListAvailableSkills(ctx context.Context, projectID, 
 	return out, nil
 }
 
+// ReadSkillResource 实现 [plugin.PluginCatalogReader]，在字节上限内只读读取指定技能的 SKILL.md 说明正文。
 func (a *pluginHostAdapter) ReadSkillResource(ctx context.Context, projectID, sessionID, skillName string, maxBytes uint32) (*pluginv1.ReadSkillResourceResponse, error) {
 	if a.runtime.skills == nil {
 		return &pluginv1.ReadSkillResourceResponse{Found: false}, nil
@@ -1079,6 +1108,7 @@ func (a *pluginHostAdapter) ReadSkillResource(ctx context.Context, projectID, se
 	}, nil
 }
 
+// ListMcpCatalog 实现 [plugin.PluginCatalogReader]，返回已脱敏（不含命令与环境变量）的受管外部 MCP 服务器状态摘要。
 func (a *pluginHostAdapter) ListMcpCatalog(ctx context.Context) ([]*pluginv1.PluginMcpServerSummary, error) {
 	a.runtime.mu.RLock()
 	extPool := a.runtime.externalMCPPool
@@ -1107,6 +1137,7 @@ func (a *pluginHostAdapter) ListMcpCatalog(ctx context.Context) ([]*pluginv1.Plu
 	return out, nil
 }
 
+// ListBackgroundTaskStatus 实现 [plugin.PluginCatalogReader]，返回剥离原始命令与 PTY 输出的会话后台任务状态摘要。
 func (a *pluginHostAdapter) ListBackgroundTaskStatus(ctx context.Context, _, sessionID string, includeCompleted bool) ([]*pluginv1.PluginBackgroundTaskStatus, error) {
 	if a.runtime.background == nil {
 		return nil, nil
@@ -1148,6 +1179,7 @@ func (a *pluginHostAdapter) ListBackgroundTaskStatus(ctx context.Context, _, ses
 // 7. PluginSessionDeliveryBackend（Wave 2 受控 AUTO / ENQUEUE 投递）
 // ==============================
 
+// DeliverSessionTurn 实现 [plugin.PluginSessionDeliveryBackend]，以受控 AUTO 或 ENQUEUE 模式及插件隔离幂等键向会话投递文本消息。
 func (a *pluginHostAdapter) DeliverSessionTurn(
 	ctx context.Context,
 	pluginID, projectID, sessionID, prompt string,
@@ -1196,6 +1228,7 @@ func (a *pluginHostAdapter) DeliverSessionTurn(
 	}, nil
 }
 
+// GetDeliveryResult 实现 [plugin.PluginSessionDeliveryBackend]，在强隔离校验下查询本插件既往投递命令的执行结果。
 func (a *pluginHostAdapter) GetDeliveryResult(ctx context.Context, pluginID, projectID, sessionID, deliveryID, idempotencyKey string) (*pluginv1.GetDeliveryResultResponse, error) {
 	if a.runtime.corePool == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "session pool unavailable"))
@@ -1236,6 +1269,7 @@ func (a *pluginHostAdapter) GetDeliveryResult(ctx context.Context, pluginID, pro
 	}, nil
 }
 
+// GetDeliveryQueue 实现 [plugin.PluginSessionDeliveryBackend]，返回指定会话当前待投递消息队列深度摘要。
 func (a *pluginHostAdapter) GetDeliveryQueue(ctx context.Context, _, projectID, sessionID string) (*pluginv1.GetDeliveryQueueResponse, error) {
 	if a.runtime.corePool == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "session pool unavailable"))
@@ -1273,6 +1307,7 @@ type scopedWorkspaceWatcher interface {
 	) (*corev1.WatchWorkspaceDirsResponse, error)
 }
 
+// RegisterPluginWorkspaceWatch 实现 [plugin.PluginWorkspaceWatcherBridge]，将插件订阅挂载至工作区目录与 Git 变化监听器。
 func (a *pluginHostAdapter) RegisterPluginWorkspaceWatch(ctx context.Context, subscriptionID, projectID string, mountIDs []string) error {
 	sw, ok := a.runtime.deps.Workspace.(scopedWorkspaceWatcher)
 	if !ok || sw == nil {
@@ -1309,6 +1344,7 @@ func (a *pluginHostAdapter) RegisterPluginWorkspaceWatch(ctx context.Context, su
 	return nil
 }
 
+// UnregisterPluginWorkspaceWatch 实现 [plugin.PluginWorkspaceWatcherBridge]，撤销指定插件订阅的全部工作区目录监听。
 func (a *pluginHostAdapter) UnregisterPluginWorkspaceWatch(ctx context.Context, subscriptionID string) error {
 	sw, ok := a.runtime.deps.Workspace.(scopedWorkspaceWatcher)
 	if !ok || sw == nil {

@@ -78,6 +78,7 @@ func newUnmatchedModelRing(capacity int) *unmatchedModelRing {
 	}
 }
 
+// Record 将一条未识别模型观测记入有界环形表（已存在同键时移至队尾保活）。
 func (r *unmatchedModelRing) Record(scopeProviderID, accountID, modelID string) {
 	if r == nil {
 		return
@@ -127,6 +128,7 @@ func (r *unmatchedModelRing) Record(scopeProviderID, accountID, modelID string) 
 	})
 }
 
+// Snapshot 返回当前环形观察集中全部未识别模型记录的独立切片副本。
 func (r *unmatchedModelRing) Snapshot() []observedUnmatchedModel {
 	if r == nil {
 		return nil

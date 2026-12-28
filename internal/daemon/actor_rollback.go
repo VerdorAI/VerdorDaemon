@@ -827,6 +827,7 @@ type segmentExpectedStore struct {
 	activeSegmentFn func() uint64
 }
 
+// CommitRollbackTx 实现 [contracts.RollbackStore]，自动补全当前活跃段号后委托底层存储提交回退事务。
 func (s *segmentExpectedStore) CommitRollbackTx(ctx context.Context, params contracts.CommitRollbackParams) (uint64, error) {
 	if params.ExpectedSegmentID == 0 && s.activeSegmentFn != nil {
 		params.ExpectedSegmentID = s.activeSegmentFn()
@@ -834,6 +835,7 @@ func (s *segmentExpectedStore) CommitRollbackTx(ctx context.Context, params cont
 	return s.Store.CommitRollbackTx(ctx, params)
 }
 
+// CommitRedoTx 实现 [contracts.RollbackStore]，自动补全当前活跃段号后委托底层存储提交重做事务。
 func (s *segmentExpectedStore) CommitRedoTx(ctx context.Context, params contracts.CommitRedoParams) (uint64, error) {
 	if params.ExpectedSegmentID == 0 && s.activeSegmentFn != nil {
 		params.ExpectedSegmentID = s.activeSegmentFn()
@@ -841,6 +843,7 @@ func (s *segmentExpectedStore) CommitRedoTx(ctx context.Context, params contract
 	return s.Store.CommitRedoTx(ctx, params)
 }
 
+// ClearTurnCheckpointsExternalOnlyTx 仅清理指定回合的外部预分叉快照并入队异步清理，不改写工作区文件检查点。
 func (s *segmentExpectedStore) ClearTurnCheckpointsExternalOnlyTx(
 	ctx context.Context,
 	sessionID string,

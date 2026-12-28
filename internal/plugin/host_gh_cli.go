@@ -549,6 +549,7 @@ type limitedBuffer struct {
 	max int
 }
 
+// Write 实现 [io.Writer]，在不超过 max 字节上限前提下截断缓冲输出并恒返回原切片长度。
 func (l *limitedBuffer) Write(p []byte) (int, error) {
 	rem := l.max - l.buf.Len()
 	if rem <= 0 {

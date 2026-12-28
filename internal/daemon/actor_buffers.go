@@ -25,21 +25,21 @@ const (
 // ==============================
 
 type cmdAckRecord struct {
-	manageID           string // 单条管理命令绑定目标、动作及调用方，不能与清空队列复用
-	manageClient       ClientIdentity
-	seq                uint64   // 该命令初次执行分配到的单调序列号
-	turnID             string   // 该命令关联的回合 ID
-	message            string   // 确认响应中的描述信息
-	resolvedByClientID string   // 审批裁决类命令记录的胜出客户端标识
+	manageID            string // 单条管理命令绑定目标、动作及调用方，不能与清空队列复用
+	manageClient        ClientIdentity
+	seq                 uint64                   // 该命令初次执行分配到的单调序列号
+	turnID              string                   // 该命令关联的回合 ID
+	message             string                   // 确认响应中的描述信息
+	resolvedByClientID  string                   // 审批裁决类命令记录的胜出客户端标识
 	clearedSteering     []string                 // ClearQueue 清除并返还的引导队列原文
 	clearedFollowUp     []string                 // ClearQueue 清除并返还的追问队列原文
 	restoredAttachments []*corev1.TurnAttachment // 撤回单条或清空队列时返还的原始附件载荷
 	operationID         string
-	deliveryID         string
-	disposition        corev1.DeliveryDisposition
-	operationState     corev1.CommandOperationState
-	stateRevision      uint64
-	approvalExecution  *corev1.ApprovalExecution
+	deliveryID          string
+	disposition         corev1.DeliveryDisposition
+	operationState      corev1.CommandOperationState
+	stateRevision       uint64
+	approvalExecution   *corev1.ApprovalExecution
 }
 
 // idempotencyTable 是定长 FIFO 淘汰的幂等命令确认缓存表，保留最近 N 个 client_cmd_id 映射。
@@ -61,6 +61,7 @@ func newIdempotencyTable(capacity int) *idempotencyTable {
 	}
 }
 
+// Get 按 client_cmd_id 查询已缓存的命令确认回执；未命中时返回零值与 false。
 func (t *idempotencyTable) Get(cmdID string) (cmdAckRecord, bool) {
 	if cmdID == "" || len(t.items) == 0 {
 		return cmdAckRecord{}, false
@@ -69,6 +70,7 @@ func (t *idempotencyTable) Get(cmdID string) (cmdAckRecord, bool) {
 	return rec, ok
 }
 
+// Put 将命令确认回执写入有界环形幂等表；满容时淘汰最早记录，并按需懒分配底层存储。
 func (t *idempotencyTable) Put(cmdID string, rec cmdAckRecord) {
 	if cmdID == "" {
 		return
@@ -112,6 +114,7 @@ func newFrameRing(capacity int) *frameRing {
 	}
 }
 
+// Push 向环形缓冲区追加一条有序会话帧；满容时覆写最早槽位。
 func (r *frameRing) Push(frame *corev1.SessionServerFrame) {
 	if frame == nil {
 		return
@@ -136,6 +139,7 @@ func (r *frameRing) Reset() {
 	r.count = 0
 }
 
+// EarliestSeq 返回缓冲区当前保留的最早帧序列号；缓冲为空时返回 0。
 func (r *frameRing) EarliestSeq() uint64 {
 	if r.count == 0 {
 		return 0
@@ -143,6 +147,7 @@ func (r *frameRing) EarliestSeq() uint64 {
 	return r.buf[r.head].GetSeq()
 }
 
+// LatestSeq 返回缓冲区当前保留的最新帧序列号；缓冲为空时返回 0。
 func (r *frameRing) LatestSeq() uint64 {
 	if r.count == 0 {
 		return 0

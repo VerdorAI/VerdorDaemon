@@ -38,7 +38,7 @@ const (
 
 // RepoGitMeta 描述已登记项目目录的本地 .git 与远端托管平台探测元数据。
 type RepoGitMeta struct {
-	IsGitRepo     bool   `json:"is_git_repo,omitempty"`
+	IsGitRepo     bool   `json:"is_git_repo,omitempty"`    // 标识该目录是否为有效的 Git 仓库
 	HostKind      string `json:"host_kind,omitempty"`      // "github" | "gitlab" | "gitea" | "bitbucket" | "local" | "none"
 	RemoteOwner   string `json:"remote_owner,omitempty"`   // 托管平台所有者/组织名
 	RemoteRepo    string `json:"remote_repo,omitempty"`    // 仓库名
@@ -63,17 +63,17 @@ func (g *RepoGitMeta) ToProto() *corev1.RepoGitMeta {
 
 // RepoContextFile 描述项目根目录中发现的协作规则或说明文件（如 AGENTS.md / CLAUDE.md / README.md）。
 type RepoContextFile struct {
-	Name      string
-	Path      string
-	SizeBytes int64
+	Name      string // 发现的规则或说明文件名（如 AGENTS.md）
+	Path      string // 相对仓库根路径或规范化展示路径
+	SizeBytes int64  // 文件当前字节大小
 }
 
 // RegisteredRepoInspection 封装单项目详情实时探测快照（对应 InspectRegisteredRepo）。
 type RegisteredRepoInspection struct {
-	Repo          *RegisteredRepoRecord
-	PathExists    bool
-	RuleFiles     []RepoContextFile
-	ProjectSkills []string
+	Repo          *RegisteredRepoRecord // 刷新元数据后的已登记项目库记录
+	PathExists    bool                  // 原始物理目录当前是否存在且可访问
+	RuleFiles     []RepoContextFile     // 在项目根目录发现的协作规则与说明文件清单
+	ProjectSkills []string              // 在项目内发现的项目级技能名称列表
 }
 
 // RepoTagRefRecord 表示已登记项目关联的全局标签库实体投影（对应 corev1.RepoTagRef，依据 design/0082）。
@@ -239,7 +239,9 @@ type ProjectMountRevisionRecord struct {
 // ProjectProjectionManager 是项目投影的可选归档能力，不改变会话的归档状态。
 // targets 按 mount ID 指定绝对路径，未指定的挂载沿用现有目标。
 type ProjectProjectionManager interface {
+	// ArchiveProjectProjection 归档指定虚拟项目的物理投影目录并单层摘除挂载入口（严禁触碰原始仓库）。
 	ArchiveProjectProjection(ctx context.Context, id string) error
+	// RestoreProjectProjection 重建指定虚拟项目的物理投影目录与挂载软链/Junction；targets 可覆盖指定 mountID 的目标路径。
 	RestoreProjectProjection(ctx context.Context, id string, targets map[string]string) error
 }
 
@@ -294,18 +296,23 @@ type ProjectHealthIssue struct {
 
 // RepoAssistanceStore 提供项目库单字段条件写，不允许以整行更新降级替代。
 type RepoAssistanceStore interface {
+	// RenameRegisteredRepo 在期望版本 revision 匹配时仅更新项目展示名并递增 revision；版本冲突返回 [ErrPreconditionFailed]。
 	RenameRegisteredRepo(ctx context.Context, repoID string, revision uint64, name string, nowMs int64) (*RegisteredRepoRecord, error)
+	// FillRepoDescription 仅当目标版本匹配且原描述为空时补填自动生成的项目描述，返回是否实际写入。
 	FillRepoDescription(ctx context.Context, repoID string, revision uint64, description string, nowMs int64) (bool, error)
 }
 
 // RepoNaming 是项目库用户确认接口，不授予挂载工具写权限。
 type RepoNaming interface {
+	// SuggestRepoName 为指定已登记项目生成建议展示名草稿及当前乐观锁 revision，不直接落库。
 	SuggestRepoName(ctx context.Context, repoID string) (string, uint64, error)
+	// ApplyRepoName 按用户确认的 revision 条件应用新项目展示名并返回最新项目记录。
 	ApplyRepoName(ctx context.Context, repoID string, revision uint64, name string) (*RegisteredRepoRecord, error)
 }
 
 // RepoDescriptionSuggester 为已有项目提供按需简介建议，仅返回草稿不直接落库。
 type RepoDescriptionSuggester interface {
+	// SuggestRepoDescription 按需为指定已登记项目生成简介草稿及当前乐观锁 revision，不修改持久化记录。
 	SuggestRepoDescription(ctx context.Context, repoID string) (string, uint64, error)
 }
 
@@ -455,11 +462,13 @@ type ProjectStore interface {
 
 // RepoMetadataStore 定义只更新项目 .git 与图标元数据而不递增用户编辑 revision 的可选存储扩展契约。
 type RepoMetadataStore interface {
+	// UpdateRegisteredRepoMetadata 静默刷新指定项目的 Git 元数据与图标来源，不递增用户乐观锁 revision。
 	UpdateRegisteredRepoMetadata(ctx context.Context, repoID string, gitMeta *RepoGitMeta, iconSource string) error
 }
 
 // RepoInspector 定义单项目详情页实时探测 .git、规则文件与项目级技能的可选扩展契约。
 type RepoInspector interface {
+	// InspectRegisteredRepo 实时探测指定项目的物理目录存在性、Git 元数据、规则文件与项目级技能，refreshIcon 控制是否刷新图标缓存。
 	InspectRegisteredRepo(ctx context.Context, repoID string, refreshIcon bool) (*RegisteredRepoInspection, error)
 }
 

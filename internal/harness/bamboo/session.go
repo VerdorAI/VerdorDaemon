@@ -32,17 +32,17 @@ import (
 // [contracts.CompactableSession] 与 [contracts.PlanSyncableSession]（依据 design/0067 §3.5、design/0075），
 // 将进程内 `bamboo-agent` 流式 ReAct 循环桥接为 VerdorDaemon 规范化事件流。
 type BambooSession struct {
-	cfgMgr         contracts.ConfigManager
-	clientBuilder  platformai.ClientBuilder
-	platformRunner *platformai.Runner
-	modelCatalog   *modelcatalog.Catalog
+	cfgMgr                contracts.ConfigManager
+	clientBuilder         platformai.ClientBuilder
+	platformRunner        *platformai.Runner
+	modelCatalog          *modelcatalog.Catalog
 	proxyClientFn         func() *http.Client
 	proxyMgrFn            func() *netproxy.Manager
 	supportsSessionResume bool
 	opts                  contracts.OpenSessionOptions
-	sessionStore   *bambooagent.MemoryStore
-	storeKey       string
-	planTracker    *plan.Tracker
+	sessionStore          *bambooagent.MemoryStore
+	storeKey              string
+	planTracker           *plan.Tracker
 
 	events chan contracts.CanonicalEvent
 
@@ -98,18 +98,22 @@ func newBambooSession(
 	return sess
 }
 
+// Kind 实现 [contracts.HarnessSession]，返回内生引擎类型 HARNESS_KIND_BAMBOO。
 func (s *BambooSession) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_BAMBOO
 }
 
+// Capabilities 实现 [contracts.HarnessSession]，返回当前 Bamboo 会话的能力位图。
 func (s *BambooSession) Capabilities() *corev1.HarnessCapabilities {
 	return bambooCapabilities(s != nil && s.supportsSessionResume)
 }
 
+// ExternalSessionID 实现 [contracts.HarnessSession]，返回进程内 MemoryStore 的会话键。
 func (s *BambooSession) ExternalSessionID() string {
 	return s.storeKey
 }
 
+// Events 实现 [contracts.HarnessSession]，返回只读规范事件通道。
 func (s *BambooSession) Events() <-chan contracts.CanonicalEvent {
 	return s.events
 }
@@ -355,10 +359,12 @@ type boundarySteerHook struct {
 	pending atomic.Bool
 }
 
+// Event 实现 [bambooagent.Hook]，绑定至每次 ReAct 迭代开始前的 HookPreIteration 钩子点。
 func (*boundarySteerHook) Event() bambooagent.HookEvent {
 	return bambooagent.HookPreIteration
 }
 
+// Execute 实现 [bambooagent.Hook]，在存在待处理边界插队且非首轮迭代时返回 Deny 让出 ReAct 循环。
 func (h *boundarySteerHook) Execute(_ context.Context, step bambooagent.HookContext) (*bambooagent.HookResult, error) {
 	// 首次请求必须执行。后续迭代开始前，上游已将上一小轮的全部工具结果写入历史。
 	// Deny 只让 ReAct 循环正常退出，不取消上下文或触碰正在执行的工具。
@@ -881,6 +887,7 @@ func newToolTrackingBambooClient(
 	}
 }
 
+// Chat 实现 [bamboo.BambooClient]，包装底层流式事件以截取完整的 tool_use 块与真实 L0 ToolCallID。
 func (c *toolTrackingBambooClient) Chat(
 	ctx context.Context,
 	messages []bamboo.BambooMessage,
@@ -935,6 +942,7 @@ func (c *toolTrackingBambooClient) Chat(
 	return out, nil
 }
 
+// Complete 实现 [bamboo.BambooClient]，直接透传非流式补全请求至底层客户端。
 func (c *toolTrackingBambooClient) Complete(
 	ctx context.Context,
 	messages []bamboo.BambooMessage,

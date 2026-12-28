@@ -301,6 +301,7 @@ func (p *codexMuxPool) retireDrainedConn(c *codexMuxConn) {
 	}
 }
 
+// InvalidateAll 清空全部复用桶并将已有长连接标记为排空态，无活跃线程的连接立即关闭。
 func (p *codexMuxPool) InvalidateAll() {
 	p.mu.Lock()
 	var toClose []*codexMuxConn
@@ -322,6 +323,7 @@ func (p *codexMuxPool) InvalidateAll() {
 	}
 }
 
+// LiveProcessCount 返回复用桶与排空集中当前未关闭的去重 Codex 常驻进程总数。
 func (p *codexMuxPool) LiveProcessCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -343,6 +345,7 @@ func (p *codexMuxPool) LiveProcessCount() int {
 	return count
 }
 
+// EvictIdle 按空闲时长阈值与强制淘汰数回收无活跃线程的 Codex 复用进程并返回实际关闭数量。
 func (p *codexMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, forceCount int) int {
 	if ctx == nil {
 		ctx = context.Background()
@@ -405,6 +408,7 @@ func (p *codexMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, for
 	return len(toEvict)
 }
 
+// InspectAndReclaimFDs 巡检池中各 Codex 进程的打开文件描述符数，超软上限者转排空并按需立即回收。
 func (p *codexMuxPool) InspectAndReclaimFDs(ctx context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus {
 	p.mu.Lock()
 	var snap []struct {
@@ -471,6 +475,7 @@ func (p *codexMuxPool) InspectAndReclaimFDs(ctx context.Context, softMaxFDs int)
 	return out
 }
 
+// ForceCloseProcess 按进程键定位并立即摘除关闭指定的 Codex 复用进程。
 func (p *codexMuxPool) ForceCloseProcess(ctx context.Context, processKey string) bool {
 	trimmed := strings.TrimSpace(processKey)
 	if trimmed == "" {
@@ -503,6 +508,7 @@ func (p *codexMuxPool) ForceCloseProcess(ctx context.Context, processKey string)
 	return true
 }
 
+// Close 关闭整个 Codex 复用池并终止所有常驻及排空中的 app-server 子进程。
 func (p *codexMuxPool) Close(ctx context.Context) error {
 	p.mu.Lock()
 	p.closed = true
@@ -535,13 +541,13 @@ type codexMuxConn struct {
 	accountID    string
 	codexHomeDir string
 	pool         *codexMuxPool
-	sup        *supervisor.ProcessSupervisor
-	mp         *supervisor.ManagedProcess
-	stdin      *os.File
-	stdout     *os.File
-	stderr     *os.File
-	stderrTail *tailBuffer
-	onExit     func(*codexMuxConn)
+	sup          *supervisor.ProcessSupervisor
+	mp           *supervisor.ManagedProcess
+	stdin        *os.File
+	stdout       *os.File
+	stderr       *os.File
+	stderrTail   *tailBuffer
+	onExit       func(*codexMuxConn)
 
 	writeMu sync.Mutex
 

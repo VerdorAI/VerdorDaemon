@@ -28,43 +28,43 @@ const (
 
 // PurifiedContinuationSnapshot 是跨渠道接续预览、摘要与正式提交共享的净化单一真源。
 type PurifiedContinuationSnapshot struct {
-	SessionID               string
-	SourceSegmentID         uint64
-	HistoryVersion          string
-	PurifiedContentSHA256   string
-	IncludedTurnCount       uint32
-	CutoffTurnID            string
-	CutoffSeq               uint64
-	FirstSourceMessageID    string
-	LastSourceMessageID     string
-	Turns                   []PurifiedContinuationTurn
-	Records                 []*corev1.ContinuationPreviewRecord
-	Exclusions              *corev1.ContinuationExclusionSummary
-	HistoryAttachments      []*corev1.ContinuationAttachmentCandidate
-	SelectedAttachments     []PurifiedSelectedAttachment
-	IncludedAttachmentNames []string
-	OmittedAttachmentNames  []string
-	FullTranscriptBody      string
+	SessionID               string                                    // 所属会话 ID
+	SourceSegmentID         uint64                                    // 净化取样时的源运行段编号
+	HistoryVersion          string                                    // 净化内容版本标识（用于预览与提交一致性校验）
+	PurifiedContentSHA256   string                                    // 净化后全文内容的 SHA-256 十六进制摘要
+	IncludedTurnCount       uint32                                    // 纳入本次接续的有效历史对话回合数
+	CutoffTurnID            string                                    // 纳入接续范围的截止回合 ID
+	CutoffSeq               uint64                                    // 纳入接续范围的截止事件序号
+	FirstSourceMessageID    string                                    // 纳入接续范围的首条源消息 ID
+	LastSourceMessageID     string                                    // 纳入接续范围的末条源消息 ID
+	Turns                   []PurifiedContinuationTurn                // 按顺序排列的净化后对话轮次列表
+	Records                 []*corev1.ContinuationPreviewRecord       // 供前端分页预览的扁平化净化记录列表
+	Exclusions              *corev1.ContinuationExclusionSummary      // 净化阶段剔除或脱敏内容的统计摘要
+	HistoryAttachments      []*corev1.ContinuationAttachmentCandidate // 历史消息中扫描出的可选附件候选清单
+	SelectedAttachments     []PurifiedSelectedAttachment              // 通过安全与目标能力校验的已勾选附件列表
+	IncludedAttachmentNames []string                                  // 实际随接续投递的附件文件名列表
+	OmittedAttachmentNames  []string                                  // 因未勾选、超限或目标不支持而省略的附件文件名列表
+	FullTranscriptBody      string                                    // 拼装完成可直接供全文模式投递或摘要模式输入的净化全文
 }
 
 // PurifiedContinuationTurn 表示净化后的单个有序对话轮次。
 type PurifiedContinuationTurn struct {
-	TurnNumber  uint32
-	TurnID      string
-	Interrupted bool
-	Records     []*corev1.ContinuationPreviewRecord
+	TurnNumber  uint32                              // 净化后从 1 递增的逻辑轮次编号
+	TurnID      string                              // 原始会话回合 ID
+	Interrupted bool                                // 标识该轮次是否曾被中断未完整结算
+	Records     []*corev1.ContinuationPreviewRecord // 归属于该轮次的有序净化内容记录列表
 }
 
 // PurifiedSelectedAttachment 描述经用户显式勾选且通过本机安全与目标能力校验的历史附件。
 type PurifiedSelectedAttachment struct {
-	AttachmentKey string
-	MessageID     string
-	TurnNumber    uint32
-	Name          string
-	MimeType      string
-	Kind          corev1.AttachmentKind
-	LocalPath     string
-	SizeBytes     uint64
+	AttachmentKey string                // 附件在本次快照内的唯一选择键
+	MessageID     string                // 来源消息 ID
+	TurnNumber    uint32                // 来源逻辑轮次编号
+	Name          string                // 附件原始文件名
+	MimeType      string                // 附件 MIME 类型
+	Kind          corev1.AttachmentKind // 附件载体分流类型（图片 / 文件链接 / 内联文件）
+	LocalPath     string                // 经安全边界校验的本机物理绝对路径
+	SizeBytes     uint64                // 附件字节大小
 }
 
 var (

@@ -18,8 +18,9 @@ import (
 // ==============================
 
 // LocalPeerSessionVerifier 在本地传输握手成功后核验对端进程实例、登录用户、
-// 图形登录会话归属与锁屏状态（C3），严禁依赖客户端请求头自报身份。
+// 图形登录会话归属与锁屏状态（design/0062），严禁依赖客户端请求头自报身份。
 type LocalPeerSessionVerifier interface {
+	// VerifyPeer 按内核提取的对端 PID/UID/GID 核验其是否属于当前登录用户的本机活跃图形会话。
 	VerifyPeer(ctx context.Context, pid int32, uid, gid uint32) contracts.LocalPeerInfo
 }
 
@@ -34,7 +35,7 @@ func (f LocalPeerSessionVerifierFunc) VerifyPeer(ctx context.Context, pid int32,
 // LocalPeerAuthInfo 实现 gRPC [credentials.AuthInfo]，在 UDS / Named Pipe 服务端握手后
 // 不可篡改地保存从操作系统内核采集到的对端身份证明。
 type LocalPeerAuthInfo struct {
-	Info contracts.LocalPeerInfo
+	Info contracts.LocalPeerInfo // 内核对端校验结果（含验证状态、PID/UID 与拒绝原因）
 }
 
 // AuthType 返回传输认证类型标识。
@@ -85,10 +86,12 @@ type localPeerTransportCredentials struct {
 	verifier LocalPeerSessionVerifier
 }
 
+// ClientHandshake 实现 [credentials.TransportCredentials]，本机客户端侧直接透传原始连接。
 func (c *localPeerTransportCredentials) ClientHandshake(_ context.Context, _ string, rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	return rawConn, LocalPeerAuthInfo{}, nil
 }
 
+// ServerHandshake 实现 [credentials.TransportCredentials]，在服务端提取内核对端 PID/UID/GID 并生成不可篡改的 [LocalPeerAuthInfo]。
 func (c *localPeerTransportCredentials) ServerHandshake(rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), peerVerifyTimeout)
 	defer cancel()
@@ -106,6 +109,7 @@ func (c *localPeerTransportCredentials) ServerHandshake(rawConn net.Conn) (net.C
 	return rawConn, LocalPeerAuthInfo{Info: info}, nil
 }
 
+// Info 实现 [credentials.TransportCredentials]，返回 local-peercred 传输协议描述。
 func (c *localPeerTransportCredentials) Info() credentials.ProtocolInfo {
 	return credentials.ProtocolInfo{
 		SecurityProtocol: "local-peercred",
@@ -113,10 +117,12 @@ func (c *localPeerTransportCredentials) Info() credentials.ProtocolInfo {
 	}
 }
 
+// Clone 实现 [credentials.TransportCredentials]，返回共享同一 verifier 的凭据副本。
 func (c *localPeerTransportCredentials) Clone() credentials.TransportCredentials {
 	return &localPeerTransportCredentials{verifier: c.verifier}
 }
 
+// OverrideServerName 实现 [credentials.TransportCredentials]，本机内核凭据无需覆写服务端域名。
 func (c *localPeerTransportCredentials) OverrideServerName(string) error {
 	return nil
 }

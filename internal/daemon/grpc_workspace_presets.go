@@ -11,6 +11,10 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// ==============================
+// 导出虚拟工作区预设 gRPC 处理器（design/0051）
+// ==============================
+
 // ListWorkspacePresets 返回本设备全部有序清单，不读取目录或创建投影。
 func (s *ProjectServer) ListWorkspacePresets(ctx context.Context, _ *corev1.ListWorkspacePresetsRequest) (*corev1.ListWorkspacePresetsResponse, error) {
 	pm, ok := s.pm.(contracts.WorkspacePresetManager)
@@ -91,6 +95,10 @@ func (s *ProjectServer) AddWorkspaceToSession(ctx context.Context, req *corev1.A
 	}
 	return out, nil
 }
+
+// ==============================
+// 私有工作区预设线协议投影辅助
+// ==============================
 
 func presetProto(p *contracts.WorkspacePresetRecord) *corev1.WorkspacePreset {
 	return &corev1.WorkspacePreset{

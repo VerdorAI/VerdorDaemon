@@ -37,9 +37,9 @@ type StorageReconcileCheckpoint struct {
 // AntigravityParentLink 记录 conversation_summaries.db 中子代理与父会话的归属关系，
 // 供升级自愈扫描保护活跃会话名下的 SubAgent 子轨迹不被误判为孤儿（BUG 0197）。
 type AntigravityParentLink struct {
-	ConversationID string
-	ParentID       string
-	SpawnerID      string
+	ConversationID string // Antigravity 内部子会话或轨迹标识
+	ParentID       string // 关联的父对话 ID
+	SpawnerID      string // 发起派生该子轨迹的调用者会话 ID
 }
 
 // StorageReconcileStore 定义升级后无感自动清理 Antigravity 存量垃圾所需的持久化接口。

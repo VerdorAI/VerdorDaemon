@@ -16,8 +16,9 @@ import (
 
 // ==============================
 // 外部执行引擎跨渠道对话接续能力实现（design/0050 §2.5）
-// 首批开放：Codex、Pi、Antigravity (仅 ACP 模式)；第二批：Claude Code（接口预置、白名单待第二批开放）。
 // ==============================
+
+// 首批开放：Codex、Pi、Antigravity（仅 ACP 模式）；第二批：Claude Code（接口预置、白名单待第二批开放）。
 
 var (
 	_ harness.ContinuationDriver = (*CodexDriver)(nil)

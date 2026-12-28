@@ -146,10 +146,12 @@ func newClaudeSession(sup *supervisor.ProcessSupervisor, cfg claudeLaunchConfig)
 	return s
 }
 
+// Kind 实现 [contracts.HarnessSession]，返回 Claude Code 引擎枚举类型。
 func (s *claudeSession) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE
 }
 
+// Capabilities 实现 [contracts.HarnessSession]，返回结合当前隔离档案动态计算的 Claude Code 能力位图。
 func (s *claudeSession) Capabilities() *corev1.HarnessCapabilities {
 	skillIso := s.launchCfg.IsoProfile != nil && s.launchCfg.IsoProfile.SupportsSkillIsolation
 	mcpOv := s.launchCfg.IsoProfile != nil && s.launchCfg.IsoProfile.SupportsMCPOverride
@@ -183,10 +185,12 @@ func (s *claudeSession) StopBackgroundTask(ctx context.Context, externalTaskID s
 	return nil
 }
 
+// ExternalSessionID 实现 [contracts.HarnessSession]，返回当前绑定的 Claude 外部会话标识。
 func (s *claudeSession) ExternalSessionID() string {
 	return s.emitter.ExternalSessionID()
 }
 
+// Events 实现 [contracts.HarnessSession]，返回只读规范事件流通道。
 func (s *claudeSession) Events() <-chan contracts.CanonicalEvent {
 	return s.emitter.Events()
 }
@@ -210,10 +214,12 @@ func (s *claudeSession) SyncPlansState(plans []*corev1.SessionPlanSnapshot) {
 	}
 }
 
+// RollbackStrategy 实现 [contracts.RollbackCapableSession]，返回 Claude Code 原生无损回退策略。
 func (s *claudeSession) RollbackStrategy() contracts.RollbackStrategy {
 	return s.rollbackStrat
 }
 
+// PoolMetadata 实现 [contracts.PoolMetadataSession]，返回独占子进程的 OS PID 与进程键元数据。
 func (s *claudeSession) PoolMetadata() contracts.HarnessPoolMetadata {
 	s.stateMu.Lock()
 	proc := s.proc
@@ -234,6 +240,7 @@ func (s *claudeSession) PoolMetadata() contracts.HarnessPoolMetadata {
 	}
 }
 
+// ConfigOptions 实现 [contracts.ConfigOptionsSession]，返回当前 Claude 会话动态配置项的深拷贝。
 func (s *claudeSession) ConfigOptions() []*corev1.SessionConfigOption {
 	s.stateMu.Lock()
 	opts := contracts.CloneSessionConfigOptions(s.configOptions)
@@ -241,6 +248,7 @@ func (s *claudeSession) ConfigOptions() []*corev1.SessionConfigOption {
 	return opts
 }
 
+// SetConfigOption 实现 [contracts.ConfigOptionsSession]，通过控制帧或会话态更新模型、思考深度或权限模式。
 func (s *claudeSession) SetConfigOption(
 	ctx context.Context,
 	optionID string,
@@ -338,6 +346,7 @@ func (s *claudeSession) SetConfigOption(
 	}
 }
 
+// ListSlashCommands 实现 [contracts.SlashCommandsSession]，返回握手阶段发现的可用斜杠命令副本列表。
 func (s *claudeSession) ListSlashCommands(_ context.Context) ([]*corev1.SlashCommandInfo, error) {
 	s.stateMu.Lock()
 	cmds := make([]*corev1.SlashCommandInfo, 0, len(s.slashCommands))
@@ -357,6 +366,7 @@ func (s *claudeSession) ListSlashCommands(_ context.Context) ([]*corev1.SlashCom
 	return cmds, nil
 }
 
+// ExecuteSlashCommand 实现 [contracts.SlashCommandsSession]，规范化斜杠前缀并作为新回合提交执行。
 func (s *claudeSession) ExecuteSlashCommand(ctx context.Context, rawInput string) (bool, string, error) {
 	trimmed := strings.TrimSpace(rawInput)
 	if trimmed == "" {
@@ -371,6 +381,7 @@ func (s *claudeSession) ExecuteSlashCommand(ctx context.Context, rawInput string
 	return false, "", nil
 }
 
+// StartTurn 实现 [contracts.HarnessSession]，编码用户输入帧并写入 Claude 双向 stream-json 通道。
 func (s *claudeSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -442,10 +453,12 @@ func (s *claudeSession) StartTurn(ctx context.Context, input contracts.TurnInput
 	}, nil
 }
 
+// Steer 实现 [contracts.HarnessSession]，Claude stream-json 暂不支持同轮插入，返回 [contracts.ErrUnsupported]。
 func (s *claudeSession) Steer(_ context.Context, _ string) error {
 	return fmt.Errorf("%w: claude stream-json does not support mid-turn steer", contracts.ErrUnsupported)
 }
 
+// FollowUp 实现 [contracts.HarnessSession]，Claude 追问统一由宿主排队，返回 [contracts.ErrUnsupported]。
 func (s *claudeSession) FollowUp(_ context.Context, _ string) error {
 	return fmt.Errorf("%w: claude stream-json does not support native follow-up queue", contracts.ErrUnsupported)
 }
@@ -521,6 +534,7 @@ func (s *claudeSession) IsUnusable() bool {
 	return s.closed || s.boundary.unsafe
 }
 
+// Interrupt 实现 [contracts.HarnessSession]，发送 interrupt 控制帧并异步挂起宽限超时强杀兜底。
 func (s *claudeSession) Interrupt(ctx context.Context, turnID string, _ string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -586,6 +600,7 @@ func (s *claudeSession) Interrupt(ctx context.Context, turnID string, _ string) 
 	return nil
 }
 
+// ResolveApproval 实现 [contracts.HarnessSession]，将人工审批裁决封装为 control_response 写回 Claude。
 func (s *claudeSession) ResolveApproval(_ context.Context, approvalID string, decision contracts.ApprovalDecision) error {
 	trimmedID := strings.TrimSpace(approvalID)
 	s.stateMu.Lock()
@@ -634,6 +649,7 @@ func (s *claudeSession) ResolveApproval(_ context.Context, approvalID string, de
 	})
 }
 
+// Close 实现 [contracts.HarnessSession]，幂等关闭标准输入、回收后台观测与隔离进程树并收敛事件流。
 func (s *claudeSession) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()

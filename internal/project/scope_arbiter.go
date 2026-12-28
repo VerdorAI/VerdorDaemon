@@ -800,17 +800,20 @@ type parentActiveScope struct {
 }
 
 type resourceExhaustedError struct {
-	msg string
+	msg string // 资源配额耗尽的诊断描述文本
 }
 
+// Error 返回资源配额耗尽的错误消息。
 func (e *resourceExhaustedError) Error() string {
 	return e.msg
 }
 
+// Unwrap 暴露 [ErrResourceExhausted] 哨兵错误以支持 [errors.Is] 判定。
 func (e *resourceExhaustedError) Unwrap() error {
 	return ErrResourceExhausted
 }
 
+// GRPCStatus 将配额耗尽错误映射为标准 [codes.ResourceExhausted] gRPC 状态。
 func (e *resourceExhaustedError) GRPCStatus() *status.Status {
 	return status.New(codes.ResourceExhausted, e.msg)
 }

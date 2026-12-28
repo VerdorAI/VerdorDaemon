@@ -31,18 +31,23 @@ const (
 	skippedPrefixNonRegular    = "non-regular:"
 )
 
-// ArchiveErrorKind 描述归档快照失败的受控分类，供上层映射为结构化 google.rpc.ErrorInfo（design/0042 · BUG 0162 · BUG 0185）。
+// ==============================
+// 导出归档快照错误分类、结构体与捕获入口（design/0042）
+// ==============================
+
+// ArchiveErrorKind 描述归档快照失败的受控分类，供上层映射为结构化 google.rpc.ErrorInfo（design/0042 · design/0079）。
 type ArchiveErrorKind string
 
+// 归档快照受控错误分类枚举常量。
 const (
-	ArchiveErrNestedRepo      ArchiveErrorKind = "nested_repo"
-	ArchiveErrUnsupportedFile ArchiveErrorKind = "unsupported_file"
-	ArchiveErrPatchTooLarge   ArchiveErrorKind = "patch_too_large"
-	ArchiveErrTimeout         ArchiveErrorKind = "timeout"
-	ArchiveErrMissingDir      ArchiveErrorKind = "missing_dir"
-	ArchiveErrMergeConflict   ArchiveErrorKind = "merge_conflict"
-	ArchiveErrUnbornHead      ArchiveErrorKind = "unborn_head"
-	ArchiveErrFailed          ArchiveErrorKind = "failed"
+	ArchiveErrNestedRepo      ArchiveErrorKind = "nested_repo"      // 命中未跟踪嵌套 Git 仓库
+	ArchiveErrUnsupportedFile ArchiveErrorKind = "unsupported_file" // 命中非 UTF-8、越界或非法路径
+	ArchiveErrPatchTooLarge   ArchiveErrorKind = "patch_too_large"  // 生成补丁或命令输出超过 16 MiB 上限
+	ArchiveErrTimeout         ArchiveErrorKind = "timeout"          // 快照采集或检查超时
+	ArchiveErrMissingDir      ArchiveErrorKind = "missing_dir"      // 目标工作树目录已不存在
+	ArchiveErrMergeConflict   ArchiveErrorKind = "merge_conflict"   // 索引存在未解决的合并或变基冲突
+	ArchiveErrUnbornHead      ArchiveErrorKind = "unborn_head"      // 仓库处于尚无首次提交的空分支态
+	ArchiveErrFailed          ArchiveErrorKind = "failed"           // 其余底层 Git 执行异常
 )
 
 // ErrorReason 将受控快照错误分类映射为统一的全局结构化错误原因码（design/0079 · BUG 0185）。
@@ -68,14 +73,15 @@ func (k ArchiveErrorKind) ErrorReason() contracts.ErrorReason {
 }
 
 // ArchiveSnapshotError 携带归档快照失败分类、相对路径与经脱敏的底层工程详情，
-// 避免调用方依赖英文错误文案匹配（design/0042 · BUG 0162 · BUG 0185）。
+// 避免调用方依赖英文错误文案匹配（design/0042 · design/0079）。
 type ArchiveSnapshotError struct {
-	Kind   ArchiveErrorKind
-	Path   string
-	Detail string
-	Err    error
+	Kind   ArchiveErrorKind // 受控失败分类标识
+	Path   string           // 触发失败的相关工作区相对路径（可选）
+	Detail string           // 经脱敏的底层工程诊断摘要（可选）
+	Err    error            // 底层原始错误（供 errors.Unwrap 追踪）
 }
 
+// Error 返回携带失败分类、路径与脱敏详情的可读错误文本。
 func (e *ArchiveSnapshotError) Error() string {
 	if e == nil {
 		return ""
@@ -95,7 +101,12 @@ func (e *ArchiveSnapshotError) Error() string {
 	return base
 }
 
+// Unwrap 返回被包装的底层原始错误。
 func (e *ArchiveSnapshotError) Unwrap() error { return e.Err }
+
+// ==============================
+// 私有归档 Git 执行与有界缓冲辅助
+// ==============================
 
 func isNonDiscardableSkipDigest(digest string) bool {
 	return strings.HasPrefix(digest, skippedPrefixNestedRepo) ||
@@ -114,6 +125,7 @@ type archiveOutput struct {
 	overflow bool
 }
 
+// Write 实现 [io.Writer]，在累计输出超过 16 MiB 上限时标记溢出并返回 [ArchiveErrPatchTooLarge]。
 func (b *archiveOutput) Write(p []byte) (int, error) {
 	if b.buf.Len()+len(p) > archivePatchLimit {
 		b.overflow = true
@@ -129,6 +141,7 @@ type boundedBuffer struct {
 	truncated bool
 }
 
+// Write 实现 [io.Writer]，在上限内追加 stderr 字节，超限后静默吞掉剩余字节防管道死锁。
 func (b *boundedBuffer) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -147,6 +160,7 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// String 返回按合法 UTF-8 尾部对齐并清洗后的缓冲文本。
 func (b *boundedBuffer) String() string {
 	raw := b.buf.Bytes()
 	if len(raw) == 0 {

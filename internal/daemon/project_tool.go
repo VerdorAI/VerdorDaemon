@@ -44,10 +44,10 @@ type ProjectMountBatchItem struct {
 	BaseRef            string `json:"base_ref,omitempty"`             // 可选：新建 Worktree 的基线引用
 
 	// 以下非白名单路径字段仅用于安全拦截：严禁借子项绕过 registered_repos 白名单。
-	ForbiddenPath          string `json:"path,omitempty"`
-	ForbiddenOriginPath    string `json:"origin_root_path,omitempty"`
-	ForbiddenWorkspaceRoot string `json:"workspace_root,omitempty"`
-	ForbiddenDirectory     string `json:"directory,omitempty"`
+	ForbiddenPath          string `json:"path,omitempty"`             // 禁用字段：禁止绕过项目库白名单直接传原始路径
+	ForbiddenOriginPath    string `json:"origin_root_path,omitempty"` // 禁用字段：禁止绕过项目库白名单直接传原始仓库根路径
+	ForbiddenWorkspaceRoot string `json:"workspace_root,omitempty"`   // 禁用字段：禁止绕过项目库白名单直接传工作区根路径
+	ForbiddenDirectory     string `json:"directory,omitempty"`        // 禁用字段：禁止绕过项目库白名单直接传裸目录路径
 }
 
 // ProjectMountToolRequest 描述 AI 调用 request_project_mount 时提交的结构化 JSON 入参。
@@ -69,10 +69,10 @@ type ProjectMountToolRequest struct {
 	Reason             string                  `json:"reason"`                         // AI 发起本次拓扑变更的原因说明（面向审批卡展示）
 
 	// 以下非白名单路径字段仅用于安全拦截：严禁 AI 通过原始磁盘路径绕过 registered_repos 白名单。
-	ForbiddenPath          string `json:"path,omitempty"`
-	ForbiddenOriginPath    string `json:"origin_root_path,omitempty"`
-	ForbiddenWorkspaceRoot string `json:"workspace_root,omitempty"`
-	ForbiddenDirectory     string `json:"directory,omitempty"`
+	ForbiddenPath          string `json:"path,omitempty"`             // 禁用字段：禁止绕过项目库白名单直接传原始路径
+	ForbiddenOriginPath    string `json:"origin_root_path,omitempty"` // 禁用字段：禁止绕过项目库白名单直接传原始仓库根路径
+	ForbiddenWorkspaceRoot string `json:"workspace_root,omitempty"`   // 禁用字段：禁止绕过项目库白名单直接传工作区根路径
+	ForbiddenDirectory     string `json:"directory,omitempty"`        // 禁用字段：禁止绕过项目库白名单直接传裸目录路径
 }
 
 // ProjectMountToolResult 封装 request_project_mount 审批裁决后的工具返回结果。
@@ -619,10 +619,10 @@ func (p *DaemonCorePool) registerProjectMountApproval(
 // ExecuteProjectMountTool 同步执行内置受控工具 request_project_mount：
 //   - 顶层会话：强制经 PendingApproval 审批闭环；
 //   - SubSession（配置了 ScopeArbiter）：
-//     - ScopeDecisionDenied → 立即返回 PermissionDenied（零审批卡）；
-//     - ScopeDecisionAutoAllow → 免审批直通执行并热刷子会话活 ACP allowedPaths 与拓扑通知；
-//     - ScopeDecisionNeedsApproval → 挂起 expands_parent_scope=true 审批，双路由至父子会话，
-//       允许后执行 Check-at-Resolve + ScopeArbiter.ExecuteSyncExpand 父子同开。
+//   - ScopeDecisionDenied → 立即返回 PermissionDenied（零审批卡）；
+//   - ScopeDecisionAutoAllow → 免审批直通执行并热刷子会话活 ACP allowedPaths 与拓扑通知；
+//   - ScopeDecisionNeedsApproval → 挂起 expands_parent_scope=true 审批，双路由至父子会话，
+//     允许后执行 Check-at-Resolve + ScopeArbiter.ExecuteSyncExpand 父子同开。
 func (p *DaemonCorePool) ExecuteProjectMountTool(
 	ctx context.Context,
 	sessionID string,
@@ -1490,6 +1490,7 @@ type projectAwareToolRuntime struct {
 
 var _ contracts.PluginToolApprovalChecker = (*projectAwareToolRuntime)(nil)
 
+// ToolRequiresApproval 实现 [contracts.PluginToolApprovalChecker]，将审批判定委托给底层插件工具运行时。
 func (r *projectAwareToolRuntime) ToolRequiresApproval(ctx context.Context, workspaceRoot, qualifiedName, inputJSON string) bool {
 	if r == nil || r.delegate == nil {
 		return false
@@ -1500,6 +1501,7 @@ func (r *projectAwareToolRuntime) ToolRequiresApproval(ctx context.Context, work
 	return false
 }
 
+// ListAITools 实现 [contracts.PluginToolRuntime]，聚合插件工具与当前会话可用的虚拟项目/子会话内建工具清单。
 func (r *projectAwareToolRuntime) ListAITools(ctx context.Context, workspaceRoot string) ([]contracts.PluginToolSpec, error) {
 	var tools []contracts.PluginToolSpec
 	if r.delegate != nil {
@@ -1518,6 +1520,7 @@ func (r *projectAwareToolRuntime) ListAITools(ctx context.Context, workspaceRoot
 	return tools, nil
 }
 
+// ExecuteAITool 实现 [contracts.PluginToolRuntime]，分派虚拟项目/子会话内建工具调用或按插件策略执行外置插件工具。
 func (r *projectAwareToolRuntime) ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qualifiedName, inputJSON string) (string, error) {
 	switch qualifiedName {
 	case ToolNameListRegisteredRepos:

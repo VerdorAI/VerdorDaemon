@@ -1,8 +1,8 @@
-// Package supervisor 为 VerdorDaemon 提供进程组与会话隔离、受管子进程追踪、先优雅后强杀的进程树回收以及跨代际孤儿进程清理能力。
+// Package supervisor 为 VerdorDaemon 提供进程组与会话隔离、受管子进程追踪、先优雅后强杀的进程树回收、跨代际孤儿进程清理以及跨平台打开文件描述符可观测性能力。
 //
-// 本包依据 spec/0010、spec/0017、design/0003、research/0002 与 research/0003 位于宿主进程管理层，
-// 供 `internal/app`、`internal/background` 与外部 Harness 驱动等模块复用，
-// 用于确保会话退出或守护进程异常重启后不会遗留失控子进程树。
+// 本包依据 spec/0010、spec/0017、design/0003、research/0002、research/0003 并遵守 incidents/0013 与 incidents/0019 的平台与防泄漏防线，
+// 位于宿主进程管理层，供 `internal/app`、`internal/background` 与外部 Harness 驱动等模块复用，
+// 用于确保会话退出或守护进程异常重启后不会遗留失控子进程树，并为运行期诊断提供零子进程开销的 FD 计数采集。
 //
 // # 核心类型与职责
 //
@@ -11,6 +11,7 @@
 //   - [ManagedProcess]：表示受监督的进程组句柄，提供 [ManagedProcess.Wait] 与 [ManagedProcess.Kill] 生命周期操作。
 //   - [ProcessRecord]：记录落盘的进程元数据（PID、PGID、启动时间戳及平台启动标记、代际与会话归属）。
 //   - [ConfigureCommand]：在进程启动前直接向 `*exec.Cmd` 注入跨平台会话或进程组隔离属性，供外部启动器复用。
+//   - [ProcessOpenFDCount] 与 [ProcessOpenFileSoftLimit]：纯 Go 零 CGO 采集指定 OS 进程打开文件描述符计数（macOS 经 `SYS_PROC_INFO` `PROC_PIDLISTFDS`、Linux 读 `/proc/<pid>/fd`）与当前进程 `RLIMIT_NOFILE` 软上限（incidents/0019）。
 //
 // # 典型用法
 //
@@ -33,10 +34,11 @@
 // # 跨平台隔离与回收语义
 //
 // 在 Unix 平台，[ConfigureCommand] 与 [ProcessSupervisor.StartCommand] 通过设置 `Setsid` 为子进程创建独立会话与进程组（可选附带控制终端 `Setctty`），
-// 终止时向 `-pgid` 发送 `SIGTERM` 与 `SIGHUP`，并在等待宽限窗口后升级为 `SIGKILL`。
+// 终止时向 `-pgid` 发送 `SIGTERM` 与 `SIGHUP`，并在等待宽限窗口（默认 [DefaultGracePeriod] 2 秒）后升级为 `SIGKILL`。
 //
-// 在 Windows 平台，命令以 `CREATE_NEW_PROCESS_GROUP` 启动，并通过 `attachProcessToJob` 尽力绑定至配置了
-// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object；关闭句柄或终止进程时由系统回收整棵进程树。
+// 在 Windows 平台，命令以 `CREATE_NEW_PROCESS_GROUP` 启动；非 PTY 子进程额外附加 `HideWindow` 与 `CREATE_NO_WINDOW`
+// 防止无控制台父进程弹出终端窗口（incidents/0013），而 PTY（ConPTY）子进程严禁附加 `CREATE_NO_WINDOW` 以免破坏伪控制台握手；
+// 同时通过 `attachProcessToJob` 尽力绑定至配置了 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object，关闭句柄或终止进程时由系统回收整棵进程树。
 //
 // # 持久化与防 PID 复用保护
 //

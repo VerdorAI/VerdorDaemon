@@ -11,36 +11,35 @@ import (
 // 应用市场设置、外部发现生态与裁决状态常量（design/0087）
 // ==============================
 
+// 应用市场安全确认策略、外部发现生态、作用域、裁决状态与插件启停归属常量（design/0087 · design/0088）。
 const (
-	DiscoveryTrustModeSafeAuto  = "safe_auto"
-	DiscoveryTrustModeManualAll = "manual_all"
+	DiscoveryTrustModeSafeAuto  = "safe_auto"  // 全局安全自动启用策略（只读技能/兼容扩展自动放行，随仓 MCP/插件仍强制确认）
+	DiscoveryTrustModeManualAll = "manual_all" // 全量人工逐项审批策略
 
-	OriginEcosystemVerdor     = "verdor"
-	OriginEcosystemAgents     = "agents"
-	OriginEcosystemClaudeCode = "claude_code"
-	OriginEcosystemCodex      = "codex"
-	OriginEcosystemCustom     = "custom"
-	OriginEcosystemWorkspace  = "workspace"
+	OriginEcosystemVerdor     = "verdor"      // 幽篁原生插件或内置市场生态
+	OriginEcosystemAgents     = "agents"      // 通用 ~/.agents 标准目录生态
+	OriginEcosystemClaudeCode = "claude_code" // Claude Code 外部标准目录生态
+	OriginEcosystemCodex      = "codex"       // OpenAI Codex 外部标准目录生态
+	OriginEcosystemCustom     = "custom"      // 用户附加只读自定义扫描目录生态
+	OriginEcosystemWorkspace  = "workspace"   // 项目工作区随仓发现生态
 
-	OriginScopeGlobal    = "global"
-	OriginScopeWorkspace = "workspace"
+	OriginScopeGlobal    = "global"    // 宿主机全局级发现作用域
+	OriginScopeWorkspace = "workspace" // 单个工作区级发现作用域
 
-	DiscoveryApprovalActive         = "active"
-	DiscoveryApprovalNeedsApproval  = "needs_approval"
-	DiscoveryApprovalDiscovered     = "discovered"
-	DiscoveryApprovalDisabledByUser = "disabled_by_user"
+	DiscoveryApprovalActive         = "active"           // 已获确认或策略放行并处于激活态
+	DiscoveryApprovalNeedsApproval  = "needs_approval"   // 等待用户显式确认或指纹变更需复审
+	DiscoveryApprovalDiscovered     = "discovered"       // 仅被发现尚未启用的只读能力项
+	DiscoveryApprovalDisabledByUser = "disabled_by_user" // 用户在幽篁侧显式停用（fail-closed）
 
-	ExternalCapabilityKindPlugin       = "plugin"
-	ExternalCapabilityKindMCP          = "mcp"
-	ExternalCapabilityKindSkill        = "skill"
-	ExternalCapabilityKindMarketSource = "market_source"
+	ExternalCapabilityKindPlugin       = "plugin"        // 外部发现插件能力类别
+	ExternalCapabilityKindMCP          = "mcp"           // 外部发现 MCP 服务器能力类别
+	ExternalCapabilityKindSkill        = "skill"         // 外部发现技能文档能力类别
+	ExternalCapabilityKindMarketSource = "market_source" // 本机自动发现外部市场源类别
 
-	// 内置插件启停状态归属模式（design/0088）：
-	// default 跟随版本清单 defaultEnabled 自动切换；explicit 表示用户显式设定，后续升级绝不覆写。
-	PluginEnabledModeDefault  = "default"
-	PluginEnabledModeExplicit = "explicit"
+	PluginEnabledModeDefault  = "default"  // 内置插件跟随版本清单 defaultEnabled 自动切换（design/0088）
+	PluginEnabledModeExplicit = "explicit" // 用户显式手动设定启停，后续版本升级绝不覆写（design/0088）
 
-	MaxCustomDiscoveryDirs = 16
+	MaxCustomDiscoveryDirs = 16 // 允许配置的附加只读自定义扫描目录数量上限
 )
 
 // NormalizePluginEnabledMode 将插件启停归属模式归一化为 "default" 或 "explicit"。
@@ -66,23 +65,23 @@ func NormalizeDiscoveryTrustMode(raw string) string {
 
 // LocalMarketProvidersConfig 控制本机外部助手市场源分生态只读自动接入开关（nil 均默认 true）。
 type LocalMarketProvidersConfig struct {
-	ClaudeCode *bool `json:"claude_code,omitempty"`
-	Codex      *bool `json:"codex,omitempty"`
+	ClaudeCode *bool `json:"claude_code,omitempty"` // 是否自动接入本机 Claude Code 外部市场源
+	Codex      *bool `json:"codex,omitempty"`       // 是否自动接入本机 Codex 外部市场源
 }
 
 // EcosystemCapabilityFlags 控制单一外部标准目录的运行期能力自动识别开关（nil 均默认 true）。
 type EcosystemCapabilityFlags struct {
-	Enabled *bool `json:"enabled,omitempty"`
-	Skills  *bool `json:"skills,omitempty"`
-	Plugins *bool `json:"plugins,omitempty"`
-	Mcp     *bool `json:"mcp,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"` // 该外部生态目录自动识别总开关
+	Skills  *bool `json:"skills,omitempty"`  // 是否识别该生态下的 SKILL.md 技能
+	Plugins *bool `json:"plugins,omitempty"` // 是否识别该生态下的外部插件
+	Mcp     *bool `json:"mcp,omitempty"`     // 是否识别该生态下的 MCP 配置
 }
 
 // EcosystemDiscoveryConfig 聚合各外部生态标准文件夹的运行期自动识别配置（Verdor 核心目录恒定开启不落盘）。
 type EcosystemDiscoveryConfig struct {
-	Agents     *EcosystemCapabilityFlags `json:"agents,omitempty"`
-	ClaudeCode *EcosystemCapabilityFlags `json:"claude_code,omitempty"`
-	Codex      *EcosystemCapabilityFlags `json:"codex,omitempty"`
+	Agents     *EcosystemCapabilityFlags `json:"agents,omitempty"`      // 通用 ~/.agents 与项目 .agents 目录识别开关
+	ClaudeCode *EcosystemCapabilityFlags `json:"claude_code,omitempty"` // Claude Code 目录识别开关
+	Codex      *EcosystemCapabilityFlags `json:"codex,omitempty"`       // OpenAI Codex 目录识别开关
 }
 
 // PluginGrantRecord 在 SQLite 中持久化工作区插件（.verdor/plugins/）、全局及内置插件的哈希锁定信任授权、
@@ -128,27 +127,27 @@ func (c *PluginsConfig) IsEnabled() bool {
 
 // ResolvedEcosystemFlags 表示归一化后的单生态标准目录开关快照。
 type ResolvedEcosystemFlags struct {
-	Enabled bool
-	Skills  bool
-	Plugins bool
-	Mcp     bool
+	Enabled bool // 该生态自动发现是否开启
+	Skills  bool // 是否自动发现技能
+	Plugins bool // 是否自动发现外部插件
+	Mcp     bool // 是否自动发现 MCP 配置
 }
 
 // ResolvedMarketplaceSettings 表示应用全部缺省值后的权威应用市场设置快照（nil-safe）。
 type ResolvedMarketplaceSettings struct {
-	PluginsEnabled        bool
-	AutoUseGlobal         bool
-	DiscoveryTrustMode    string
-	AutoDiscoverWorkspace bool
-	BuiltinMarketEnabled  bool
-	AutoLocalMarkets      bool
-	LocalMarketClaudeCode bool
-	LocalMarketCodex      bool
-	AutoCheckUpdates      bool
-	Agents                ResolvedEcosystemFlags
-	ClaudeCode            ResolvedEcosystemFlags
-	Codex                 ResolvedEcosystemFlags
-	CustomDiscoveryDirs   []string
+	PluginsEnabled        bool                   // 节点插件框架全局总开关
+	AutoUseGlobal         bool                   // 是否自动启用全局标准目录发现的安全只读能力
+	DiscoveryTrustMode    string                 // 归一化后的全局安全确认策略（safe_auto/manual_all）
+	AutoDiscoverWorkspace bool                   // 是否自动扫描工作区随仓技能与扩展
+	BuiltinMarketEnabled  bool                   // 是否启用官方内置插件市场
+	AutoLocalMarkets      bool                   // 是否自动发现本机外部助手市场源
+	LocalMarketClaudeCode bool                   // 是否接入 Claude Code 本机市场源
+	LocalMarketCodex      bool                   // 是否接入 Codex 本机市场源
+	AutoCheckUpdates      bool                   // 是否自动检查已安装扩展更新
+	Agents                ResolvedEcosystemFlags // 归一化后的 .agents 生态识别开关
+	ClaudeCode            ResolvedEcosystemFlags // 归一化后的 Claude Code 生态识别开关
+	Codex                 ResolvedEcosystemFlags // 归一化后的 Codex 生态识别开关
+	CustomDiscoveryDirs   []string               // 清洗后的附加只读扫描目录列表
 }
 
 func resolveBoolDefault(p *bool, def bool) bool {
@@ -253,18 +252,18 @@ func (r ResolvedMarketplaceSettings) ToProto(live *corev1.MarketplaceLiveMetrics
 
 // MarketplaceSettingsPatch 对 settings.json.plugins 执行选择性局部更新（仅非 nil 字段生效）。
 type MarketplaceSettingsPatch struct {
-	PluginsEnabled        *bool
-	AutoUseGlobal         *bool
-	DiscoveryTrustMode    *string
-	AutoDiscoverWorkspace *bool
-	BuiltinMarketEnabled  *bool
-	AutoLocalMarkets      *bool
-	LocalMarketProviders  *LocalMarketProvidersConfig
-	AutoCheckUpdates      *bool
-	AgentsEcosystem       *EcosystemCapabilityFlags
-	ClaudeEcosystem       *EcosystemCapabilityFlags
-	CodexEcosystem        *EcosystemCapabilityFlags
-	CustomDiscoveryDirs   *[]string
+	PluginsEnabled        *bool                       // 可选更新插件框架全局总开关
+	AutoUseGlobal         *bool                       // 可选更新全局标准目录自动启用开关
+	DiscoveryTrustMode    *string                     // 可选更新全局安全确认策略
+	AutoDiscoverWorkspace *bool                       // 可选更新工作区自动发现开关
+	BuiltinMarketEnabled  *bool                       // 可选更新内置官方市场开关
+	AutoLocalMarkets      *bool                       // 可选更新本机外部市场源总开关
+	LocalMarketProviders  *LocalMarketProvidersConfig // 可选局部更新分生态本机市场源开关
+	AutoCheckUpdates      *bool                       // 可选更新扩展自动检查更新开关
+	AgentsEcosystem       *EcosystemCapabilityFlags   // 可选局部更新 .agents 生态识别开关
+	ClaudeEcosystem       *EcosystemCapabilityFlags   // 可选局部更新 Claude Code 生态识别开关
+	CodexEcosystem        *EcosystemCapabilityFlags   // 可选局部更新 Codex 生态识别开关
+	CustomDiscoveryDirs   *[]string                   // 可选整体替换附加自定义只读扫描目录列表
 }
 
 // ExternalDiscoveryOverride 持久化用户在幽篁侧对单条只读外部发现项（或自动发现市场源）的审批与启停决策（SQLite v36）。
@@ -282,9 +281,13 @@ type ExternalDiscoveryOverride struct {
 
 // ExternalDiscoveryOverrideStore 是 [Store] 的可选扩展接口，用于读写 SQLite v36 external_discovery_overrides 表。
 type ExternalDiscoveryOverrideStore interface {
+	// UpsertExternalDiscoveryOverride 幂等写入或更新单条外部发现项的审批指纹锁与启停覆盖记录。
 	UpsertExternalDiscoveryOverride(ctx context.Context, rec *ExternalDiscoveryOverride) (*ExternalDiscoveryOverride, error)
+	// GetExternalDiscoveryOverride 按 (workspaceRoot, originKey) 查询外部发现覆盖记录；不存在返回 nil, nil。
 	GetExternalDiscoveryOverride(ctx context.Context, workspaceRoot, originKey string) (*ExternalDiscoveryOverride, error)
+	// ListExternalDiscoveryOverrides 列出指定工作区（或空串表示全局）下的全部外部发现决策覆盖记录。
 	ListExternalDiscoveryOverrides(ctx context.Context, workspaceRoot string) ([]*ExternalDiscoveryOverride, error)
+	// DeleteExternalDiscoveryOverride 删除指定外部发现项的覆盖记录以恢复默认发现策略。
 	DeleteExternalDiscoveryOverride(ctx context.Context, workspaceRoot, originKey string) error
 }
 
@@ -325,5 +328,6 @@ type NativeExternalPlugin struct {
 
 // NativeExternalPluginProvider 是可选扩展接口，供执行引擎会话打开前拉取已授权的原生外部插件目录。
 type NativeExternalPluginProvider interface {
+	// ListEnabledNativeExternalPlugins 返回当前节点已信任且启用的原生外部插件目录列表。
 	ListEnabledNativeExternalPlugins(ctx context.Context) []NativeExternalPlugin
 }

@@ -45,6 +45,7 @@ type acpPromptGroup struct {
 	agy           *agyPromptChain
 }
 
+// Steer 实现 [contracts.HarnessSession]，读取当前活跃回合标识并委托 [acpSession.SteerTurn] 投递同轮插队消息。
 func (s *acpSession) Steer(ctx context.Context, text string) error {
 	s.mu.Lock()
 	var id string

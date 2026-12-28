@@ -152,34 +152,34 @@ func (d DetectedSystemProxy) ToProto() *corev1.DetectedSystemProxySnapshot {
 		ts = d.DetectedAt.UnixMilli()
 	}
 	return &corev1.DetectedSystemProxySnapshot{
-		Source:          src,
-		Active:          d.Active,
-		Http:            d.HTTP.ToProto(),
-		Https:           d.HTTPS.ToProto(),
-		Socks5:          d.SOCKS5.ToProto(),
-		BypassEntries:   append([]string(nil), d.BypassEntries...),
-		PacDetected:     d.PACDetected,
-		PacUrlRedacted:  d.PACURLRedacted,
+		Source:           src,
+		Active:           d.Active,
+		Http:             d.HTTP.ToProto(),
+		Https:            d.HTTPS.ToProto(),
+		Socks5:           d.SOCKS5.ToProto(),
+		BypassEntries:    append([]string(nil), d.BypassEntries...),
+		PacDetected:      d.PACDetected,
+		PacUrlRedacted:   d.PACURLRedacted,
 		DetectedAtUnixMs: ts,
 	}
 }
 
 // ResolvedProxy 是当前生效的不可变代理路由快照，供 HTTP 传输层、本地桥接器与环境变量注入共享读取。
 type ResolvedProxy struct {
-	Generation          uint64
-	Mode                string // "system" | "manual" | "direct"
-	HTTP                *Endpoint
-	HTTPS               *Endpoint
-	SOCKS5              *Endpoint
-	Username            string // 已展开环境变量的认证用户名（仅内存态）
-	Password            string // 已展开环境变量的认证密码（仅内存态，绝不入日志）
-	HasAuth             bool   // 是否持有有效上游代理认证凭据
-	BypassPrivateRanges bool
-	BypassEntries       []string
-	Matcher             *BypassMatcher
-	ApplyToHarnesses    bool
-	ApplyToTerminal     bool
-	DetectedSystem      DetectedSystemProxy
+	Generation          uint64              // 单调递增的代理配置代际号，供传输层懒重建连接池
+	Mode                string              // 生效代理模式（"system" | "manual" | "direct"）
+	HTTP                *Endpoint           // 生效 HTTP 上游代理端点（未配置时为 nil）
+	HTTPS               *Endpoint           // 生效 HTTPS 上游代理端点（未配置时为 nil）
+	SOCKS5              *Endpoint           // 生效 SOCKS5 上游代理端点（未配置时为 nil）
+	Username            string              // 已展开环境变量的认证用户名（仅内存态）
+	Password            string              // 已展开环境变量的认证密码（仅内存态，绝不入日志）
+	HasAuth             bool                // 是否持有有效上游代理认证凭据
+	BypassPrivateRanges bool                // 是否默认绕过 RFC1918 / Link-Local / Tailscale 等私网段
+	BypassEntries       []string            // 合并系统与用户自定义后的绕过规则原文切片
+	Matcher             *BypassMatcher      // 预编译的不可变绕过匹配器（始终锁定本机回环直连）
+	ApplyToHarnesses    bool                // 是否将代理策略应用于智能体引擎通道与子进程
+	ApplyToTerminal     bool                // 是否将代理策略应用于终端、后台命令与远端 HTTP(S) Git
+	DetectedSystem      DetectedSystemProxy // 最近一次跨平台系统代理探测快照
 }
 
 // HasAnyProxy 报告当前快照是否具备至少一个生效的上游代理端点（且非 direct 模式）。

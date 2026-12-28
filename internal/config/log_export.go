@@ -36,11 +36,11 @@ const (
 
 // DiagnosticPluginLog 描述供 ConfigService 诊断导出读取的一条插件结构化日志记录（解耦 plugin 包）。
 type DiagnosticPluginLog struct {
-	PluginID    string
-	Level       string
-	Message     string
-	Fields      map[string]string
-	TimestampMs int64
+	PluginID    string            // 产生该日志条目的插件唯一标识
+	Level       string            // 日志级别（如 INFO、WARN、ERROR）
+	Message     string            // 单条日志正文消息（导出前将再经统一脱敏清洗）
+	Fields      map[string]string // 附加的结构化键值诊断字段
+	TimestampMs int64             // 记录产生时的 Unix 毫秒时间戳
 }
 
 // PluginLogsProvider 返回按时间正序排列的近期插件结构化日志（最多 limit 条）。
@@ -48,9 +48,9 @@ type PluginLogsProvider func(limit int) []DiagnosticPluginLog
 
 // RuntimeLogMetadata 提供当前守护进程实例的版本与代际元数据，用于填充诊断导出信封。
 type RuntimeLogMetadata struct {
-	DaemonID      string
-	DaemonVersion string
-	DaemonEpoch   string
+	DaemonID      string // 宿主机持久化节点唯一标识
+	DaemonVersion string // 当前运行二进制的语义化版本号
+	DaemonEpoch   string // 当前守护进程启动代际标识
 }
 
 // WithPluginLogsProvider 挂载近期插件结构化日志只读查询钩子，供 ExportDiagnosticLogs 收录插件日志。

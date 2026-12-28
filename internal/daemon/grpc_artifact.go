@@ -29,6 +29,7 @@ func NewArtifactServer(svc contracts.ArtifactServiceFacade) *ArtifactServer {
 	return &ArtifactServer{svc: svc}
 }
 
+// ListArtifacts 分页列举会话或工作区内的产物摘要；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) ListArtifacts(ctx context.Context, req *corev1.ListArtifactsRequest) (*corev1.ListArtifactsResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -40,6 +41,7 @@ func (s *ArtifactServer) ListArtifacts(ctx context.Context, req *corev1.ListArti
 	return resp, nil
 }
 
+// GetArtifact 读取单个产物的元数据、最新版本与关联评论统计；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) GetArtifact(ctx context.Context, req *corev1.GetArtifactRequest) (*corev1.GetArtifactResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -51,6 +53,7 @@ func (s *ArtifactServer) GetArtifact(ctx context.Context, req *corev1.GetArtifac
 	return resp, nil
 }
 
+// ListArtifactVersions 列举指定产物的历史版本列表；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) ListArtifactVersions(ctx context.Context, req *corev1.ListArtifactVersionsRequest) (*corev1.ListArtifactVersionsResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -62,6 +65,7 @@ func (s *ArtifactServer) ListArtifactVersions(ctx context.Context, req *corev1.L
 	return resp, nil
 }
 
+// GetArtifactVersion 读取指定产物某个历史版本的元数据与受控正文快照；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) GetArtifactVersion(ctx context.Context, req *corev1.GetArtifactVersionRequest) (*corev1.GetArtifactVersionResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -73,6 +77,7 @@ func (s *ArtifactServer) GetArtifactVersion(ctx context.Context, req *corev1.Get
 	return resp, nil
 }
 
+// GetArtifactDiff 计算指定产物两个版本之间的结构化文本差异；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) GetArtifactDiff(ctx context.Context, req *corev1.GetArtifactDiffRequest) (*corev1.GetArtifactDiffResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -84,6 +89,7 @@ func (s *ArtifactServer) GetArtifactDiff(ctx context.Context, req *corev1.GetArt
 	return resp, nil
 }
 
+// UploadArtifactBlobChunk 分片上传大体积产物二进制载荷至 CAS 暂存区；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) UploadArtifactBlobChunk(ctx context.Context, req *corev1.UploadArtifactBlobChunkRequest) (*corev1.UploadArtifactBlobChunkResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -95,6 +101,7 @@ func (s *ArtifactServer) UploadArtifactBlobChunk(ctx context.Context, req *corev
 	return resp, nil
 }
 
+// AbortArtifactBlobUpload 终止未完成的分片上传并清理临时暂存对象；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) AbortArtifactBlobUpload(ctx context.Context, req *corev1.AbortArtifactBlobUploadRequest) (*corev1.AbortArtifactBlobUploadResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -154,6 +161,7 @@ func (s *ArtifactServer) PullArtifactBlob(req *corev1.PullArtifactBlobRequest, s
 	}
 }
 
+// CreateArtifact 创建新产物并写入首个版本记录；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) CreateArtifact(ctx context.Context, req *corev1.CreateArtifactRequest) (*corev1.CreateArtifactResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -165,6 +173,7 @@ func (s *ArtifactServer) CreateArtifact(ctx context.Context, req *corev1.CreateA
 	return resp, nil
 }
 
+// UpdateArtifact 基于乐观版本控制更新产物正文或元数据并生成新版本；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) UpdateArtifact(ctx context.Context, req *corev1.UpdateArtifactRequest) (*corev1.UpdateArtifactResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -176,6 +185,7 @@ func (s *ArtifactServer) UpdateArtifact(ctx context.Context, req *corev1.UpdateA
 	return resp, nil
 }
 
+// RestoreArtifactVersion 将指定历史版本内容恢复为最新产物版本；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) RestoreArtifactVersion(ctx context.Context, req *corev1.RestoreArtifactVersionRequest) (*corev1.RestoreArtifactVersionResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -187,6 +197,7 @@ func (s *ArtifactServer) RestoreArtifactVersion(ctx context.Context, req *corev1
 	return resp, nil
 }
 
+// RenameArtifact 重命名指定产物的标题或逻辑路径；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) RenameArtifact(ctx context.Context, req *corev1.RenameArtifactRequest) (*corev1.RenameArtifactResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -198,6 +209,7 @@ func (s *ArtifactServer) RenameArtifact(ctx context.Context, req *corev1.RenameA
 	return resp, nil
 }
 
+// DeleteArtifact 软删除指定产物至回收站；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) DeleteArtifact(ctx context.Context, req *corev1.DeleteArtifactRequest) (*corev1.DeleteArtifactResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -209,6 +221,7 @@ func (s *ArtifactServer) DeleteArtifact(ctx context.Context, req *corev1.DeleteA
 	return resp, nil
 }
 
+// RestoreDeletedArtifact 从软删除回收站恢复指定产物；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) RestoreDeletedArtifact(ctx context.Context, req *corev1.RestoreDeletedArtifactRequest) (*corev1.RestoreDeletedArtifactResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -220,6 +233,7 @@ func (s *ArtifactServer) RestoreDeletedArtifact(ctx context.Context, req *corev1
 	return resp, nil
 }
 
+// EraseArtifact 永久抹除指定产物及其版本元数据；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) EraseArtifact(ctx context.Context, req *corev1.EraseArtifactRequest) (*corev1.EraseArtifactResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -231,6 +245,7 @@ func (s *ArtifactServer) EraseArtifact(ctx context.Context, req *corev1.EraseArt
 	return resp, nil
 }
 
+// PurgeExpiredArtifacts 清理超过保留期的软删除产物与孤立 CAS 对象；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) PurgeExpiredArtifacts(ctx context.Context, req *corev1.PurgeExpiredArtifactsRequest) (*corev1.PurgeExpiredArtifactsResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -242,6 +257,7 @@ func (s *ArtifactServer) PurgeExpiredArtifacts(ctx context.Context, req *corev1.
 	return resp, nil
 }
 
+// MarkArtifactSeen 更新客户端对指定产物的已读版本水位；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) MarkArtifactSeen(ctx context.Context, req *corev1.MarkArtifactSeenRequest) (*corev1.MarkArtifactSeenResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -284,6 +300,7 @@ func (s *ArtifactServer) WatchArtifactEvents(req *corev1.WatchArtifactEventsRequ
 	}
 }
 
+// ListCommentThreads 列举指定产物或文件目标下的统一评论线程；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) ListCommentThreads(ctx context.Context, req *corev1.ListCommentThreadsRequest) (*corev1.ListCommentThreadsResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -295,6 +312,7 @@ func (s *ArtifactServer) ListCommentThreads(ctx context.Context, req *corev1.Lis
 	return resp, nil
 }
 
+// CreateCommentThread 在指定锚点创建新的产物或代码评论线程；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) CreateCommentThread(ctx context.Context, req *corev1.CreateCommentThreadRequest) (*corev1.CreateCommentThreadResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -306,6 +324,7 @@ func (s *ArtifactServer) CreateCommentThread(ctx context.Context, req *corev1.Cr
 	return resp, nil
 }
 
+// ReplyCommentThread 向既有评论线程追加一条回复；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) ReplyCommentThread(ctx context.Context, req *corev1.ReplyCommentThreadRequest) (*corev1.ReplyCommentThreadResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -317,6 +336,7 @@ func (s *ArtifactServer) ReplyCommentThread(ctx context.Context, req *corev1.Rep
 	return resp, nil
 }
 
+// SetCommentThreadResolved 标记指定评论线程为已解决或重新打开；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) SetCommentThreadResolved(ctx context.Context, req *corev1.SetCommentThreadResolvedRequest) (*corev1.SetCommentThreadResolvedResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -328,6 +348,7 @@ func (s *ArtifactServer) SetCommentThreadResolved(ctx context.Context, req *core
 	return resp, nil
 }
 
+// DeleteCommentThread 删除整条评论线程；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) DeleteCommentThread(ctx context.Context, req *corev1.DeleteCommentThreadRequest) (*corev1.DeleteCommentThreadResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -339,6 +360,7 @@ func (s *ArtifactServer) DeleteCommentThread(ctx context.Context, req *corev1.De
 	return resp, nil
 }
 
+// DeleteUnsentComment 删除尚未发送给 AI 的本地草稿评论；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) DeleteUnsentComment(ctx context.Context, req *corev1.DeleteUnsentCommentRequest) (*corev1.DeleteUnsentCommentResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -350,6 +372,7 @@ func (s *ArtifactServer) DeleteUnsentComment(ctx context.Context, req *corev1.De
 	return resp, nil
 }
 
+// MarkCommentsSent 将一批草稿评论标记为已随用户回合发送；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) MarkCommentsSent(ctx context.Context, req *corev1.MarkCommentsSentRequest) (*corev1.MarkCommentsSentResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -361,6 +384,7 @@ func (s *ArtifactServer) MarkCommentsSent(ctx context.Context, req *corev1.MarkC
 	return resp, nil
 }
 
+// ListArtifactTypes 列举守护进程注册的全部产物类型定义；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) ListArtifactTypes(ctx context.Context, req *corev1.ListArtifactTypesRequest) (*corev1.ListArtifactTypesResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")
@@ -372,6 +396,7 @@ func (s *ArtifactServer) ListArtifactTypes(ctx context.Context, req *corev1.List
 	return resp, nil
 }
 
+// GetArtifactTypeGuidance 获取指定产物类型的创作格式规范与提示指导；服务未初始化时返回 [codes.Unavailable]。
 func (s *ArtifactServer) GetArtifactTypeGuidance(ctx context.Context, req *corev1.GetArtifactTypeGuidanceRequest) (*corev1.GetArtifactTypeGuidanceResponse, error) {
 	if s == nil || s.svc == nil {
 		return nil, status.Error(codes.Unavailable, "artifact service is not initialized")

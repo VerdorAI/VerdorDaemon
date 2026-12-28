@@ -14,53 +14,75 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// ==============================
+// 导出 PluginService 扩展契约与 gRPC 适配器
+// ==============================
+
 // BrowserCookieSyncServer 抽象 Daemon 共享 Cookie Store 向 [PluginServer] 暴露的同步 RPC。
 type BrowserCookieSyncServer interface {
+	// BrowserImportCookies 将桌面内置浏览器按域名导出的 Cookie 快照写入受管共享 Cookie Store。
 	BrowserImportCookies(ctx context.Context, req *corev1.BrowserImportCookiesRequest) (*corev1.BrowserImportCookiesResponse, error)
 }
 
 // PluginApprovalServer 抽象宿主独立插件动作审批屏障向 [PluginServer] 暴露的 RPC（design/0014 §7.1.4）。
 type PluginApprovalServer interface {
+	// ListPendingPluginApprovals 列举当前挂起等待人工裁决的插件宿主写操作审批单。
 	ListPendingPluginApprovals(ctx context.Context, req *corev1.ListPendingPluginApprovalsRequest) (*corev1.ListPendingPluginApprovalsResponse, error)
+	// ResolvePluginApproval 提交用户对指定插件宿主动作审批单的批准或拒绝决议。
 	ResolvePluginApproval(ctx context.Context, req *corev1.ResolvePluginApprovalRequest) (*corev1.ResolvePluginApprovalResponse, error)
 }
 
 // PluginInteractiveServer 抽象协议级零新 UI 骨架交互扩展（command.slash@v1 / context.mention@v1 / git.commit_message@v1）。
 type PluginInteractiveServer interface {
+	// ListPluginSlashCommands 汇总已启用插件注册的命名空间斜杠命令清单。
 	ListPluginSlashCommands(ctx context.Context, req *corev1.ListPluginSlashCommandsRequest) (*corev1.ListPluginSlashCommandsResponse, error)
+	// InvokePluginSlashCommand 调用指定已启用插件注册的命名空间斜杠命令。
 	InvokePluginSlashCommand(ctx context.Context, req *corev1.InvokePluginSlashCommandRequest) (*corev1.InvokePluginSlashCommandResponse, error)
+	// CompletePluginMention 按输入前缀汇总已启用插件提供的 @-Mention 补全候选项。
 	CompletePluginMention(ctx context.Context, req *corev1.CompletePluginMentionRequest) (*corev1.CompletePluginMentionResponse, error)
+	// ResolvePluginMention 展开用户选中的插件 @-Mention 为可预览与插入的上下文内容。
 	ResolvePluginMention(ctx context.Context, req *corev1.ResolvePluginMentionRequest) (*corev1.ResolvePluginMentionResponse, error)
+	// SuggestPluginCommitMessage 调用支持提交说明生成的插件基于当前变更生成提交草稿。
 	SuggestPluginCommitMessage(ctx context.Context, req *corev1.SuggestPluginCommitMessageRequest) (*corev1.SuggestPluginCommitMessageResponse, error)
 }
 
 // PluginBundleFileServer 抽象已安装插件包内文档只读预览向 [PluginServer] 暴露的可选 RPC。
 type PluginBundleFileServer interface {
+	// ReadPluginBundleFile 在沙盒内安全只读读取已安装插件包中的文档文件内容。
 	ReadPluginBundleFile(ctx context.Context, req *corev1.ReadPluginBundleFileRequest) (*corev1.ReadPluginBundleFileResponse, error)
 }
 
 // PluginSecretsServer 抽象通用插件隔离凭据状态查询与写入向 [PluginServer] 暴露的可选 RPC（design/0078）。
 type PluginSecretsServer interface {
+	// GetPluginSecretStatus 查询指定插件已声明凭据键的配置状态摘要（绝不返回明文）。
 	GetPluginSecretStatus(ctx context.Context, req *corev1.GetPluginSecretStatusRequest) (*corev1.GetPluginSecretStatusResponse, error)
+	// SetPluginSecrets 校验白名单后原子写入或删除插件隔离凭据并返回最新状态（绝不返回明文）。
 	SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecretsRequest) (*corev1.SetPluginSecretsResponse, error)
 }
 
 // PluginDataAndBoardServer 抽象按需切片数据查询与会话级看板状态双向登记向 [PluginServer] 暴露的可选 RPC（design/0078 v2）。
 type PluginDataAndBoardServer interface {
+	// QueryPluginData 按 data_key 查询插件切片数据并支持 ETag 304 协商。
 	QueryPluginData(ctx context.Context, req *corev1.QueryPluginDataRequest) (*corev1.QueryPluginDataResponse, error)
+	// TrackPluginBoardStatus 向插件登记当前会话需持续追踪的实况看板状态项。
 	TrackPluginBoardStatus(ctx context.Context, req *corev1.TrackPluginBoardStatusRequest) (*corev1.TrackPluginBoardStatusResponse, error)
+	// UntrackPluginBoardStatus 从插件移除当前会话不再追踪的实况看板状态项。
 	UntrackPluginBoardStatus(ctx context.Context, req *corev1.UntrackPluginBoardStatusRequest) (*corev1.UntrackPluginBoardStatusResponse, error)
 }
 
 // PluginMarketplaceAdminServer 抽象设置中心「应用市场」立即重扫与只读外部发现决策 RPC（design/0087）。
 type PluginMarketplaceAdminServer interface {
+	// RescanMarketplaceCapabilities 触发全部市场源与外部扩展目录的立即重扫并返回最新指标。
 	RescanMarketplaceCapabilities(ctx context.Context, req *corev1.RescanMarketplaceCapabilitiesRequest) (*corev1.RescanMarketplaceCapabilitiesResponse, error)
+	// SetExternalCapabilityDecision 持久化用户在幽篁侧对只读外部发现能力的确认启用或停用决策。
 	SetExternalCapabilityDecision(ctx context.Context, req *corev1.SetExternalCapabilityDecisionRequest) (*corev1.SetExternalCapabilityDecisionResponse, error)
 }
 
 // PluginWindowServer 抽象大体积插件静态资源分片读取与客户端独立窗口状态上报 RPC（design/0091）。
 type PluginWindowServer interface {
+	// ReadPluginAssetChunk 在沙盒边界内按分片只读拉取大体积插件静态资源。
 	ReadPluginAssetChunk(ctx context.Context, req *corev1.ReadPluginAssetChunkRequest) (*corev1.ReadPluginAssetChunkResponse, error)
+	// ReportPluginWindowState 接收客户端宿主上报的插件独立窗口脱敏运行状态快照。
 	ReportPluginWindowState(ctx context.Context, req *corev1.ReportPluginWindowStateRequest) (*corev1.ReportPluginWindowStateResponse, error)
 }
 
@@ -280,17 +302,6 @@ func (s *PluginServer) BrowserImportCookies(ctx context.Context, req *corev1.Bro
 		return nil, status.Error(codes.Unimplemented, "browser cookie sync unavailable")
 	}
 	return s.browser.BrowserImportCookies(ctx, req)
-}
-
-func (s *PluginServer) marketServer() (PluginMarketServer, error) {
-	if s.runtime == nil {
-		return nil, status.Error(codes.Unimplemented, "plugin market service unavailable")
-	}
-	ms, ok := s.runtime.(PluginMarketServer)
-	if !ok || ms == nil {
-		return nil, status.Error(codes.Unimplemented, "plugin market service unavailable")
-	}
-	return ms, nil
 }
 
 // ListMarketSources 返回已配置的市场源列表；当插件运行时未配置市场服务时返回 [codes.Unimplemented]。
@@ -518,6 +529,21 @@ func (s *PluginServer) ReportPluginWindowState(ctx context.Context, req *corev1.
 		return ws.ReportPluginWindowState(ctx, req)
 	}
 	return nil, status.Error(codes.Unimplemented, "plugin window state service unavailable")
+}
+
+// ==============================
+// 私有市场解析与错误兜底归类辅助
+// ==============================
+
+func (s *PluginServer) marketServer() (PluginMarketServer, error) {
+	if s.runtime == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin market service unavailable")
+	}
+	ms, ok := s.runtime.(PluginMarketServer)
+	if !ok || ms == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin market service unavailable")
+	}
+	return ms, nil
 }
 
 func classifyPluginFailureFallback(pluginID, errMsg string) (string, map[string]string) {

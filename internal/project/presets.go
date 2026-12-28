@@ -11,15 +11,11 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
-var _ contracts.WorkspacePresetManager = (*Manager)(nil)
+// ==============================
+// 导出虚拟工作区预设管理方法（design/0051）
+// ==============================
 
-func (m *Manager) workspacePresetStore() (contracts.WorkspacePresetStore, error) {
-	store, ok := m.store.(contracts.WorkspacePresetStore)
-	if !ok {
-		return nil, contracts.ErrUnsupported
-	}
-	return store, nil
-}
+var _ contracts.WorkspacePresetManager = (*Manager)(nil)
 
 // ListWorkspacePresets 按规范化名称列出预设，不访问成员目录。
 func (m *Manager) ListWorkspacePresets(ctx context.Context) ([]*contracts.WorkspacePresetRecord, error) {
@@ -149,6 +145,18 @@ func (m *Manager) DeleteWorkspacePreset(ctx context.Context, workspaceID string,
 		)
 	}
 	return deleted, err
+}
+
+// ==============================
+// 私有预设仓储获取与持锁版本校验辅助
+// ==============================
+
+func (m *Manager) workspacePresetStore() (contracts.WorkspacePresetStore, error) {
+	store, ok := m.store.(contracts.WorkspacePresetStore)
+	if !ok {
+		return nil, contracts.ErrUnsupported
+	}
+	return store, nil
 }
 
 // getWorkspacePresetLocked 由持有 topoMu 的批量加入路径调用，禁止静默采用更新后的成员。

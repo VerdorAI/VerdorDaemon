@@ -35,11 +35,11 @@ var ClaudeSettingsWhitelistKeys = []string{
 
 // ClaudeConfiguredModel 描述从 Claude Code 配置与环境变量中提取出的一条自定义/第三方模型。
 type ClaudeConfiguredModel struct {
-	ModelID     string
-	DisplayName string
-	Slot        string
-	Description string
-	IsDefault   bool
+	ModelID     string // 原始模型标识（原样透传给 Claude Code）
+	DisplayName string // 面向选择器的可读展示名称
+	Slot        string // 来源配置槽位或环境变量键名（如 ANTHROPIC_MODEL、model、availableModels）
+	Description string // 本地化后的来源说明标签
+	IsDefault   bool   // 是否为当前生效的默认模型
 }
 
 // ExtractClaudeConfiguredModels 从已净化的 `settings.json`、账号/配置环境变量覆盖与（可选）宿主机进程环境中

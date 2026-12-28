@@ -12,9 +12,13 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
+// ==============================
+// 导出虚拟工作区批量追加至独占对话方法（design/0051）
+// ==============================
+
 var _ contracts.WorkspaceAdder = (*Manager)(nil)
 
-// AddWorkspaceToSession 只向独占投影的主对话追加缺项（设计 0051 §2.4）。
+// AddWorkspaceToSession 只向独占投影的主对话追加缺项（design/0051 §2.4）。
 // 锁序为拓扑、会话归属、单次数据库写入。通知由调用者在释放锁后发送。
 func (m *Manager) AddWorkspaceToSession(ctx context.Context, in contracts.AddWorkspaceInput) (*contracts.AddWorkspaceResult, error) {
 	in.SessionID = strings.TrimSpace(in.SessionID)
@@ -80,6 +84,10 @@ func (m *Manager) AddWorkspaceToSession(ctx context.Context, in contracts.AddWor
 	})
 	return result, err
 }
+
+// ==============================
+// 私有预设成员预检与批量挂载回滚辅助
+// ==============================
 
 // appendPresetLocked 完整预检后才写入。多个别名或工作树只计一个已有成员，不改原挂载。
 func (m *Manager) appendPresetLocked(ctx context.Context, details *contracts.ProjectDetails, ids []string) (*contracts.AddWorkspaceResult, error) {

@@ -31,11 +31,11 @@ const (
 
 // FetchModelsResult 承载一次协议感知模型列表拉取的结构化结果。
 type FetchModelsResult struct {
-	OK                   bool
-	SupportsModelListing bool
-	StatusCode           int
-	Message              string
-	Models               []*corev1.ModelDefinition
+	OK                   bool                      // 上游鉴权与探测是否成功
+	SupportsModelListing bool                      // 上游端点是否支持标准模型列表接口
+	StatusCode           int                       // 上游返回的 HTTP 状态码
+	Message              string                    // 脱敏后的可读探测摘要或失败原因
+	Models               []*corev1.ModelDefinition // 拉取并结合目录元信息补全后的模型定义列表
 }
 
 // SetDefaultProviderProbeProxy 设置提供商连通探测与上游模型拉取默认使用的全链路网络代理中枢（ProfileApp）。

@@ -22,6 +22,7 @@ type appAutomationSessionHost struct {
 
 var _ automation.SessionHost = (*appAutomationSessionHost)(nil)
 
+// CreateAutomationSession 实现 [automation.SessionHost]，委托核心会话池创建自动化运行使用的会话。
 func (h *appAutomationSessionHost) CreateAutomationSession(ctx context.Context, req *corev1.CreateSessionRequest) (*corev1.CreateSessionResponse, error) {
 	if h == nil || h.pool == nil {
 		return nil, fmt.Errorf("%w: session pool unavailable", contracts.ErrPreconditionFailed)
@@ -29,6 +30,7 @@ func (h *appAutomationSessionHost) CreateAutomationSession(ctx context.Context, 
 	return h.pool.CreateSession(ctx, req)
 }
 
+// SubmitAutomationTurn 实现 [automation.SessionHost]，委托核心会话池向目标会话提交自动化回合指令。
 func (h *appAutomationSessionHost) SubmitAutomationTurn(ctx context.Context, req *corev1.SendSessionCommandRequest) (*corev1.SendSessionCommandResponse, error) {
 	if h == nil || h.pool == nil {
 		return nil, fmt.Errorf("%w: session pool unavailable", contracts.ErrPreconditionFailed)
@@ -36,6 +38,7 @@ func (h *appAutomationSessionHost) SubmitAutomationTurn(ctx context.Context, req
 	return h.pool.SendSessionCommand(ctx, req)
 }
 
+// GetSessionCommandResult 实现 [automation.SessionHost]，查询指定幂等命令 ID 的历史受理与执行结果。
 func (h *appAutomationSessionHost) GetSessionCommandResult(ctx context.Context, req *corev1.GetSessionCommandResultRequest) (*corev1.GetSessionCommandResultResponse, error) {
 	if h == nil || h.pool == nil {
 		return nil, fmt.Errorf("%w: session pool unavailable", contracts.ErrPreconditionFailed)
@@ -43,6 +46,7 @@ func (h *appAutomationSessionHost) GetSessionCommandResult(ctx context.Context, 
 	return h.pool.GetSessionCommandResult(ctx, req)
 }
 
+// ProbeSession 实现 [automation.SessionHost]，只读探测目标会话的存在性、繁忙态与模型覆写能力。
 func (h *appAutomationSessionHost) ProbeSession(ctx context.Context, sessionID string) (*automation.SessionProbe, error) {
 	if h == nil || h.pool == nil {
 		return &automation.SessionProbe{}, nil
@@ -69,6 +73,7 @@ func (h *appAutomationSessionHost) ProbeSession(ctx context.Context, sessionID s
 	}, nil
 }
 
+// CheckTurnTerminalState 实现 [automation.SessionHost]，检查指定会话回合是否已进入终态并返回终态原因。
 func (h *appAutomationSessionHost) CheckTurnTerminalState(ctx context.Context, sessionID, turnID string) (bool, corev1.TurnStatus, string, error) {
 	if h == nil || h.pool == nil {
 		return false, corev1.TurnStatus_TURN_STATUS_UNSPECIFIED, "", nil
@@ -83,6 +88,7 @@ type appAutomationProjectAuthorizer struct {
 
 var _ automation.ProjectAuthorizer = (*appAutomationProjectAuthorizer)(nil)
 
+// VerifyAutomationScope 实现 [automation.ProjectAuthorizer]，在运行自动化前核验目标虚拟项目未归档或工作区目录合法可达。
 func (a *appAutomationProjectAuthorizer) VerifyAutomationScope(ctx context.Context, projectID, workspaceRoot string) error {
 	pid := strings.TrimSpace(projectID)
 	ws := strings.TrimSpace(workspaceRoot)
@@ -108,6 +114,7 @@ type appAutomationSettingsListener struct {
 	rt *Runtime
 }
 
+// OnAutomationSettingsChanged 在 settings.automation 变更后热刷新自动化调度器与 Webhook HTTP 监听器。
 func (l *appAutomationSettingsListener) OnAutomationSettingsChanged(ctx context.Context) {
 	if l == nil || l.rt == nil {
 		return

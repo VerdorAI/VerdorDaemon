@@ -126,13 +126,13 @@ func ResolveOutputLocale(raw string) string {
 
 // SettingsConfig 映射 ~/.verdor/daemon/settings.json 的全局配置结构（严格使用 snake_case 键名且不含明文密钥）。
 type SettingsConfig struct {
-	Locale                   string `json:"locale,omitempty"`                      // 节点默认界面与服务语言偏好："" | "system" | "zh-CN" | "en-US"（design/0080）
-	MergeSteering            bool   `json:"merge_steering,omitempty"`              // 合并插队消息；默认逐条处理
-	MergeFollowUp            bool   `json:"merge_follow_up,omitempty"`             // 合并排队消息；默认逐条处理
-	AutoArchiveIdleDays          uint32  `json:"auto_archive_idle_days,omitempty"`           // 0 关闭，仅支持 7、14、30 天
-	ArchivedWorktreeMaxCount     uint32  `json:"archived_worktree_max_count,omitempty"`      // 0 不限制，不隐式启用回收
-	ArchivedWorktreeTTLDays      uint32  `json:"archived_worktree_ttl_days,omitempty"`       // 0 关闭到期回收
-	ArchiveSnapshotRetentionDays *uint32 `json:"archive_snapshot_retention_days,omitempty"`  // nil 默认 30 天，0 暂不自动释放，允许 0..365（design/0042）
+	Locale                       string  `json:"locale,omitempty"`                          // 节点默认界面与服务语言偏好："" | "system" | "zh-CN" | "en-US"（design/0080）
+	MergeSteering                bool    `json:"merge_steering,omitempty"`                  // 合并插队消息；默认逐条处理
+	MergeFollowUp                bool    `json:"merge_follow_up,omitempty"`                 // 合并排队消息；默认逐条处理
+	AutoArchiveIdleDays          uint32  `json:"auto_archive_idle_days,omitempty"`          // 0 关闭，仅支持 7、14、30 天
+	ArchivedWorktreeMaxCount     uint32  `json:"archived_worktree_max_count,omitempty"`     // 0 不限制，不隐式启用回收
+	ArchivedWorktreeTTLDays      uint32  `json:"archived_worktree_ttl_days,omitempty"`      // 0 关闭到期回收
+	ArchiveSnapshotRetentionDays *uint32 `json:"archive_snapshot_retention_days,omitempty"` // nil 默认 30 天，0 暂不自动释放，允许 0..365（design/0042）
 
 	DefaultProvider      string                           `json:"default_provider,omitempty"`       // 默认选用的模型提供商 ID
 	DefaultModel         string                           `json:"default_model,omitempty"`          // 默认选用的模型 ID；设置时须同时配置 DefaultProvider
@@ -201,26 +201,26 @@ type NetworkProxyConfig struct {
 // ProxyAuthConfig 存储在 ~/.verdor/daemon/auth.json 的代理凭据分区（0600 权限，支持 ${ENV_VAR}）。
 // EndpointKey 强绑定规范化代理端点签名，变更协议/主机/端口时严禁跨端点复用旧密码。
 type ProxyAuthConfig struct {
-	EndpointKey string `json:"endpoint_key,omitempty"`
-	Username    string `json:"username,omitempty"`
-	Password    string `json:"password,omitempty"`
+	EndpointKey string `json:"endpoint_key,omitempty"` // 绑定的规范化代理端点签名，变更协议/主机/端口后失效
+	Username    string `json:"username,omitempty"`     // 代理基础认证用户名（支持 ${ENV_VAR} 引用）
+	Password    string `json:"password,omitempty"`     // 代理基础认证密码（支持 ${ENV_VAR} 引用，严禁写日志）
 }
 
 // NetworkProxyPatch 对 settings.json.network_proxy 与 auth.json.proxy 执行原子局部更新。
 type NetworkProxyPatch struct {
-	Mode                *string
-	UsePerProtocol      *bool
-	Unified             *ProxyEndpointConfig
-	HTTP                *ProxyEndpointConfig
-	HTTPS               *ProxyEndpointConfig
-	SOCKS5              *ProxyEndpointConfig
-	Username            *string
-	Password            *string
-	ClearAuth           *bool
-	BypassPrivateRanges *bool
-	BypassList          *[]string
-	ApplyToHarnesses    *bool
-	ApplyToTerminal     *bool
+	Mode                *string              // 非 nil 时更新代理模式（system | manual | direct）
+	UsePerProtocol      *bool                // 非 nil 时切换统一代理与分协议代理模式
+	Unified             *ProxyEndpointConfig // 非 nil 时更新统一代理端点
+	HTTP                *ProxyEndpointConfig // 非 nil 时更新分协议 HTTP 代理端点
+	HTTPS               *ProxyEndpointConfig // 非 nil 时更新分协议 HTTPS 代理端点
+	SOCKS5              *ProxyEndpointConfig // 非 nil 时更新分协议 SOCKS5 代理端点
+	Username            *string              // 非 nil 时更新代理认证用户名
+	Password            *string              // 非 nil 时更新代理认证密码
+	ClearAuth           *bool                // 为 true 时清除已保存的代理认证凭据
+	BypassPrivateRanges *bool                // 非 nil 时更新私网与回环地址自动直连开关
+	BypassList          *[]string            // 非 nil 时整体替换自定义代理绕过规则列表
+	ApplyToHarnesses    *bool                // 非 nil 时更新是否向受管外部引擎子进程注入代理环境变量
+	ApplyToTerminal     *bool                // 非 nil 时更新是否向工作区交互终端注入代理环境变量
 }
 
 // NormalizeProxyMode 将代理模式字符串归一化为 system | manual | direct；空串默认 system，未知值返回 false。
@@ -728,7 +728,7 @@ type DeleteModelProviderResult struct {
 	ClearedCapabilityModel  bool // 是否自动清空了命中该提供商的 bamboo_capabilities 模型指针
 }
 
-// 直连凭据前缀、来源标识、默认滑动 TTL 与自定义地址边界常量（design/0082）。
+// 直连凭据前缀、来源标识、默认滑动 TTL 与自定义地址边界常量（design/0085）。
 const (
 	DirectClientTokenPrefix     = "vdir_"
 	DirectPairCodePrefix        = "vpair_"
@@ -740,7 +740,7 @@ const (
 	MaxDirectAdvertiseAddrBytes = 128
 )
 
-// DirectConfig 配置可选的直连 TLS TCP 监听与零配置自动选路参数（design/0082）。
+// DirectConfig 配置可选的直连 TLS TCP 监听与零配置自动选路参数（design/0085）。
 type DirectConfig struct {
 	Enabled                 bool     `json:"enabled"`                              // 是否显式启用直连 TLS TCP 监听
 	ListenAddr              string   `json:"listen_addr,omitempty"`                // 直连监听器绑定的 host:port 地址（为空时自动分配并持久化高位端口）
@@ -912,8 +912,11 @@ type McpServerUpsert struct {
 
 // McpConfigManager 是可选扩展接口，供支持对 settings.json 中手工 MCP 服务器执行增删改启停的 ConfigManager 实现。
 type McpConfigManager interface {
+	// UpsertMcpServer 新增或局部更新指定手工 MCP 服务器配置并原子落盘，同时处理 Env/Headers 键删除。
 	UpsertMcpServer(ctx context.Context, req McpServerUpsert) (*McpServerConfig, error)
+	// DeleteMcpServer 按名称删除指定手工 MCP 服务器配置；返回该条目原先是否存在。
 	DeleteMcpServer(ctx context.Context, name string) (bool, error)
+	// SetMcpServerEnabled 切换指定手工 MCP 服务器的启用状态并返回更新后的配置副本。
 	SetMcpServerEnabled(ctx context.Context, name string, enabled bool) (*McpServerConfig, error)
 }
 
@@ -956,8 +959,11 @@ func NormalizeMarketSourceScope(raw string) string {
 
 // MarketSourceManager 是可选扩展接口，供支持维护 settings.json 中 market_sources[] 的 ConfigManager 实现。
 type MarketSourceManager interface {
+	// ListMarketSources 返回 settings.json 中持久化的全部市场源配置副本（含内置官方源）。
 	ListMarketSources(ctx context.Context) ([]MarketSourceConfig, error)
+	// UpsertMarketSource 新增或更新单条市场源订阅配置并原子写回 settings.json。
 	UpsertMarketSource(ctx context.Context, src MarketSourceConfig) (*MarketSourceConfig, error)
+	// RemoveMarketSource 按 ID 移除自定义市场源（禁止删除官方内置源）；返回是否实际删除。
 	RemoveMarketSource(ctx context.Context, id string) (bool, error)
 }
 
@@ -1007,18 +1013,18 @@ type ModelProviderConfig struct {
 
 // ModelEntryConfig 定义单个模型提供商目录中的具体模型元数据与成本配置。
 type ModelEntryConfig struct {
-	ID                  string            `json:"id"`                                // 模型在提供商内的唯一标识符
-	Name                string            `json:"name,omitempty"`                    // 面向界面的模型可读显示名称
-	Reasoning           bool              `json:"reasoning,omitempty"`               // 标识该模型是否支持推理思考输出
-	Input               []string          `json:"input,omitempty"`                   // 模型支持的输入模态列表（如 text、image）
-	ContextWindow       uint64            `json:"context_window,omitempty"`          // 模型最大上下文窗口 Token 数
-	MaxTokens           uint64            `json:"max_tokens,omitempty"`              // 单次响应允许生成的最大输出 Token 数
-	Cost                *ModelCostEntry   `json:"cost,omitempty"`                    // 按百万 Token 计费的单价配置
-	API                 string            `json:"api,omitempty"`                     // 模型级别覆盖的协议方言标识
-	BaseURL             string            `json:"base_url,omitempty"`                // 模型级别覆盖的 API 请求地址
-	Headers             map[string]string `json:"headers,omitempty"`                 // 模型级别覆盖的自定义 HTTP 请求头
-	CatalogRef          string            `json:"catalog_ref,omitempty"`             // 绑定的标准目录模型引用（design/0069）
-	CachedContextWindow uint64            `json:"cached_context_window,omitempty"`   // 绑定 catalog_ref 时写入的只读离线兜底上下文快照（design/0069）
+	ID                  string            `json:"id"`                              // 模型在提供商内的唯一标识符
+	Name                string            `json:"name,omitempty"`                  // 面向界面的模型可读显示名称
+	Reasoning           bool              `json:"reasoning,omitempty"`             // 标识该模型是否支持推理思考输出
+	Input               []string          `json:"input,omitempty"`                 // 模型支持的输入模态列表（如 text、image）
+	ContextWindow       uint64            `json:"context_window,omitempty"`        // 模型最大上下文窗口 Token 数
+	MaxTokens           uint64            `json:"max_tokens,omitempty"`            // 单次响应允许生成的最大输出 Token 数
+	Cost                *ModelCostEntry   `json:"cost,omitempty"`                  // 按百万 Token 计费的单价配置
+	API                 string            `json:"api,omitempty"`                   // 模型级别覆盖的协议方言标识
+	BaseURL             string            `json:"base_url,omitempty"`              // 模型级别覆盖的 API 请求地址
+	Headers             map[string]string `json:"headers,omitempty"`               // 模型级别覆盖的自定义 HTTP 请求头
+	CatalogRef          string            `json:"catalog_ref,omitempty"`           // 绑定的标准目录模型引用（design/0069）
+	CachedContextWindow uint64            `json:"cached_context_window,omitempty"` // 绑定 catalog_ref 时写入的只读离线兜底上下文快照（design/0069）
 }
 
 // ModelCostEntry 表示每百万 Token 的美元计费单价。
@@ -1065,7 +1071,7 @@ type DirectAuthConfig struct {
 	ClientTokens []DirectClientTokenRecord `json:"client_tokens,omitempty"` // 按 client_id 单槽维护的客户端直连凭据哈希表
 }
 
-// DirectClientTokenStore 是可选扩展接口，供支持管理 auth.json direct.client_tokens 的 ConfigManager 实现（design/0082）。
+// DirectClientTokenStore 是可选扩展接口，供支持管理 auth.json direct.client_tokens 的 ConfigManager 实现（design/0085）。
 type DirectClientTokenStore interface {
 	// UpsertDirectClientToken 按 client_id 单槽覆盖写入或续期一条直连凭据哈希记录并原子落盘（0600）。
 	UpsertDirectClientToken(ctx context.Context, rec DirectClientTokenRecord) (DirectClientTokenRecord, error)
@@ -1092,16 +1098,16 @@ type ModelProviderAuthConfig struct {
 
 // SettingsPatch 对 settings.json 执行选择性局部更新；仅非 nil 字段会被写入覆盖。
 type SettingsPatch struct {
-	Locale                      *string // 非 nil 时更新顶层语言偏好（"" | "system" | "zh-CN" | "en-US"，未知回落 "system"）
-	MergeSteering               *bool
-	MergeFollowUp               *bool
-	AutoArchiveIdleDays          *uint32
-	ArchivedWorktreeMaxCount     *uint32
-	ArchivedWorktreeTTLDays      *uint32
-	ArchiveSnapshotRetentionDays *uint32
-	DefaultProvider             *string                   // 非 nil 时更新默认模型提供商 ID
-	DefaultModel                *string                   // 非 nil 时更新默认模型 ID
-	DefaultThinkingLevel        *string                   // 非 nil 时更新默认思考级别
+	Locale                        *string                   // 非 nil 时更新顶层语言偏好（"" | "system" | "zh-CN" | "en-US"，未知回落 "system"）
+	MergeSteering                 *bool                     // 非 nil 时更新同轮引导消息合并开关（design/0054）
+	MergeFollowUp                 *bool                     // 非 nil 时更新追问队列合并开关（design/0054）
+	AutoArchiveIdleDays           *uint32                   // 非 nil 时更新闲置会话自动归档天数（0 表示关闭，design/0042）
+	ArchivedWorktreeMaxCount      *uint32                   // 非 nil 时更新已归档会话保留受管工作树数量上限（design/0042）
+	ArchivedWorktreeTTLDays       *uint32                   // 非 nil 时更新已归档工作树自动回收宽限天数（design/0042）
+	ArchiveSnapshotRetentionDays  *uint32                   // 非 nil 时更新归档快照补丁保留天数（design/0042）
+	DefaultProvider               *string                   // 非 nil 时更新默认模型提供商 ID
+	DefaultModel                  *string                   // 非 nil 时更新默认模型 ID
+	DefaultThinkingLevel          *string                   // 非 nil 时更新默认思考级别
 	DirectListenAddr              *string                   // 非 nil 时更新直连监听地址
 	DirectEnabled                 *bool                     // 非 nil 时更新直连开关状态
 	DirectAutoEnabled             *bool                     // 非 nil 时更新直连按需自动拉起开关
@@ -1110,21 +1116,21 @@ type SettingsPatch struct {
 	DirectLANBeaconEnabled        *bool                     // 非 nil 时更新直连局域网盲化发现信标开关
 	DirectAdvertiseAddrs          *[]string                 // 非 nil 时整体替换自定义直连宣告地址列表（空切片表示显式清空）
 	HubEndpoint                   *string                   // 非 nil 时更新 VerdorHub 中继端点
-	SocketPath                  *string                   // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
-	BambooCapabilities          *BambooCapabilitiesConfig // 非 nil 时整体更新平台内置高阶能力配置块
-	UpdateChannel               *string                   // 非 nil 时更新更新追踪频道（stable|beta|nightly，兼容 preview/rc 归一为 beta）；不提供 AllowRemoteUpdate 字段以杜绝远程修改
-	MaxRollbackCheckpoints      *uint32                   // 非 nil 时更新单会话回退检查点上限（0..50，nil 保持原值防 incidents/0008）
-	AllowBrowserInternalCookies *bool                     // 非 nil 时更新网页预览是否允许按精确域名复用内置浏览器 Cookie（默认 false）
-	BrowserUseEnabled           *bool                     // 非 nil 时更新是否允许智能体控制内置浏览器（默认 true）
-	EnableFullCDPAccess         *bool                     // 非 nil 时更新开发者模式高级浏览器调试开关（默认 false）
-	BrowserUseAllowedDomains    *[]string                 // 非 nil 时整体替换免审批信任主机列表（空切片表示显式清空）
-	ComputerUse                 *ComputerUseConfig        // 非 nil 时局部更新本机桌面窗口控制总开关与截图开关（均默认 false）
-	AutomationEnabled           *bool                     // 非 nil 时更新节点级自动化总控开关（默认 true）
-	AutomationWebhookEnabled    *bool                     // 非 nil 时更新独立通用 Webhook HTTP 接收端点开关（默认 false）
-	AutomationWebhookListenAddr *string                   // 非 nil 时更新独立 Webhook HTTP 监听器绑定地址
-	AutomationMaxConcurrentRuns *uint32                   // 非 nil 时更新节点全局活跃自动化运行数上限（1..16，默认 2）
-	Marketplace                 *MarketplaceSettingsPatch // 非 nil 时局部更新应用市场与全局发现设置（design/0087）
-	NetworkProxy                *NetworkProxyPatch        // 非 nil 时原子更新网络代理设置与受保护凭据（design/0089）
+	SocketPath                    *string                   // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
+	BambooCapabilities            *BambooCapabilitiesConfig // 非 nil 时整体更新平台内置高阶能力配置块
+	UpdateChannel                 *string                   // 非 nil 时更新更新追踪频道（stable|beta|nightly，兼容 preview/rc 归一为 beta）；不提供 AllowRemoteUpdate 字段以杜绝远程修改
+	MaxRollbackCheckpoints        *uint32                   // 非 nil 时更新单会话回退检查点上限（0..50，nil 保持原值防 incidents/0008）
+	AllowBrowserInternalCookies   *bool                     // 非 nil 时更新网页预览是否允许按精确域名复用内置浏览器 Cookie（默认 false）
+	BrowserUseEnabled             *bool                     // 非 nil 时更新是否允许智能体控制内置浏览器（默认 true）
+	EnableFullCDPAccess           *bool                     // 非 nil 时更新开发者模式高级浏览器调试开关（默认 false）
+	BrowserUseAllowedDomains      *[]string                 // 非 nil 时整体替换免审批信任主机列表（空切片表示显式清空）
+	ComputerUse                   *ComputerUseConfig        // 非 nil 时局部更新本机桌面窗口控制总开关与截图开关（均默认 false）
+	AutomationEnabled             *bool                     // 非 nil 时更新节点级自动化总控开关（默认 true）
+	AutomationWebhookEnabled      *bool                     // 非 nil 时更新独立通用 Webhook HTTP 接收端点开关（默认 false）
+	AutomationWebhookListenAddr   *string                   // 非 nil 时更新独立 Webhook HTTP 监听器绑定地址
+	AutomationMaxConcurrentRuns   *uint32                   // 非 nil 时更新节点全局活跃自动化运行数上限（1..16，默认 2）
+	Marketplace                   *MarketplaceSettingsPatch // 非 nil 时局部更新应用市场与全局发现设置（design/0087）
+	NetworkProxy                  *NetworkProxyPatch        // 非 nil 时原子更新网络代理设置与受保护凭据（design/0089）
 }
 
 // HarnessConfigPatch 对 settings.json 中指定执行引擎的配置条目执行选择性局部更新。

@@ -66,6 +66,7 @@ type originServerStream struct {
 	ctx context.Context
 }
 
+// Context 实现 [grpc.ServerStream]，返回已注入传输来源或对端凭据的包装上下文。
 func (s *originServerStream) Context() context.Context {
 	return s.ctx
 }

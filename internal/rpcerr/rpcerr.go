@@ -24,8 +24,8 @@ import (
 // ==============================
 
 const (
-	maxFieldViolations      = 8   // 单次 google.rpc.BadRequest 最多透传的字段校验错误条数（design/0079 §3.4）
-	maxFieldViolationRunes  = 200 // 单条字段违规描述的最大字符数上限
+	maxFieldViolations     = 8   // 单次 google.rpc.BadRequest 最多透传的字段校验错误条数（design/0079 §3.4）
+	maxFieldViolationRunes = 200 // 单条字段违规描述的最大字符数上限
 )
 
 // ToStatus 将 err 编码为携带 google.rpc.ErrorInfo、google.rpc.LocalizedMessage 及可选 google.rpc.BadRequest
@@ -235,17 +235,20 @@ func encodeError(err error, locale string, includeLocalized bool) error {
 }
 
 type deferredCodedStatusError struct {
-	ce *contracts.CodedError
+	ce *contracts.CodedError // 待出口拦截器按请求真实语种重渲染的结构化错误
 }
 
+// Error 返回按默认语言兜底编码后的 gRPC 状态错误文本。
 func (e *deferredCodedStatusError) Error() string {
 	return e.GRPCStatus().Err().Error()
 }
 
+// GRPCStatus 实现 gRPC status 接口，绕过拦截器直读时提供按默认语言编码的兜底状态。
 func (e *deferredCodedStatusError) GRPCStatus() *status.Status {
 	return encodeCodedErrorStatus(e.ce, i18n.DefaultLocale, false)
 }
 
+// Unwrap 暴露底层 [*contracts.CodedError] 以支持 [errors.As] 与 [EnrichStatus] 延迟按真实语种渲染。
 func (e *deferredCodedStatusError) Unwrap() error {
 	return e.ce
 }

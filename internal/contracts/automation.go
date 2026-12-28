@@ -72,7 +72,7 @@ const (
 	AutomationAttemptStateUnknown     = "unknown"     // 重启对账无法证明是否已外发/完成
 )
 
-// 自动化冻结默认策略参数（plan/0068 / design/0065）。
+// 自动化冻结默认策略参数（design/0065）。
 const (
 	DefaultAutomationPollInterval       = 5 * time.Second // 常驻 Daemon 单一调度 Worker 默认核对周期
 	DefaultAutomationLateGraceWindow    = 5 * time.Minute // 时间计划离线迟到宽限窗口（窗口内最多补跑最近 1 次）
@@ -170,138 +170,138 @@ type AutomationGitTrigger struct {
 
 // AutomationWebhookTrigger 描述通用 HMAC-SHA256 Webhook 触发元数据（不含明文密钥）。
 type AutomationWebhookTrigger struct {
-	SecretConfigured    bool   `json:"secret_configured"`
-	SecretHint          string `json:"secret_hint,omitempty"`
-	SecretHash          string `json:"secret_hash,omitempty"`
-	SecretKeyRef        string `json:"secret_key_ref,omitempty"`
-	SecretRotatedUnixMs int64  `json:"secret_rotated_unix_ms,omitempty"`
+	SecretConfigured    bool   `json:"secret_configured"`                // 是否已配置有效 HMAC 密钥
+	SecretHint          string `json:"secret_hint,omitempty"`            // 脱敏后的密钥掩码提示
+	SecretHash          string `json:"secret_hash,omitempty"`            // 用于完整性核验的密钥哈希摘要
+	SecretKeyRef        string `json:"secret_key_ref,omitempty"`         // 指向 auth.json 中真实密钥槽位的引用键
+	SecretRotatedUnixMs int64  `json:"secret_rotated_unix_ms,omitempty"` // 最近一次密钥轮换的 Unix 毫秒时间戳
 }
 
 // AutomationTriggerConfig 是 schedules.trigger_config_json 的结构化载荷。
 type AutomationTriggerConfig struct {
-	Time    *AutomationTimeRule       `json:"time,omitempty"`
-	Git     *AutomationGitTrigger     `json:"git,omitempty"`
-	Webhook *AutomationWebhookTrigger `json:"webhook,omitempty"`
+	Time    *AutomationTimeRule       `json:"time,omitempty"`    // 定时计划规则载荷（trigger_kind=="time" 时非空）
+	Git     *AutomationGitTrigger     `json:"git,omitempty"`     // Git 分支推进触发载荷（trigger_kind=="git" 时非空）
+	Webhook *AutomationWebhookTrigger `json:"webhook,omitempty"` // Webhook 触发元数据载荷（trigger_kind=="webhook" 时非空）
 }
 
 // AutomationSchedule 表示一条持久化保存的自动化计划定义。
 type AutomationSchedule struct {
-	ScheduleID        string                  `json:"schedule_id"`
-	Revision          uint64                  `json:"revision"`
-	Enabled           bool                    `json:"enabled"`
-	Title             string                  `json:"title"`
-	TriggerKind       string                  `json:"trigger_kind"`
-	TriggerConfig     AutomationTriggerConfig `json:"trigger_config"`
-	RuleExpr          string                  `json:"rule_expr"`
-	Timezone          string                  `json:"timezone"`
-	AnchorUnixMs      int64                   `json:"anchor_unix_ms"`
-	NextUnixMs        int64                   `json:"next_unix_ms"` // 0 表示无下次时间触发（手动/事件/一次性已完成）
-	SessionMode        string                  `json:"session_mode"`
-	TargetSessionID    string                  `json:"target_session_id"`
-	CreatedBySessionID string                  `json:"created_by_session_id,omitempty"`
-	ProjectID          string                  `json:"project_id"`
-	WorkspaceRoot     string                  `json:"workspace_root"`
-	HarnessKind       corev1.HarnessKind      `json:"harness_kind"`
-	ProviderID        string                  `json:"provider_id"`
-	AccountID         string                  `json:"account_id"`
-	ModelProvider     string                  `json:"model_provider"`
-	ModelID           string                  `json:"model_id"`
-	InstructionText   string                  `json:"instruction_text"`
-	MaxRetries        int                     `json:"max_retries"`
-	BusyPolicy        string                  `json:"busy_policy"`
-	CreatedUnixMs     int64                   `json:"created_unix_ms"`
-	UpdatedUnixMs     int64                   `json:"updated_unix_ms"`
-	DeletedUnixMs     int64                   `json:"deleted_unix_ms"` // 非 0 表示已逻辑删除以保留脱敏运行历史证据
+	ScheduleID         string                  `json:"schedule_id"`                     // 计划全局唯一标识
+	Revision           uint64                  `json:"revision"`                        // 乐观锁递增版本号
+	Enabled            bool                    `json:"enabled"`                         // 计划当前是否启用
+	Title              string                  `json:"title"`                           // 面向用户的计划标题
+	TriggerKind        string                  `json:"trigger_kind"`                    // 触发来源类型（time/manual/git/webhook）
+	TriggerConfig      AutomationTriggerConfig `json:"trigger_config"`                  // 结构化触发配置载荷
+	RuleExpr           string                  `json:"rule_expr"`                       // 规范化后的触发规则表达式摘要
+	Timezone           string                  `json:"timezone"`                        // 定时计算使用的 IANA 时区名称
+	AnchorUnixMs       int64                   `json:"anchor_unix_ms"`                  // 固定周期计算的基准锚点 Unix 毫秒时间
+	NextUnixMs         int64                   `json:"next_unix_ms"`                    // 0 表示无下次时间触发（手动/事件/一次性已完成）
+	SessionMode        string                  `json:"session_mode"`                    // 会话投递模式（new_session/existing_session）
+	TargetSessionID    string                  `json:"target_session_id"`               // existing_session 模式下的目标顶层会话 ID
+	CreatedBySessionID string                  `json:"created_by_session_id,omitempty"` // 由聊天工具创建时关联的来源会话 ID（design/0081）
+	ProjectID          string                  `json:"project_id"`                      // 关联虚拟项目 ID（可选）
+	WorkspaceRoot      string                  `json:"workspace_root"`                  // 目标工作区根路径
+	HarnessKind        corev1.HarnessKind      `json:"harness_kind"`                    // 执行所用的引擎大类
+	ProviderID         string                  `json:"provider_id"`                     // 执行所用的规范化 Provider ID
+	AccountID          string                  `json:"account_id"`                      // 可选多账号标识
+	ModelProvider      string                  `json:"model_provider"`                  // 目标模型供应商标识
+	ModelID            string                  `json:"model_id"`                        // 目标模型 ID
+	InstructionText    string                  `json:"instruction_text"`                // 每次触发投递给智能体的指令正文
+	MaxRetries         int                     `json:"max_retries"`                     // 单次运行允许的最大额外重试次数
+	BusyPolicy         string                  `json:"busy_policy"`                     // 目标会话忙碌时的处置策略（默认 skip）
+	CreatedUnixMs      int64                   `json:"created_unix_ms"`                 // 创建时间的 Unix 毫秒时间戳
+	UpdatedUnixMs      int64                   `json:"updated_unix_ms"`                 // 最近更新时间的 Unix 毫秒时间戳
+	DeletedUnixMs      int64                   `json:"deleted_unix_ms"`                 // 非 0 表示已逻辑删除以保留脱敏运行历史证据
 }
 
 // AutomationEvent 表示写入持久化收件箱的手动、Git 分支或 Webhook 触发事件。
 type AutomationEvent struct {
-	EventID        string `json:"event_id"`
-	ScheduleID     string `json:"schedule_id"`
-	Revision       uint64 `json:"revision"`
-	Source         string `json:"source"`
-	TriggerKey     string `json:"trigger_key"`
-	PayloadSummary string `json:"payload_summary"` // 仅保存经白名单过滤的脱敏纯文本参考摘要
-	State          string `json:"state"`
-	ReceivedUnixMs int64  `json:"received_unix_ms"`
-	ConsumedUnixMs int64  `json:"consumed_unix_ms"`
-	ExpiresUnixMs  int64  `json:"expires_unix_ms"`
+	EventID        string `json:"event_id"`         // 收件箱事件唯一标识
+	ScheduleID     string `json:"schedule_id"`      // 所属自动化计划 ID
+	Revision       uint64 `json:"revision"`         // 入队时的计划版本号
+	Source         string `json:"source"`           // 触发来源（manual/git/webhook）
+	TriggerKey     string `json:"trigger_key"`      // 幂等去重触发键
+	PayloadSummary string `json:"payload_summary"`  // 仅保存经白名单过滤的脱敏纯文本参考摘要
+	State          string `json:"state"`            // 收件箱状态（pending/consumed/expired/superseded）
+	ReceivedUnixMs int64  `json:"received_unix_ms"` // 事件接收时间的 Unix 毫秒时间戳
+	ConsumedUnixMs int64  `json:"consumed_unix_ms"` // 被调度器认领消费的 Unix 毫秒时间戳
+	ExpiresUnixMs  int64  `json:"expires_unix_ms"`  // 事件过期作废的 Unix 毫秒时间戳
 }
 
 // AutomationRun 表示自动化计划的一次具体触发运行记录。
 type AutomationRun struct {
-	RunID            string `json:"run_id"`
-	ScheduleID       string `json:"schedule_id"`
-	ScheduleRevision uint64 `json:"schedule_revision"`
-	Source           string `json:"source"`
-	TriggerKey       string `json:"trigger_key"`
-	PayloadSummary   string `json:"payload_summary"`
-	ScheduledUnixMs  int64  `json:"scheduled_unix_ms"`
-	TriggeredUnixMs  int64  `json:"triggered_unix_ms"`
-	State            string `json:"state"`
-	ReasonCode       string `json:"reason_code"`
-	ReasonMessage    string `json:"reason_message"`
-	SessionID        string `json:"session_id"`
-	TurnID           string `json:"turn_id"`
-	AttemptNo        int    `json:"attempt_no"`
-	MaxRetries       int    `json:"max_retries"`
-	RetryUnixMs      int64  `json:"retry_unix_ms"`
-	StartedUnixMs    int64  `json:"started_unix_ms"`
-	FinishedUnixMs   int64  `json:"finished_unix_ms"`
+	RunID            string `json:"run_id"`            // 运行实例全局唯一标识
+	ScheduleID       string `json:"schedule_id"`       // 所属计划 ID
+	ScheduleRevision uint64 `json:"schedule_revision"` // 触发时锁定的计划版本号
+	Source           string `json:"source"`            // 实际触发来源
+	TriggerKey       string `json:"trigger_key"`       // 幂等触发键
+	PayloadSummary   string `json:"payload_summary"`   // 脱敏后的触发上下文摘要
+	ScheduledUnixMs  int64  `json:"scheduled_unix_ms"` // 计划预定触发的 Unix 毫秒时间戳
+	TriggeredUnixMs  int64  `json:"triggered_unix_ms"` // 实际认领触发的 Unix 毫秒时间戳
+	State            string `json:"state"`             // 运行当前状态（占用态或终态）
+	ReasonCode       string `json:"reason_code"`       // 失败、跳过、取消或未知态的结构化原因码
+	ReasonMessage    string `json:"reason_message"`    // 面向用户的脱敏状态原因说明
+	SessionID        string `json:"session_id"`        // 关联承载执行的顶层会话 ID
+	TurnID           string `json:"turn_id"`           // 关联提交的对话回合 ID
+	AttemptNo        int    `json:"attempt_no"`        // 当前尝试序号（从 1 开始）
+	MaxRetries       int    `json:"max_retries"`       // 本次运行允许的最大额外重试次数
+	RetryUnixMs      int64  `json:"retry_unix_ms"`     // retry_wait 态下预定下次重试的 Unix 毫秒时间戳
+	StartedUnixMs    int64  `json:"started_unix_ms"`   // 开始执行的 Unix 毫秒时间戳
+	FinishedUnixMs   int64  `json:"finished_unix_ms"`  // 进入终态的 Unix 毫秒时间戳
 }
 
 // AutomationAttempt 记录一次 AutomationRun 中某次具体尝试的命令回执与结果。
 type AutomationAttempt struct {
-	RunID          string `json:"run_id"`
-	AttemptNo      int    `json:"attempt_no"`
-	ClientCmdID    string `json:"client_cmd_id"`
-	TurnID         string `json:"turn_id"`
-	State          string `json:"state"`
-	ReasonCode     string `json:"reason_code"`
-	ReasonMessage  string `json:"reason_message"`
-	StartedUnixMs  int64  `json:"started_unix_ms"`
-	FinishedUnixMs int64  `json:"finished_unix_ms"`
+	RunID          string `json:"run_id"`           // 所属运行记录 ID
+	AttemptNo      int    `json:"attempt_no"`       // 尝试序号（从 1 递增）
+	ClientCmdID    string `json:"client_cmd_id"`    // 提交给 SessionActor 的幂等命令 ID
+	TurnID         string `json:"turn_id"`          // 获受理后绑定的回合 ID
+	State          string `json:"state"`            // 本次尝试状态
+	ReasonCode     string `json:"reason_code"`      // 失败或中止原因码
+	ReasonMessage  string `json:"reason_message"`   // 脱敏原因描述
+	StartedUnixMs  int64  `json:"started_unix_ms"`  // 本次尝试开始时间
+	FinishedUnixMs int64  `json:"finished_unix_ms"` // 本次尝试结束时间
 }
 
 // AutomationFire 是调度器激活业务组件时通过 WithPayload 投递的只读运行载荷。
 type AutomationFire struct {
-	ScheduleID  string
-	RunID       string
-	AttemptNo   int
-	Revision    uint64
-	Source      string
-	TriggerKey  string
-	ScheduledAt time.Time
-	TriggeredAt time.Time
+	ScheduleID  string    // 触发的自动化计划 ID
+	RunID       string    // 对应运行记录 ID
+	AttemptNo   int       // 本次激活对应的尝试序号
+	Revision    uint64    // 认领时锁定的计划版本号
+	Source      string    // 触发来源标识
+	TriggerKey  string    // 幂等触发键
+	ScheduledAt time.Time // 理论计划触发时间
+	TriggeredAt time.Time // 调度器实际认领时间
 }
 
 // AutomationScheduleFilter 描述计划列表查询过滤条件。
 type AutomationScheduleFilter struct {
-	ProjectID      string
-	TriggerKind    string
-	IncludeDeleted bool
+	ProjectID      string // 按所属项目 ID 过滤（空表示不限）
+	TriggerKind    string // 按触发来源类型过滤（空表示全部）
+	IncludeDeleted bool   // 是否包含已逻辑删除的计划
 }
 
 // AutomationRunFilter 描述运行记录分页过滤条件。
 type AutomationRunFilter struct {
-	ScheduleID string
-	Limit      int
-	Cursor     string
+	ScheduleID string // 按计划 ID 过滤（空表示查询节点全部运行记录）
+	Limit      int    // 单页最大返回条数
+	Cursor     string // 不透明分页游标
 }
 
 // AutomationSchedulePreview 描述时间规则预览计算结果。
 type AutomationSchedulePreview struct {
-	Valid           bool
-	ErrorMessage    string
-	UpcomingUnixMs  []int64
-	TimezoneOffsets []string
+	Valid           bool     // 规则表达式与时区是否合法
+	ErrorMessage    string   // 校验失败时的可读错误说明
+	UpcomingUnixMs  []int64  // 未来若干次预定触发的 UTC 毫秒时间戳列表
+	TimezoneOffsets []string // 每次触发对应的时区偏移量文本（用于反映夏令时切换）
 }
 
 // AutomationRunOrigin 标记某个会话或回合由自动化触发生成，供 MCP 防自触发循环与权限硬拦截使用。
 type AutomationRunOrigin struct {
-	ScheduleID string
-	RunID      string
-	AttemptNo  int
+	ScheduleID string // 来源计划 ID
+	RunID      string // 来源运行记录 ID
+	AttemptNo  int    // 来源尝试序号
 }
 
 // ==============================
@@ -310,22 +310,37 @@ type AutomationRunOrigin struct {
 
 // AutomationRepository 抽象 SQLite 持久化自动化计划、收件箱事件、运行与尝试记录的事务性访问。
 type AutomationRepository interface {
+	// ListAutomationSchedules 按条件列出自动化计划定义列表。
 	ListAutomationSchedules(ctx context.Context, filter AutomationScheduleFilter) ([]AutomationSchedule, error)
+	// ListSessionLinkedAutomationSchedules 列出目标或创建来源关联到指定 sessionID 的自动化计划（design/0081）。
 	ListSessionLinkedAutomationSchedules(ctx context.Context, sessionID string) ([]AutomationSchedule, error)
+	// GetAutomationSchedule 按 scheduleID 读取单个自动化计划。
 	GetAutomationSchedule(ctx context.Context, scheduleID string, includeDeleted bool) (*AutomationSchedule, error)
+	// CreateAutomationSchedule 持久化新建一条自动化计划定义。
 	CreateAutomationSchedule(ctx context.Context, sched AutomationSchedule) (*AutomationSchedule, error)
+	// UpdateAutomationSchedule 校验乐观锁版本号后更新计划定义并作废旧版待消费事件。
 	UpdateAutomationSchedule(ctx context.Context, sched AutomationSchedule, expectedRevision uint64) (*AutomationSchedule, error)
+	// DeleteAutomationSchedule 校验乐观锁版本号后逻辑删除计划以保留运行审计证据。
 	DeleteAutomationSchedule(ctx context.Context, scheduleID string, expectedRevision uint64, deletedAtUnixMs int64) error
+	// UpdateAutomationGitBaseline 推进 Git 分支基线 OID 并可选在同事务内入队触发事件。
 	UpdateAutomationGitBaseline(ctx context.Context, scheduleID string, expectedRevision uint64, branch string, newOID string, event *AutomationEvent) (bool, error)
 
+	// EnqueueAutomationEvent 按 trigger_key 幂等入队触发事件，返回落盘事件及是否为首次新建。
 	EnqueueAutomationEvent(ctx context.Context, evt AutomationEvent) (*AutomationEvent, bool, error)
+	// CountPendingAutomationEvents 统计指定计划下尚未消费的待处理事件数量。
 	CountPendingAutomationEvents(ctx context.Context, scheduleID string) (int, error)
 
+	// ListAutomationRuns 分页列出自动化运行历史记录并返回下一页游标。
 	ListAutomationRuns(ctx context.Context, filter AutomationRunFilter) ([]AutomationRun, string, error)
+	// GetAutomationRun 读取指定运行记录及其全部尝试明细列表。
 	GetAutomationRun(ctx context.Context, runID string) (*AutomationRun, []AutomationAttempt, error)
+	// GetLatestAutomationRunBySchedule 返回指定计划最近一次运行记录；无记录时返回 nil, nil。
 	GetLatestAutomationRunBySchedule(ctx context.Context, scheduleID string) (*AutomationRun, error)
+	// FindAutomationRunByTriggerKey 按 (scheduleID, source, triggerKey) 幂等查找已有运行记录。
 	FindAutomationRunByTriggerKey(ctx context.Context, scheduleID, source, triggerKey string) (*AutomationRun, error)
+	// ListInFlightAutomationRuns 列出全部处于非终态占用状态的运行记录（供启动对账恢复）。
 	ListInFlightAutomationRuns(ctx context.Context) ([]AutomationRun, error)
+	// CountActiveAutomationRuns 统计当前节点全局占用的活跃自动化运行总数。
 	CountActiveAutomationRuns(ctx context.Context) (int, error)
 
 	// ClaimDueAutomationWork 在单个写事务内按公平配额认领到期重试、待消费事件与到期时间计划。
@@ -350,34 +365,53 @@ type AutomationRepository interface {
 
 	// BindAutomationRunSession 将新建会话与 run_id 建立唯一幂等关联（查询优先，防止崩溃重开第二个会话）。
 	BindAutomationRunSession(ctx context.Context, runID, sessionID string) error
+	// GetAutomationRunSessionID 查询与指定 runID 绑定的会话 ID；未绑定时返回空串。
 	GetAutomationRunSessionID(ctx context.Context, runID string) (string, error)
+	// IsAutomationOriginatedSession 判断指定会话是否由自动化触发创建（用于 MCP 自触发防环）。
 	IsAutomationOriginatedSession(ctx context.Context, sessionID string) (bool, error)
 
+	// MarkAutomationRunSubmitted 记录目标回合已获命令受理并进入 running 状态。
 	MarkAutomationRunSubmitted(ctx context.Context, runID string, attemptNo int, sessionID, turnID string, nowUnixMs int64) error
+	// MarkAutomationRunRetryWait 将当前尝试标记失败并将运行记录转入带退避时间的 retry_wait 状态。
 	MarkAutomationRunRetryWait(ctx context.Context, runID string, attemptNo int, reasonCode, reasonMsg string, retryUnixMs int64, nowUnixMs int64) error
+	// MarkAutomationRunTerminal 将运行记录原子推进至指定终态并返回是否实际发生状态迁移。
 	MarkAutomationRunTerminal(ctx context.Context, runID string, attemptNo int, state, reasonCode, reasonMsg string, nowUnixMs int64) (bool, error)
+	// MarkAutomationRunUnknown 在边界结果不明时将运行标记为 unknown 锁位待人工核对。
 	MarkAutomationRunUnknown(ctx context.Context, runID string, attemptNo int, reasonCode, reasonMsg string, nowUnixMs int64) error
+	// RecordAutomationComponentResult 记录外发执行组件返回的阶段性或终态结果摘要。
 	RecordAutomationComponentResult(ctx context.Context, runID string, attemptNo int, state, reasonCode, reasonMsg string, nowUnixMs int64) error
 
+	// FindAutomationRunBySessionTurn 按 (sessionID, turnID) 反查正在等待该回合结算的自动化运行记录。
 	FindAutomationRunBySessionTurn(ctx context.Context, sessionID, turnID string) (*AutomationRun, error)
 }
 
 // AutomationService 定义供 gRPC 传输层与 verdor-mcp-bridge 聊天工具共用的自动化业务服务接口。
 type AutomationService interface {
+	// ListAutomations 列出当前节点上符合条件的自动化计划摘要。
 	ListAutomations(ctx context.Context, req *corev1.ListAutomationsRequest) (*corev1.ListAutomationsResponse, error)
+	// GetAutomation 查询单个自动化计划的完整定义与最近状态。
 	GetAutomation(ctx context.Context, req *corev1.GetAutomationRequest) (*corev1.GetAutomationResponse, error)
+	// CreateAutomation 校验并新建一条自动化计划定义。
 	CreateAutomation(ctx context.Context, req *corev1.CreateAutomationRequest) (*corev1.CreateAutomationResponse, error)
+	// UpdateAutomation 校验乐观锁版本并更新自动化计划配置。
 	UpdateAutomation(ctx context.Context, req *corev1.UpdateAutomationRequest) (*corev1.UpdateAutomationResponse, error)
+	// DeleteAutomation 校验乐观锁版本并逻辑删除自动化计划。
 	DeleteAutomation(ctx context.Context, req *corev1.DeleteAutomationRequest) (*corev1.DeleteAutomationResponse, error)
+	// PreviewAutomationSchedule 校验定时规则并预览未来若干次预定触发时间点。
 	PreviewAutomationSchedule(ctx context.Context, req *corev1.PreviewAutomationScheduleRequest) (*corev1.PreviewAutomationScheduleResponse, error)
+	// RunAutomation 手动触发一次自动化计划执行并入队运行。
 	RunAutomation(ctx context.Context, req *corev1.RunAutomationRequest) (*corev1.RunAutomationResponse, error)
+	// ListAutomationRuns 分页列出指定计划或全节点的运行历史记录。
 	ListAutomationRuns(ctx context.Context, req *corev1.ListAutomationRunsRequest) (*corev1.ListAutomationRunsResponse, error)
+	// GetAutomationRun 读取单次自动化运行记录与各次尝试详情。
 	GetAutomationRun(ctx context.Context, req *corev1.GetAutomationRunRequest) (*corev1.GetAutomationRunResponse, error)
+	// RotateAutomationWebhookSecret 轮换指定 Webhook 计划的 HMAC 签名密钥并仅返回一次新密钥明文。
 	RotateAutomationWebhookSecret(ctx context.Context, req *corev1.RotateAutomationWebhookSecretRequest) (*corev1.RotateAutomationWebhookSecretResponse, error)
 }
 
 // AutomationSessionTurnObserver 供 SessionActor 在回合进入终态或触发审批时反向驱动自动化运行状态落定。
 type AutomationSessionTurnObserver interface {
+	// OnSessionTurnSettled 在对话回合到达终态时通知自动化运行时推进对应运行记录状态。
 	OnSessionTurnSettled(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)
 }
 

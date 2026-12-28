@@ -86,6 +86,7 @@ func newDirectoryWatcher(root *os.Root) (directoryWatcher, error) {
 	return w, nil
 }
 
+// Add 在受控 os.Root 边界内为相对目录 dir 注册 kqueue 目录及常规子文件监听句柄。
 func (w *rootedKqueue) Add(dir string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -107,6 +108,7 @@ func (w *rootedKqueue) Add(dir string) error {
 	return nil
 }
 
+// Remove 移除相对目录 dir 及其全部子文件的 kqueue 监听并释放关联 FD。
 func (w *rootedKqueue) Remove(dir string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -114,6 +116,7 @@ func (w *rootedKqueue) Remove(dir string) error {
 	return nil
 }
 
+// WatchList 返回当前处于监听状态的全部相对目录路径快照。
 func (w *rootedKqueue) WatchList() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -124,6 +127,7 @@ func (w *rootedKqueue) WatchList() []string {
 	return dirs
 }
 
+// Close 基于 sync.Once 幂等关闭 kqueue 实例、唤醒事件循环并释放所有目录/文件 FD（incidents/0019）。
 func (w *rootedKqueue) Close() error {
 	w.closeOnce.Do(func() {
 		w.mu.Lock()
@@ -161,8 +165,11 @@ func (w *rootedKqueue) releaseAllDirs() {
 	}
 }
 
+// Events 返回只读文件系统变更事件通道。
 func (w *rootedKqueue) Events() <-chan fsnotify.Event { return w.events }
-func (w *rootedKqueue) Errors() <-chan error          { return w.errs }
+
+// Errors 返回只读监听器错误通道。
+func (w *rootedKqueue) Errors() <-chan error { return w.errs }
 
 func (w *rootedKqueue) open(dir, name string, directory bool) (*os.File, error) {
 	if !directory {

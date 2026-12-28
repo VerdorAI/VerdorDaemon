@@ -86,6 +86,7 @@ func (a *driverStrategyAdapter) CatalogMetadata() harness.CatalogMetadata {
 	return harness.CatalogMetadata{}
 }
 
+// PurgeExternalSession 透传外部存储清理请求至底层驱动（若实现 [contracts.HarnessStoragePurger]）。
 func (a *driverStrategyAdapter) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
 	if purger, ok := a.drv.(contracts.HarnessStoragePurger); ok {
 		return purger.PurgeExternalSession(ctx, target)
@@ -93,10 +94,12 @@ func (a *driverStrategyAdapter) PurgeExternalSession(ctx context.Context, target
 	return contracts.ErrUnsupported
 }
 
+// Name 实现 [harness.TransportStrategy]，返回当前传输策略的协议标识名称。
 func (a *driverStrategyAdapter) Name() string {
 	return a.name
 }
 
+// Probe 实现 [harness.TransportStrategy]，调用底层驱动探测并按策略名补全协议字段。
 func (a *driverStrategyAdapter) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
 	raw := a.drv.Probe(ctx, cfg)
 	if raw == nil {
@@ -109,6 +112,7 @@ func (a *driverStrategyAdapter) Probe(ctx context.Context, cfg *contracts.Harnes
 	return cloned
 }
 
+// Open 实现 [harness.TransportStrategy]，委托底层驱动打开具体执行引擎会话。
 func (a *driverStrategyAdapter) Open(
 	ctx context.Context,
 	opts contracts.OpenSessionOptions,
@@ -118,6 +122,7 @@ func (a *driverStrategyAdapter) Open(
 	return a.drv.Open(ctx, opts, cfg, deps)
 }
 
+// Warmup 实现 [harness.WarmupStrategy]，若底层驱动支持预热则透传执行，否则返回默认就绪结果。
 func (a *driverStrategyAdapter) Warmup(
 	ctx context.Context,
 	cfg *contracts.HarnessConfigEntry,
@@ -133,12 +138,14 @@ func (a *driverStrategyAdapter) Warmup(
 	}, nil
 }
 
+// InvalidatePool 透传连接池失效请求至实现 [harness.PoolInvalidatableDriver] 的底层驱动。
 func (a *driverStrategyAdapter) InvalidatePool() {
 	if inv, ok := a.drv.(harness.PoolInvalidatableDriver); ok {
 		inv.InvalidatePool()
 	}
 }
 
+// ClosePool 透传连接池关闭请求至实现 [harness.PoolInvalidatableDriver] 的底层驱动。
 func (a *driverStrategyAdapter) ClosePool(ctx context.Context) error {
 	if inv, ok := a.drv.(harness.PoolInvalidatableDriver); ok {
 		return inv.ClosePool(ctx)
@@ -146,6 +153,7 @@ func (a *driverStrategyAdapter) ClosePool(ctx context.Context) error {
 	return nil
 }
 
+// LivePooledProcessCount 透传复用进程统计查询至实现 [harness.PoolStatsDriver] 的底层驱动。
 func (a *driverStrategyAdapter) LivePooledProcessCount() int {
 	if stats, ok := a.drv.(harness.PoolStatsDriver); ok {
 		return stats.LivePooledProcessCount()
@@ -153,6 +161,7 @@ func (a *driverStrategyAdapter) LivePooledProcessCount() int {
 	return 0
 }
 
+// EvictIdlePooledProcesses 透传空闲复用进程淘汰请求至实现 [harness.PoolStatsDriver] 的底层驱动。
 func (a *driverStrategyAdapter) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Duration, forceCount int) int {
 	if stats, ok := a.drv.(harness.PoolStatsDriver); ok {
 		return stats.EvictIdlePooledProcesses(ctx, idleTTL, forceCount)
@@ -160,6 +169,7 @@ func (a *driverStrategyAdapter) EvictIdlePooledProcesses(ctx context.Context, id
 	return 0
 }
 
+// InspectAndReclaimPooledFDs 透传池进程 FD 巡检回收请求至实现 [harness.PoolHealthDriver] 的底层驱动。
 func (a *driverStrategyAdapter) InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus {
 	if health, ok := a.drv.(harness.PoolHealthDriver); ok {
 		return health.InspectAndReclaimPooledFDs(ctx, softMaxFDs)
@@ -167,6 +177,7 @@ func (a *driverStrategyAdapter) InspectAndReclaimPooledFDs(ctx context.Context, 
 	return nil
 }
 
+// ForceClosePooledProcess 透传池进程强关请求至实现 [harness.PoolHealthDriver] 的底层驱动。
 func (a *driverStrategyAdapter) ForceClosePooledProcess(ctx context.Context, processKey string) bool {
 	if health, ok := a.drv.(harness.PoolHealthDriver); ok {
 		return health.ForceClosePooledProcess(ctx, processKey)

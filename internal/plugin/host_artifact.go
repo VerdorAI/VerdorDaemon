@@ -27,7 +27,7 @@ type artifactUploadOwnerRecord struct {
 // ==============================
 // 导出 host.artifact@v1 全 Unary 作用域回调处理器（design/0071 · spec/0005 §4.3）
 // ==============================
-//
+
 // 安全不变量：
 //   1. gRPC 子进程、WASM 线性内存桥与进程内内置插件（inProcessHostCallbackClient）100% 复用同一套 *ForAuth 逻辑；
 //   2. 全部 10 个 RPC 保持严格 Unary（单片读写 ≤ 1 MiB），永久不暴露 EraseArtifact 不可逆硬抹除；
@@ -200,8 +200,8 @@ func (h *HostCallbackHub) ReadArtifactBlobChunk(ctx context.Context, req *plugin
 // ReadArtifactBlobChunkForAuth 以全 Unary 分页方式读取指定产物的 CAS Blob 字节片（单片 ≤ 1 MiB）。
 //
 // 读取前必须完成两层防越权核验：
-//   1. artifact_id 必须归属当前 InvocationScope；
-//   2. 请求的 blob_sha256 必须真实隶属于该 artifact_id 的某一版本文件清单，彻底封堵跨产物凭哈希撞库读取。
+//  1. artifact_id 必须归属当前 InvocationScope；
+//  2. 请求的 blob_sha256 必须真实隶属于该 artifact_id 的某一版本文件清单，彻底封堵跨产物凭哈希撞库读取。
 func (h *HostCallbackHub) ReadArtifactBlobChunkForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ReadArtifactBlobChunkRequest) (*pluginv1.ReadArtifactBlobChunkResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
@@ -1024,8 +1024,9 @@ func (h *HostCallbackHub) hasPluginUploadedBlob(pluginID, blobSHA string) bool {
 }
 
 // verifyPluginBlobAccess 校验非空 blobSHA 必须满足：
-//   1. 由该 pluginID 在有效 TTL 内经 UploadPluginArtifactBlobChunk 上传完成；或
-//   2. 已被当前 (scopeProj, scopeSess, targetArtifactID) 授权范围内产物实际引用。
+//  1. 由该 pluginID 在有效 TTL 内经 UploadPluginArtifactBlobChunk 上传完成；或
+//  2. 已被当前 (scopeProj, scopeSess, targetArtifactID) 授权范围内产物实际引用。
+//
 // 否则一律返回 PLUGIN_ERROR_CODE_SCOPE_MISMATCH，封堵跨项目存在性预言机与 CAS 明文窃取。
 func (h *HostCallbackHub) verifyPluginBlobAccess(
 	ctx context.Context,

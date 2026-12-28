@@ -92,7 +92,7 @@ func ReadDirectCertSHA256(paths contracts.Paths) (string, error) {
 	return utility.SHA256Hex(cert.Raw), nil
 }
 
-// SignDirectMetadata 使用直连自签名证书对应的 ECDSA P-256 私钥，对规范化直连元数据原文签署 ASN.1 签名（design/0082）。
+// SignDirectMetadata 使用直连自签名证书对应的 ECDSA P-256 私钥，对规范化直连元数据原文签署 ASN.1 签名（design/0085）。
 //
 // 规范原文格式：
 //

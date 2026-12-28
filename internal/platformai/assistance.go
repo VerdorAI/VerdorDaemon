@@ -16,10 +16,11 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 )
 
+// 项目辅助与会话回顾类平台内置高阶能力键名（design/0053 & design/0067）。
 const (
-	FeatureProjectRename      FeatureKey = "project_rename"
-	FeatureProjectDescription FeatureKey = "project_description"
-	FeatureSessionRecap       FeatureKey = "session_recap"
+	FeatureProjectRename      FeatureKey = "project_rename"      // 建议项目名称
+	FeatureProjectDescription FeatureKey = "project_description" // 生成项目简介
+	FeatureSessionRecap       FeatureKey = "session_recap"       // 生成会话阶段回顾
 )
 
 var errGeneration = errors.New("platformai: generation failed or invalid output")

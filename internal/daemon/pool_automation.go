@@ -18,20 +18,20 @@ import (
 
 // AutomationSessionProbe 描述自动化投递前对既有目标会话的只读探测结果。
 type AutomationSessionProbe struct {
-	Exists         bool
-	Archived       bool
-	IsSubSession   bool
-	ReadOnly       bool
-	Busy           bool
-	BusyReason     string
-	ProjectID      string
-	WorkspaceRoot  string
-	HarnessKind    corev1.HarnessKind
-	ProviderID     string
-	AccountID      string
-	ModelProvider  string
-	ModelID        string
-	SupportsPerTurnModelOverride bool
+	Exists                       bool               // 目标会话是否存在
+	Archived                     bool               // 目标会话当前是否已归档
+	IsSubSession                 bool               // 目标会话是否为子会话（禁止自动化直接投递）
+	ReadOnly                     bool               // 目标会话当前是否处于只读锁定态
+	Busy                         bool               // 目标会话当前是否存在活跃回合或未决阻断
+	BusyReason                   string             // 处于繁忙态时的可读阻断原因
+	ProjectID                    string             // 目标会话关联的虚拟项目 ID
+	WorkspaceRoot                string             // 目标会话的工作区根目录绝对路径
+	HarnessKind                  corev1.HarnessKind // 目标会话绑定的执行引擎大类枚举
+	ProviderID                   string             // 目标会话绑定的逻辑助手标识
+	AccountID                    string             // 目标会话绑定的规范账号 ID
+	ModelProvider                string             // 目标会话当前模型提供商 ID
+	ModelID                      string             // 目标会话当前模型 ID
+	SupportsPerTurnModelOverride bool               // 目标会话所绑定的引擎是否支持单轮覆盖模型
 }
 
 // SetAutomationObserver 挂载自动化运行回合终态观测器，用于将 SessionActor 的 TurnSettled 事件反向驱动至自动化运行状态机。

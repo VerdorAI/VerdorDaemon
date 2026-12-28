@@ -29,8 +29,8 @@ const (
 
 // ProbeOptions 配置单次连通性探测的可选测试钩子。
 type ProbeOptions struct {
-	AllowPrivateTargetForTest bool // 仅限单元测试对本地 httptest.Server 放行
-	Resolver                  IPResolver
+	AllowPrivateTargetForTest bool       // 仅限单元测试对本地 httptest.Server 放行
+	Resolver                  IPResolver // 可选自定义 DNS 解析器；为 nil 时使用 net.DefaultResolver
 }
 
 // Probe 使用指定代理配置快照对目标公网 URL 发起带 SSRF 防护的最小 HTTP HEAD/GET 探测。

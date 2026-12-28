@@ -61,6 +61,7 @@ func WithScopeArbiter(arbiter contracts.ScopeArbiter) PoolOption {
 
 // SessionTitleSuggester 为平台内置高阶自动标题能力定义最小解耦接口（由 internal/platformai 实现）。
 type SessionTitleSuggester interface {
+	// SuggestSessionTitle 基于会话首条用户提示词生成简洁的会话标题建议。
 	SuggestSessionTitle(ctx context.Context, firstUserPrompt string) (string, error)
 }
 
@@ -103,26 +104,26 @@ type CorePoolConfig struct {
 	LookupNativeModelContext modelcatalog.NativeContextLookupFunc // 可选原生模型上下文查询回调（Codex config.toml / Pi models.json）
 	OnUnmatchedModel         modelcatalog.UnmatchedQueryObserver  // 可选未识别模型观察回调（驱动未识别概览观测集）
 	Workspace                contracts.WorkspaceManager           // 工作区管理器，用于校验根目录与管理 Git Worktree
-	Projects                contracts.ProjectManager             // 虚拟项目与项目库管理器；为 nil 时保持存量单仓会话行为
-	ScopeArbiter            contracts.ScopeArbiter               // 单层 SubSession 作用域仲裁与父子同步扩权执行器
-	MaxSubSessionsPerParent int                                  // 单父会话允许并发活跃的子会话上限；小于等于 0 时采用默认 8
-	Skills                  contracts.SkillRegistry              // 动态 Skill 注册表；为 nil 时保留旧版静态工作区扫描行为
-	MCPBridge               contracts.MCPBridge                  // 会话作用域 verdor-mcp-bridge 聚合网关；为 nil 时跳过网关 Token 签发
-	ShimBinaryPath          string                               // 可选的 `verdor mcp-bridge` shim 二进制路径覆盖；为空时默认取 os.Executable()
-	Harnesses               contracts.HarnessProvider            // Harness 执行引擎提供者，用于打开或恢复会话执行驱动
-	RollbackFactory         contracts.RollbackCoordinatorFactory // 可选回退薄封装协调器工厂（由 internal/app 注入）
-	WorkspaceCheckpointer   contracts.WorkspaceCheckpointer      // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
-	ExternalPurgeWorker     contracts.ExternalPurgeRunner        // 可选后台外部快照发件箱清理器（由 internal/app 注入）
-	Plugins                 contracts.PluginToolRuntime          // 插件 AI 工具运行时，可于构造后通过 SetPluginRuntime 注入
-	Background              *background.BackgroundManager        // 后台 PTY 任务管理器，在会话删除及池关闭时负责级联终止任务
-	BackgroundSink          contracts.SessionBackgroundSink      // 可选后台异步任务与只读日志观测接收器（为空时默认复用 Background）
-	NoticeBus               *NoticeBus                           // 全局通知总线；为 nil 时构造内部默认实例
-	CallbackBus             *CallbackBus                         // 纯内存瞬时回调总线；为 nil 时构造内部默认实例
-	DaemonEpoch             string                               // 当前守护进程启动纪元标识
-	HeartbeatInterval       time.Duration                        // 会话流与通知流心跳间隔；小于等于 0 时采用各组件默认值
-	SubscriberBufSize       int                                  // 会话订阅者有界发送队列容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
-	ReapInterval            time.Duration                        // 后台闲置休眠与冷 Actor 巡检周期；小于等于 0 时采用默认 30s
-	SkipStartupRecovery     bool                                 // 为 true 时跳过启动期全库崩溃收敛（专供未持 daemon.lock 的 --ephemeral 边车节点，避免误杀常驻守护进程活回合）
+	Projects                 contracts.ProjectManager             // 虚拟项目与项目库管理器；为 nil 时保持存量单仓会话行为
+	ScopeArbiter             contracts.ScopeArbiter               // 单层 SubSession 作用域仲裁与父子同步扩权执行器
+	MaxSubSessionsPerParent  int                                  // 单父会话允许并发活跃的子会话上限；小于等于 0 时采用默认 8
+	Skills                   contracts.SkillRegistry              // 动态 Skill 注册表；为 nil 时保留旧版静态工作区扫描行为
+	MCPBridge                contracts.MCPBridge                  // 会话作用域 verdor-mcp-bridge 聚合网关；为 nil 时跳过网关 Token 签发
+	ShimBinaryPath           string                               // 可选的 `verdor mcp-bridge` shim 二进制路径覆盖；为空时默认取 os.Executable()
+	Harnesses                contracts.HarnessProvider            // Harness 执行引擎提供者，用于打开或恢复会话执行驱动
+	RollbackFactory          contracts.RollbackCoordinatorFactory // 可选回退薄封装协调器工厂（由 internal/app 注入）
+	WorkspaceCheckpointer    contracts.WorkspaceCheckpointer      // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
+	ExternalPurgeWorker      contracts.ExternalPurgeRunner        // 可选后台外部快照发件箱清理器（由 internal/app 注入）
+	Plugins                  contracts.PluginToolRuntime          // 插件 AI 工具运行时，可于构造后通过 SetPluginRuntime 注入
+	Background               *background.BackgroundManager        // 后台 PTY 任务管理器，在会话删除及池关闭时负责级联终止任务
+	BackgroundSink           contracts.SessionBackgroundSink      // 可选后台异步任务与只读日志观测接收器（为空时默认复用 Background）
+	NoticeBus                *NoticeBus                           // 全局通知总线；为 nil 时构造内部默认实例
+	CallbackBus              *CallbackBus                         // 纯内存瞬时回调总线；为 nil 时构造内部默认实例
+	DaemonEpoch              string                               // 当前守护进程启动纪元标识
+	HeartbeatInterval        time.Duration                        // 会话流与通知流心跳间隔；小于等于 0 时采用各组件默认值
+	SubscriberBufSize        int                                  // 会话订阅者有界发送队列容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
+	ReapInterval             time.Duration                        // 后台闲置休眠与冷 Actor 巡检周期；小于等于 0 时采用默认 30s
+	SkipStartupRecovery      bool                                 // 为 true 时跳过启动期全库崩溃收敛（专供未持 daemon.lock 的 --ephemeral 边车节点，避免误杀常驻守护进程活回合）
 }
 
 // DaemonCorePool 是 VerdorDaemon 多会话运行时的核心总控池。
@@ -131,39 +132,39 @@ type CorePoolConfig struct {
 // 与 [NoticeBus]，并实现会话的创建、查询、快照读取、懒加载恢复、级联删除与全局关闭。
 // 所有导出方法均通过读写锁或委托到对应线程安全子组件以支持并发调用。
 type DaemonCorePool struct {
-	archiveGate             sessionArchiveGate // 归档/恢复、删除与常规写命令互斥，锁内不做 I/O
-	renames                 repoRenameProposals
-	store                    contracts.Store                      // SQLite 持久化存储契约
-	config                   contracts.ConfigManager              // 全局配置管理器
-	modelCatalog             *modelcatalog.Catalog                // 模型目录缓存（供会话 Actor 与跨渠道接续校准上下文上限）
-	lookupNativeModelContext modelcatalog.NativeContextLookupFunc // 原生模型上下文查询回调（Codex config.toml / Pi models.json）
-	onUnmatchedModel         modelcatalog.UnmatchedQueryObserver  // 未识别模型上下文观察回调
-	workspace                contracts.WorkspaceManager           // 工作区与 Git Worktree 管理器
-	projects                contracts.ProjectManager             // 虚拟项目与项目库管理器（受 mu 保护）
-	scopeArbiter            contracts.ScopeArbiter               // SubSession 作用域仲裁器（受 mu 保护）
-	maxSubSessionsPerParent int                                  // 单父活跃子会话并发上限（受 mu 保护）
-	skills                  contracts.SkillRegistry              // 多源动态 Skill 注册表（受 mu 保护）
-	mcpBridge               contracts.MCPBridge                  // Loopback verdor-mcp-bridge 聚合网关（受 mu 保护）
-	shimBinaryPath          string                               // stdio shim 可执行文件路径覆盖（受 mu 保护）
-	harnesses               contracts.HarnessProvider            // Harness 执行引擎提供者
-	plugins                 contracts.PluginToolRuntime          // 插件 AI 工具发现与执行运行时（受 mu 保护）
-	browserBackend          contracts.BrowserBackend             // 在线内置浏览器控制后端（受 mu 保护，会话清理时释放受控绑定）
-	computerBackend         contracts.ComputerBackend            // 在线本机 Computer Use 控制仲裁后端（受 mu 保护，仅本机 UDS 可达）
-	automationObserver      contracts.AutomationSessionTurnObserver // 可选自动化运行回合终态观测器（受 mu 保护）
-	automationRepo          contracts.AutomationRepository          // 可选自动化仓储（受 mu 保护，用于识别自动化起源会话）
-	artifactTools           contracts.MCPToolRouter                 // 产物与统一评论 13 工具路由器，供内生 Bamboo 注入（受 mu 保护）
-	browserTools            contracts.MCPToolRouter                 // 内置 Browser Use 工具路由器，供内生 Bamboo 注入（受 mu 保护）
-	computerTools           contracts.MCPToolRouter                 // 受控 Computer Use 进程内受观测工具路由器，供内生 Bamboo 直通（受 mu 保护）
-	computerTokenAuth       contracts.MCPTokenAuthenticator         // 逐轮 Computer Use C2 令牌内存实时校验器（受 mu 保护）
-	artifactTurnLockObs     contracts.ArtifactTurnLockObserver      // 产物 Turn 级局部占用锁释放观测器（受 mu 保护）
-	background              *background.BackgroundManager        // 后台 PTY 进程管理器
-	bgSink                  contracts.SessionBackgroundSink      // 后台异步任务与只读日志观测接收器（受 mu 保护）
-	noticeBus               *NoticeBus                           // 守护进程全局通知总线
-	callbackBus             *CallbackBus                         // 守护进程纯内存瞬时回调总线
-	approvals               *ApprovalBroker                      // 跨端工具审批 First-Decision-Wins 仲裁器
-	rollbackFactory         contracts.RollbackCoordinatorFactory // 跨层注入的回退薄封装协调器工厂
-	workspaceCheckpointer   contracts.WorkspaceCheckpointer      // 跨层注入的宿主工作区文件检查点引擎
-	purgeWorker             contracts.ExternalPurgeRunner        // 后台消费 pending_external_purges 发件箱的无锁外部快照销毁工作器
+	archiveGate               sessionArchiveGate // 归档/恢复、删除与常规写命令互斥，锁内不做 I/O
+	renames                   repoRenameProposals
+	store                     contracts.Store                         // SQLite 持久化存储契约
+	config                    contracts.ConfigManager                 // 全局配置管理器
+	modelCatalog              *modelcatalog.Catalog                   // 模型目录缓存（供会话 Actor 与跨渠道接续校准上下文上限）
+	lookupNativeModelContext  modelcatalog.NativeContextLookupFunc    // 原生模型上下文查询回调（Codex config.toml / Pi models.json）
+	onUnmatchedModel          modelcatalog.UnmatchedQueryObserver     // 未识别模型上下文观察回调
+	workspace                 contracts.WorkspaceManager              // 工作区与 Git Worktree 管理器
+	projects                  contracts.ProjectManager                // 虚拟项目与项目库管理器（受 mu 保护）
+	scopeArbiter              contracts.ScopeArbiter                  // SubSession 作用域仲裁器（受 mu 保护）
+	maxSubSessionsPerParent   int                                     // 单父活跃子会话并发上限（受 mu 保护）
+	skills                    contracts.SkillRegistry                 // 多源动态 Skill 注册表（受 mu 保护）
+	mcpBridge                 contracts.MCPBridge                     // Loopback verdor-mcp-bridge 聚合网关（受 mu 保护）
+	shimBinaryPath            string                                  // stdio shim 可执行文件路径覆盖（受 mu 保护）
+	harnesses                 contracts.HarnessProvider               // Harness 执行引擎提供者
+	plugins                   contracts.PluginToolRuntime             // 插件 AI 工具发现与执行运行时（受 mu 保护）
+	browserBackend            contracts.BrowserBackend                // 在线内置浏览器控制后端（受 mu 保护，会话清理时释放受控绑定）
+	computerBackend           contracts.ComputerBackend               // 在线本机 Computer Use 控制仲裁后端（受 mu 保护，仅本机 UDS 可达）
+	automationObserver        contracts.AutomationSessionTurnObserver // 可选自动化运行回合终态观测器（受 mu 保护）
+	automationRepo            contracts.AutomationRepository          // 可选自动化仓储（受 mu 保护，用于识别自动化起源会话）
+	artifactTools             contracts.MCPToolRouter                 // 产物与统一评论 13 工具路由器，供内生 Bamboo 注入（受 mu 保护）
+	browserTools              contracts.MCPToolRouter                 // 内置 Browser Use 工具路由器，供内生 Bamboo 注入（受 mu 保护）
+	computerTools             contracts.MCPToolRouter                 // 受控 Computer Use 进程内受观测工具路由器，供内生 Bamboo 直通（受 mu 保护）
+	computerTokenAuth         contracts.MCPTokenAuthenticator         // 逐轮 Computer Use C2 令牌内存实时校验器（受 mu 保护）
+	artifactTurnLockObs       contracts.ArtifactTurnLockObserver      // 产物 Turn 级局部占用锁释放观测器（受 mu 保护）
+	background                *background.BackgroundManager           // 后台 PTY 进程管理器
+	bgSink                    contracts.SessionBackgroundSink         // 后台异步任务与只读日志观测接收器（受 mu 保护）
+	noticeBus                 *NoticeBus                              // 守护进程全局通知总线
+	callbackBus               *CallbackBus                            // 守护进程纯内存瞬时回调总线
+	approvals                 *ApprovalBroker                         // 跨端工具审批 First-Decision-Wins 仲裁器
+	rollbackFactory           contracts.RollbackCoordinatorFactory    // 跨层注入的回退薄封装协调器工厂
+	workspaceCheckpointer     contracts.WorkspaceCheckpointer         // 跨层注入的宿主工作区文件检查点引擎
+	purgeWorker               contracts.ExternalPurgeRunner           // 后台消费 pending_external_purges 发件箱的无锁外部快照销毁工作器
 	recaps                    *recapScheduler
 	autoTagger                *autoTagScheduler
 	titleSuggester            SessionTitleSuggester     // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
@@ -173,38 +174,38 @@ type DaemonCorePool struct {
 	continuationEnabled       bool                      // 跨渠道接续功能开关（默认 true，支持灰度关闭）
 	continuationAcceptTimeout time.Duration             // 候选段首轮接纳握手超时覆盖（0 用默认 30s）
 	daemonEpoch               string                    // 当前守护进程启动纪元标识
-	heartbeatInterval       time.Duration         // 订阅流保活心跳周期
-	subscriberBufSize       int                   // 会话订阅者有界通道大小
-	reapInterval            time.Duration         // 后台闲置巡检周期
-	reapCtx                 context.Context       // 池级闲置巡检可取消上下文（Close 时立即取消防止挂死）
-	reapCancel              context.CancelFunc    // 触发 reapCtx 取消的函数
-	reapStopCh              chan struct{}         // 通知后台闲置巡检协程退出的信号通道
-	archiveDoneCh           chan struct{}         // 归档巡检退出信号，与闲置巡检共享 reapCtx
-	reapDoneCh              chan struct{}         // 后台闲置巡检协程退出完成通道
-	skipStartupRecovery     bool                  // 为 true（如 --ephemeral 边车）时严禁执行全库启动恢复与升级存量垃圾自愈（BUG 0181 & BUG 0197）
-	fdSoftMaxOverride       int                   // 测试专用：覆盖外部进程软限制 FD 阈值（0 用默认值）
-	fdHighMaxOverride       int                   // 测试专用：覆盖外部进程高水位 FD 阈值（0 用默认值）
-	fdEmergencyMaxOverride  int                   // 测试专用：覆盖外部进程紧急熔断 FD 阈值（0 用默认值）
+	heartbeatInterval         time.Duration             // 订阅流保活心跳周期
+	subscriberBufSize         int                       // 会话订阅者有界通道大小
+	reapInterval              time.Duration             // 后台闲置巡检周期
+	reapCtx                   context.Context           // 池级闲置巡检可取消上下文（Close 时立即取消防止挂死）
+	reapCancel                context.CancelFunc        // 触发 reapCtx 取消的函数
+	reapStopCh                chan struct{}             // 通知后台闲置巡检协程退出的信号通道
+	archiveDoneCh             chan struct{}             // 归档巡检退出信号，与闲置巡检共享 reapCtx
+	reapDoneCh                chan struct{}             // 后台闲置巡检协程退出完成通道
+	skipStartupRecovery       bool                      // 为 true（如 --ephemeral 边车）时严禁执行全库启动恢复与升级存量垃圾自愈（BUG 0181 & BUG 0197）
+	fdSoftMaxOverride         int                       // 测试专用：覆盖外部进程软限制 FD 阈值（0 用默认值）
+	fdHighMaxOverride         int                       // 测试专用：覆盖外部进程高水位 FD 阈值（0 用默认值）
+	fdEmergencyMaxOverride    int                       // 测试专用：覆盖外部进程紧急熔断 FD 阈值（0 用默认值）
 
-	mu                    sync.RWMutex                               // 保护 actors、openingSessions、restoring、sessionLaunchOpts、hibernatingDone、plugins、projects、scopeArbiter、skills、mcpBridge 与 closed 状态
-	actors                map[string]*SessionActor                   // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
-	openingSessions       map[string]openingSessionContext           // 建会握手期只读上下文表（供 ACP session/new 回调查询）
-	restoring             map[string]*restoreActorCall               // 按 sessionID 单飞协调历史会话恢复，避免并发重复签发/吊销 Token
-	sessionLaunchOpts     map[string]map[string]string               // 按 sessionID 保留建会期会话级启动隔离选项（如 force_dedicated_process/sandbox/agent/env）
-	deferredOpenSessions  map[string]struct{}                        // 记录 defer_harness_open 尚未执行过首次 OpenSession 的会话 ID
-	hibernatingDone       map[string]chan struct{}                   // 跨 Actor 代次保留的后台休眠收尾完成屏障表
-	closed                bool                                       // 标记池是否已进入关闭状态
-	externalApprovals     *externalApprovalRegistry                  // 统一管理 request_project_mount / spawn_subsession / plugin__* / 外部 MCP 工具待审批调用表
-	subSessionSummariesMu sync.RWMutex                               // 保护子会话终态轻量摘要缓存
-	subSessionSummaries   map[string]subSessionOutcomeSummary        // 按 subSessionID 缓存最近完成/失败/取消摘要
-	subQuotaMu            sync.Mutex                                 // 保护单父并发子会话名额预留表与父会话删除阻断表
-	reservingChildren     map[string]int                             // 按 parentSessionID 计数正在创建或复活中的子会话预留名额
-	deletingParents       map[string]int                             // 按 parentSessionID 计数正在级联删除中的父会话，阻断并发新派生
-	subWaitMu             sync.Mutex                                 // 保护 wait_subsessions 无锁状态变更等待通道表（严禁与 p.mu 交叉持锁）
-	subWaiters            map[uint64]chan struct{}                   // 活跃的 wait_subsessions 订阅通道集合
-	subWaitSeq            uint64                                     // 单调递增的等待者订阅 ID
-	newSessQuotaMu        sync.Mutex                                 // 保护 create_new_session 单父单轮创建上限计数器
-	newSessTurnQuota      map[string]int                             // key = parentSessionID + "\x00" + activeTurnID -> 本轮已创建独立新会话数
+	mu                    sync.RWMutex                        // 保护 actors、openingSessions、restoring、sessionLaunchOpts、hibernatingDone、plugins、projects、scopeArbiter、skills、mcpBridge 与 closed 状态
+	actors                map[string]*SessionActor            // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
+	openingSessions       map[string]openingSessionContext    // 建会握手期只读上下文表（供 ACP session/new 回调查询）
+	restoring             map[string]*restoreActorCall        // 按 sessionID 单飞协调历史会话恢复，避免并发重复签发/吊销 Token
+	sessionLaunchOpts     map[string]map[string]string        // 按 sessionID 保留建会期会话级启动隔离选项（如 force_dedicated_process/sandbox/agent/env）
+	deferredOpenSessions  map[string]struct{}                 // 记录 defer_harness_open 尚未执行过首次 OpenSession 的会话 ID
+	hibernatingDone       map[string]chan struct{}            // 跨 Actor 代次保留的后台休眠收尾完成屏障表
+	closed                bool                                // 标记池是否已进入关闭状态
+	externalApprovals     *externalApprovalRegistry           // 统一管理 request_project_mount / spawn_subsession / plugin__* / 外部 MCP 工具待审批调用表
+	subSessionSummariesMu sync.RWMutex                        // 保护子会话终态轻量摘要缓存
+	subSessionSummaries   map[string]subSessionOutcomeSummary // 按 subSessionID 缓存最近完成/失败/取消摘要
+	subQuotaMu            sync.Mutex                          // 保护单父并发子会话名额预留表与父会话删除阻断表
+	reservingChildren     map[string]int                      // 按 parentSessionID 计数正在创建或复活中的子会话预留名额
+	deletingParents       map[string]int                      // 按 parentSessionID 计数正在级联删除中的父会话，阻断并发新派生
+	subWaitMu             sync.Mutex                          // 保护 wait_subsessions 无锁状态变更等待通道表（严禁与 p.mu 交叉持锁）
+	subWaiters            map[uint64]chan struct{}            // 活跃的 wait_subsessions 订阅通道集合
+	subWaitSeq            uint64                              // 单调递增的等待者订阅 ID
+	newSessQuotaMu        sync.Mutex                          // 保护 create_new_session 单父单轮创建上限计数器
+	newSessTurnQuota      map[string]int                      // key = parentSessionID + "\x00" + activeTurnID -> 本轮已创建独立新会话数
 }
 
 type openingSessionContext struct {
@@ -259,43 +260,43 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		lookupNativeModelContext: cfg.LookupNativeModelContext,
 		onUnmatchedModel:         cfg.OnUnmatchedModel,
 		workspace:                cfg.Workspace,
-		projects:                cfg.Projects,
-		scopeArbiter:            cfg.ScopeArbiter,
-		maxSubSessionsPerParent: maxSubSessions,
-		skills:                  cfg.Skills,
-		mcpBridge:               cfg.MCPBridge,
-		shimBinaryPath:          strings.TrimSpace(cfg.ShimBinaryPath),
-		harnesses:               cfg.Harnesses,
-		rollbackFactory:         cfg.RollbackFactory,
-		workspaceCheckpointer:   cfg.WorkspaceCheckpointer,
-		purgeWorker:             cfg.ExternalPurgeWorker,
-		plugins:                 cfg.Plugins,
-		background:              cfg.Background,
-		bgSink:                  bgSink,
-		noticeBus:               noticeBus,
-		callbackBus:             callbackBus,
-		approvals:               NewApprovalBroker(cfg.Store),
-		continuationPreviews:    newContinuationPreviewCache(),
-		continuationEnabled:     true,
-		daemonEpoch:             cfg.DaemonEpoch,
-		heartbeatInterval:       cfg.HeartbeatInterval,
-		subscriberBufSize:       cfg.SubscriberBufSize,
-		reapInterval:            cfg.ReapInterval,
-		reapCtx:                 reapCtx,
-		reapCancel:              reapCancel,
-		reapStopCh:              make(chan struct{}),
-		reapDoneCh:              make(chan struct{}),
-		skipStartupRecovery:     cfg.SkipStartupRecovery,
-		actors:                  make(map[string]*SessionActor),
-		openingSessions:         make(map[string]openingSessionContext),
-		restoring:               make(map[string]*restoreActorCall),
-		sessionLaunchOpts:       make(map[string]map[string]string),
-		deferredOpenSessions:    make(map[string]struct{}),
-		hibernatingDone:         make(map[string]chan struct{}),
-		externalApprovals:       newExternalApprovalRegistry(),
-		subSessionSummaries:     make(map[string]subSessionOutcomeSummary),
-		reservingChildren:       make(map[string]int),
-		deletingParents:         make(map[string]int),
+		projects:                 cfg.Projects,
+		scopeArbiter:             cfg.ScopeArbiter,
+		maxSubSessionsPerParent:  maxSubSessions,
+		skills:                   cfg.Skills,
+		mcpBridge:                cfg.MCPBridge,
+		shimBinaryPath:           strings.TrimSpace(cfg.ShimBinaryPath),
+		harnesses:                cfg.Harnesses,
+		rollbackFactory:          cfg.RollbackFactory,
+		workspaceCheckpointer:    cfg.WorkspaceCheckpointer,
+		purgeWorker:              cfg.ExternalPurgeWorker,
+		plugins:                  cfg.Plugins,
+		background:               cfg.Background,
+		bgSink:                   bgSink,
+		noticeBus:                noticeBus,
+		callbackBus:              callbackBus,
+		approvals:                NewApprovalBroker(cfg.Store),
+		continuationPreviews:     newContinuationPreviewCache(),
+		continuationEnabled:      true,
+		daemonEpoch:              cfg.DaemonEpoch,
+		heartbeatInterval:        cfg.HeartbeatInterval,
+		subscriberBufSize:        cfg.SubscriberBufSize,
+		reapInterval:             cfg.ReapInterval,
+		reapCtx:                  reapCtx,
+		reapCancel:               reapCancel,
+		reapStopCh:               make(chan struct{}),
+		reapDoneCh:               make(chan struct{}),
+		skipStartupRecovery:      cfg.SkipStartupRecovery,
+		actors:                   make(map[string]*SessionActor),
+		openingSessions:          make(map[string]openingSessionContext),
+		restoring:                make(map[string]*restoreActorCall),
+		sessionLaunchOpts:        make(map[string]map[string]string),
+		deferredOpenSessions:     make(map[string]struct{}),
+		hibernatingDone:          make(map[string]chan struct{}),
+		externalApprovals:        newExternalApprovalRegistry(),
+		subSessionSummaries:      make(map[string]subSessionOutcomeSummary),
+		reservingChildren:        make(map[string]int),
+		deletingParents:          make(map[string]int),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -460,18 +461,18 @@ func (p *DaemonCorePool) ComputerBackend() contracts.ComputerBackend {
 
 // StartComputerTurnRequest 描述由本机 Computer Use 控制中枢发起受控顶层回合的入参。
 type StartComputerTurnRequest struct {
-	SessionID         string
-	ClientCmdID       string
-	SubmitTurn        *corev1.SubmitTurnCommand
-	TargetAlias       string
-	TargetFingerprint string
-	OnTurnAllocated   func(ctx context.Context, turnID, harnessKind string) (*contracts.ComputerTurnCredential, error)
+	SessionID         string                                                                                           // 目标顶层会话 ID
+	ClientCmdID       string                                                                                           // 客户端幂等命令 ID
+	SubmitTurn        *corev1.SubmitTurnCommand                                                                        // 待提交的用户回合指令载荷
+	TargetAlias       string                                                                                           // 受控目标应用或窗口的脱敏别名
+	TargetFingerprint string                                                                                           // 受控目标窗口指纹（防窗口漂移）
+	OnTurnAllocated   func(ctx context.Context, turnID, harnessKind string) (*contracts.ComputerTurnCredential, error) // 回合 ID 分配后签发逐轮 Computer Use C2 凭据的回调
 }
 
 // StartComputerTurnResult 描述受控 Computer Use 回合成功进入运行态后的回执。
 type StartComputerTurnResult struct {
-	TurnID string
-	Seq    uint64
+	TurnID string // 实际分配并进入运行态的回合 ID
+	Seq    uint64 // 该受控回合提交落盘的事件序号
 }
 
 // AllowSessionScopedComputerTools 判断指定 sessionID 是否允许通过常规会话级 MCP 令牌
@@ -985,8 +986,6 @@ func (p *DaemonCorePool) resolveShimBinaryPath() string {
 	return "verdor"
 }
 
-// HasActiveWriteOnProject 检查绑定到指定 projectID 的任一活跃 [SessionActor] 是否存在进行中的 Turn。
-// 该方法供 [contracts.ProjectManager] 在热切 Worktree 或摘除挂载前执行写冲突保护。
 // ActiveTurnCount 返回当前正在执行中的 AI 对话回合总数（并发安全的轻量只读统计）。
 func (p *DaemonCorePool) ActiveTurnCount() uint32 {
 	if p == nil {
@@ -1731,57 +1730,57 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 	// OnResolveMaxCheckpoints -> resolveMaxRollbackCheckpoints -> p.mu.RLock()，在 p.config 与
 	// p.rollbackFactory 同时注入时会导致同一协程写锁重入读锁的不可恢复自死锁。
 	actor := NewSessionActor(SessionActorConfig{
-		Session:                       rec,
-		Harness:                       nil,
-		Store:                         p.store,
-		Config:                        p.config,
-		ModelCatalog:                  p.modelCatalog,
-		LookupNativeModelContext:      p.lookupNativeModelContext,
-		OnUnmatchedModel:              p.onUnmatchedModel,
-		Approvals:                     p.approvals,
-		NoticeBus:                     p.noticeBus,
-		CallbackBus:                   p.callbackBus,
-		QuotaObserver:                 p.quotaObserver,
-		BackgroundSink:                p.backgroundSink(),
-		OnResolveAccountLabel:         p.resolveAccountLabel,
-		OnAutomationTurnSettled:       p.notifyAutomationTurnSettled,
-		Projects:                      pm,
-		Skills:                        skills,
-		ProjectionDir:                 projectionDir,
+		Session:                          rec,
+		Harness:                          nil,
+		Store:                            p.store,
+		Config:                           p.config,
+		ModelCatalog:                     p.modelCatalog,
+		LookupNativeModelContext:         p.lookupNativeModelContext,
+		OnUnmatchedModel:                 p.onUnmatchedModel,
+		Approvals:                        p.approvals,
+		NoticeBus:                        p.noticeBus,
+		CallbackBus:                      p.callbackBus,
+		QuotaObserver:                    p.quotaObserver,
+		BackgroundSink:                   p.backgroundSink(),
+		OnResolveAccountLabel:            p.resolveAccountLabel,
+		OnAutomationTurnSettled:          p.notifyAutomationTurnSettled,
+		Projects:                         pm,
+		Skills:                           skills,
+		ProjectionDir:                    projectionDir,
 		OnResolveMountApproval:           p.resolveExternalToolApproval,
 		OnListYOLOAutoApproveExternalIDs: p.externalApprovals.ListYOLOAutoApproveIDs,
-		OnResolveChildApproval:        p.notifyChildApprovalResolved,
-		OnResolveChildHarnessApproval: p.resolveChildHarnessApproval,
-		OnSubSessionStateChanged:      p.handleSubSessionStateChanged,
-		OnControlModeChanged:          p.handleControlModeChanged,
-		OnListPendingApprovals:        p.listAggregatedPendingApprovalsForSession,
-		OnSubSessionApprovalRequested: p.pushLiveFrameToParent,
-		OnSubSessionApprovalResolved:  p.pushLiveFrameToParent,
-		OnInterruptCleanupApprovals:   p.cancelSessionMemoryApprovalWaiters,
-		OnEnsureHarness:               ensureFn,
-		OnReopenHarness:               p.reopenSessionHarness,
-		OnHibernateCleanup:            p.revokeMCPBridgeTokenStringIfMatch,
-		OnHibernateBarrier:            p.registerSessionHibernateBarrier,
-		OnWaitHibernateDone:           p.waitSessionHibernateDone,
-		InitialExternalSubagents:       initSubagents,
-		InitialAvailableCommands:       initCommands,
-		InitialPlans:                   initPlans,
-		InitialPriorAskQuestionToolIDs: initPriorAskToolIDs,
-		InitialWaitingForDecision:      initWaitingForDecision,
-		InitialWaitingDecisionTurnID:   initWaitingTurnID,
-		InitialClientLocale:            explicitClientLocaleFromContext(ctx),
-		ContinuationReadOnly:          contReadOnly,
-		InitialOpenContinuation:       openContOp,
-		recaps:                        p.recaps,
-		autoTagger:                    p.autoTagger,
-		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
-		OnComputerTurnEnded:           p.revokeComputerTurn,
-		OnBrowserTurnEnded:            p.standbyBrowserSession,
-		OnArtifactTurnEnded:           p.releaseArtifactTurnLocks,
-		OnIssueAutonomousComputerTurn: p.issueAutonomousComputerTurn,
-		RollbackFactory:               p.rollbackFactory,
-		WorkspaceCheckpointer:         p.workspaceCheckpointer,
-		DeliverySettings:              p.deliverySettings,
+		OnResolveChildApproval:           p.notifyChildApprovalResolved,
+		OnResolveChildHarnessApproval:    p.resolveChildHarnessApproval,
+		OnSubSessionStateChanged:         p.handleSubSessionStateChanged,
+		OnControlModeChanged:             p.handleControlModeChanged,
+		OnListPendingApprovals:           p.listAggregatedPendingApprovalsForSession,
+		OnSubSessionApprovalRequested:    p.pushLiveFrameToParent,
+		OnSubSessionApprovalResolved:     p.pushLiveFrameToParent,
+		OnInterruptCleanupApprovals:      p.cancelSessionMemoryApprovalWaiters,
+		OnEnsureHarness:                  ensureFn,
+		OnReopenHarness:                  p.reopenSessionHarness,
+		OnHibernateCleanup:               p.revokeMCPBridgeTokenStringIfMatch,
+		OnHibernateBarrier:               p.registerSessionHibernateBarrier,
+		OnWaitHibernateDone:              p.waitSessionHibernateDone,
+		InitialExternalSubagents:         initSubagents,
+		InitialAvailableCommands:         initCommands,
+		InitialPlans:                     initPlans,
+		InitialPriorAskQuestionToolIDs:   initPriorAskToolIDs,
+		InitialWaitingForDecision:        initWaitingForDecision,
+		InitialWaitingDecisionTurnID:     initWaitingTurnID,
+		InitialClientLocale:              explicitClientLocaleFromContext(ctx),
+		ContinuationReadOnly:             contReadOnly,
+		InitialOpenContinuation:          openContOp,
+		recaps:                           p.recaps,
+		autoTagger:                       p.autoTagger,
+		OnFirstUserPrompt:                p.scheduleAutoSessionTitle,
+		OnComputerTurnEnded:              p.revokeComputerTurn,
+		OnBrowserTurnEnded:               p.standbyBrowserSession,
+		OnArtifactTurnEnded:              p.releaseArtifactTurnLocks,
+		OnIssueAutonomousComputerTurn:    p.issueAutonomousComputerTurn,
+		RollbackFactory:                  p.rollbackFactory,
+		WorkspaceCheckpointer:            p.workspaceCheckpointer,
+		DeliverySettings:                 p.deliverySettings,
 		OnResolveMaxCheckpoints: func() int {
 			p.mu.RLock()
 			live := p.actors[sessionID]

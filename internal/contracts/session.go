@@ -415,12 +415,19 @@ type ListSessionsFilter struct {
 // SessionArchiveStore 是可选归档能力，不要求基础 Store 或测试替身实现。
 // 调用方传入父子完整快照集，代次为递增的 ArchivedUnixMs，FrozenLatestSeq 必须匹配当前水位。
 type SessionArchiveStore interface {
+	// ArchiveSessions 在单事务内为父子整组会话写入归档代次时间戳与归档快照（校验 FrozenLatestSeq 水位防并发写入撕裂）。
 	ArchiveSessions(ctx context.Context, snapshots []*corev1.SessionArchiveSnapshot) error
+	// UnarchiveSession 清除指定会话的归档时间戳，使其恢复为可写活跃态（保留最近一次归档快照供查询）。
 	UnarchiveSession(ctx context.Context, id string) error
+	// GetSessionArchiveSnapshot 查询指定会话最近一次持久化的归档快照；不存在时返回 [ErrNotFound]。
 	GetSessionArchiveSnapshot(ctx context.Context, id string) (*corev1.SessionArchiveSnapshot, error)
+	// UpdateSessionArchiveSnapshot 覆盖更新指定会话的归档快照（如工作树回收或补丁状态演进后回写）。
 	UpdateSessionArchiveSnapshot(ctx context.Context, snapshot *corev1.SessionArchiveSnapshot) error
+	// CompactArchivedSessions 压缩清理早于 beforeMs 的已归档会话冗余事件流（保留对话正文 messages）。
 	CompactArchivedSessions(ctx context.Context, beforeMs int64) error
+	// ListExpiredArchiveSnapshots 列举在 nowMs 前已超过快照保留期的归档快照，最多返回 limit 条。
 	ListExpiredArchiveSnapshots(ctx context.Context, nowMs int64, limit int) ([]*corev1.SessionArchiveSnapshot, error)
+	// MarkArchiveSnapshotPurged 在归档代次 generationMs 匹配时标记快照已过期清理并原子更新快照元数据，返回是否命中更新。
 	MarkArchiveSnapshotPurged(ctx context.Context, sessionID string, generationMs, purgedMs int64, updated *corev1.SessionArchiveSnapshot) (bool, error)
 }
 
@@ -481,6 +488,7 @@ type CommitHandoffTurnResult struct {
 
 // HandoffTurnStore 是 [Store] 的可选扩展接口，提供热交接单事务原子持久化能力。
 type HandoffTurnStore interface {
+	// CommitHandoffTurnTx 在单次 SQLite 写事务内原子完成旧回合结算、新回合落盘、运行段登记与指定上下文增量消费。
 	CommitHandoffTurnTx(ctx context.Context, params CommitHandoffTurnParams) (CommitHandoffTurnResult, error)
 }
 

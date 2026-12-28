@@ -1,20 +1,38 @@
-// Package transport 实现 VerdorDaemon 的多监听器 gRPC 传输层，涵盖原子 Unix Domain Socket 接管、强制 TLS 1.3 直连 TCP、常量时间 Bearer 令牌鉴权以及基于 bamboo-base/plugins/grpc/v2 的工作插件装配。
+// Package transport 实现 VerdorDaemon 的多监听器 gRPC / Connect 传输层与独立 Webhook 控制器，
+// 涵盖跨平台本机端点（Unix 原子 UDS / Windows 当前用户 SDDL Named Pipe）与内核对端凭据校验、
+// 强制 TLS 1.3 直连 TCP 与握手前源 IP 守卫、网卡直连端点自动分类、结构化 Bearer 令牌鉴权、
+// VerdorHub 零知识 E2EE 中继双协议嗅探虚拟监听器、以及通用 Webhook HTTP 监听控制器。
 //
 // 本包依据 spec/0002、spec/0010、design/0001、design/0002、design/0004、design/0033、
-// research/0004、research/0005 与 research/0006 处于进程通信接入边界，负责将 `verdor.core.v1` 服务集合同时暴露给本机 Unix Domain Socket（UDS）与可选的远端 Direct TLS TCP 端点，
-// 在保持两类入口注册服务一致性的同时，为不同信任边界施加对应的传输安全与接管保护。
+// design/0061、design/0062、design/0065、design/0071、design/0079、design/0080、design/0085、
+// design/0089、design/0094 与 research/0004、research/0005、research/0006 并遵守 incidents/0013 跨平台本机端点约束，
+// 处于进程通信接入边界，在保证全套 `verdor.core.v1` 服务注册一致性的同时，为不同信任边界施加对应的传输安全、
+// 来源标记、语言协商与错误补全拦截器。
 //
 // # 核心类型与装配入口
 //
-//   - [Services] 与 [RegisterAllServices]：汇总并绑定全套 `verdor.core.v1` gRPC 服务实现，供本地与直连监听器复用同一份服务视图。
-//   - [DefaultServerOptions]：提供标准化的 gRPC 服务端选项（含 10 秒保活最小间隔及 `PermitWithoutStream` 与 16 MiB 收发消息上限），防止跨重连与 NAT/frp 链路被误断。
-//   - [NewUDSPlugin] 与 [UDSPluginConfig]：构造绑定在 [AtomicUnixListener] 上的 `bamboo-base` `xGrpc` 工作插件（默认键 [PluginKeyUDS]）。
-//   - [NewDirectTLSPlugin] 与 [DirectTLSPluginConfig]：构造绑定在强制 TLS 1.3 TCP 监听器上的 `xGrpc` 工作插件（默认键 [PluginKeyDirectTLS]），自动挂载 [BearerUnaryInterceptor] 与 [BearerStreamInterceptor]。
-//   - [NewHubRelayPlugin]、[HubConnector]、[HubVirtualListener]、[ConnectHTTP1Handler] 与 [NoiseNKResponderConn]：实现可选的 VerdorHub 零知识中继接入（Noise_NK_25519_ChaChaPoly_SHA256 握手 + `yamux.Server` 首字节双协议嗅探虚拟监听器：HTTP/2 Preface 分流至既有 `grpc.Server`，HTTP/1.1 `POST ` 分流至零新增依赖的 [ConnectHTTP1Handler] 承接浏览器 Connect Protocol v1 JSON Unary 与 Server-Streaming 请求），默认键 [PluginKeyHubRelay]，后台异步拨号绝不阻断本机 UDS 启动。
+//   - 服务集合与默认选项：[Services] 与 [RegisterAllServices] 汇总并注册全部 13 个公共 `verdor.core.v1` 服务
+//     （Node、Notice、Callback、Session、Background、Workspace、Config、Plugin、Project、Usage、Browser、Automation、Artifact；
+//     `ComputerService` 严禁进入公共服务集合，仅在本机 UDS/Named Pipe 端点单独暴露）；
+//     [DefaultServerOptions] 配置 `KeepaliveEnforcementPolicy`（`MinTime = 10s`、`PermitWithoutStream = true`，匹配 design/0094 客户端 15s 保活）
+//     及 `64 MiB` 单消息收发上限；[RecoveryUnaryInterceptor] 与 [RecoveryStreamInterceptor] 兜底捕获 handler panic。
+//   - 本机端点与内核对端校验：[ListenLocalEndpoint]、[DialLocalEndpoint]、[LocalTransportName]、
+//     [ValidateLocalEndpointPath]、[NewLocalGRPCClient]、[NewUDSPlugin]（[UDSPluginConfig]）与
+//     [NewLocalPeerCredentials] / [LocalPeerSessionVerifier] / [LocalPeerUnaryInterceptor] / [LocalPeerStreamInterceptor]
+//     （Unix 通过原子 UDS 接管，Windows 通过当前用户 SID 受保护 SDDL 的 Named Pipe，并在传输握手层提取内核 PID/UID 校验本机图形会话，阻断 SSH/socat 远程转发）。
+//   - Direct TLS 直连与多设备选路：[ListenDirectTLS]、[ListenDirectTLSWithFilter]、[OriginFilterListener]、
+//     [DirectAuthValidator]、[DirectAuthUnaryInterceptor]、[DirectAuthStreamInterceptor]、
+//     [NewDirectTLSGRPCServer]、[NewDirectTLSPlugin]、[ClientTLSConfigWithPin] 与无状态网卡探测 [DiscoverDirectEndpoints] /
+//     [DiscoverDirectEndpointsFromSnapshots] / [IsPrivateOrTailscaleIP]（design/0085）。
+//   - VerdorHub 零知识中继与双协议桥接：[NewHubRelayPlugin]、[HubConnector]、[HubVirtualListener]、
+//     [ConnectHTTP1Handler] 与 [NoiseNKResponderConn]（Noise_NK_25519_ChaChaPoly_SHA256 + `yamux.Server` 30s/45s 保活与 8 MiB 窗口 + 首字节双协议嗅探，
+//     支持 HTTP/2 gRPC 与零新增依赖 HTTP/1.1 Connect Protocol v1 JSON/Envelope/NDJSON，支持 [HubEndpointsPusher] 与 [HubProxyNotifier]）。
+//   - 请求来源与独立 Webhook：[RequestOrigin]、[OriginUnaryInterceptor]、[OriginStreamInterceptor]、
+//     [IsRemoteOrigin] 及与控制面物理隔离的 [WebhookServerController]（默认绑定 [DefaultWebhookListenAddr]）。
 //
 // # 典型用法
 //
-// 以下示例将本地服务集合装配为 UDS 与 Direct TLS 两个 `bamboo-base` Worker 插件：
+// 将本地服务集合装配为 UDS 与 Direct TLS 两个 `bamboo-base` Worker 插件，并可选使用指纹钉扎拨号：
 //
 //	udsInfo, udsFactory := transport.NewUDSPlugin(transport.UDSPluginConfig{
 //		SocketPath: sockPath,
@@ -23,38 +41,28 @@
 //	if err := baseApp.RegisterWorker(udsInfo, udsFactory); err != nil {
 //		return err
 //	}
-//	tlsInfo, tlsFactory := transport.NewDirectTLSPlugin(transport.DirectTLSPluginConfig{
-//		ListenAddr:    "127.0.0.1:0",
-//		TLSBundle:     loadTLSBundle,
-//		TokenProvider: loadBearerToken,
-//		Services:      svcs,
-//	})
-//	if err := baseApp.RegisterWorker(tlsInfo, tlsFactory); err != nil {
-//		return err
-//	}
+//	tlsCfg := transport.ClientTLSConfigWithPin(expectedCertSHA256)
+//	_ = tlsCfg
 //
-// 若客户端通过指纹固定连接 Direct TLS 端点，可使用 [ClientTLSConfigWithPin] 构建校验服务端叶证书 SHA-256 摘要的 `*tls.Config`。
+// # 原子 UDS / Named Pipe 与路径约束
 //
-// # 原子 UDS 接管与路径约束
+// Unix 下 [ValidateUnixSocketPath] 要求目标路径及其同目录临时接管路径（`.p<8hex>.s`）UTF-8 字节长度均严格小于
+// [MaxUnixSocketPathBytes]（100 字节）；[ListenAtomicUDS] 采用「500ms 拨号探活 → 0600 临时绑定 → 禁用自动 unlink → os.Rename 原子替换」流程，
+// 已有存活实例时返回包裹 [ErrLiveSocketExists] 的错误，关闭时仅在 `UnlinkOwnOnClose` 为 true 且设备号/inode 仍归属自身时清理。
 //
-// 受限于内核 `sun_path` 长度上限，[ValidateUnixSocketPath] 要求目标路径及其同目录临时接管路径（`.p<8hex>.s`）的 UTF-8 字节长度均严格小于 [MaxUnixSocketPathBytes]（100 字节），
-// 空路径返回包裹 [contracts.ErrInvalidArgument] 的错误，超长路径返回包裹 [contracts.ErrSocketPathTooLong] 的错误，绝不静默截断或改写目录。
+// Windows 下 [ValidateNamedPipePath] 校验规范 `\\.\pipe\<name>` 格式且不超过 [MaxNamedPipePathChars]（256 字符），
+// `ListenLocalEndpoint` 强制附带仅授权当前用户 SID、SYSTEM 与 Administrators 的非继承 SDDL（incidents/0013）。
 //
-// [ListenAtomicUDS] 采用「先探活、后临时绑定、再原子重命名」流程：
-// 若目标路径已存在，则以 500 毫秒超时尝试连接；拨号成功表明已有存活实例，返回包裹 [ErrLiveSocketExists] 的错误；
-// 仅当平台探活判定原端点已失效时才在同目录以 `0600` 权限绑定临时套接字，调用 `SetUnlinkOnClose(false)` 禁用标准库自动删文件行为后通过 `os.Rename` 原子替换。
-// [AtomicUnixListener.Close] 基于 `sync.Once` 保证幂等性，仅在 `UnlinkOwnOnClose` 为 true 且当前路径的设备号/inode 仍与自身一致时才删除套接字文件，绝不误删继任守护进程的新端点。
+// # Direct TLS、源 IP 守卫与结构化鉴权边界
 //
-// # Direct TLS 与 Bearer 鉴权边界
+// [ListenDirectTLSWithFilter] 强制 TLS 1.3 与 ALPN `"h2"`，并在 `tls.NewListener` 外层包裹 [OriginFilterListener]：
+// 当 `allowPublicWAN` 为 false 时，在 TLS 握手前直接关闭一切非 Loopback / RFC1918 / RFC4193 ULA / Tailscale 源 IP 连接，守住公网零暴露红线（design/0085）。
+// [DirectAuthUnaryInterceptor] 与 [DirectAuthStreamInterceptor] 支持每客户端 `vdir_` 令牌、一次性 `vpair_` 配对码（严格限定仅放行 `NodeService.IssueDirectCredential` 且禁止一切流式 RPC）与向后兼容静态令牌。
 //
-// [ListenDirectTLS] 校验监听地址与证书配置非空（缺失时返回包裹 [contracts.ErrConfigInvalid] 的错误），
-// 克隆 TLS 配置后强制将最低版本提升至 TLS 1.3 并确保 ALPN 包含 `"h2"`。
-// [BearerUnaryInterceptor] 与 [BearerStreamInterceptor] 通过 [TokenProvider] 动态获取有效令牌，
-// 从入站 metadata 读取 `authorization` 头并使用 `subtle.ConstantTimeCompare` 校验 `Bearer ` 凭据，任意缺失、无效或未配置状态均返回 `codes.Unauthenticated`。
+// # 中继代理热切换与并发保证
 //
-// # 跨平台与并发保证
-//
-// 除 `uds_unix.go` 与 `uds_windows.go` 中平台特定的文件身份与死套接字拨号判定辅助外，传输层接口跨平台可用；
-// Unix 平台通过 `syscall.Stat_t` 的设备号与 inode 识别文件归属，Windows 平台回退为比较路径与文件大小且仅将 `os.ErrNotExist` 视作死套接字。
-// [AtomicUnixListener.Close] 与令牌鉴权拦截器均支持多 goroutine 并发安全调用。
+// [HubConnector] 后台异步外拨与指数退避重连（`1s → 30s`），绝不阻断本机 UDS 启动；收到 401/403（排除明文 ws 经代理 403）
+// 或 `token_revoked` / `node_removed` 时永久止连并经 [HubVirtualListener.CloseActiveSessions] 切断既有隧道；
+// 通过 [HubConnector.OnNetworkProxyChanged] 感知 [netproxy.Manager] 有效出口路由变更并即时重拨（design/0089）。
+// 本包所有监听器、拦截器、[HubConnector]、[HubVirtualListener] 与 [WebhookServerController] 均可多 goroutine 并发安全调用。
 package transport

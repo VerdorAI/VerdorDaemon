@@ -745,7 +745,7 @@ func TestExternalMCPPoolSingleInstanceReusePrefixRoutingAndCleanup(t *testing.T)
 }
 
 // ==============================
-// 5. 外部 MCP 池运行态快照、重连与审批守卫不退化测试（plan/0049 W1.1）
+// 5. 外部 MCP 池运行态快照、重连与审批守卫不退化测试（design/0017）
 // ==============================
 
 type fakeExternalMCPClient struct {

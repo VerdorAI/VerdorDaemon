@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+// ==============================
+// 导出临时文件名随机后缀函数
+// ==============================
+
 // TempHexSuffix 返回 n 个随机字节的小写十六进制临时名称后缀，读取失败时回退到 PID。
 // n 必须非负；不预占路径，不用于认证令牌。
 func TempHexSuffix(n int) string {
@@ -18,6 +22,10 @@ func TempHexSuffix(n int) string {
 func TempHexSuffixOrTime(n int) string {
 	return tempHexSuffix(n, func() int64 { return time.Now().UnixNano() })
 }
+
+// ==============================
+// 私有随机字节编码辅助
+// ==============================
 
 func tempHexSuffix(n int, fallback func() int64) string {
 	buf := make([]byte, n)

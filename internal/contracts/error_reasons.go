@@ -6,28 +6,28 @@ package contracts
 
 // 既有已上线的全局错误原因码（严格原名冻结，严禁破坏性改名）。
 const (
-	ReasonMountOutcomeUnknown           ErrorReason = "MOUNT_OUTCOME_UNKNOWN"
-	ReasonPresetRevisionMismatch        ErrorReason = "PRESET_REVISION_MISMATCH"
-	ReasonPresetNameTaken               ErrorReason = "PRESET_NAME_TAKEN"
-	ReasonSubSessionPresetForbidden     ErrorReason = "SUBSESSION_PRESET_FORBIDDEN"
-	ReasonComputerUsePermissionDenied   ErrorReason = "COMPUTER_USE_PERMISSION_DENIED"
-	ReasonComputerUsePreconditionFailed ErrorReason = "COMPUTER_USE_PRECONDITION_FAILED"
-	ReasonComputerUseUnavailable        ErrorReason = "COMPUTER_USE_UNAVAILABLE"
-	ReasonPermissionDenied              ErrorReason = "PERMISSION_DENIED"
-	ReasonNotFound                      ErrorReason = "NOT_FOUND"
-	ReasonAlreadyExists                 ErrorReason = "ALREADY_EXISTS"
-	ReasonConfigInvalid                 ErrorReason = "CONFIG_INVALID"
-	ReasonInvalidArgument               ErrorReason = "INVALID_ARGUMENT"
-	ReasonUnsupported                   ErrorReason = "UNSUPPORTED"
-	ReasonWorktreeDirty                 ErrorReason = "WORKTREE_DIRTY"
-	ReasonWorkspaceExternalDrift        ErrorReason = "WORKSPACE_EXTERNAL_DRIFT"
-	ReasonInstructionLoadFailed         ErrorReason = "INSTRUCTION_LOAD_FAILED"
+	ReasonMountOutcomeUnknown             ErrorReason = "MOUNT_OUTCOME_UNKNOWN"
+	ReasonPresetRevisionMismatch          ErrorReason = "PRESET_REVISION_MISMATCH"
+	ReasonPresetNameTaken                 ErrorReason = "PRESET_NAME_TAKEN"
+	ReasonSubSessionPresetForbidden       ErrorReason = "SUBSESSION_PRESET_FORBIDDEN"
+	ReasonComputerUsePermissionDenied     ErrorReason = "COMPUTER_USE_PERMISSION_DENIED"
+	ReasonComputerUsePreconditionFailed   ErrorReason = "COMPUTER_USE_PRECONDITION_FAILED"
+	ReasonComputerUseUnavailable          ErrorReason = "COMPUTER_USE_UNAVAILABLE"
+	ReasonPermissionDenied                ErrorReason = "PERMISSION_DENIED"
+	ReasonNotFound                        ErrorReason = "NOT_FOUND"
+	ReasonAlreadyExists                   ErrorReason = "ALREADY_EXISTS"
+	ReasonConfigInvalid                   ErrorReason = "CONFIG_INVALID"
+	ReasonInvalidArgument                 ErrorReason = "INVALID_ARGUMENT"
+	ReasonUnsupported                     ErrorReason = "UNSUPPORTED"
+	ReasonWorktreeDirty                   ErrorReason = "WORKTREE_DIRTY"
+	ReasonWorkspaceExternalDrift          ErrorReason = "WORKSPACE_EXTERNAL_DRIFT"
+	ReasonInstructionLoadFailed           ErrorReason = "INSTRUCTION_LOAD_FAILED"
 	ReasonHarnessIsolationProfileConflict ErrorReason = "HARNESS_ISOLATION_PROFILE_CONFLICT"
-	ReasonPreconditionFailed            ErrorReason = "PRECONDITION_FAILED"
-	ReasonCanceled                      ErrorReason = "CANCELED"
-	ReasonDeadlineExceeded              ErrorReason = "DEADLINE_EXCEEDED"
-	ReasonInternal                      ErrorReason = "INTERNAL"
-	ReasonUnknown                       ErrorReason = "UNKNOWN"
+	ReasonPreconditionFailed              ErrorReason = "PRECONDITION_FAILED"
+	ReasonCanceled                        ErrorReason = "CANCELED"
+	ReasonDeadlineExceeded                ErrorReason = "DEADLINE_EXCEEDED"
+	ReasonInternal                        ErrorReason = "INTERNAL"
+	ReasonUnknown                         ErrorReason = "UNKNOWN"
 
 	// 既有会话与流控冻结原因码。
 	ReasonSessionRunning              ErrorReason = "SESSION_RUNNING"
@@ -92,12 +92,12 @@ const (
 	ReasonGitConflict            ErrorReason = "GIT_CONFLICT"
 
 	// Session 域新增。
-	ReasonSessionPendingQuestionTextOnly   ErrorReason = "SESSION_PENDING_QUESTION_TEXT_ONLY"
-	ReasonSessionNotFound                  ErrorReason = "SESSION_NOT_FOUND"
+	ReasonSessionPendingQuestionTextOnly     ErrorReason = "SESSION_PENDING_QUESTION_TEXT_ONLY"
+	ReasonSessionNotFound                    ErrorReason = "SESSION_NOT_FOUND"
 	ReasonSessionModeSwitchRequiresRestart   ErrorReason = "SESSION_MODE_SWITCH_REQUIRES_RESTART"
 	ReasonSessionModelSwitchRequiresRestart  ErrorReason = "SESSION_MODEL_SWITCH_REQUIRES_RESTART"
 	ReasonSessionEffortSwitchRequiresRestart ErrorReason = "SESSION_EFFORT_SWITCH_REQUIRES_RESTART"
-	ReasonSessionAuthRequired              ErrorReason = "SESSION_AUTH_REQUIRED"
+	ReasonSessionAuthRequired                ErrorReason = "SESSION_AUTH_REQUIRED"
 
 	// Plugin 域。
 	ReasonPluginSecretRequired       ErrorReason = "PLUGIN_SECRET_REQUIRED"
@@ -152,7 +152,7 @@ const (
 	ReasonCommentThreadNotFound        ErrorReason = "COMMENT_THREAD_NOT_FOUND"
 	ReasonCommentLimitExceeded         ErrorReason = "COMMENT_LIMIT_EXCEEDED"
 
-	// Direct 直连与离线配对域（design/0082 多设备智能选路与零配置直连）。
+	// Direct 直连与离线配对域（design/0085 多设备智能选路与零配置直连）。
 	ReasonDirectCredentialOriginForbidden ErrorReason = "DIRECT_CREDENTIAL_ORIGIN_FORBIDDEN"
 	ReasonDirectCredentialExpired         ErrorReason = "DIRECT_CREDENTIAL_EXPIRED"
 	ReasonDirectPairCodeInvalid           ErrorReason = "DIRECT_PAIR_CODE_INVALID"

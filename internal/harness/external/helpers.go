@@ -405,6 +405,7 @@ func newTailBuffer(maxBytes int) *tailBuffer {
 	return &tailBuffer{maxBytes: maxBytes}
 }
 
+// Write 实现 [io.Writer]，将写入字节追加至有界环形尾部缓冲区并覆盖最旧数据。
 func (b *tailBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -427,6 +428,7 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// String 返回当前环形缓冲区中按写入顺序拼接的尾部文本。
 func (b *tailBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()

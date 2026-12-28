@@ -37,12 +37,12 @@ var (
 	claudeQuotaHTTPClient        = defaultClaudeQuotaHTTPClient
 )
 
+var _ harness.AccountQuotaProbeDriver = (*ClaudeCodeDriver)(nil)
+
 // ProbeQuota 实现 [harness.QuotaProbeDriver]：
 //   - 若仅配置 ANTHROPIC_API_KEY 且无 OAuth 订阅凭据，直接标明 QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO；
 //   - 否则在函数局部栈内读取 macOS Keychain `Claude Code-credentials`（darwin）或 `~/.claude/.credentials.json`（严格拒绝符号链接），
 //     发起受控只读 GET 请求获取订阅窗口配额，严格识别 429 Retry-After 与 401/403，且严禁在任何返回值或日志中泄漏明文令牌。
-var _ harness.AccountQuotaProbeDriver = (*ClaudeCodeDriver)(nil)
-
 func (d *ClaudeCodeDriver) ProbeQuota(
 	ctx context.Context,
 	cfg *contracts.HarnessConfigEntry,
@@ -302,9 +302,9 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 			MaskedAccount:       maskedIdent,
 			AccountIdentityHash: identHash,
 			DataSource:          "oauth_api",
-			FetchedAtUnixMs: nowMs,
-			DiagnosticCode:  fmt.Sprintf("UPSTREAM_HTTP_%d", resp.StatusCode),
-			StatusMessage:   i18n.T(loc, "harness.quota_claude_unavailable", nil),
+			FetchedAtUnixMs:     nowMs,
+			DiagnosticCode:      fmt.Sprintf("UPSTREAM_HTTP_%d", resp.StatusCode),
+			StatusMessage:       i18n.T(loc, "harness.quota_claude_unavailable", nil),
 		}, nil
 	}
 }

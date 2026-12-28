@@ -12,22 +12,22 @@ import (
 )
 
 // ==============================
-// 导出网卡直连端点分类常量与无状态探测接口（design/0082）
+// 导出网卡直连端点分类常量与无状态探测接口（design/0085）
 // ==============================
 
 // 候选直连端点的标准分类标识与宣告上限常量。
 const (
-	DirectEndpointKindLAN       = "lan"
-	DirectEndpointKindTailscale = "tailscale"
-	DirectEndpointKindCustom    = "custom"
-	MaxDirectEndpoints          = 8
+	DirectEndpointKindLAN       = "lan"       // 局域网私有地址直连端点（RFC1918 与非 Tailscale IPv6 ULA）
+	DirectEndpointKindTailscale = "tailscale" // Tailscale 加密组网 TUN 端点（100.64.0.0/10 或 fd7a:115c:a1e0::/48）
+	DirectEndpointKindCustom    = "custom"    // 用户手工配置的自定义宣告地址端点
+	MaxDirectEndpoints          = 8           // 单次对外宣告候选直连端点的最大条数上限
 )
 
 // InterfaceSnapshot 描述单个网络接口的无状态快照，用于将网卡探测与纯函数分类解耦并支撑确定性单测。
 type InterfaceSnapshot struct {
-	Name  string
-	Flags net.Flags
-	Addrs []net.Addr
+	Name  string     // 操作系统网络接口名称（如 en0、utun4、tailscale0）
+	Flags net.Flags  // 接口状态与能力标志位（FlagUp、FlagLoopback、FlagPointToPoint 等）
+	Addrs []net.Addr // 绑定在该接口上的 IP 地址列表
 }
 
 // DiscoverDirectEndpoints 基于 Go 标准库 net.Interfaces() 与用户自定义 advertiseAddrs 探测并分类

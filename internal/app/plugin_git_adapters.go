@@ -38,6 +38,7 @@ type workspaceGitRefsComparer interface {
 	CompareGitRefs(ctx context.Context, workspaceRoot, baseRef, headRef string, maxCommits uint32) (*workspace.GitRefComparison, error)
 }
 
+// ListGitCommits 实现 [plugin.PluginGitHistoryReader]，分页列举指定挂载仓库的脱敏提交历史并标注未推送状态。
 func (a *pluginHostAdapter) ListGitCommits(
 	ctx context.Context,
 	projectID, mountID, branchRef, query, cursor string,
@@ -87,6 +88,7 @@ func (a *pluginHostAdapter) ListGitCommits(
 	}, nil
 }
 
+// GetGitCommitDetail 实现 [plugin.PluginGitHistoryReader]，读取指定提交的元数据、截断正文与变更文件列表。
 func (a *pluginHostAdapter) GetGitCommitDetail(
 	ctx context.Context,
 	projectID, mountID, commitSHA string,
@@ -132,6 +134,7 @@ func (a *pluginHostAdapter) GetGitCommitDetail(
 	}, nil
 }
 
+// GetGitCommitFileDiff 实现 [plugin.PluginGitHistoryReader]，查询指定提交中单个相对路径文件的 Unified Diff。
 func (a *pluginHostAdapter) GetGitCommitFileDiff(
 	ctx context.Context,
 	projectID, mountID, commitSHA, relativePath string,
@@ -170,6 +173,7 @@ func (a *pluginHostAdapter) GetGitCommitFileDiff(
 	}, nil
 }
 
+// CompareGitRefs 实现 [plugin.PluginGitHistoryReader]，对比指定挂载仓库两个 Git 引用之间的领先/落后提交与文件变更集。
 func (a *pluginHostAdapter) CompareGitRefs(
 	ctx context.Context,
 	projectID, mountID, baseRef, headRef string,
@@ -376,6 +380,7 @@ func newPluginGitEventDebouncer(
 	}
 }
 
+// ObserveNoticeFrame 观测 NoticeBus 发出的工作区 Git 变更通知并按 200ms 窗口防抖触发 HEAD/分支变化检测。
 func (d *pluginGitEventDebouncer) ObserveNoticeFrame(frame *corev1.NoticeFrame) {
 	if d == nil || frame == nil || d.router == nil || d.workspace == nil {
 		return
@@ -478,6 +483,7 @@ func (d *pluginGitEventDebouncer) inspectAndPublish(wsRoot string) {
 	}
 }
 
+// Close 停止所有待触发防抖定时器并等待在途 Git 状态探测协程退出。
 func (d *pluginGitEventDebouncer) Close() {
 	if d == nil {
 		return

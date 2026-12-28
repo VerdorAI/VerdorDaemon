@@ -105,13 +105,16 @@ type IdlePreForkStrategy interface {
 // OrphanPurgeNotifier 允许底层重型预分叉策略在超时迟到响应或关闭丢弃未消费预热快照时，
 // 将孤儿外部句柄安全入队持久化销毁发件箱（BUG 0197）。
 type OrphanPurgeNotifier interface {
+	// SetOrphanPurgeHandler 注册接收孤儿外部快照销毁目标的回调函数。
 	SetOrphanPurgeHandler(fn func(targets []HarnessStoragePurgeTarget))
 }
 
 // HeavyPreForkBudgetAwareStrategy 为需要回合前整库预分叉的重型引擎提供自定义预分叉上限与真实活跃快照 ID 同步接口，
 // 便于双轨配额解耦与精确核算当前会话已存快照磁盘总字节（BUG 0197）。
 type HeavyPreForkBudgetAwareStrategy interface {
+	// SetMaxPreForkCheckpoints 设置重型引擎预分叉检查点的独立保留窗口上限。
 	SetMaxPreForkCheckpoints(limit int)
+	// SetActivePreForkIDs 同步当前会话仍有效的预分叉外部快照 ID 列表以精确核算磁盘占用。
 	SetActivePreForkIDs(ids []string)
 }
 
@@ -140,11 +143,13 @@ type HarnessStoragePurger interface {
 // HarnessStorageBatchPurger 为支持同隔离域批量物理销毁的外部驱动提供可选扩展接口（BUG 0197）。
 // 返回值中缺失或为 nil 的索引表示成功，非 nil 错误仅作用于对应索引目标，互不连坐。
 type HarnessStorageBatchPurger interface {
+	// PurgeExternalSessionsBatch 按隔离域合并批量销毁多条外部会话记录，并返回逐条失败映射。
 	PurgeExternalSessionsBatch(ctx context.Context, targets []HarnessStoragePurgeTarget) map[int]error
 }
 
 // ActiveTurnCounter 提供 O(1) 活跃回合计数查询，避免回合前打点全表反序列化 Protobuf 消息块（BUG 0197）。
 type ActiveTurnCounter interface {
+	// CountActiveTurns 返回指定会话当前未软归档主线上的活跃回合总数。
 	CountActiveTurns(ctx context.Context, sessionID string) (int, error)
 }
 
@@ -156,6 +161,7 @@ type ActiveUserTurnHeader struct {
 
 // ActiveUserTurnHeaderLister 提供轻量活跃用户轮次头列表查询，供 ListCheckpoints 跳过全量消息 BLOB 反序列化（BUG 0199）。
 type ActiveUserTurnHeaderLister interface {
+	// ListActiveUserTurnHeaders 按序号升序返回会话当前主线所有活跃用户回合的轻量头列表。
 	ListActiveUserTurnHeaders(ctx context.Context, sessionID string) ([]ActiveUserTurnHeader, error)
 }
 
@@ -317,10 +323,10 @@ type MountTreeSnapshot struct {
 
 // WorkspaceTurnSnapshot 聚合单轮关联的全部挂载点快照（序列化于 session_turn_checkpoints.workspace_snapshot_json）。
 type WorkspaceTurnSnapshot struct {
-	Version      int                 `json:"version"`                  // 快照结构版本号，当前固定为 1
-	CapturedAtMs int64               `json:"captured_at_ms"`           // 回合前捕获毫秒时间戳
-	SettledAtMs  int64               `json:"settled_at_ms,omitempty"`  // 回合结算统计毫秒时间戳
-	Mounts       []MountTreeSnapshot `json:"mounts"`                   // 活跃挂载点双树快照列表
+	Version      int                 `json:"version"`                 // 快照结构版本号，当前固定为 1
+	CapturedAtMs int64               `json:"captured_at_ms"`          // 回合前捕获毫秒时间戳
+	SettledAtMs  int64               `json:"settled_at_ms,omitempty"` // 回合结算统计毫秒时间戳
+	Mounts       []MountTreeSnapshot `json:"mounts"`                  // 活跃挂载点双树快照列表
 }
 
 // WorkspaceScope 描述会话当前绑定的文件系统作用域（单工作区或虚拟项目多挂载集合）。
@@ -344,15 +350,15 @@ type CheckpointDiffOptions struct {
 
 // CheckpointDiffResult 封装历史检查点相对当前磁盘工作区的变更汇总与补丁结果。
 type CheckpointDiffResult struct {
-	FilesChanged uint32                        // 累计受影响文件总数
-	Additions    uint32                        // 累计新增行数
-	Deletions    uint32                        // 累计删除行数
+	FilesChanged uint32                         // 累计受影响文件总数
+	Additions    uint32                         // 累计新增行数
+	Deletions    uint32                         // 累计删除行数
 	Files        []*corev1.CheckpointFileChange // 逐文件变更清单
-	UnifiedDiff  string                        // 统一差异补丁文本
-	Truncated    bool                          // 补丁或文本是否因超出 MaxBytes 被截断
-	IsBinary     bool                          // 单文件模式下是否包含二进制变更
-	OldContent   string                        // 单文件模式下检查点时刻的原始文本
-	NewContent   string                        // 单文件模式下当前磁盘的最新文本
+	UnifiedDiff  string                         // 统一差异补丁文本
+	Truncated    bool                           // 补丁或文本是否因超出 MaxBytes 被截断
+	IsBinary     bool                           // 单文件模式下是否包含二进制变更
+	OldContent   string                         // 单文件模式下检查点时刻的原始文本
+	NewContent   string                         // 单文件模式下当前磁盘的最新文本
 }
 
 // WorkspaceCheckpointer 由 `internal/workspace.CheckpointManager` 实现并经 `internal/app` 注入
@@ -386,19 +392,33 @@ type WorkspaceCheckpointer interface {
 // SessionRollbackCoordinator 定义由 `internal/harness` 实现、经 `internal/app` 注入给
 // `internal/daemon.SessionActor` 的回退薄封装协调器最小接口，保持 `daemon` 与 `harness` 零直接包耦合。
 type SessionRollbackCoordinator interface {
+	// SetStrategy 绑定或更新当前会话底层引擎的对话回退策略。
 	SetStrategy(strategy RollbackStrategy)
+	// SetWorkspace 绑定会话工作区作用域与宿主统一文件检查点管理器。
 	SetWorkspace(scope WorkspaceScope, checkpointer WorkspaceCheckpointer)
+	// SetMaxCheckpoints 更新常规检查点窗口保留轮数上限。
 	SetMaxCheckpoints(limit int)
+	// SetHeavyPreForkMaxCheckpoints 更新重型预分叉引擎的独立检查点窗口上限。
 	SetHeavyPreForkMaxCheckpoints(limit int)
+	// Capabilities 返回当前会话对话与工作区文件的综合回退能力。
 	Capabilities() RollbackStrategyCapabilities
+	// NeedsHarnessForRollback 判定按 mode 执行回退前是否必须唤醒底层执行引擎会话。
 	NeedsHarnessForRollback(mode corev1.RollbackMode) bool
+	// NeedsHarnessForRedo 判定执行 steps 步重做前是否必须唤醒底层执行引擎会话。
 	NeedsHarnessForRedo(ctx context.Context, steps uint32) bool
+	// PrepareTurn 在新一轮执行前完成对话预打点与工作区双树快照捕获并落盘检查点。
 	PrepareTurn(ctx context.Context, turnIndex int, turnID string, turnSeq uint64) error
+	// FinalizeTurn 在回合结算时回填回合后工作区树快照与变更统计。
 	FinalizeTurn(ctx context.Context, turnID string) error
+	// ScheduleIdlePreFork 触发重型预分叉策略在空闲期后台预热下一轮快照。
 	ScheduleIdlePreFork(ctx context.Context, turnID string)
+	// Rollback 按目标回合、步数与模式执行原位对话与/或工作区文件回退。
 	Rollback(ctx context.Context, targetTurnID string, steps uint32, mode corev1.RollbackMode, force bool) (*RollbackOutcome, error)
+	// Redo 按步数弹出持久化 redoStack 恢复对话历史与/或工作区文件。
 	Redo(ctx context.Context, steps uint32) (*RedoOutcome, error)
+	// ListCheckpoints 列出当前会话可用的历史回退检查点列表及可选变更文件清单。
 	ListCheckpoints(ctx context.Context, includeFileList bool) (*corev1.ListTurnCheckpointsResponse, error)
+	// GetCheckpointDiff 计算指定检查点相对当前磁盘工作区的差异统计与 Unified Diff。
 	GetCheckpointDiff(ctx context.Context, req *corev1.GetTurnCheckpointDiffRequest) (*corev1.GetTurnCheckpointDiffResponse, error)
 }
 
@@ -406,14 +426,18 @@ type SessionRollbackCoordinator interface {
 // 支持在热交接等场景下将工作区文件检查点提前至新 Prompt 发送前采集，
 // 交接成功后直接复用已采集快照落盘，交接前被拒收则无痕清理临时引用。
 type PreCapturedTurnRollbackCoordinator interface {
+	// CapturePreTurnWorkspaceSnapshot 在热交接发包前提前捕获工作区双树快照。
 	CapturePreTurnWorkspaceSnapshot(ctx context.Context, turnID string) (*WorkspaceTurnSnapshot, error)
+	// DiscardPreTurnWorkspaceSnapshot 清理交接失败或被拒收时未落盘的预采集工作区快照引用。
 	DiscardPreTurnWorkspaceSnapshot(ctx context.Context, snap *WorkspaceTurnSnapshot)
+	// PrepareTurnWithWorkspaceSnapshot 复用预采集的工作区快照落盘本轮检查点，并按需跳过重复对话预分叉。
 	PrepareTurnWithWorkspaceSnapshot(ctx context.Context, turnIndex int, turnID string, turnSeq uint64, preSnap *WorkspaceTurnSnapshot, skipConvPreFork bool) error
 }
 
 // RollbackCoordinatorFactory 由 `internal/harness` 实现并由 `internal/app` 装配进 `DaemonCorePool`，
 // 负责为单个会话创建 [SessionRollbackCoordinator] 以及在删会话前收集全态外部快照销毁目标。
 type RollbackCoordinatorFactory interface {
+	// NewCoordinator 为单个受管会话构造回退协调器实例。
 	NewCoordinator(
 		sessionID string,
 		harnessKind corev1.HarnessKind,
@@ -422,12 +446,14 @@ type RollbackCoordinatorFactory interface {
 		maxCheckpoints int,
 		onPurgeQueued func(),
 	) SessionRollbackCoordinator
+	// CollectAllPurges 汇集指定会话活跃检查点与 redoStack 中的全部待销毁外部存储目标。
 	CollectAllPurges(
 		ctx context.Context,
 		store RollbackStore,
 		rec *SessionRecord,
 		strategy RollbackStrategy,
 	) ([]PendingExternalPurge, error)
+	// PruneWorkspaceCheckpoints 清理指定会话关联的全部隐藏 Git 检查点引用与私有裸库。
 	PruneWorkspaceCheckpoints(
 		ctx context.Context,
 		store RollbackStore,
@@ -438,8 +464,11 @@ type RollbackCoordinatorFactory interface {
 
 // ExternalPurgeRunner 定义消费 `pending_external_purges` 发件箱的后台无锁清理器生命周期接口。
 type ExternalPurgeRunner interface {
+	// Start 在给定生命周期上下文下启动后台外部存储销毁轮询协程。
 	Start(ctx context.Context)
+	// Notify 非阻塞唤醒后台清理器立即处理新入队的销毁任务。
 	Notify()
+	// Stop 优雅停止后台销毁协程并等待在途清理收口。
 	Stop()
 }
 

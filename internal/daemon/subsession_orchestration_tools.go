@@ -22,11 +22,12 @@ import (
 // 新增顶层会话双模编排工具常量与 Schema
 // ==============================
 
+// 顶层会话双模编排内建工具名称与内部配额边界常量（design/0044）。
 const (
-	ToolNameListAvailableProviders = "list_available_providers"
-	ToolNameReadSubSession         = "read_subsession"
-	ToolNameWaitSubSessions        = "wait_subsessions"
-	ToolNameCreateNewSession       = "create_new_session"
+	ToolNameListAvailableProviders = "list_available_providers" // 查询可用逻辑助手、账号与模型清单的内建只读工具名
+	ToolNameReadSubSession         = "read_subsession"          // 读取直属子会话近期消息与未提交变更摘要的内建只读工具名
+	ToolNameWaitSubSessions        = "wait_subsessions"         // 阻塞等待指定直属子会话进入终态或超时的内建工具名
+	ToolNameCreateNewSession       = "create_new_session"       // 派生独立顶层会话并可选自动移交用户的内建工具名
 
 	maxCreateNewSessionsPerTurn = 3
 	defaultReadRecentMsgLimit   = 4
@@ -1223,17 +1224,17 @@ func (p *DaemonCorePool) finalizeCreateNewSession(
 	}
 
 	createResp, err := p.CreateSession(ctx, &corev1.CreateSessionRequest{
-		WorkspaceRoot:               wsRoot,
-		Title:                       args.Title,
-		HarnessKind:                 eng.HarnessKind,
-		ProviderId:                  eng.ProviderID,
-		ModelProvider:               eng.ModelProvider,
-		ModelId:                     eng.ModelID,
-		HarnessOptions:              maps.Clone(eng.HarnessOptions),
-		WorktreeMode:                wtMode,
-		RepoIds:                     repoIDs,
-		InitialControlMode:          initialMode,
-		SpawnedBySessionId:          callerRec.SessionID,
+		WorkspaceRoot:                wsRoot,
+		Title:                        args.Title,
+		HarnessKind:                  eng.HarnessKind,
+		ProviderId:                   eng.ProviderID,
+		ModelProvider:                eng.ModelProvider,
+		ModelId:                      eng.ModelID,
+		HarnessOptions:               maps.Clone(eng.HarnessOptions),
+		WorktreeMode:                 wtMode,
+		RepoIds:                      repoIDs,
+		InitialControlMode:           initialMode,
+		SpawnedBySessionId:           callerRec.SessionID,
 		HandoverToUserAfterFirstTurn: effectiveHandover,
 	})
 	if err != nil {

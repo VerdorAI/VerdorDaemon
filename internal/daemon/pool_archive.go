@@ -175,6 +175,10 @@ func requestHasForceRemoveAction(req *corev1.ArchiveSessionRequest) bool {
 	return false
 }
 
+// ==============================
+// 导出会话归档入口（design/0042）
+// ==============================
+
 // ArchiveSession 冻结主会话与直属子会话。
 //
 // 遵循 design/0042 正序编排（根治 BUG 0185 G1 & G5）：

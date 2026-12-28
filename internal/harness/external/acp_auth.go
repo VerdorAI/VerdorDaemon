@@ -614,14 +614,17 @@ type authClientHandler struct {
 	send       func(*corev1.StartHarnessAuthResponse) error
 }
 
+// ReadTextFile 实现 [acp.Client]，认证阶段拒绝所有文件系统读取回调。
 func (h *authClientHandler) ReadTextFile(_ context.Context, _ acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
 	return acp.ReadTextFileResponse{}, acp.NewMethodNotFound("fs/read_text_file")
 }
 
+// WriteTextFile 实现 [acp.Client]，认证阶段拒绝所有文件系统写入回调。
 func (h *authClientHandler) WriteTextFile(_ context.Context, _ acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
 	return acp.WriteTextFileResponse{}, acp.NewMethodNotFound("fs/write_text_file")
 }
 
+// RequestPermission 实现 [acp.Client]，认证阶段自动取消所有工具权限请求。
 func (h *authClientHandler) RequestPermission(_ context.Context, _ acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	return acp.RequestPermissionResponse{
 		Outcome: acp.RequestPermissionOutcome{
@@ -630,30 +633,37 @@ func (h *authClientHandler) RequestPermission(_ context.Context, _ acp.RequestPe
 	}, nil
 }
 
+// SessionUpdate 实现 [acp.Client]，认证阶段忽略常规会话增量通知。
 func (h *authClientHandler) SessionUpdate(_ context.Context, _ acp.SessionNotification) error {
 	return nil
 }
 
+// CreateTerminal 实现 [acp.Client]，认证阶段不提供托管终端创建能力。
 func (h *authClientHandler) CreateTerminal(_ context.Context, _ acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
 	return acp.CreateTerminalResponse{}, acp.NewMethodNotFound("terminal/create")
 }
 
+// KillTerminal 实现 [acp.Client]，认证阶段不提供托管终端终止能力。
 func (h *authClientHandler) KillTerminal(_ context.Context, _ acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
 	return acp.KillTerminalResponse{}, acp.NewMethodNotFound("terminal/kill")
 }
 
+// TerminalOutput 实现 [acp.Client]，认证阶段不提供托管终端输出读取能力。
 func (h *authClientHandler) TerminalOutput(_ context.Context, _ acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
 	return acp.TerminalOutputResponse{}, acp.NewMethodNotFound("terminal/output")
 }
 
+// ReleaseTerminal 实现 [acp.Client]，认证阶段不提供托管终端释放能力。
 func (h *authClientHandler) ReleaseTerminal(_ context.Context, _ acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
 	return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound("terminal/release")
 }
 
+// WaitForTerminalExit 实现 [acp.Client]，认证阶段不提供托管终端等待退出能力。
 func (h *authClientHandler) WaitForTerminalExit(_ context.Context, _ acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
 	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound("terminal/wait_for_exit")
 }
 
+// CreateElicitation 实现 [acp.Client]，将代理下发的认证 URL 即时推送至认证流并返回接受以防阻塞。
 func (h *authClientHandler) CreateElicitation(_ context.Context, req acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
 	if req.Url != nil && strings.TrimSpace(req.Url.Url) != "" {
 		if h.send != nil {
@@ -678,6 +688,7 @@ func (h *authClientHandler) CreateElicitation(_ context.Context, req acp.CreateE
 	}, nil
 }
 
+// CompleteElicitation 实现 [acp.Client]，认证阶段忽略表单完成通知。
 func (h *authClientHandler) CompleteElicitation(_ context.Context, _ acp.CompleteElicitationNotification) error {
 	return nil
 }

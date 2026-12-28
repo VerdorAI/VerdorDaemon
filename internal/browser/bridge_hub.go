@@ -779,7 +779,7 @@ func (h *ClientBridgeHub) registerClient(client *attachedBrowserClient, initialT
 	h.mu.Lock()
 	prev := h.clients[client.clientID]
 	if prev != nil && client.connectionGeneration > prev.connectionGeneration && len(initialTabs) > 0 {
-		// 热切流无损交接（design/0082）：先在新代次下原子迁移/刷新 tabs 与 openTabs 并替换客户端句柄，
+		// 热切流无损交接（design/0085）：先在新代次下原子迁移/刷新 tabs 与 openTabs 并替换客户端句柄，
 		// 再清理旧代次残留并关闭旧流，杜绝切链瞬间产生 TAB_NOT_FOUND 或 CLIENT_DISCONNECTED。
 		h.clients[client.clientID] = client
 		h.applyTabSnapshotLocked(client, initialTabs)
@@ -933,9 +933,9 @@ func (h *ClientBridgeHub) handleClientFrame(client *attachedBrowserClient, frame
 			binding.PauseReason = ""
 		}
 		var (
-			shouldEmit             bool
-			triggerPostTurnResume  bool
-			onCompletedCallback    func(sessionID, tabID, displayHost, title, reason string)
+			shouldEmit            bool
+			triggerPostTurnResume bool
+			onCompletedCallback   func(sessionID, tabID, displayHost, title, reason string)
 		)
 		h.mu.Lock()
 		if h.clients[client.clientID] != client {

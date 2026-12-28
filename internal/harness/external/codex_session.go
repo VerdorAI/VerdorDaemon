@@ -163,18 +163,22 @@ func newCodexSession(cfg codexSessionConfig) *codexSession {
 	return s
 }
 
+// Kind 实现 [contracts.HarnessSession]，返回 Codex 引擎枚举类型。
 func (s *codexSession) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_CODEX
 }
 
+// Capabilities 实现 [contracts.HarnessSession]，返回当前 Codex 会话能力位图。
 func (s *codexSession) Capabilities() *corev1.HarnessCapabilities {
 	return codexCapabilities(s.skillIsolation, s.mcpOverride)
 }
 
+// ExternalSessionID 实现 [contracts.HarnessSession]，返回当前绑定的 Codex 远端线程 ID。
 func (s *codexSession) ExternalSessionID() string {
 	return s.emitter.ExternalSessionID()
 }
 
+// Events 实现 [contracts.HarnessSession]，返回只读规范事件流通道。
 func (s *codexSession) Events() <-chan contracts.CanonicalEvent {
 	return s.emitter.Events()
 }
@@ -191,10 +195,12 @@ func (s *codexSession) SyncPlansState(plans []*corev1.SessionPlanSnapshot) {
 	s.ensurePlanTracker().SyncFromProto(plans)
 }
 
+// RollbackStrategy 实现 [contracts.RollbackCapableSession]，返回 Codex 原生线程分叉回退策略。
 func (s *codexSession) RollbackStrategy() contracts.RollbackStrategy {
 	return s.rollbackStrat
 }
 
+// PoolMetadata 实现 [contracts.PoolMetadataSession]，返回共享复用池桶哈希与底层进程 PID 元数据。
 func (s *codexSession) PoolMetadata() contracts.HarnessPoolMetadata {
 	pid := s.conn.pid()
 	key := ""
@@ -210,6 +216,7 @@ func (s *codexSession) PoolMetadata() contracts.HarnessPoolMetadata {
 	}
 }
 
+// UpdateSandboxAllowedPaths 动态刷新后续回合下发给 Codex 的可写根目录集合。
 func (s *codexSession) UpdateSandboxAllowedPaths(paths []string) {
 	updated := mergeAllowedDirs([]string{s.effectiveCWD}, paths)
 	s.stateMu.Lock()
@@ -217,11 +224,13 @@ func (s *codexSession) UpdateSandboxAllowedPaths(paths []string) {
 	s.stateMu.Unlock()
 }
 
+// NeedsWorkspaceReopen 报告工作区挂载变更后是否需要重启底层会话进程；Codex 每轮下发 writableRoots，固定返回 false。
 func (s *codexSession) NeedsWorkspaceReopen(_ []string) bool {
 	// Codex 通过每轮 turn/start 的 sandboxPolicy.writableRoots 动态刷新目录视野，无需重启池进程。
 	return false
 }
 
+// DeleteRemoteSession 调用 Codex `thread/delete` 销毁当前绑定的远端线程（不存在时视为幂等成功）。
 func (s *codexSession) DeleteRemoteSession(ctx context.Context) error {
 	tid := strings.TrimSpace(s.ExternalSessionID())
 	if tid == "" || s.conn == nil || s.conn.isClosed() {
@@ -234,6 +243,7 @@ func (s *codexSession) DeleteRemoteSession(ctx context.Context) error {
 	return err
 }
 
+// ConfigOptions 实现 [contracts.ConfigOptionsSession]，返回当前 Codex 会话动态配置项副本。
 func (s *codexSession) ConfigOptions() []*corev1.SessionConfigOption {
 	s.stateMu.Lock()
 	out := contracts.CloneSessionConfigOptions(s.configOptions)
@@ -241,6 +251,7 @@ func (s *codexSession) ConfigOptions() []*corev1.SessionConfigOption {
 	return out
 }
 
+// SetConfigOption 实现 [contracts.ConfigOptionsSession]，更新模型、推理深度或审批策略并在需要时重绑线程。
 func (s *codexSession) SetConfigOption(
 	ctx context.Context,
 	optionID string,
@@ -373,6 +384,7 @@ func (s *codexSession) SetConfigOption(
 	return cloned, nil
 }
 
+// Compact 实现 [contracts.CompactableSession]，发起 `thread/compact/start` 并等待上下文压缩完成。
 func (s *codexSession) Compact(ctx context.Context, _ string) (*contracts.ContextWindowSnapshot, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -409,6 +421,7 @@ func (s *codexSession) Compact(ctx context.Context, _ string) (*contracts.Contex
 	return &contracts.ContextWindowSnapshot{Compacted: true}, nil
 }
 
+// StartTurn 实现 [contracts.HarnessSession]，向复用连接发起 `turn/start` 并记录宿主与远端回合映射。
 func (s *codexSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -504,6 +517,7 @@ func (s *codexSession) StartTurn(ctx context.Context, input contracts.TurnInput)
 // 宿主据此区分 RPC ACK 与模型真实消费（BUG 0147）。
 func (*codexSession) ReportsSteerConsumption() bool { return true }
 
+// Steer 实现 [contracts.HarnessSession]，读取当前活跃回合标识并委托 [codexSession.SteerTurn] 发送同轮插话。
 func (s *codexSession) Steer(ctx context.Context, text string) error {
 	s.stateMu.Lock()
 	turnID := s.activeTurnID
@@ -575,10 +589,12 @@ func (s *codexSession) removePendingSteer(target codexPendingSteer) {
 	}
 }
 
+// FollowUp 实现 [contracts.HarnessSession]，Codex 追问统一由宿主排队，本方法返回 [contracts.ErrUnsupported]。
 func (s *codexSession) FollowUp(_ context.Context, _ string) error {
 	return fmt.Errorf("%w: codex app-server does not expose native follow-up queue", contracts.ErrUnsupported)
 }
 
+// Interrupt 实现 [contracts.HarnessSession]，向当前远端回合发送 `turn/interrupt` 中断请求。
 func (s *codexSession) Interrupt(ctx context.Context, _ string, _ string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -605,6 +621,7 @@ func (s *codexSession) Interrupt(ctx context.Context, _ string, _ string) error 
 	return err
 }
 
+// ResolveApproval 实现 [contracts.HarnessSession]，将宿主审批裁决或问答回复回传给 Codex app-server。
 func (s *codexSession) ResolveApproval(_ context.Context, approvalID string, decision contracts.ApprovalDecision) error {
 	trimmedID := strings.TrimSpace(approvalID)
 	s.stateMu.Lock()
@@ -665,6 +682,7 @@ func (s *codexSession) ResolveApproval(_ context.Context, approvalID string, dec
 	}
 }
 
+// Close 实现 [contracts.HarnessSession]，幂等解绑复用连接上的线程路由、关闭后台观测并收敛事件流。
 func (s *codexSession) Close(_ context.Context) error {
 	s.closeOnce.Do(func() {
 		s.stateMu.Lock()

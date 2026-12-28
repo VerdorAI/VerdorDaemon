@@ -66,6 +66,7 @@ func newHubRelayController(cfgMgr contracts.ConfigManager, ephemeral bool) *hubR
 	}
 }
 
+// SetServices 注入核心 gRPC 服务集合并标记服务就绪，供各 VerdorHub 中继连接器复用处理入站调用。
 func (c *hubRelayController) SetServices(svcs transport.Services) {
 	c.mu.Lock()
 	c.svcs = svcs
@@ -470,6 +471,7 @@ type hubRelayLifecycleTool struct {
 	ctrl *hubRelayController
 }
 
+// Start 实现 bamboo-base 工具插件启动接口，非阻塞触发多 VerdorHub 中继连接器初始装载。
 func (t *hubRelayLifecycleTool) Start(ctx context.Context) *apperr.Error {
 	if t.ctrl == nil {
 		return nil
@@ -479,6 +481,7 @@ func (t *hubRelayLifecycleTool) Start(ctx context.Context) *apperr.Error {
 	return nil
 }
 
+// Stop 实现 bamboo-base 工具插件停止接口，优雅关闭全部活跃 VerdorHub 中继连接器。
 func (t *hubRelayLifecycleTool) Stop(ctx context.Context) *apperr.Error {
 	if t.ctrl == nil {
 		return nil

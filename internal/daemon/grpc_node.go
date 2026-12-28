@@ -51,24 +51,24 @@ type DaemonUpdateOps struct {
 
 // NodeServerConfig 定义构造 [NodeServer] 所需的宿主身份、自省探针、负载统计与安全更新依赖。
 type NodeServerConfig struct {
-	Config             contracts.ConfigManager       // 配置管理器，用于加载宿主身份与 settings.update 配置
-	Harnesses          contracts.HarnessProvider     // Harness 探测与会话工厂接口；为 nil 时 ListHarnesses 返回空列表
-	NoticeBus          *NoticeBus                    // 全局通知总线，用于广播 DaemonUpdateNotice
-	DaemonID           string                        // 守护进程永久节点标识
-	DaemonEpoch        string                        // 当前守护进程启动纪元标识
-	Hostname           string                        // 宿主机名称；为空时尝试通过 os.Hostname 与配置回退解析
-	DaemonVersion      string                        // 守护进程版本号；为空时回退为 "0.1.0-dev"
-	Ephemeral          bool                          // 标识当前是否运行在 Electron 临时边车模式（--ephemeral）
-	Capabilities       []string                      // 自定义能力标识列表；为空时使用 [DefaultDaemonCapabilities] 副本
-	InstallInfo        InstallInfo                   // 可选静态宿主安装态快照（当 InstallProbe 为 nil 时生效）
-	InstallProbe       func() InstallInfo            // 可选动态宿主安装态探测函数
-	ActiveTurnCounter  func() uint32                 // 可选活跃 AI 对话回合数只读统计回调
-	RunningTaskCounter func() uint32                 // 可选运行中后台 PTY 任务数只读统计回调
-	RestartFunc          func(ctx context.Context) error                            // 可选安全自举重启回调（在 UpdateDaemon 替换完成后异步调用）
+	Config               contracts.ConfigManager                                 // 配置管理器，用于加载宿主身份与 settings.update 配置
+	Harnesses            contracts.HarnessProvider                               // Harness 探测与会话工厂接口；为 nil 时 ListHarnesses 返回空列表
+	NoticeBus            *NoticeBus                                              // 全局通知总线，用于广播 DaemonUpdateNotice
+	DaemonID             string                                                  // 守护进程永久节点标识
+	DaemonEpoch          string                                                  // 当前守护进程启动纪元标识
+	Hostname             string                                                  // 宿主机名称；为空时尝试通过 os.Hostname 与配置回退解析
+	DaemonVersion        string                                                  // 守护进程版本号；为空时回退为 "0.1.0-dev"
+	Ephemeral            bool                                                    // 标识当前是否运行在 Electron 临时边车模式（--ephemeral）
+	Capabilities         []string                                                // 自定义能力标识列表；为空时使用 [DefaultDaemonCapabilities] 副本
+	InstallInfo          InstallInfo                                             // 可选静态宿主安装态快照（当 InstallProbe 为 nil 时生效）
+	InstallProbe         func() InstallInfo                                      // 可选动态宿主安装态探测函数
+	ActiveTurnCounter    func() uint32                                           // 可选活跃 AI 对话回合数只读统计回调
+	RunningTaskCounter   func() uint32                                           // 可选运行中后台 PTY 任务数只读统计回调
+	RestartFunc          func(ctx context.Context) error                         // 可选安全自举重启回调（在 UpdateDaemon 替换完成后异步调用）
 	OnAuthChanged        func(ctx context.Context, providerID string)            // 可选智能体登录/注销变更回调（用于即时清理配额身份缓存）
 	OnAccountAuthChanged func(ctx context.Context, providerID, accountID string) // 可选账号级登录/注销变更回调（design/0068，精确清理单账号配额缓存）
 	UpdateOps            DaemonUpdateOps                                         // 可选服务端构造期自更新运行选项
-	DirectController     DirectRuntimeController                                 // 可选直连 TLS 热启停与离线配对槽控制桥（design/0082）
+	DirectController     DirectRuntimeController                                 // 可选直连 TLS 热启停与离线配对槽控制桥（design/0085）
 }
 
 // NodeServer 实现 [corev1.NodeServiceServer]，对外提供握手自省、Harness 探测、直连凭据及受控生命周期更新服务。
@@ -116,19 +116,19 @@ func NewNodeServer(cfg NodeServerConfig) *NodeServer {
 		ver = "0.1.0-dev"
 	}
 	return &NodeServer{
-		config:             cfg.Config,
-		harnesses:          cfg.Harnesses,
-		noticeBus:          cfg.NoticeBus,
-		daemonID:           cfg.DaemonID,
-		daemonEpoch:        cfg.DaemonEpoch,
-		hostname:           hostname,
-		daemonVersion:      ver,
-		ephemeral:          cfg.Ephemeral,
-		capabilities:       caps,
-		installInfo:        cfg.InstallInfo,
-		installProbe:       cfg.InstallProbe,
-		activeTurnCounter:  cfg.ActiveTurnCounter,
-		runningTaskCounter: cfg.RunningTaskCounter,
+		config:               cfg.Config,
+		harnesses:            cfg.Harnesses,
+		noticeBus:            cfg.NoticeBus,
+		daemonID:             cfg.DaemonID,
+		daemonEpoch:          cfg.DaemonEpoch,
+		hostname:             hostname,
+		daemonVersion:        ver,
+		ephemeral:            cfg.Ephemeral,
+		capabilities:         caps,
+		installInfo:          cfg.InstallInfo,
+		installProbe:         cfg.InstallProbe,
+		activeTurnCounter:    cfg.ActiveTurnCounter,
+		runningTaskCounter:   cfg.RunningTaskCounter,
 		restartFunc:          cfg.RestartFunc,
 		onAuthChanged:        cfg.OnAuthChanged,
 		onAccountAuthChanged: cfg.OnAccountAuthChanged,

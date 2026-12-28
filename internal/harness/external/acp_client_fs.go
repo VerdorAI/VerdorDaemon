@@ -25,6 +25,7 @@ import (
 // 私有权限审批回调与工作区文件沙箱
 // ==============================
 
+// RequestPermission 实现 [acp.Client]，将代理发起的工具权限请求路由至所属主会话或子代理审批管线。
 func (h *acpClientHandler) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	sess, sub, ok := h.resolveRoute(req.SessionId)
 	if !ok {
@@ -176,6 +177,7 @@ func handleACPRequestPermission(ctx context.Context, sess *acpSession, sub *acpS
 	}
 }
 
+// ReadTextFile 实现 [acp.Client]，在授权工作区与子代理交集沙箱内经 os.OpenRoot 安全读取文本文件。
 func (h *acpClientHandler) ReadTextFile(_ context.Context, req acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
 	sess, sub, ok := h.resolveRoute(req.SessionId)
 	if !ok {
@@ -238,6 +240,7 @@ func handleACPReadTextFile(sess *acpSession, sub *acpSubagentBinding, req acp.Re
 	return acp.ReadTextFileResponse{Content: content}, nil
 }
 
+// WriteTextFile 实现 [acp.Client]，在授权工作区沙箱内经 os.OpenRoot 校验非软链后安全写入文本文件。
 func (h *acpClientHandler) WriteTextFile(_ context.Context, req acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
 	sess, sub, ok := h.resolveRoute(req.SessionId)
 	if !ok {
@@ -289,6 +292,7 @@ func handleACPWriteTextFile(sess *acpSession, sub *acpSubagentBinding, req acp.W
 	return acp.WriteTextFileResponse{}, nil
 }
 
+// CreateTerminal 实现 [acp.Client]，委托宿主托管终端运行器在强只读模式下创建受管命令终端。
 func (h *acpClientHandler) CreateTerminal(ctx context.Context, req acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
 	if h == nil || h.sess == nil || !h.sess.enableTerminalHost || h.sess.managedTerminal == nil {
 		return acp.CreateTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalCreate)
@@ -300,6 +304,7 @@ func (h *acpClientHandler) CreateTerminal(ctx context.Context, req acp.CreateTer
 	return handleACPCreateTerminal(ctx, sess, sub, nil, req)
 }
 
+// KillTerminal 实现 [acp.Client]，在校验终端归属后终止对应的受管命令进程组。
 func (h *acpClientHandler) KillTerminal(ctx context.Context, req acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
 	verdorSessionID, runner, err := h.verifyTerminalOwner(req.SessionId, req.TerminalId, acp.ClientMethodTerminalKill, false)
 	if err != nil {
@@ -311,6 +316,7 @@ func (h *acpClientHandler) KillTerminal(ctx context.Context, req acp.KillTermina
 	return acp.KillTerminalResponse{}, nil
 }
 
+// ReleaseTerminal 实现 [acp.Client]，在校验归属后注销并释放受管终端句柄。
 func (h *acpClientHandler) ReleaseTerminal(ctx context.Context, req acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
 	verdorSessionID, runner, err := h.verifyTerminalOwner(req.SessionId, req.TerminalId, acp.ClientMethodTerminalRelease, true)
 	if err != nil {
@@ -322,6 +328,7 @@ func (h *acpClientHandler) ReleaseTerminal(ctx context.Context, req acp.ReleaseT
 	return acp.ReleaseTerminalResponse{}, nil
 }
 
+// TerminalOutput 实现 [acp.Client]，读取指定受管终端的截断安全输出与退出状态快照。
 func (h *acpClientHandler) TerminalOutput(ctx context.Context, req acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
 	verdorSessionID, runner, err := h.verifyTerminalOwner(req.SessionId, req.TerminalId, acp.ClientMethodTerminalOutput, false)
 	if err != nil {
@@ -334,6 +341,7 @@ func (h *acpClientHandler) TerminalOutput(ctx context.Context, req acp.TerminalO
 	return buildACPTerminalOutputResponse(output, truncated, exitCode, signal), nil
 }
 
+// WaitForTerminalExit 实现 [acp.Client]，阻塞等待指定受管终端退出并返回退出码或信号。
 func (h *acpClientHandler) WaitForTerminalExit(ctx context.Context, req acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
 	verdorSessionID, runner, err := h.verifyTerminalOwner(req.SessionId, req.TerminalId, acp.ClientMethodTerminalWaitForExit, false)
 	if err != nil {
@@ -587,6 +595,7 @@ func handleACPCreateTerminal(
 	}, nil
 }
 
+// CreateElicitation 实现 [acp.Client]，将代理发起的结构化提问或 URL 交互桥接为宿主审批卡片。
 func (h *acpClientHandler) CreateElicitation(ctx context.Context, req acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
 	if h == nil || h.sess == nil || !h.sess.enableElicitation {
 		return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
@@ -608,6 +617,7 @@ func (h *acpClientHandler) CreateElicitation(ctx context.Context, req acp.Create
 	return handleACPCreateElicitation(ctx, sess, sub, req)
 }
 
+// CompleteElicitation 实现 [acp.Client]，通知目标会话收敛并关闭对应 Elicitation 交互卡片。
 func (h *acpClientHandler) CompleteElicitation(_ context.Context, params acp.CompleteElicitationNotification) error {
 	if h != nil && h.sess != nil {
 		h.sess.completeElicitation(params.ElicitationId)

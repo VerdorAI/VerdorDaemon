@@ -985,7 +985,7 @@ func TestVerdorPluginsSnapshotInterop(t *testing.T) {
 }
 
 // ==============================
-// 市场源 Scope 持久化、QuickInstallable 矩阵与 ProvidesSummary 校验测试（plan/0057）
+// 市场源 Scope 持久化、QuickInstallable 矩阵与 ProvidesSummary 校验测试（design/0037）
 // ==============================
 
 func TestMarketSourceScopePersistenceAndNormalization(t *testing.T) {
@@ -1256,10 +1256,10 @@ func TestQuickInstallableMatrixAndProvidesSummary(t *testing.T) {
 	}
 
 	expectations := []struct {
-		id              string
-		wantQuick       bool
-		wantProvides    string
-		wantTrustTier   string
+		id            string
+		wantQuick     bool
+		wantProvides  string
+		wantTrustTier string
 	}{
 		{"t0/clean-skill", true, "纯规则文档", TrustTierT0},
 		{"t1/remote-mcp-optional-env", true, "联网工具服务", TrustTierT1},
