@@ -609,6 +609,9 @@ func (b *Broker) toPluginInfo(ctx context.Context, dp *discoveredPlugin, plugins
 		info.ReadmeRelPath = dp.readmeRelPath
 	} else if dp.source == "builtin" && dp.assetsFS != nil {
 		info.ReadmeRelPath = findEmbeddedReadmeRelPath(dp.assetsFS)
+		for _, c := range extractEmbeddedSkillComponents(dp.assetsFS, dp.manifest.EffectiveSkillDirs()) {
+			info.BundleComponents = append(info.BundleComponents, c.ToProto())
+		}
 	} else if dp.dir != "" && dp.source != "builtin" {
 		var comps []importer.BundleComponent
 		var readmeRel string

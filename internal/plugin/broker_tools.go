@@ -55,7 +55,11 @@ func (b *Broker) ListEnabledSkillDirsForWorkspace(ctx context.Context, workspace
 	sortDiscoveredByPriority(all)
 	var out []PluginSkillDir
 	for _, dp := range all {
-		if dp == nil || dp.manifest == nil || dp.dir == "" || dp.loadErr != "" {
+		if dp == nil || dp.manifest == nil || dp.loadErr != "" {
+			continue
+		}
+		isBuiltinFS := dp.dir == "" && dp.source == "builtin" && dp.assetsFS != nil
+		if dp.dir == "" && !isBuiltinFS {
 			continue
 		}
 		if !dp.trust.Trusted || !dp.trust.Enabled {
@@ -70,7 +74,9 @@ func (b *Broker) ListEnabledSkillDirsForWorkspace(ctx context.Context, workspace
 			relDirs = dp.manifest.SkillDirs
 		} else {
 			relDirs = dp.manifest.EffectiveSkillDirs()
-			marketID = readPluginMarketID(dp.dir)
+			if dp.dir != "" {
+				marketID = readPluginMarketID(dp.dir)
+			}
 		}
 		originEco := utility.FirstNonBlank(dp.originEcosystem, contracts.OriginEcosystemVerdor)
 		originScope := contracts.OriginScopeGlobal
@@ -78,9 +84,19 @@ func (b *Broker) ListEnabledSkillDirsForWorkspace(ctx context.Context, workspace
 			originScope = contracts.OriginScopeWorkspace
 		}
 		for _, relDir := range relDirs {
-			skillsDir, err := ResolveEntrypointPath(dp.dir, relDir)
-			if err != nil {
-				continue
+			var skillsDir string
+			if isBuiltinFS {
+				matDir, matErr := b.materializeBuiltinSkillDir(dp, relDir)
+				if matErr != nil || matDir == "" {
+					continue
+				}
+				skillsDir = matDir
+			} else {
+				resolvedDir, err := ResolveEntrypointPath(dp.dir, relDir)
+				if err != nil {
+					continue
+				}
+				skillsDir = resolvedDir
 			}
 			info, statErr := os.Lstat(skillsDir)
 			if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {

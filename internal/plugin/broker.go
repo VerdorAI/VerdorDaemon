@@ -85,6 +85,7 @@ type Broker struct {
 
 	mu                 sync.RWMutex                   // 保护内置插件注册表 builtins 与激活集 activeBuiltins 的读写锁
 	builtinLifecycleMu sync.Mutex                     // 串行化内置插件 OnActivate/OnDeactivate 生命周期收敛（绝不持 b.mu 调用钩子）
+	builtinSkillsMu    sync.Mutex                     // 串行化内置插件嵌入式 skills/ 物化至私有缓存目录，防并发竞争写盘
 	builtins           map[string]*BuiltinPluginEntry // 按 pluginID 索引的官方内置插件表
 	activeBuiltins     map[string]bool                // 已触发 OnActivate 的内置插件 ID 集合
 	secretsMu          sync.Mutex                     // 串行化 SetPluginSecrets 读改写临界区，防止并发丢失更新
