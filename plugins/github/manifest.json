@@ -8,6 +8,7 @@
     "en-US": {
       "description": "Connect GitHub Pull Requests, Issues, Commits, and CI checks with an edge-to-edge side workbench, two-column code diff review, OAuth Device Flow sign-in, direct link cards, session board status tracking, slash commands, # mentions, and approval-gated AI tools.",
       "tools": {
+        "gh": "Built-in pure-Go GitHub CLI proxy requiring no host gh installation: pass subcommands without leading 'gh' (e.g. 'check', 'pr view 251', 'issue list', 'run list', 'api ...'). Read commands run directly; write commands follow session approval / YOLO policy.",
         "get_pull_request": "Fetch title, status, review decision, checks summary, and merge details for a GitHub Pull Request",
         "list_pull_requests": "List Pull Requests for the target or linked GitHub repository (supports state, author, head branch, and limit)",
         "get_pull_request_files": "List changed files, statuses, and line stats for a GitHub Pull Request",
@@ -425,6 +426,20 @@
           "draft": { "type": "boolean" }
         },
         "required": ["title"]
+      }
+    },
+    {
+      "name": "gh",
+      "description": "免宿主机安装 gh CLI 的内置纯 Go GitHub CLI 代理执行工具：直接传入不带 gh 前缀的子命令（如 check、pr view 251、issue list、run list、api repos/{owner}/{repo}/pulls）；只读免审批，写操作按会话权限模式（普通审批 / YOLO 自动放行）执行",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "command": { "type": "string", "description": "GitHub CLI 子命令（无需前导 gh，例如 check、pr checks 251、pr view 251、issue list、run list、api repos/{owner}/{repo}/pulls）" },
+          "args": { "type": "array", "items": { "type": "string" }, "description": "可选参数数组形式（与 command 二选一）" },
+          "owner": { "type": "string", "description": "可选：仓库所有者覆写" },
+          "repo": { "type": "string", "description": "可选：仓库名称或 owner/repo 覆写" }
+        }
       }
     }
   ]

@@ -326,44 +326,11 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 	}
 
 	if strings.HasPrefix(toolName, "plugin__") {
-		pluginRT := a.pool.pluginRuntime()
-		if pluginRT == nil {
-			err := fmt.Errorf("%w: plugin runtime unavailable", contracts.ErrPreconditionFailed)
-			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
-		}
 		_, workspaceRoot, _, err := a.pool.ResolveSessionSkillContext(ctx, sessionID)
 		if err != nil {
 			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 		}
-		pluginTools, listErr := pluginRT.ListAITools(ctx, workspaceRoot)
-		if listErr != nil {
-			return contracts.MCPToolCallResult{Content: listErr.Error(), IsError: true}, listErr
-		}
-		var matched *contracts.PluginToolSpec
-		for i := range pluginTools {
-			if normalizePluginToolQualifiedName(pluginTools[i]) == toolName {
-				cp := pluginTools[i]
-				matched = &cp
-				break
-			}
-		}
-		if matched == nil {
-			err := fmt.Errorf("%w: plugin tool %q is not authorized or not found", contracts.ErrNotFound, toolName)
-			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
-		}
-
-		var out string
-		if matched.RequiresApproval && !a.pool.isSessionYOLOPermissionMode(ctx, sessionID) {
-			out, err = a.pool.executePluginToolWithApproval(ctx, sessionID, workspaceRoot, *matched, req.ArgumentsJSON)
-		} else {
-			if matched.RequiresApproval {
-				slog.Info("plugin tool auto-approved in YOLO permission mode",
-					"session_id", sessionID,
-					"tool_name", toolName,
-				)
-			}
-			out, err = pluginRT.ExecuteAITool(ctx, workspaceRoot, sessionID, toolName, req.ArgumentsJSON)
-		}
+		out, projSpec, err := a.pool.executePluginToolWithPolicy(ctx, workspaceRoot, sessionID, toolName, req.ArgumentsJSON)
 		if err != nil {
 			msg := out
 			if strings.TrimSpace(msg) == "" {
@@ -373,12 +340,81 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 		}
 		return contracts.MCPToolCallResult{
 			Content:          out,
-			NativeProjection: buildPluginToolProjection(toolName, *matched),
+			NativeProjection: buildPluginToolProjection(toolName, projSpec),
 		}, nil
 	}
 
 	err := fmt.Errorf("%w: tool %q not handled by daemon adapter", contracts.ErrNotFound, toolName)
 	return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
+}
+
+// executePluginToolWithPolicy 是插件 AI 工具的单一权威审批与执行入口（供外部 MCP 网关与内生 Bamboo 共同复用，BUG 0193）：
+//   - 先解析工具清单与动态审批评估器（PluginToolApprovalChecker）确定 needsApproval；
+//   - 需要审批时：空 sessionID Fail-Closed 拒绝；YOLO 模式记录审计日志后放行；普通模式走 ApprovalBroker 人工审批。
+func (p *DaemonCorePool) executePluginToolWithPolicy(
+	ctx context.Context,
+	workspaceRoot string,
+	sessionID string,
+	toolName string,
+	inputJSON string,
+) (string, contracts.PluginToolSpec, error) {
+	if p == nil {
+		return "", contracts.PluginToolSpec{}, fmt.Errorf("%w: daemon pool unavailable", contracts.ErrPreconditionFailed)
+	}
+	pluginRT := p.pluginRuntime()
+	if pluginRT == nil {
+		return "", contracts.PluginToolSpec{}, fmt.Errorf("%w: plugin runtime unavailable", contracts.ErrPreconditionFailed)
+	}
+	pluginTools, listErr := pluginRT.ListAITools(ctx, workspaceRoot)
+	if listErr != nil {
+		return "", contracts.PluginToolSpec{}, listErr
+	}
+	var matched *contracts.PluginToolSpec
+	for i := range pluginTools {
+		if normalizePluginToolQualifiedName(pluginTools[i]) == toolName {
+			cp := pluginTools[i]
+			matched = &cp
+			break
+		}
+	}
+	if matched == nil {
+		return "", contracts.PluginToolSpec{}, fmt.Errorf("%w: plugin tool %q is not authorized or not found", contracts.ErrNotFound, toolName)
+	}
+
+	needsApproval := matched.RequiresApproval
+	if !needsApproval {
+		if checker, ok := pluginRT.(contracts.PluginToolApprovalChecker); ok {
+			needsApproval = checker.ToolRequiresApproval(ctx, workspaceRoot, toolName, inputJSON)
+		}
+	}
+
+	sid := strings.TrimSpace(sessionID)
+	var (
+		out string
+		err error
+	)
+	if needsApproval {
+		if sid == "" {
+			return "", *matched, fmt.Errorf("%w: authenticated session_id is required for approval-gated plugin tool %q", contracts.ErrInvalidArgument, toolName)
+		}
+		if !p.isSessionYOLOPermissionMode(ctx, sid) {
+			effectiveSpec := *matched
+			effectiveSpec.RequiresApproval = true
+			out, err = p.executePluginToolWithApproval(ctx, sid, workspaceRoot, effectiveSpec, inputJSON)
+		} else {
+			slog.Info("plugin tool auto-approved in YOLO permission mode",
+				"session_id", sid,
+				"tool_name", toolName,
+			)
+			out, err = pluginRT.ExecuteAITool(ctx, workspaceRoot, sid, toolName, inputJSON)
+		}
+	} else {
+		out, err = pluginRT.ExecuteAITool(ctx, workspaceRoot, sid, toolName, inputJSON)
+	}
+
+	projSpec := *matched
+	projSpec.RequiresApproval = needsApproval
+	return out, projSpec, err
 }
 
 // AuthorizeExternalMCPTool 为经 MCP Bridge 触发的托管外部 MCP 工具调用执行权限判定与审批闭环。

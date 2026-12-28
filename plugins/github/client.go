@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
@@ -334,6 +335,13 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 		return nil, errors.New(t(tr.locale, callKey, map[string]string{"error": err.Error()}))
 	}
 	if resp.GetErrorMessage() != "" && resp.GetStatusCode() == 0 {
+		if tr.plugin != nil {
+			tr.plugin.emitDiagnosticLog(req.Context(), tr.host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN,
+				resp.GetErrorMessage(), map[string]string{
+					"host":   req.URL.Hostname(),
+					"method": req.Method,
+				})
+		}
 		return nil, errors.New(resp.GetErrorMessage())
 	}
 
@@ -653,28 +661,179 @@ func (p *Plugin) githubGetPath(ctx context.Context, host *pluginsdk.HostClient, 
 }
 
 func (p *Plugin) githubPostPath(ctx context.Context, host *pluginsdk.HostClient, apiPath string, payload any, out any) error {
+	return p.githubRequestPath(ctx, host, http.MethodPost, apiPath, nil, payload, out)
+}
+
+func (p *Plugin) githubRequestPath(ctx context.Context, host *pluginsdk.HostClient, method, apiPath string, extraHeaders map[string]string, payload any, out any) error {
 	loc := pluginsdk.LocaleFromContext(ctx)
 	if host == nil {
 		return errors.New(t(loc, "client.err_host_unavailable", nil))
 	}
-	if _, ok := p.readToken(ctx, host); !ok {
-		return errors.New(t(loc, "client.err_write_requires_token", nil))
+	upperMethod := strings.ToUpper(strings.TrimSpace(method))
+	if upperMethod == "" {
+		upperMethod = http.MethodGet
 	}
-	rawBody, err := json.Marshal(payload)
-	if err != nil {
-		return err
+	if upperMethod != http.MethodGet && upperMethod != http.MethodHead {
+		if _, ok := p.readToken(ctx, host); !ok {
+			return errors.New(t(loc, "client.err_write_requires_token", nil))
+		}
 	}
-	client, _, err := p.newRESTClient(ctx, host, "application/vnd.github+json", 12000)
+	var bodyReader io.Reader
+	if payload != nil {
+		rawBody, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		bodyReader = bytes.NewReader(rawBody)
+	}
+	accept := "application/vnd.github+json"
+	for k, v := range extraHeaders {
+		if strings.EqualFold(k, "Accept") && strings.TrimSpace(v) != "" {
+			accept = strings.TrimSpace(v)
+		}
+	}
+	timeoutMs := uint32(12000)
+	if upperMethod == http.MethodGet {
+		timeoutMs = 8000
+	}
+	client, _, err := p.newRESTClient(ctx, host, accept, timeoutMs)
 	if err != nil {
 		return err
 	}
 	if out == nil {
-		var discard map[string]any
-		err = client.DoWithContext(ctx, http.MethodPost, strings.TrimPrefix(apiPath, "/"), bytes.NewReader(rawBody), &discard)
+		var discard any
+		err = client.DoWithContext(ctx, upperMethod, strings.TrimPrefix(apiPath, "/"), bodyReader, &discard)
 	} else {
-		err = client.DoWithContext(ctx, http.MethodPost, strings.TrimPrefix(apiPath, "/"), bytes.NewReader(rawBody), out)
+		err = client.DoWithContext(ctx, upperMethod, strings.TrimPrefix(apiPath, "/"), bodyReader, out)
 	}
 	return wrapGitHubClientError(loc, err)
+}
+
+func (p *Plugin) githubRawRequest(ctx context.Context, host *pluginsdk.HostClient, method, apiPath string, extraHeaders map[string]string, payload any, maxBytes int) (int, []byte, bool, error) {
+	loc := pluginsdk.LocaleFromContext(ctx)
+	if host == nil {
+		return 0, nil, false, errors.New(t(loc, "client.err_host_unavailable", nil))
+	}
+	upperMethod := strings.ToUpper(strings.TrimSpace(method))
+	if upperMethod == "" {
+		upperMethod = http.MethodGet
+	}
+	if upperMethod != http.MethodGet && upperMethod != http.MethodHead {
+		if _, ok := p.readToken(ctx, host); !ok {
+			return 0, nil, false, errors.New(t(loc, "client.err_write_requires_token", nil))
+		}
+	}
+	ghHost := p.resolveGitHubHost(ctx, host)
+	apiHost := resolveGitHubAPIHost(ghHost)
+	cleanPath := strings.TrimSpace(apiPath)
+	var fullURL string
+	lowerPath := strings.ToLower(cleanPath)
+	if strings.Contains(lowerPath, "://") || strings.HasPrefix(cleanPath, "//") {
+		parsed, parseErr := url.Parse(cleanPath)
+		if parseErr != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.User != nil {
+			return 0, nil, false, errors.New(t(loc, "client.err_invalid_api_url", map[string]string{"host": apiHost}))
+		}
+		if port := parsed.Port(); port != "" && port != "443" {
+			return 0, nil, false, errors.New(t(loc, "client.err_invalid_api_url", map[string]string{"host": apiHost}))
+		}
+		if !strings.EqualFold(strings.TrimSuffix(parsed.Hostname(), "."), apiHost) {
+			return 0, nil, false, errors.New(t(loc, "client.err_invalid_api_url", map[string]string{"host": apiHost}))
+		}
+		fullURL = parsed.String()
+	} else {
+		trimmed := strings.TrimPrefix(cleanPath, "/")
+		pathOnly := trimmed
+		if qIdx := strings.IndexAny(pathOnly, "?#"); qIdx >= 0 {
+			pathOnly = pathOnly[:qIdx]
+		}
+		for _, seg := range strings.Split(pathOnly, "/") {
+			if seg == ".." {
+				return 0, nil, false, errors.New(t(loc, "client.err_invalid_api_url", map[string]string{"host": apiHost}))
+			}
+		}
+		if apiHost != "api.github.com" && !strings.HasPrefix(apiHost, "api.") && !strings.HasPrefix(trimmed, "api/") {
+			if trimmed == "graphql" || strings.HasPrefix(trimmed, "graphql?") {
+				trimmed = "api/" + trimmed
+			} else {
+				trimmed = "api/v3/" + trimmed
+			}
+		}
+		fullURL = "https://" + apiHost + "/" + trimmed
+	}
+
+	var reqBody []byte
+	if payload != nil {
+		var err error
+		reqBody, err = json.Marshal(payload)
+		if err != nil {
+			return 0, nil, false, err
+		}
+	}
+	headers := map[string]string{
+		"Accept":               "application/vnd.github+json",
+		"User-Agent":           githubUserAgent,
+		"X-GitHub-Api-Version": "2022-11-28",
+	}
+	if len(reqBody) > 0 {
+		headers["Content-Type"] = "application/json"
+	}
+	if tok, ok := p.readToken(ctx, host); ok && tok != "" {
+		headers["Authorization"] = "Bearer " + tok
+	}
+	for k, v := range extraHeaders {
+		if strings.EqualFold(k, "Host") || strings.EqualFold(k, "Authorization") {
+			continue
+		}
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			headers[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	resp, err := host.HttpFetch(ctx, &pluginv1.HttpFetchRequest{
+		Method:    upperMethod,
+		Url:       fullURL,
+		Headers:   headers,
+		Body:      reqBody,
+		TimeoutMs: 12000,
+	})
+	if err != nil {
+		return 0, nil, false, errors.New(t(loc, "client.err_call_failed", map[string]string{"error": err.Error()}))
+	}
+	if resp.GetErrorMessage() != "" && resp.GetStatusCode() == 0 {
+		p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN, resp.GetErrorMessage(), map[string]string{
+			"host":   apiHost,
+			"method": upperMethod,
+		})
+		return 0, nil, false, errors.New(resp.GetErrorMessage())
+	}
+	code := int(resp.GetStatusCode())
+	body := resp.GetBody()
+	if code >= 400 {
+		hdr := make(http.Header, len(resp.GetHeaders()))
+		for k, v := range resp.GetHeaders() {
+			hdr.Set(k, v)
+		}
+		return code, body, false, parseGitHubError(loc, code, hdr, body)
+	}
+	truncated := false
+	if maxBytes > 0 && len(body) > maxBytes {
+		truncated = true
+		body = truncateUTF8Bytes(body, maxBytes)
+	}
+	return code, body, truncated, nil
+}
+
+func truncateUTF8Bytes(raw []byte, maxBytes int) []byte {
+	if maxBytes <= 0 || len(raw) <= maxBytes {
+		return raw
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(raw[cut]) {
+		cut--
+	}
+	if cut == 0 {
+		return raw[:maxBytes]
+	}
+	return raw[:cut]
 }
 
 func (p *Plugin) fetchAuthenticatedUserWithToken(ctx context.Context, host *pluginsdk.HostClient, ghHost, token string) (*ghUser, []string, error) {
@@ -1321,7 +1480,9 @@ func (p *Plugin) fetchIssues(ctx context.Context, host *pluginsdk.HostClient, ow
 
 func (p *Plugin) fetchCheckRuns(ctx context.Context, host *pluginsdk.HostClient, owner, repo, ref string) (*ghCheckRunsResp, error) {
 	var resp ghCheckRunsResp
-	if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/commits/%s/check-runs", url.PathEscape(ref)), nil), &resp); err != nil {
+	q := url.Values{}
+	q.Set("per_page", "100")
+	if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/commits/%s/check-runs", url.PathEscape(ref)), q), &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

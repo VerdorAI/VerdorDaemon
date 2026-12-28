@@ -13,6 +13,7 @@ import (
 	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
 
@@ -53,16 +54,21 @@ func (h *HostCallbackHub) SetSettingForAuth(_ context.Context, auth *PluginSessi
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
-	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostStorage, "storage:own") {
-		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
-			fmt.Sprintf("plugin %q lacks storage:own permission (host.storage@v1)", auth.PluginID))
-	}
 	if req == nil {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, "set setting request is required")
 	}
 	key := strings.TrimSpace(req.GetKey())
 	if err := validatePluginSettingKey(key); err != nil {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, err.Error())
+	}
+	// 对 verdor-github 认证协同键 gh_cli_disabled 允许仅持有 host.auth@v1 + auth:account + secret:github_token 时切换，
+	// 避免用户关闭 storage:own 权限后断开连接再也无法重新启用本机 gh 登录态（P2-2 权限对称）。
+	isGHCLIAuthToggle := auth.PluginID == ghCLIPluginID && key == ghCLIDisabledSettingKey &&
+		auth.hasAbilityAndPermission(pluginsdk.AbilityHostAuth, "auth:account") &&
+		auth.hasAbilityAndPermission(pluginsdk.AbilityHostSecret, "secret:"+ghCLISecretKey)
+	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostStorage, "storage:own") && !isGHCLIAuthToggle {
+		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
+			fmt.Sprintf("plugin %q lacks storage:own permission (host.storage@v1)", auth.PluginID))
 	}
 	valRaw := strings.TrimSpace(req.GetValueJson())
 	if valRaw == "" {
@@ -80,22 +86,24 @@ func (h *HostCallbackHub) SetSettingForAuth(_ context.Context, auth *PluginSessi
 	}
 
 	h.storageMu.Lock()
-	defer h.storageMu.Unlock()
 
 	doc, err := loadPluginSettingsDoc(auth.DataDir)
 	if err != nil {
+		h.storageMu.Unlock()
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INTERNAL, fmt.Sprintf("read plugin settings: %v", err))
 	}
 
 	existing, exists := doc.Entries[key]
 	if req.GetExpectedRevision() > 0 {
 		if !exists || existing.Revision != req.GetExpectedRevision() {
+			h.storageMu.Unlock()
 			return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_CONFLICT,
 				fmt.Sprintf("setting %q revision mismatch (expected=%d actual=%d)", key, req.GetExpectedRevision(), existing.Revision))
 		}
 	}
 
 	if !exists && len(doc.Entries) >= MaxPluginSettingsKeyCount {
+		h.storageMu.Unlock()
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_QUOTA_EXCEEDED,
 			fmt.Sprintf("plugin settings key count limit (%d) exceeded", MaxPluginSettingsKeyCount))
 	}
@@ -110,6 +118,7 @@ func (h *HostCallbackHub) SetSettingForAuth(_ context.Context, auth *PluginSessi
 	}
 	nextTotal += len(key) + len(valRaw)
 	if nextTotal > MaxPluginSettingsTotalSize {
+		h.storageMu.Unlock()
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_QUOTA_EXCEEDED,
 			fmt.Sprintf("plugin settings total storage quota (%d bytes) exceeded", MaxPluginSettingsTotalSize))
 	}
@@ -122,7 +131,18 @@ func (h *HostCallbackHub) SetSettingForAuth(_ context.Context, auth *PluginSessi
 	}
 
 	if err := savePluginSettingsDoc(auth.DataDir, doc); err != nil {
+		h.storageMu.Unlock()
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INTERNAL, fmt.Sprintf("write plugin settings: %v", err))
+	}
+	h.storageMu.Unlock()
+	if auth.PluginID == ghCLIPluginID && key == ghCLIDisabledSettingKey {
+		var flag bool
+		if json.Unmarshal([]byte(valRaw), &flag) == nil {
+			h.setGHCLIDisabledAuthMarker(auth.DataDir, flag)
+		}
+		h.invalidateGHCLIAuthCache()
+	} else if auth.PluginID == ghCLIPluginID && key == ghCLIHostSettingKey {
+		h.invalidateGHCLIAuthCache()
 	}
 	return &pluginv1.SetSettingResponse{
 		Ok:       true,
@@ -152,14 +172,15 @@ func (h *HostCallbackHub) DeleteSettingForAuth(_ context.Context, auth *PluginSe
 	}
 
 	h.storageMu.Lock()
-	defer h.storageMu.Unlock()
 
 	doc, err := loadPluginSettingsDoc(auth.DataDir)
 	if err != nil {
+		h.storageMu.Unlock()
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INTERNAL, fmt.Sprintf("read plugin settings: %v", err))
 	}
 	existing, exists := doc.Entries[key]
 	if !exists {
+		h.storageMu.Unlock()
 		if req.GetExpectedRevision() > 0 {
 			return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_CONFLICT,
 				fmt.Sprintf("setting %q not found for expected revision %d", key, req.GetExpectedRevision()))
@@ -167,13 +188,22 @@ func (h *HostCallbackHub) DeleteSettingForAuth(_ context.Context, auth *PluginSe
 		return &pluginv1.DeleteSettingResponse{Ok: true, Deleted: false}, nil
 	}
 	if req.GetExpectedRevision() > 0 && existing.Revision != req.GetExpectedRevision() {
+		h.storageMu.Unlock()
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_CONFLICT,
 			fmt.Sprintf("setting %q revision mismatch (expected=%d actual=%d)", key, req.GetExpectedRevision(), existing.Revision))
 	}
 
 	delete(doc.Entries, key)
 	if err := savePluginSettingsDoc(auth.DataDir, doc); err != nil {
+		h.storageMu.Unlock()
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INTERNAL, fmt.Sprintf("write plugin settings: %v", err))
+	}
+	h.storageMu.Unlock()
+	if auth.PluginID == ghCLIPluginID && key == ghCLIDisabledSettingKey {
+		h.setGHCLIDisabledAuthMarker(auth.DataDir, false)
+		h.invalidateGHCLIAuthCache()
+	} else if auth.PluginID == ghCLIPluginID && key == ghCLIHostSettingKey {
+		h.invalidateGHCLIAuthCache()
 	}
 	return &pluginv1.DeleteSettingResponse{
 		Ok:      true,
@@ -268,7 +298,7 @@ func (h *HostCallbackHub) EmitPluginLogForAuth(_ context.Context, auth *PluginSe
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, "log message is required")
 	}
 
-	msg := strings.TrimSpace(req.GetMessage())
+	msg := strings.TrimSpace(redact.SanitizeText(req.GetMessage()))
 	if len(msg) > MaxPluginLogMessageBytes {
 		msg = msg[:MaxPluginLogMessageBytes]
 	}
@@ -297,7 +327,7 @@ func (h *HostCallbackHub) EmitPluginLogForAuth(_ context.Context, auth *PluginSe
 			if len(fields) >= MaxPluginLogFields {
 				break
 			}
-			v := rawFields[k]
+			v := redact.SanitizeText(rawFields[k])
 			if len(v) > 512 {
 				v = v[:512]
 			}

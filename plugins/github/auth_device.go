@@ -18,37 +18,41 @@ import (
 // RFC 8628 GitHub OAuth Device Flow 与 host.auth@v1 认证闭环（spec/0005 §4.4、design/0078 §6.3）
 // ==============================
 
-const (
-	// DefaultGitHubOAuthClientID 为内置 GitHub OAuth App 的默认公开 Client ID 占位常量；
-	// 发版前保持空串，运行时按 `oauth_client_id` 设置 → `VERDOR_GITHUB_OAUTH_CLIENT_ID` 环境变量 → 本常量顺序解析。
-	DefaultGitHubOAuthClientID = ""
+// DefaultGitHubOAuthClientID 为内置 GitHub OAuth Device Flow 的默认公开 Client ID
+// （默认采用 GitHub CLI 开源公共 Device Flow Client ID 以实现开箱即用；
+// 运行时按 `oauth_client_id` 设置 → `VERDOR_GITHUB_OAUTH_CLIENT_ID` 环境变量 → 本变量顺序解析，亦支持编译期 -ldflags 注入）。
+var DefaultGitHubOAuthClientID = "178c6fc778ccc68e1d6a"
 
+const (
 	settingOAuthClientIDKey = "oauth_client_id"
+	settingGHCLIDisabledKey = "gh_cli_disabled"
 	secretGitHubTokenKey    = "github_token"
 	defaultDeviceScope      = "repo read:user"
 )
 
 type deviceAuthSession struct {
-	Status          string
-	Host            string
-	UserCode        string
-	VerificationURI string
-	ExpiresAt       time.Time
-	IntervalSec     int
-	Message         string
-	cancel          context.CancelFunc
-	seq             uint64
+	Status                string
+	Host                  string
+	UserCode              string
+	VerificationURI       string
+	ExpiresAt             time.Time
+	IntervalSec           int
+	Message               string
+	StartedWhenConfigured bool
+	cancel                context.CancelFunc
+	seq                   uint64
 }
 
 type deviceAuthSnapshot struct {
-	Visible         bool
-	Status          string
-	Host            string
-	UserCode        string
-	VerificationURI string
-	ExpiresInSec    int
-	IntervalSec     int
-	Message         string
+	Visible               bool
+	Status                string
+	Host                  string
+	UserCode              string
+	VerificationURI       string
+	ExpiresInSec          int
+	IntervalSec           int
+	Message               string
+	StartedWhenConfigured bool
 }
 
 type deviceCodeHTTPResponse struct {
@@ -71,15 +75,22 @@ type deviceTokenHTTPResponse struct {
 	Interval         int    `json:"interval"`
 }
 
+// readCustomOAuthClientID 返回用户在插件设置中显式覆写的自定义 OAuth Client ID（未覆写时返回空串）。
+func (p *Plugin) readCustomOAuthClientID(ctx context.Context, host *pluginsdk.HostClient) string {
+	if host == nil {
+		return ""
+	}
+	if raw, found, err := host.Storage().GetSetting(ctx, settingOAuthClientIDKey); err == nil && found {
+		return parseSettingString(raw)
+	}
+	return ""
+}
+
 // resolveOAuthClientID 按 `1) host.Storage().GetSetting("oauth_client_id")` →
 // `2) os.Getenv("VERDOR_GITHUB_OAUTH_CLIENT_ID")` → `3) DefaultGitHubOAuthClientID` 优先级解析 OAuth Client ID。
 func (p *Plugin) resolveOAuthClientID(ctx context.Context, host *pluginsdk.HostClient) string {
-	if host != nil {
-		if raw, found, err := host.Storage().GetSetting(ctx, settingOAuthClientIDKey); err == nil && found {
-			if val := parseSettingString(raw); val != "" {
-				return val
-			}
-		}
+	if val := p.readCustomOAuthClientID(ctx, host); val != "" {
+		return val
 	}
 	if envVal := strings.TrimSpace(os.Getenv("VERDOR_GITHUB_OAUTH_CLIENT_ID")); envVal != "" {
 		return envVal
@@ -88,14 +99,17 @@ func (p *Plugin) resolveOAuthClientID(ctx context.Context, host *pluginsdk.HostC
 }
 
 func (p *Plugin) readAccountStatus(ctx context.Context, host *pluginsdk.HostClient) (bool, *pluginv1.PluginAuthAccountMeta) {
-	_, hasSecret := p.readToken(ctx, host)
 	if host != nil {
 		if resp, err := host.Auth().GetAccount(ctx, secretGitHubTokenKey); err == nil && resp != nil && resp.GetError() == nil {
 			if resp.GetConfigured() {
 				return true, resp.GetAccount()
 			}
+			if meta := resp.GetAccount(); meta != nil && strings.EqualFold(strings.TrimSpace(meta.GetAuthMethod()), "gh_cli_available") {
+				return false, meta
+			}
 		}
 	}
+	_, hasSecret := p.readToken(ctx, host)
 	return hasSecret, nil
 }
 
@@ -110,14 +124,15 @@ func (p *Plugin) currentDeviceAuthSnapshot() deviceAuthSnapshot {
 		rem = max(int(time.Until(p.deviceAuth.ExpiresAt).Seconds()), 0)
 	}
 	return deviceAuthSnapshot{
-		Visible:         true,
-		Status:          p.deviceAuth.Status,
-		Host:            p.deviceAuth.Host,
-		UserCode:        p.deviceAuth.UserCode,
-		VerificationURI: p.deviceAuth.VerificationURI,
-		ExpiresInSec:    rem,
-		IntervalSec:     p.deviceAuth.IntervalSec,
-		Message:         p.deviceAuth.Message,
+		Visible:               true,
+		Status:                p.deviceAuth.Status,
+		Host:                  p.deviceAuth.Host,
+		UserCode:              p.deviceAuth.UserCode,
+		VerificationURI:       p.deviceAuth.VerificationURI,
+		ExpiresInSec:          rem,
+		IntervalSec:           p.deviceAuth.IntervalSec,
+		Message:               p.deviceAuth.Message,
+		StartedWhenConfigured: p.deviceAuth.StartedWhenConfigured,
 	}
 }
 
@@ -126,6 +141,7 @@ func (p *Plugin) startDeviceFlowAction(ctx context.Context, host *pluginsdk.Host
 		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "client.err_host_unavailable", nil)}, nil
 	}
 	ghHost := p.resolveGitHubHost(ctx, host)
+	alreadyConfigured, _ := p.readAccountStatus(ctx, host)
 	clientID := p.resolveOAuthClientID(ctx, host)
 
 	// Client ID 为空时不崩溃，进入优雅引导态，提示用户可直接在下方填入个人访问令牌（PAT）或配置 OAuth Client ID。
@@ -160,9 +176,43 @@ func (p *Plugin) startDeviceFlowAction(ctx context.Context, host *pluginsdk.Host
 		TimeoutMs: 10000,
 	})
 	if err != nil {
+		p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN, err.Error(), map[string]string{
+			"host":   ghHost,
+			"action": "start_device_auth",
+		})
+		friendlyMsg := t(loc, "auth.err_start_failed", nil)
+		p.replaceDeviceAuthSession(&deviceAuthSession{
+			Status:  "error",
+			Host:    ghHost,
+			Message: friendlyMsg,
+		})
+		p.bumpDataRev()
+		viewResp, _ := p.GetView(ctx, host, &pluginv1.GetViewRequest{ViewId: "main", Slot: "compact", Locale: loc})
 		return &pluginv1.InvokeActionResponse{
-			Ok:           false,
-			ErrorMessage: t(loc, "client.err_call_failed", map[string]string{"error": err.Error()}),
+			Ok:              false,
+			ErrorMessage:    friendlyMsg,
+			UpdatedDocument: viewResp.GetDocument(),
+		}, nil
+	}
+	if resp.GetStatusCode() == 0 && strings.TrimSpace(resp.GetErrorMessage()) != "" {
+		rawMsg := strings.TrimSpace(resp.GetErrorMessage())
+		p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN, rawMsg, map[string]string{
+			"host":   ghHost,
+			"action": "start_device_auth",
+		})
+		// 遵守 spec/0007 L0-L2 文案约束：底层网络/SSRF 英文报错仅记 L3 诊断日志，界面正文与 Toast 返回自然本地化提示。
+		friendlyMsg := t(loc, "auth.err_start_failed", nil)
+		p.replaceDeviceAuthSession(&deviceAuthSession{
+			Status:  "error",
+			Host:    ghHost,
+			Message: friendlyMsg,
+		})
+		p.bumpDataRev()
+		viewResp, _ := p.GetView(ctx, host, &pluginv1.GetViewRequest{ViewId: "main", Slot: "compact", Locale: loc})
+		return &pluginv1.InvokeActionResponse{
+			Ok:              false,
+			ErrorMessage:    friendlyMsg,
+			UpdatedDocument: viewResp.GetDocument(),
 		}, nil
 	}
 	var dc deviceCodeHTTPResponse
@@ -204,14 +254,15 @@ func (p *Plugin) startDeviceFlowAction(ctx context.Context, host *pluginsdk.Host
 	pollCtx, cancel := context.WithCancel(context.Background())
 	pollCtx = pluginsdk.WithLocale(pollCtx, loc)
 	sess := &deviceAuthSession{
-		Status:          "pending",
-		Host:            ghHost,
-		UserCode:        dc.UserCode,
-		VerificationURI: verifyURI,
-		ExpiresAt:       time.Now().Add(time.Duration(expiresIn) * time.Second),
-		IntervalSec:     intervalSec,
-		Message:         t(loc, "auth.pending_hint", nil),
-		cancel:          cancel,
+		Status:                "pending",
+		Host:                  ghHost,
+		UserCode:              dc.UserCode,
+		VerificationURI:       verifyURI,
+		ExpiresAt:             time.Now().Add(time.Duration(expiresIn) * time.Second),
+		IntervalSec:           intervalSec,
+		Message:               t(loc, "auth.pending_hint", nil),
+		StartedWhenConfigured: alreadyConfigured,
+		cancel:                cancel,
 	}
 	seq := p.replaceDeviceAuthSession(sess)
 	go p.pollDeviceFlow(pollCtx, host, loc, ghHost, clientID, dc.DeviceCode, sess.ExpiresAt, intervalSec, seq)
@@ -526,6 +577,11 @@ func (p *Plugin) disconnectAccountAction(ctx context.Context, host *pluginsdk.Ho
 	if clearResp != nil && !clearResp.GetOk() && clearResp.GetError() != nil {
 		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: clearResp.GetError().GetMessage()}, nil
 	}
+	// 显式禁用宿主机 gh 自动复用，避免用户点击「断开连接」后立刻被本机 gh 弹回已连接态。
+	_, _ = host.Storage().SetSetting(ctx, &pluginv1.SetSettingRequest{
+		Key:       settingGHCLIDisabledKey,
+		ValueJson: "true",
+	})
 	p.invalidateHTTPCache()
 	p.bumpDataRev()
 	_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
@@ -541,7 +597,107 @@ func (p *Plugin) disconnectAccountAction(ctx context.Context, host *pluginsdk.Ho
 	}, nil
 }
 
-func buildDeviceAuthCardNode(loc string, snap deviceAuthSnapshot, accountMeta *pluginv1.PluginAuthAccountMeta, defaultHost string) *pluginv1.ViewNode {
+func (p *Plugin) useGHCLIAuthAction(ctx context.Context, host *pluginsdk.HostClient, loc string) (*pluginv1.InvokeActionResponse, error) {
+	if host == nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "client.err_host_unavailable", nil)}, nil
+	}
+	p.replaceDeviceAuthSession(nil)
+	// 先清除隔离区覆盖凭据，再重新启用宿主机 gh 自动读取。
+	_, _ = host.Auth().ClearAccount(ctx, secretGitHubTokenKey)
+	if _, err := host.Storage().SetSetting(ctx, &pluginv1.SetSettingRequest{
+		Key:       settingGHCLIDisabledKey,
+		ValueJson: "false",
+	}); err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
+	}
+
+	configured, meta := p.readAccountStatus(ctx, host)
+	if !configured {
+		p.invalidateHTTPCache()
+		p.bumpDataRev()
+		viewResp, _ := p.GetView(ctx, host, &pluginv1.GetViewRequest{ViewId: "main", Slot: "compact", Locale: loc})
+		return &pluginv1.InvokeActionResponse{
+			Ok:              false,
+			ErrorMessage:    t(loc, "auth.err_gh_cli_unavailable", nil),
+			UpdatedDocument: viewResp.GetDocument(),
+		}, nil
+	}
+
+	p.invalidateHTTPCache()
+	p.bumpDataRev()
+	login := ""
+	if meta != nil {
+		login = strings.TrimSpace(meta.GetAccountLogin())
+	}
+	toast := t(loc, "auth.toast_gh_cli_connected_generic", nil)
+	if login != "" {
+		toast = t(loc, "auth.toast_gh_cli_connected", map[string]string{"login": login})
+	}
+	_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
+		ViewId:       "main",
+		RefreshView:  true,
+		ToastMessage: toast,
+		ToastLevel:   "info",
+	})
+	viewResp, _ := p.GetView(ctx, host, &pluginv1.GetViewRequest{ViewId: "main", Slot: "compact", Locale: loc})
+	return &pluginv1.InvokeActionResponse{
+		Ok:              true,
+		UpdatedDocument: viewResp.GetDocument(),
+	}, nil
+}
+
+func (p *Plugin) saveOAuthClientIDAction(ctx context.Context, host *pluginsdk.HostClient, loc string, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
+	if host == nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "client.err_host_unavailable", nil)}, nil
+	}
+	clientID := extractStringField(req.GetPayloadJson(), "clientId", "oauthClientId", "value")
+	if clientID == "" {
+		clientID = extractStringField(req.GetStateJson(), "oauthClientIdInput", "oauthClientId")
+	}
+	var err error
+	toast := t(loc, "auth.toast_oauth_client_saved", nil)
+	if clientID == "" {
+		_, err = host.Storage().DeleteSetting(ctx, &pluginv1.DeleteSettingRequest{Key: settingOAuthClientIDKey})
+		toast = t(loc, "auth.toast_oauth_client_reset", nil)
+	} else {
+		raw, _ := json.Marshal(clientID)
+		_, err = host.Storage().SetSetting(ctx, &pluginv1.SetSettingRequest{
+			Key:       settingOAuthClientIDKey,
+			ValueJson: string(raw),
+		})
+	}
+	if err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
+	}
+	p.replaceDeviceAuthSession(nil)
+	p.bumpDataRev()
+	_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
+		ViewId:       "main",
+		RefreshView:  true,
+		ToastMessage: toast,
+		ToastLevel:   "info",
+	})
+	viewResp, _ := p.GetView(ctx, host, &pluginv1.GetViewRequest{ViewId: "main", Slot: "compact", Locale: loc})
+	return &pluginv1.InvokeActionResponse{
+		Ok:              true,
+		UpdatedDocument: viewResp.GetDocument(),
+	}, nil
+}
+
+func formatAuthMethodLabel(loc, method string) string {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "oauth_device", "oauth_pkce":
+		return t(loc, "auth.method_oauth", nil)
+	case "gh_cli":
+		return t(loc, "auth.method_gh_cli", nil)
+	case "pat":
+		return t(loc, "auth.method_pat", nil)
+	default:
+		return ""
+	}
+}
+
+func buildDeviceAuthCardNode(loc string, snap deviceAuthSnapshot, configured bool, accountMeta *pluginv1.PluginAuthAccountMeta, defaultHost, customClientID string) *pluginv1.ViewNode {
 	ghHost := strings.TrimSpace(snap.Host)
 	if ghHost == "" {
 		ghHost = strings.TrimSpace(defaultHost)
@@ -549,27 +705,51 @@ func buildDeviceAuthCardNode(loc string, snap deviceAuthSnapshot, accountMeta *p
 	if ghHost == "" {
 		ghHost = defaultGitHubHost
 	}
-	var accountLogin, authMethod string
+	var (
+		accountLogin      string
+		authMethod        string
+		localCliAvailable bool
+		localCliLogin     string
+	)
 	if accountMeta != nil {
-		accountLogin = strings.TrimSpace(accountMeta.GetAccountLogin())
-		authMethod = strings.TrimSpace(accountMeta.GetAuthMethod())
-		if strings.TrimSpace(accountMeta.GetHost()) != "" && snap.Host == "" {
-			ghHost = strings.TrimSpace(accountMeta.GetHost())
+		rawMethod := strings.TrimSpace(accountMeta.GetAuthMethod())
+		if configured {
+			accountLogin = strings.TrimSpace(accountMeta.GetAccountLogin())
+			authMethod = rawMethod
+			if strings.TrimSpace(accountMeta.GetHost()) != "" && snap.Host == "" {
+				ghHost = strings.TrimSpace(accountMeta.GetHost())
+			}
+		} else if strings.EqualFold(rawMethod, "gh_cli_available") {
+			localCliAvailable = true
+			localCliLogin = strings.TrimSpace(accountMeta.GetAccountLogin())
 		}
 	}
 	status := strings.TrimSpace(snap.Status)
 	msg := strings.TrimSpace(snap.Message)
-	if status == "" {
-		if accountMeta != nil || authMethod != "" || accountLogin != "" {
-			status = "connected"
-			if accountLogin != "" {
-				msg = t(loc, "auth.connected_hint", map[string]string{"login": accountLogin, "host": ghHost})
-			} else {
-				msg = t(loc, "auth.toast_connected_generic", nil)
-			}
+	userCode := snap.UserCode
+	verificationURI := snap.VerificationURI
+	expiresInSec := snap.ExpiresInSec
+	intervalSec := snap.IntervalSec
+	// 当宿主凭据已生效（如用户在市场凭据表单写入了 PAT 或完成了其他入口授权）时，
+	// 强制归口为 connected 状态并清空残留设备码文案，避免已连接卡片叠显“过期/等待设备码”。
+	if configured {
+		status = "connected"
+		userCode = ""
+		verificationURI = ""
+		expiresInSec = 0
+		intervalSec = 0
+		if accountLogin != "" {
+			msg = t(loc, "auth.connected_hint", map[string]string{"login": accountLogin, "host": ghHost})
 		} else {
-			status = "idle"
+			msg = t(loc, "auth.toast_connected_generic", nil)
 		}
+	} else if status == "" {
+		status = "idle"
+		msg = t(loc, "auth.idle_hint", nil)
+	}
+	localCliLabel := t(loc, "auth.use_gh_cli_btn_generic", nil)
+	if localCliLogin != "" {
+		localCliLabel = t(loc, "auth.use_gh_cli_btn", map[string]string{"login": localCliLogin})
 	}
 	return &pluginv1.ViewNode{
 		Id:       "gh-device-auth-card",
@@ -578,30 +758,43 @@ func buildDeviceAuthCardNode(loc string, snap deviceAuthSnapshot, accountMeta *p
 		Text:     msg,
 		ActionId: "start_device_auth",
 		PropsJson: mustJSON(map[string]any{
-			"provider":           "github",
-			"host":               ghHost,
-			"status":             status,
-			"userCode":           snap.UserCode,
-			"verificationUri":    snap.VerificationURI,
-			"expiresInSec":       snap.ExpiresInSec,
-			"intervalSec":        snap.IntervalSec,
-			"message":            msg,
-			"accountLogin":       accountLogin,
-			"authMethod":         authMethod,
-			"allowManualPat":     true,
-			"patStateKey":        "patInput",
-			"patPlaceholder":     t(loc, "auth.pat_placeholder", nil),
-			"patToggleLabel":     t(loc, "auth.pat_toggle_label", nil),
-			"patSaveLabel":       t(loc, "auth.pat_save_btn", nil),
-			"copyAndOpenLabel":   t(loc, "auth.copy_and_open_btn", nil),
-			"retryLabel":         t(loc, "auth.retry_btn", nil),
-			"cancelLabel":        t(loc, "auth.cancel_btn", nil),
-			"disconnectLabel":    t(loc, "auth.disconnect_btn", nil),
-			"startActionId":      "start_device_auth",
-			"copyOpenActionId":   "copy_device_code",
-			"cancelActionId":     "cancel_device_auth",
-			"disconnectActionId": "disconnect_auth",
-			"savePatActionId":    "save_manual_pat",
+			"provider":                  "github",
+			"host":                      ghHost,
+			"status":                    status,
+			"connected":                 configured,
+			"userCode":                  userCode,
+			"verificationUri":           verificationURI,
+			"expiresInSec":              expiresInSec,
+			"intervalSec":               intervalSec,
+			"message":                   msg,
+			"accountLogin":              accountLogin,
+			"authMethod":                authMethod,
+			"authMethodLabel":           formatAuthMethodLabel(loc, authMethod),
+			"allowManualPat":            true,
+			"patStateKey":               "patInput",
+			"patPlaceholder":            t(loc, "auth.pat_placeholder", nil),
+			"patToggleLabel":            t(loc, "auth.pat_toggle_label", nil),
+			"patSaveLabel":              t(loc, "auth.pat_save_btn", nil),
+			"startLabel":                t(loc, "auth.start_oauth_btn", nil),
+			"copyAndOpenLabel":          t(loc, "auth.copy_and_open_btn", nil),
+			"retryLabel":                t(loc, "auth.retry_btn", nil),
+			"cancelLabel":               t(loc, "auth.cancel_btn", nil),
+			"disconnectLabel":           t(loc, "auth.disconnect_btn", nil),
+			"localCliAvailable":         localCliAvailable,
+			"localCliLogin":             localCliLogin,
+			"localCliActionId":          "use_gh_cli_auth",
+			"localCliLabel":             localCliLabel,
+			"oauthClientId":             strings.TrimSpace(customClientID),
+			"usingDefaultOAuthClient":   strings.TrimSpace(customClientID) == "",
+			"saveOAuthClientIdActionId": "save_oauth_client_id",
+			"oauthClientIdToggleLabel":  t(loc, "auth.oauth_client_toggle_label", nil),
+			"oauthClientIdPlaceholder":  t(loc, "auth.oauth_client_placeholder", nil),
+			"oauthClientIdSaveLabel":    t(loc, "auth.oauth_client_save_btn", nil),
+			"startActionId":             "start_device_auth",
+			"copyOpenActionId":          "copy_device_code",
+			"cancelActionId":            "cancel_device_auth",
+			"disconnectActionId":        "disconnect_auth",
+			"savePatActionId":           "save_manual_pat",
 		}),
 	}
 }

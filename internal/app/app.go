@@ -1235,6 +1235,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			StagingDir:    filepath.Join(paths.StateDir, "plugin-import-staging"),
 			HostVersion:   r.deps.DaemonVersion,
 			NetworkProxy:  r.proxyMgr,
+			GHCLIAuth:     plugin.NewSystemGHCLIAuthProvider(effectiveHome),
 			Domains:       r.buildPluginDomainProviders(projectMgr, usageMgr, modelCatalog),
 			OnPluginsChanged: func() {
 				r.mu.RLock()

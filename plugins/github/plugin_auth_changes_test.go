@@ -115,11 +115,15 @@ func TestOAuthDeviceFlowStateMachineAndAccountPersistence(t *testing.T) {
 	hc := pluginsdk.NewHostClient(mock, "")
 	ctx := pluginsdk.WithLocale(pluginsdk.WithCallHostClient(context.Background(), hc), pluginsdk.LocaleZhCN)
 
-	// 1. 未配置 OAuth Client ID 时优雅回落 no_client_id 引导态（不崩溃）。
+	// 1. 当默认与自定义 OAuth Client ID 均为空时优雅回落 no_client_id 引导态（不崩溃）。
+	origClientID := DefaultGitHubOAuthClientID
+	DefaultGitHubOAuthClientID = ""
+	defer func() { DefaultGitHubOAuthClientID = origClientID }()
 	noIDResp, err := p.Server().InvokeAction(ctx, &pluginv1.InvokeActionRequest{ViewId: "main", ActionId: "start_device_auth"})
 	if err != nil || !noIDResp.GetOk() || p.currentDeviceAuthSnapshot().Status != "no_client_id" {
 		t.Fatalf("expected no_client_id fallback state, got resp=%+v snap=%+v err=%v", noIDResp, p.currentDeviceAuthSnapshot(), err)
 	}
+	DefaultGitHubOAuthClientID = origClientID
 
 	// 2. 配置 oauth_client_id 后驱动 authorization_pending -> slow_down -> 成功换取令牌并经 host.auth@v1 落盘。
 	mock.settings["oauth_client_id"] = `"Iv1.verdor_test_client"`

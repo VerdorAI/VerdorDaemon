@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image/jpeg"
 	"image/png"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -199,6 +201,16 @@ func (p *CardImageProxy) Fetch(ctx context.Context, rawURL string) (ProxiedImage
 
 	resp, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, ErrBlockedIP) || errors.Is(err, netproxy.ErrSSRFBlockedIP) {
+			host := ""
+			if parsed != nil {
+				host = parsed.Hostname()
+			}
+			slog.Warn("card image proxy fetch blocked by ssrf guard",
+				"host", host,
+				"error", redact.SanitizeText(netproxy.SanitizeURLError(err)),
+			)
+		}
 		return ProxiedImage{}, err
 	}
 	defer resp.Body.Close()

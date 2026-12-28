@@ -404,6 +404,28 @@ func (b *Broker) ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qu
 	return pResp.GetOutputText(), nil
 }
 
+// ToolRequiresApproval 实现 [contracts.PluginToolApprovalChecker]，结合清单静态声明与内置插件动态读写判定，
+// 判断单次插件工具调用是否需要宿主人工审批。
+func (b *Broker) ToolRequiresApproval(ctx context.Context, workspaceRoot, qualifiedName, inputJSON string) bool {
+	pluginID, toolName, ok := ParseQualifiedToolName(qualifiedName)
+	if !ok {
+		return false
+	}
+	dp, err := b.findPlugin(ctx, workspaceRoot, pluginID)
+	if err != nil || dp == nil {
+		return false
+	}
+	for _, t := range dp.manifest.Tools {
+		if t.Name == toolName && t.RequiresApproval {
+			return true
+		}
+	}
+	if eval, ok := dp.builtinServer.(pluginsdk.ToolApprovalEvaluator); ok {
+		return eval.ToolRequiresApproval(toolName, inputJSON)
+	}
+	return false
+}
+
 // ==============================
 // 私有跨运行时分发辅助（builtin / grpc / wasm / mcp）
 // ==============================

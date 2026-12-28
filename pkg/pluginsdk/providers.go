@@ -20,6 +20,17 @@ type ToolProvider interface {
 	CallTool(ctx context.Context, host *HostClient, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error)
 }
 
+// ToolApprovalEvaluator 允许提供通用多子命令工具的插件按单次调用入参动态判定是否需要人工审批
+// （如只读子命令免审批直通，写操作子命令由宿主按普通/YOLO 会话策略判定审批）。
+//
+// 契约边界：当前该接口仅对宿主进程内 `builtin` 运行时插件生效；
+// 外部 `grpc` / `wasm` 插件的写操作工具必须在 `manifest.json` 中静态声明 `"requiresApproval": true`，
+// 切勿依赖本接口承担审批拦截，否则宿主侧不会触发远程动态回调。
+type ToolApprovalEvaluator interface {
+	// ToolRequiresApproval 返回指定工具在给定 inputJSON 下是否属于写操作或高风险动作而需要审批。
+	ToolRequiresApproval(toolName, inputJSON string) bool
+}
+
 // ViewProvider 由对外提供 [AbilityUISDUI] 能力的插件实现。
 type ViewProvider interface {
 	// GetView 构造并返回指定视图的声明式 SDUI 文档或增量补丁。

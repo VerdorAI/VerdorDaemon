@@ -64,6 +64,18 @@ func (s *Server) Close() error {
 	return nil
 }
 
+// ToolRequiresApproval 若底层工具提供者实现了 [ToolApprovalEvaluator]，按单次入参动态判定是否需要人工审批。
+// 注意：该动态评估仅由宿主进程内 `builtin` 运行时直接调用，外部 `grpc` / `wasm` 插件须在清单中静态声明 `requiresApproval`。
+func (s *Server) ToolRequiresApproval(toolName, inputJSON string) bool {
+	if s == nil || s.cfg.Tools == nil {
+		return false
+	}
+	if eval, ok := s.cfg.Tools.(ToolApprovalEvaluator); ok {
+		return eval.ToolRequiresApproval(toolName, inputJSON)
+	}
+	return false
+}
+
 // ==============================
 // VerdorPluginService gRPC 接口实现
 // ==============================

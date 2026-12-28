@@ -56,12 +56,18 @@ func (p *Plugin) GetView(ctx context.Context, host *pluginsdk.HostClient, req *p
 	}
 
 	configured, accountMeta := p.readAccountStatus(ctx, host)
+	customOAuthClientID := p.readCustomOAuthClientID(ctx, host)
 	authSnap := p.currentDeviceAuthSnapshot()
+	// 若未连接时发起的设备码会话仍残留，而外部入口（如市场凭据表单）已完成凭据写入，自动终止旧轮询并清空残留状态。
+	if configured && authSnap.Status != "" && !authSnap.StartedWhenConfigured {
+		p.replaceDeviceAuthSession(nil)
+		authSnap = p.currentDeviceAuthSnapshot()
+	}
 	target, repoErr := p.resolveTargetRepo(ctx, host, "", "", "")
 	if repoErr != nil {
 		ghHost := p.resolveGitHubHost(ctx, host)
 		return &pluginv1.GetViewResponse{
-			Document: p.buildUnboundEdgeDocument(loc, rawViewID, slot, ghHost, configured, accountMeta, authSnap),
+			Document: p.buildUnboundEdgeDocument(loc, rawViewID, slot, ghHost, configured, accountMeta, authSnap, customOAuthClientID),
 		}, nil
 	}
 
@@ -69,7 +75,7 @@ func (p *Plugin) GetView(ctx context.Context, host *pluginsdk.HostClient, req *p
 	// 蓝图零阻塞直出：不在此同步串行拉取 PR/Issue/Commit，改由前端激活分段按需触发 QueryData("repo:prs|issues|commits") 异步水合。
 	return &pluginv1.GetViewResponse{
 		Document: p.buildMainEdgeDocument(
-			loc, rawViewID, target, filterState, configured, accountMeta, authSnap,
+			loc, rawViewID, target, filterState, configured, accountMeta, authSnap, customOAuthClientID,
 		),
 	}, nil
 }
@@ -102,6 +108,12 @@ func (p *Plugin) InvokeAction(ctx context.Context, host *pluginsdk.HostClient, r
 
 	case action == "save_manual_pat" || action == "auth_save_pat":
 		return p.saveManualPATAction(ctx, host, loc, req)
+
+	case action == "use_gh_cli_auth" || action == "auth_use_gh_cli":
+		return p.useGHCLIAuthAction(ctx, host, loc)
+
+	case action == "save_oauth_client_id":
+		return p.saveOAuthClientIDAction(ctx, host, loc, req)
 
 	case action == "toggle_auth_card":
 		cur := extractBoolField(req.GetStateJson(), "auth_card_open")
@@ -268,11 +280,12 @@ func (p *Plugin) buildMainEdgeDocument(
 	configured bool,
 	accountMeta *pluginv1.PluginAuthAccountMeta,
 	authSnap deviceAuthSnapshot,
+	customOAuthClientID string,
 ) *pluginv1.ViewDocument {
 	defaultTab := "prs"
 
 	var accountLogin string
-	if accountMeta != nil {
+	if configured && accountMeta != nil {
 		accountLogin = strings.TrimSpace(accountMeta.GetAccountLogin())
 	}
 
@@ -326,7 +339,7 @@ func (p *Plugin) buildMainEdgeDocument(
 		},
 	)
 
-	authCard := buildDeviceAuthCardNode(loc, authSnap, accountMeta, target.WebHost())
+	authCard := buildDeviceAuthCardNode(loc, authSnap, configured, accountMeta, target.WebHost(), customOAuthClientID)
 	if !authSnap.Visible {
 		authCard.VisibleWhen = "state.auth_card_open == true"
 	}
@@ -396,7 +409,7 @@ func (p *Plugin) buildMainEdgeDocument(
 		ChromeMode:   edgeChromeMode,
 		StaleAfterMs: defaultViewStaleMs,
 		DataRev: p.computeMainDataRev(
-			loc, viewID, target, filterState, configured, accountLogin, authSnap,
+			loc, viewID, target, filterState, configured, accountMeta, authSnap, customOAuthClientID,
 		),
 		StateJson: mustJSON(state),
 		Root: &pluginv1.ViewNode{
@@ -415,12 +428,13 @@ func (p *Plugin) buildUnboundEdgeDocument(
 	configured bool,
 	accountMeta *pluginv1.PluginAuthAccountMeta,
 	authSnap deviceAuthSnapshot,
+	customOAuthClientID string,
 ) *pluginv1.ViewDocument {
 	var accountLogin string
-	if accountMeta != nil {
+	if configured && accountMeta != nil {
 		accountLogin = strings.TrimSpace(accountMeta.GetAccountLogin())
 	}
-	authCard := buildDeviceAuthCardNode(loc, authSnap, accountMeta, ghHost)
+	authCard := buildDeviceAuthCardNode(loc, authSnap, configured, accountMeta, ghHost, customOAuthClientID)
 	if !authSnap.Visible {
 		authCard.VisibleWhen = "state.auth_card_open == true"
 	}
@@ -429,7 +443,7 @@ func (p *Plugin) buildUnboundEdgeDocument(
 		ViewId:       viewID,
 		ChromeMode:   edgeChromeMode,
 		StaleAfterMs: defaultViewStaleMs,
-		DataRev:      p.computeUnboundDataRev(loc, slot, viewID, configured, accountLogin, authSnap),
+		DataRev: p.computeUnboundDataRev(loc, slot, viewID, configured, accountMeta, authSnap, customOAuthClientID),
 		StateJson: mustJSON(map[string]any{
 			"tokenPresent":   configured,
 			"accountLogin":   accountLogin,
@@ -502,7 +516,7 @@ func buildToolbarAccountButton(loc string, configured bool, accountLogin string)
 		Id:       "gh-connect-btn",
 		Kind:     "button",
 		Label:    t(loc, "view.connect_account_btn", nil),
-		ActionId: "start_device_auth",
+		ActionId: "toggle_auth_card",
 		Tone:     "primary",
 	}
 }
@@ -1913,18 +1927,58 @@ func buildRepoSelectOptions(loc string, target resolvedRepo) []map[string]string
 	return opts
 }
 
-// computeLocalizedLayoutHash 在标准 SDUI 布局骨架哈希基础上混入归一化 locale，
-// 防止用户切换界面语言后命中旧语种的 layout_hash / NOT_MODIFIED 缓存（design/0080 §3.1）。
+// computeLocalizedLayoutHash 在标准 SDUI 布局骨架哈希基础上混入归一化 locale 与动态节点关键 PropsJson
+// （如 `device_auth_card` 授权态与 `select` 仓库候选项），防止客户端携带 knownLayoutHash 时
+// 因骨架结构未变命中 `LayoutUnchanged` 而丢弃认证卡状态变更（design/0080 §3.1 · BUG 0193 P1-5）。
 func computeLocalizedLayoutHash(doc *pluginv1.ViewDocument, locale string) string {
 	if doc == nil {
 		return ""
 	}
-	base := pluginsdk.ComputeLayoutHash(doc)
-	sum := sha256.Sum256([]byte(pluginsdk.NormalizeLocale(locale) + "\x00" + base))
-	return hex.EncodeToString(sum[:])
+	h := sha256.New()
+	_, _ = h.Write([]byte(pluginsdk.NormalizeLocale(locale)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(pluginsdk.ComputeLayoutHash(doc)))
+	var walk func(n *pluginv1.ViewNode)
+	walk = func(n *pluginv1.ViewNode) {
+		if n == nil {
+			return
+		}
+		if n.GetKind() == "device_auth_card" || n.GetKind() == "select" {
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(n.GetId()))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(n.GetPropsJson()))
+		}
+		for _, ch := range n.GetChildren() {
+			walk(ch)
+		}
+	}
+	walk(doc.GetRoot())
+	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (p *Plugin) computeUnboundDataRev(loc, slot, viewID string, configured bool, accountLogin string, authSnap deviceAuthSnapshot) uint64 {
+func writeAuthMetaToHash(write func(string), configured bool, accountMeta *pluginv1.PluginAuthAccountMeta, authSnap deviceAuthSnapshot, customOAuthClientID string) {
+	write(strconv.FormatBool(configured))
+	if accountMeta != nil {
+		write(strings.TrimSpace(accountMeta.GetAccountLogin()))
+		write(strings.TrimSpace(accountMeta.GetAuthMethod()))
+		write(strings.TrimSpace(accountMeta.GetHost()))
+	} else {
+		write("")
+		write("")
+		write("")
+	}
+	write(authSnap.Status + ":" + authSnap.UserCode + ":" + authSnap.Message)
+	write(strings.TrimSpace(customOAuthClientID))
+}
+
+func (p *Plugin) computeUnboundDataRev(
+	loc, slot, viewID string,
+	configured bool,
+	accountMeta *pluginv1.PluginAuthAccountMeta,
+	authSnap deviceAuthSnapshot,
+	customOAuthClientID string,
+) uint64 {
 	h := fnv.New64a()
 	write := func(s string) {
 		_, _ = h.Write([]byte(s))
@@ -1935,9 +1989,7 @@ func (p *Plugin) computeUnboundDataRev(loc, slot, viewID string, configured bool
 	write("unbound")
 	write(slot)
 	write(viewID)
-	write(strconv.FormatBool(configured))
-	write(accountLogin)
-	write(authSnap.Status + ":" + authSnap.UserCode)
+	writeAuthMetaToHash(write, configured, accountMeta, authSnap, customOAuthClientID)
 	if rev := h.Sum64(); rev != 0 {
 		return rev
 	}
@@ -1966,8 +2018,9 @@ func (p *Plugin) computeMainDataRev(
 	target resolvedRepo,
 	filterState string,
 	configured bool,
-	accountLogin string,
+	accountMeta *pluginv1.PluginAuthAccountMeta,
 	authSnap deviceAuthSnapshot,
+	customOAuthClientID string,
 ) uint64 {
 	h := fnv.New64a()
 	write := func(s string) {
@@ -1982,9 +2035,7 @@ func (p *Plugin) computeMainDataRev(
 	write(target.HeadSHA)
 	write(target.Source)
 	write(filterState)
-	write(strconv.FormatBool(configured))
-	write(accountLogin)
-	write(authSnap.Status + ":" + authSnap.UserCode)
+	writeAuthMetaToHash(write, configured, accountMeta, authSnap, customOAuthClientID)
 	for _, c := range target.Candidates {
 		write(c.Slug + "@" + c.Branch)
 	}

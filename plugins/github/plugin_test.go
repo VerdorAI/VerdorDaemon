@@ -70,6 +70,9 @@ func (m *mockHostClient) GetAuthAccount(_ context.Context, in *pluginv1.GetAuthA
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if in.GetSecretKey() != "github_token" || m.token == "" {
+		if in.GetSecretKey() == "github_token" && m.accountMeta != nil && m.accountMeta.GetAuthMethod() == "gh_cli_available" {
+			return &pluginv1.GetAuthAccountResponse{Configured: false, Account: m.accountMeta}, nil
+		}
 		return &pluginv1.GetAuthAccountResponse{Configured: false}, nil
 	}
 	meta := m.accountMeta
@@ -364,8 +367,8 @@ func TestManifestV2SyncAndLocaleCatalogSymmetry(t *testing.T) {
 		}
 	}
 	defs := p.Tools()
-	if len(m.Tools) != 14 || len(defs) != 14 {
-		t.Fatalf("expected 14 tools in both manifest and Tools(), got manifest=%d code=%d", len(m.Tools), len(defs))
+	if len(m.Tools) != 15 || len(defs) != 15 {
+		t.Fatalf("expected 15 tools in both manifest and Tools(), got manifest=%d code=%d", len(m.Tools), len(defs))
 	}
 	for i, td := range defs {
 		if m.Tools[i].Name != td.GetName() || m.Tools[i].RequiresApproval != td.GetRequiresApproval() {

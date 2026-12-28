@@ -281,6 +281,9 @@ func (b *Broker) RescanMarketplaceCapabilities(
 		refreshRemote = req.GetRefreshRemoteMarkets()
 	}
 
+	if b.callback != nil {
+		b.callback.invalidateGHCLIAuthCache()
+	}
 	if refreshRemote {
 		b.marketService().InvalidateAllCaches()
 		_, _ = b.marketService().ListSources(ctx, &corev1.ListMarketSourcesRequest{Refresh: true})
@@ -765,7 +768,7 @@ func (b *Broker) GetPluginSecretStatus(ctx context.Context, req *corev1.GetPlugi
 		return nil, err
 	}
 	return &corev1.GetPluginSecretStatusResponse{
-		Keys: b.buildPluginSecretKeyStatuses(dp),
+		Keys: b.buildPluginSecretKeyStatuses(ctx, dp),
 	}, nil
 }
 
@@ -845,8 +848,12 @@ func (b *Broker) SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecr
 	}
 	accountsMutated := false
 	nowMs := time.Now().UnixMilli()
+	deletedGHSecret := false
 	for _, rawKey := range req.GetDeleteKeys() {
 		k := strings.TrimSpace(rawKey)
+		if dp.manifest.ID == ghCLIPluginID && k == ghCLISecretKey {
+			deletedGHSecret = true
+		}
 		delete(current, k)
 		if _, exists := accounts[k]; exists {
 			delete(accounts, k)
@@ -856,12 +863,18 @@ func (b *Broker) SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecr
 	for rawKey, val := range req.GetSetValues() {
 		k := strings.TrimSpace(rawKey)
 		if strings.TrimSpace(val) == "" {
+			if dp.manifest.ID == ghCLIPluginID && k == ghCLISecretKey {
+				deletedGHSecret = true
+			}
 			delete(current, k)
 			if _, exists := accounts[k]; exists {
 				delete(accounts, k)
 				accountsMutated = true
 			}
 			continue
+		}
+		if dp.manifest.ID == ghCLIPluginID && k == ghCLISecretKey {
+			deletedGHSecret = false
 		}
 		current[k] = val
 		// 用户在市场页手动覆盖 PAT 时，清除旧 OAuth 登录名并记为 auth_method="pat" 以免误导。
@@ -871,15 +884,28 @@ func (b *Broker) SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecr
 		}
 		accountsMutated = true
 	}
+	if deletedGHSecret && b.callback != nil && b.callback.ghCLIAuth != nil {
+		accounts[ghCLISecretKey] = &pluginv1.PluginAuthAccountMeta{
+			AuthMethod:    ghCLIDisabledAuthMethodMark,
+			UpdatedUnixMs: nowMs,
+		}
+		accountsMutated = true
+	}
 	saveErr := SavePluginSecrets(dp.dataDir, current)
 	if saveErr == nil && accountsMutated {
 		saveErr = SavePluginAuthAccounts(dp.dataDir, accounts)
 	}
-	statuses := b.buildPluginSecretKeyStatusesLocked(dp)
 	unlockSecrets()
 	if saveErr != nil {
 		return nil, status.Errorf(codes.Internal, "save plugin secrets: %v", saveErr)
 	}
+	if deletedGHSecret && b.callback != nil && b.callback.ghCLIAuth != nil {
+		b.callback.setGHCLIDisabledSetting(dp.dataDir, true)
+		b.callback.invalidateGHCLIAuthCache()
+	} else if dp.manifest.ID == ghCLIPluginID && b.callback != nil {
+		b.callback.invalidateGHCLIAuthCache()
+	}
+	statuses := b.buildPluginSecretKeyStatuses(ctx, dp)
 
 	if b.cfg.Notices != nil {
 		b.cfg.Notices.PublishPluginUiEffect(&corev1.PluginUiEffectNotice{
@@ -896,21 +922,23 @@ func (b *Broker) SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecr
 	}, nil
 }
 
-func (b *Broker) buildPluginSecretKeyStatuses(dp *discoveredPlugin) []*corev1.PluginSecretKeyStatus {
-	if b.callback != nil {
-		b.callback.authMu.Lock()
-		defer b.callback.authMu.Unlock()
+func (b *Broker) buildPluginSecretKeyStatuses(ctx context.Context, dp *discoveredPlugin) []*corev1.PluginSecretKeyStatus {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return b.buildPluginSecretKeyStatusesLocked(dp)
-}
-
-func (b *Broker) buildPluginSecretKeyStatusesLocked(dp *discoveredPlugin) []*corev1.PluginSecretKeyStatus {
 	declared := dp.manifest.DeclaredSecretKeys()
 	if len(declared) == 0 {
 		return nil
 	}
+	if b.callback != nil {
+		b.callback.authMu.Lock()
+	}
 	vals, modMs, _ := LoadPluginSecretsWithMeta(dp.dataDir)
 	accounts, _ := LoadPluginAuthAccounts(dp.dataDir)
+	if b.callback != nil {
+		b.callback.authMu.Unlock()
+	}
+
 	out := make([]*corev1.PluginSecretKeyStatus, 0, len(declared))
 	for _, key := range declared {
 		v, ok := vals[key]
@@ -927,6 +955,17 @@ func (b *Broker) buildPluginSecretKeyStatusesLocked(dp *discoveredPlugin) []*cor
 				accountHost = strings.TrimSpace(meta.GetHost())
 				if meta.GetUpdatedUnixMs() > 0 {
 					updated = meta.GetUpdatedUnixMs()
+				}
+			}
+		} else if dp.manifest.ID == ghCLIPluginID && key == ghCLISecretKey && b.callback != nil {
+			if snap, disabled := b.callback.resolveGHCLIAuthForDataDir(ctx, dp.dataDir); snap.Available && strings.TrimSpace(snap.Token) != "" {
+				accountLogin = strings.TrimSpace(snap.Login)
+				accountHost = strings.TrimSpace(snap.Host)
+				if !disabled {
+					configured = true
+					authMethod = "gh_cli"
+				} else {
+					authMethod = "gh_cli_available"
 				}
 			}
 		}

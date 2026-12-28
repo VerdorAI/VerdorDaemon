@@ -151,55 +151,64 @@ func (h *HostCallbackHub) GetAuthAccount(ctx context.Context, req *pluginv1.GetA
 //
 // 强制校验 `host.auth@v1`、`auth:account`、`secret:<secret_key>` 授权及活跃 `GrantRevision`；
 // 当 `secrets.json` 已存在非空凭据但 `auth_accounts.json` 无对应记录时，返回 `{AuthMethod: "pat", UpdatedUnixMs: modMs}` 兜底。
-func (h *HostCallbackHub) GetAuthAccountForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.GetAuthAccountRequest) (*pluginv1.GetAuthAccountResponse, error) {
+func (h *HostCallbackHub) GetAuthAccountForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.GetAuthAccountRequest) (*pluginv1.GetAuthAccountResponse, error) {
 	secretKey, err := h.validateHostAuthAccess(auth, req.GetSecretKey())
 	if err != nil {
 		return nil, err
 	}
 	dataDir := strings.TrimSpace(auth.DataDir)
-	if dataDir == "" {
-		return &pluginv1.GetAuthAccountResponse{Configured: false}, nil
-	}
-
-	h.authMu.Lock()
-	secrets, modMs, secErr := LoadPluginSecretsWithMeta(dataDir)
-	var accounts map[string]*pluginv1.PluginAuthAccountMeta
-	var accErr error
-	if secErr == nil {
-		accounts, accErr = LoadPluginAuthAccounts(dataDir)
-	}
-	h.authMu.Unlock()
-
-	if secErr != nil {
-		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INTERNAL, fmt.Sprintf("read plugin secrets: %v", secErr))
-	}
-	if accErr != nil {
-		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INTERNAL, fmt.Sprintf("read plugin auth accounts: %v", accErr))
-	}
-
-	val, ok := secrets[secretKey]
-	if !ok || strings.TrimSpace(val) == "" {
-		return &pluginv1.GetAuthAccountResponse{Configured: false}, nil
-	}
-
-	meta := cloneSanitizedAuthMeta(accounts[secretKey])
-	if meta == nil {
-		meta = &pluginv1.PluginAuthAccountMeta{
-			AuthMethod:    "pat",
-			UpdatedUnixMs: modMs,
+	if dataDir != "" {
+		h.authMu.Lock()
+		secrets, modMs, secErr := LoadPluginSecretsWithMeta(dataDir)
+		var accounts map[string]*pluginv1.PluginAuthAccountMeta
+		var accErr error
+		if secErr == nil {
+			accounts, accErr = LoadPluginAuthAccounts(dataDir)
 		}
-	} else {
-		if meta.AuthMethod == "" {
-			meta.AuthMethod = "pat"
+		h.authMu.Unlock()
+
+		if secErr != nil {
+			return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INTERNAL, fmt.Sprintf("read plugin secrets: %v", secErr))
 		}
-		if meta.UpdatedUnixMs <= 0 {
-			meta.UpdatedUnixMs = modMs
+		if accErr != nil {
+			return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INTERNAL, fmt.Sprintf("read plugin auth accounts: %v", accErr))
+		}
+
+		if val, ok := secrets[secretKey]; ok && strings.TrimSpace(val) != "" {
+			meta := cloneSanitizedAuthMeta(accounts[secretKey])
+			if meta == nil {
+				meta = &pluginv1.PluginAuthAccountMeta{
+					AuthMethod:    "pat",
+					UpdatedUnixMs: modMs,
+				}
+			} else {
+				if meta.AuthMethod == "" {
+					meta.AuthMethod = "pat"
+				}
+				if meta.UpdatedUnixMs <= 0 {
+					meta.UpdatedUnixMs = modMs
+				}
+			}
+			return &pluginv1.GetAuthAccountResponse{
+				Configured: true,
+				Account:    meta,
+			}, nil
 		}
 	}
-	return &pluginv1.GetAuthAccountResponse{
-		Configured: true,
-		Account:    meta,
-	}, nil
+
+	if snap, disabled := h.resolveGHCLIAuthForPlugin(ctx, auth, secretKey); snap.Available && strings.TrimSpace(snap.Token) != "" {
+		if !disabled {
+			return &pluginv1.GetAuthAccountResponse{
+				Configured: true,
+				Account:    ghCLISnapshotToAccountMeta(snap, "gh_cli"),
+			}, nil
+		}
+		return &pluginv1.GetAuthAccountResponse{
+			Configured: false,
+			Account:    ghCLISnapshotToAccountMeta(snap, "gh_cli_available"),
+		}, nil
+	}
+	return &pluginv1.GetAuthAccountResponse{Configured: false}, nil
 }
 
 // SaveAuthAccount 校验入站令牌后委托 [HostCallbackHub.SaveAuthAccountForAuth]。
@@ -328,12 +337,33 @@ func (h *HostCallbackHub) ClearAuthAccountForAuth(_ context.Context, auth *Plugi
 		}
 		if len(accounts) > 0 {
 			delete(accounts, secretKey)
+		}
+		// 对 verdor-github/github_token 在同一把 authMu 锁内原子写入 gh_cli_disabled 标记，消除跨锁竞态窗口。
+		if auth.PluginID == ghCLIPluginID && secretKey == ghCLISecretKey && h.ghCLIAuth != nil {
+			if accounts == nil {
+				accounts = make(map[string]*pluginv1.PluginAuthAccountMeta)
+			}
+			accounts[secretKey] = &pluginv1.PluginAuthAccountMeta{
+				AuthMethod:    ghCLIDisabledAuthMethodMark,
+				UpdatedUnixMs: time.Now().UnixMilli(),
+			}
+		}
+		if len(accounts) > 0 {
+			if err := SavePluginAuthAccounts(dataDir, accounts); err != nil {
+				h.authMu.Unlock()
+				return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INTERNAL, fmt.Sprintf("save plugin auth accounts: %v", err))
+			}
+		} else if _, statErr := os.Lstat(filepath.Join(dataDir, authAccountsFileName)); statErr == nil {
 			if err := SavePluginAuthAccounts(dataDir, accounts); err != nil {
 				h.authMu.Unlock()
 				return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INTERNAL, fmt.Sprintf("save plugin auth accounts: %v", err))
 			}
 		}
 		h.authMu.Unlock()
+		if auth.PluginID == ghCLIPluginID && secretKey == ghCLISecretKey && h.ghCLIAuth != nil {
+			h.setGHCLIDisabledSetting(dataDir, true)
+			h.invalidateGHCLIAuthCache()
+		}
 	}
 
 	h.emitStateChanged(auth, "auth_account_cleared")

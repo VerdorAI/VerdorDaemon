@@ -50,6 +50,130 @@ type SSRFTransportOptions struct {
 	DNSPrecheckTimeout    time.Duration              // 走代理前本地 DNS 防 Split-Horizon 检查超时（默认 1500ms）
 }
 
+var (
+	fakeIPPrefix       = netip.MustParsePrefix("198.18.0.0/15")
+	fakeIPv6Prefixes   = []netip.Prefix{
+		netip.MustParsePrefix("fc00::/18"),           // Clash / Mihomo 默认 fake-ip-range6
+		netip.MustParsePrefix("fdfe:dcba:9876::/64"), // Sing-box 默认 inet6_range
+	}
+	fakeIPReservedAddrs = map[netip.Addr]struct{}{
+		netip.MustParseAddr("198.18.0.0"):          {},
+		netip.MustParseAddr("198.18.0.1"):          {}, // TUN 默认网关 / 本机虚拟网卡地址
+		netip.MustParseAddr("198.18.0.2"):          {}, // TUN 默认内置 DNS 地址
+		netip.MustParseAddr("198.19.255.255"):      {}, // 网段广播地址
+		netip.MustParseAddr("fc00::"):              {},
+		netip.MustParseAddr("fc00::1"):             {},
+		netip.MustParseAddr("fc00::2"):             {},
+		netip.MustParseAddr("fdfe:dcba:9876::"):    {},
+		netip.MustParseAddr("fdfe:dcba:9876::1"):   {},
+		netip.MustParseAddr("fdfe:dcba:9876::2"):   {},
+	}
+	// listLocalInterfaceAddrs 返回宿主机各网卡当前已绑定的本机 IP 集合，供直连 Fake-IP 校验排除本机接口（可由单测注入）。
+	listLocalInterfaceAddrs = defaultLocalInterfaceAddrs
+)
+
+// IsFakeIP 报告 addr 是否落入 RFC 2544 虚拟地址段（198.18.0.0/15）。
+// 主流桌面代理客户端（Clash / Mihomo / Surge / Sing-box）在 TUN + Fake-IP 模式下
+// 会将本机 DNS 对公网域名的查询映射至该网段，其并非真实局域网或云元数据地址。
+func IsFakeIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	return fakeIPPrefix.Contains(addr.Unmap().WithZone(""))
+}
+
+// SanitizeURLError 脱敏可能包含查询参数、片段或 Userinfo 的 [*url.Error]，避免敏感参数（如 code / sig）随错误进入日志。
+func SanitizeURLError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var uErr *url.Error
+	if !errors.As(err, &uErr) || uErr == nil {
+		return err.Error()
+	}
+	safeURL := stripURLSensitiveParts(uErr.URL)
+	inner := ""
+	if uErr.Err != nil {
+		inner = SanitizeURLError(uErr.Err)
+	}
+	if safeURL == "" {
+		return fmt.Sprintf("%s: %s", uErr.Op, inner)
+	}
+	return fmt.Sprintf("%s %q: %s", uErr.Op, safeURL, inner)
+}
+
+func stripURLSensitiveParts(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
+			return trimmed[:idx]
+		}
+		return trimmed
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.RawFragment = ""
+	return u.String()
+}
+
+func isFakeIPv6(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	unmapped := addr.Unmap().WithZone("")
+	if !unmapped.Is6() {
+		return false
+	}
+	for _, pfx := range fakeIPv6Prefixes {
+		if pfx.Contains(unmapped) {
+			return true
+		}
+	}
+	return false
+}
+
+func defaultLocalInterfaceAddrs() []netip.Addr {
+	ifAddrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	out := make([]netip.Addr, 0, len(ifAddrs))
+	for _, a := range ifAddrs {
+		var ip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if ip == nil {
+			continue
+		}
+		if parsed, ok := netip.AddrFromSlice(ip); ok {
+			out = append(out, parsed.Unmap().WithZone(""))
+		}
+	}
+	return out
+}
+
+func isReservedOrLocalFakeIP(addr netip.Addr, localAddrs []netip.Addr) bool {
+	unmapped := addr.Unmap().WithZone("")
+	if _, reserved := fakeIPReservedAddrs[unmapped]; reserved {
+		return true
+	}
+	for _, local := range localAddrs {
+		if local.IsValid() && local.Unmap().WithZone("") == unmapped {
+			return true
+		}
+	}
+	return false
+}
+
 // IsBlockedIP 报告 addr 是否命中回环、私网、链路本地、云元数据或保留地址段（统一剥离 IPv4-mapped 与 IPv6 Zone ID）。
 func IsBlockedIP(addr netip.Addr) bool {
 	if !addr.IsValid() {
@@ -243,14 +367,18 @@ func (r *ssrfDualPathRoundTripper) precheckProxiedTarget(ctx context.Context, ta
 		}
 		return nil
 	}
-	// 短超时本地 DNS 预检：若本地可解析且任一地址命中私网/回环，立即阻断 Split-Horizon 内网穿透；
-	// 若处于无本地公网 DNS 的隔离企业网，则凭已通过 ValidateURL 的公网域名交由上游代理完成解析。
+	// 短超时本地 DNS 预检：若本地可解析且任一非 Fake-IP 地址命中私网/回环/云元数据，立即阻断 Split-Horizon 内网穿透；
+	// 若本地 DNS 返回 198.18.0.0/15 或主流双栈 Fake-IPv6 段（fc00::/18、fdfe:dcba:9876::/64）或处于无本地公网 DNS
+	// 的隔离企业网，则凭已通过 ValidateURL 的合法 ICANN 公网域名交由上游代理完成真实解析（BUG 0192）。
 	dnsCtx, cancel := context.WithTimeout(ctx, r.opts.DNSPrecheckTimeout)
 	defer cancel()
 	ips, err := r.opts.Resolver.LookupNetIP(dnsCtx, "ip", host)
 	if err == nil && len(ips) > 0 {
 		for _, ip := range ips {
 			unmapped := ip.Unmap().WithZone("")
+			if IsFakeIP(unmapped) || isFakeIPv6(unmapped) {
+				continue
+			}
 			if r.opts.IsBlockedIP(unmapped) {
 				return fmt.Errorf("%w: %s resolved to %s", ErrSSRFBlockedIP, host, unmapped)
 			}
@@ -312,12 +440,53 @@ func safeDialContext(
 		return nil, fmt.Errorf("%w: no addresses resolved for %s", ErrSSRFInvalidURL, cleanHost)
 	}
 	safeIPs := make([]netip.Addr, 0, len(ips))
+	var (
+		hasV4Fake, hasV4Public bool
+		hasV6Fake, hasV6Public bool
+		localAddrs             []netip.Addr
+		localAddrsLoaded       bool
+	)
+	loadLocalAddrs := func() []netip.Addr {
+		if !localAddrsLoaded {
+			localAddrsLoaded = true
+			if listLocalInterfaceAddrs != nil {
+				localAddrs = listLocalInterfaceAddrs()
+			}
+		}
+		return localAddrs
+	}
 	for _, ip := range ips {
 		unmapped := ip.Unmap().WithZone("")
+		if IsFakeIP(unmapped) {
+			if isReservedOrLocalFakeIP(unmapped, loadLocalAddrs()) {
+				return nil, fmt.Errorf("%w: %s resolved to local or reserved fake-ip %s", ErrSSRFBlockedIP, cleanHost, unmapped)
+			}
+			hasV4Fake = true
+			safeIPs = append(safeIPs, unmapped)
+			continue
+		}
+		if isFakeIPv6(unmapped) {
+			if isReservedOrLocalFakeIP(unmapped, loadLocalAddrs()) {
+				return nil, fmt.Errorf("%w: %s resolved to local or reserved fake-ip %s", ErrSSRFBlockedIP, cleanHost, unmapped)
+			}
+			hasV6Fake = true
+			safeIPs = append(safeIPs, unmapped)
+			continue
+		}
 		if isBlocked(unmapped) {
 			return nil, fmt.Errorf("%w: %s resolved to %s", ErrSSRFBlockedIP, cleanHost, unmapped)
 		}
+		if unmapped.Is4() {
+			hasV4Public = true
+		} else {
+			hasV6Public = true
+		}
 		safeIPs = append(safeIPs, unmapped)
+	}
+	// 按协议族校验一致性：同一协议族内同时混杂公网地址与 Fake-IP 时拒绝（防畸形 DNS 投毒），
+	// 允许合法双栈场景（例如 IPv4 全部走 TUN Fake-IP 且 IPv6 全部返回真实公网 AAAA 或 Fake-IPv6）。
+	if (hasV4Fake && hasV4Public) || (hasV6Fake && hasV6Public) {
+		return nil, fmt.Errorf("%w: %s resolved to mixed fake-ip and public addresses in same address family", ErrSSRFBlockedIP, cleanHost)
 	}
 	var lastErr error
 	for _, ip := range safeIPs {

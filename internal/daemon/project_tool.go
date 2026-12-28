@@ -1468,9 +1468,11 @@ func (p *DaemonCorePool) composeSessionTools(
 	if subSessionDepth == 0 {
 		tools = append(tools, BuiltinSubSessionToolSpecs()...)
 	}
-	if pm == nil && subSessionDepth > 0 {
-		return tools, pluginRT
+	if pluginRT == nil && pm == nil && subSessionDepth > 0 {
+		return tools, nil
 	}
+	// 始终通过 projectAwareToolRuntime 包装插件执行链（含子会话），确保 Bamboo 进程内工具调用
+	// 与外部 MCP 网关共享同一套静态/动态写操作审批门禁（BUG 0193 P0-1）。
 	return tools, &projectAwareToolRuntime{
 		pool:            p,
 		delegate:        pluginRT,
@@ -1484,6 +1486,18 @@ type projectAwareToolRuntime struct {
 	delegate        contracts.PluginToolRuntime
 	hasProjectMgr   bool
 	subSessionDepth uint32
+}
+
+var _ contracts.PluginToolApprovalChecker = (*projectAwareToolRuntime)(nil)
+
+func (r *projectAwareToolRuntime) ToolRequiresApproval(ctx context.Context, workspaceRoot, qualifiedName, inputJSON string) bool {
+	if r == nil || r.delegate == nil {
+		return false
+	}
+	if checker, ok := r.delegate.(contracts.PluginToolApprovalChecker); ok {
+		return checker.ToolRequiresApproval(ctx, workspaceRoot, qualifiedName, inputJSON)
+	}
+	return false
 }
 
 func (r *projectAwareToolRuntime) ListAITools(ctx context.Context, workspaceRoot string) ([]contracts.PluginToolSpec, error) {
@@ -1521,6 +1535,10 @@ func (r *projectAwareToolRuntime) ExecuteAITool(ctx context.Context, workspaceRo
 	}
 	if r.delegate == nil {
 		return "", fmt.Errorf("%w: tool %q not found", contracts.ErrNotFound, qualifiedName)
+	}
+	if strings.HasPrefix(qualifiedName, "plugin__") && r.pool != nil {
+		out, _, err := r.pool.executePluginToolWithPolicy(ctx, workspaceRoot, sessionID, qualifiedName, inputJSON)
+		return out, err
 	}
 	return r.delegate.ExecuteAITool(ctx, workspaceRoot, sessionID, qualifiedName, inputJSON)
 }

@@ -12,10 +12,10 @@ import (
 )
 
 // ==============================
-// ai.tools@v1 能力实现（10 只读 + 4 审批写操作 · spec/0005、design/0078 §8）
+// ai.tools@v1 能力实现（1 统一 gh 代理工具 + 10 只读 + 4 审批写操作 · spec/0005、design/0078 §8）
 // ==============================
 
-// Tools 返回暴露给 AI 模型的 14 个 GitHub 协同工具定义（10 个只读查询工具 + 4 个强制 HITL 审批写操作工具）。
+// Tools 返回暴露给 AI 模型的 15 个 GitHub 协同工具定义（含免宿主机 gh 依赖的统一代理工具 `gh`、10 个只读查询工具与 4 个写操作工具）。
 func (p *Plugin) Tools() []*pluginv1.ToolDefinition {
 	return []*pluginv1.ToolDefinition{
 		{
@@ -102,6 +102,12 @@ func (p *Plugin) Tools() []*pluginv1.ToolDefinition {
 			RequiresApproval: true,
 			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"head":{"type":"string"},"base":{"type":"string"},"draft":{"type":"boolean"}},"required":["title"]}`,
 		},
+		{
+			Name:             ghProxyToolName,
+			Description:      "免宿主机安装 gh CLI 的内置纯 Go GitHub CLI 代理执行工具：直接传入不带 gh 前缀的子命令（如 'check'、'check 251'、'pr view 251'、'pr list'、'issue list'、'run list'、'api repos/{owner}/{repo}/pulls'）；只读命令免审批，写操作按会话权限模式（普通审批 / YOLO 自动放行）执行",
+			RequiresApproval: false,
+			InputSchemaJson:  `{"type":"object","properties":{"command":{"type":"string","description":"GitHub CLI 子命令（无需前缀 gh，如 check、pr checks 251、pr view 251、issue list、run list、api repos/{owner}/{repo}/pulls；若误带 gh 前缀将自动剥离）"},"args":{"type":"array","items":{"type":"string"},"description":"可选参数数组形态（与 command 二选一，如 [\"check\",\"251\"]）"},"owner":{"type":"string","description":"可选仓库所有者覆写"},"repo":{"type":"string","description":"可选仓库名或 owner/repo 覆写"}}}`,
+		},
 	}
 }
 
@@ -113,6 +119,8 @@ func (p *Plugin) CallTool(ctx context.Context, host *pluginsdk.HostClient, req *
 	input := req.GetInputJson()
 
 	switch req.GetToolName() {
+	case ghProxyToolName:
+		return p.toolGHProxy(ctx, host, sid, input)
 	case "get_pull_request":
 		return p.toolGetPullRequest(ctx, host, sid, input)
 	case "list_pull_requests":

@@ -124,6 +124,13 @@ func WithCallbackSSRFResolverForTest(resolver netproxy.IPResolver) HostCallbackO
 	}
 }
 
+// WithCallbackGHCLIAuth 注入宿主机已登录 `gh` CLI 凭据只读探测器（仅限内置 verdor-github 使用，BUG 0193）。
+func WithCallbackGHCLIAuth(provider GHCLIAuthProvider) HostCallbackOption {
+	return func(h *HostCallbackHub) {
+		h.ghCLIAuth = provider
+	}
+}
+
 // ==============================
 // 导出宿主回调中心与令牌生命周期管理
 // ==============================
@@ -139,6 +146,7 @@ type HostCallbackHub struct {
 	customHTTPClient bool                // 标记是否由测试显式注入自定义客户端
 	proxyMgr         *netproxy.Manager   // 可选全链路网络代理中枢（ProfileApp）
 	ssrfResolver     netproxy.IPResolver // 可选测试注入 DNS 解析器
+	ghCLIAuth        GHCLIAuthProvider   // 可选宿主机已登录 gh CLI 只读探测器（BUG 0193）
 	allowPrivate     bool                // 测试专用的私网访问豁免开关
 
 	approvals            *PluginActionApprovalBroker                 // 独立于 YOLO 模式的宿主动作审批管理器

@@ -307,6 +307,13 @@ type PluginToolRuntime interface {
 	ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qualifiedName, inputJSON string) (string, error)
 }
 
+// PluginToolApprovalChecker 为 [PluginToolRuntime] 的可选扩展接口，允许宿主针对通用多子命令插件工具
+// 按单次入参动态判定是否触发人工审批（YOLO 模式下仍由会话权限策略自动放行）。
+type PluginToolApprovalChecker interface {
+	// ToolRequiresApproval 返回单次插件工具调用是否需要人工审批。
+	ToolRequiresApproval(ctx context.Context, workspaceRoot, qualifiedName, inputJSON string) bool
+}
+
 // NativeExternalPlugin 描述一个已被 Verdor 信任并启用的完整 Claude Code / Codex 外部插件目录，
 // 供原生支持的执行引擎优先完整挂载（同时其余引擎仍可通过 SkillRegistry + ExternalMCPPool 桥接）。
 type NativeExternalPlugin struct {

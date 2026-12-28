@@ -575,6 +575,12 @@ func (s *BambooSession) makePermissionHandler(turnID, permMode string) bambooage
 				}
 				return bambooagent.PermissionResult{Behavior: bambooagent.PermissionDeny, Reason: "write builtin tool blocked in plan mode"}, nil
 			}
+			if unwrapped.Origin == corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_PLUGIN {
+				if s.isReadOnlyPluginToolCall(ctx, toolName, string(input)) {
+					return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "read-only plugin tool allowed in plan mode"}, nil
+				}
+				return bambooagent.PermissionResult{Behavior: bambooagent.PermissionDeny, Reason: "write plugin tool blocked in plan mode"}, nil
+			}
 			if unwrapped.ViaVerdorCoreMCP {
 				return bambooagent.PermissionResult{Behavior: bambooagent.PermissionDeny, Reason: "managed tool blocked in plan mode"}, nil
 			}
@@ -637,6 +643,39 @@ func (s *BambooSession) makePermissionHandler(turnID, permMode string) bambooage
 			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionDeny, Reason: "turn cancelled"}, ctx.Err()
 		}
 	}
+}
+
+func (s *BambooSession) isReadOnlyPluginToolCall(ctx context.Context, toolName, inputJSON string) bool {
+	if s == nil {
+		return false
+	}
+	want := strings.TrimSpace(toolName)
+	if want == "" {
+		return false
+	}
+	var matched *contracts.PluginToolSpec
+	for i := range s.opts.PluginTools {
+		spec := s.opts.PluginTools[i]
+		name := strings.TrimSpace(spec.QualifiedName)
+		if name == "" {
+			name = strings.TrimSpace(spec.ToolName)
+		}
+		if name == want {
+			cp := spec
+			matched = &cp
+			break
+		}
+	}
+	if matched == nil {
+		return false
+	}
+	if matched.RequiresApproval {
+		return false
+	}
+	if checker, ok := s.opts.PluginRuntime.(contracts.PluginToolApprovalChecker); ok {
+		return !checker.ToolRequiresApproval(ctx, s.opts.WorkspaceRoot, want, inputJSON)
+	}
+	return true
 }
 
 func (s *BambooSession) emitEvent(ev contracts.CanonicalEvent) {

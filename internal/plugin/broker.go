@@ -63,6 +63,7 @@ type BrokerConfig struct {
 	MarketHTTPClient     *http.Client                  // 可选：市场目录与更新接口 HTTP 客户端（便于测试注入）
 	MarketDownloadClient *http.Client                  // 可选：市场包体下载 HTTP 客户端（便于测试注入）
 	NetworkProxy         *netproxy.Manager             // 可选：全链路网络代理中枢（下发至回调、gRPC 监督器、市场与导入器）
+	GHCLIAuth            GHCLIAuthProvider             // 可选：宿主机已登录 gh CLI 凭据只读探测器（仅限内置 verdor-github 使用，BUG 0193）
 	Domains              HostDomainProviders           // 可选：由 internal/app 装配的窄领域读写与事件监听适配接口
 }
 
@@ -108,7 +109,11 @@ type Broker struct {
 func NewBroker(cfg BrokerConfig) *Broker {
 	grants := NewGrantManager(cfg.Store)
 	approvals := NewPluginActionApprovalBroker(cfg.Notices)
-	callback := NewHostCallbackHub(cfg.Notices, cfg.PromptSink, cfg.CallbackOptions...)
+	cbOpts := append([]HostCallbackOption(nil), cfg.CallbackOptions...)
+	if cfg.GHCLIAuth != nil {
+		cbOpts = append(cbOpts, WithCallbackGHCLIAuth(cfg.GHCLIAuth))
+	}
+	callback := NewHostCallbackHub(cfg.Notices, cfg.PromptSink, cbOpts...)
 	callback.SetActionApprovalBroker(approvals)
 	callback.SetDomainProviders(cfg.Domains)
 	callback.SetGrantRevisionChecker(func(workspaceRoot, pluginID string) uint64 {

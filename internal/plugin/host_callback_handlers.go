@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
@@ -61,6 +63,10 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 	} else {
 		parsed, err = netproxy.ValidatePublicWebURL(rawURL, true)
 		if err != nil {
+			slog.Warn("plugin host.http request blocked by ssrf url guard",
+				"plugin_id", auth.PluginID,
+				"error", redact.SanitizeText(netproxy.SanitizeURLError(err)),
+			)
 			return nil, status.Errorf(codes.PermissionDenied, "ssrf guard blocked url: %v", err)
 		}
 	}
@@ -108,7 +114,7 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 	reqClient := *baseClient
 	baseCheck := baseClient.CheckRedirect
 	reqClient.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
-		if len(via) >= maxCallbackHTTPRedirects {
+		if len(via) > maxCallbackHTTPRedirects {
 			return preview.ErrTooManyRedirects
 		}
 		if nextReq == nil || nextReq.URL == nil {
@@ -150,11 +156,25 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 	resp, err := reqClient.Do(httpReq)
 	if err != nil {
 		if redirectDeniedErr != nil {
+			slog.Warn("plugin host.http redirect blocked",
+				"plugin_id", auth.PluginID,
+				"method", method,
+				"host", host,
+				"error", redact.SanitizeText(netproxy.SanitizeURLError(redirectDeniedErr)),
+			)
 			return nil, redirectDeniedErr
 		}
+		safeErrMsg := redact.SanitizeText(netproxy.SanitizeURLError(err))
+		slog.Warn("plugin host.http request failed",
+			"plugin_id", auth.PluginID,
+			"method", method,
+			"host", host,
+			"ssrf_blocked", errors.Is(err, netproxy.ErrSSRFBlockedIP) || errors.Is(err, preview.ErrBlockedIP),
+			"error", safeErrMsg,
+		)
 		return &pluginv1.HttpFetchResponse{
 			StatusCode:   0,
-			ErrorMessage: err.Error(),
+			ErrorMessage: safeErrMsg,
 		}, nil
 	}
 	defer resp.Body.Close()
@@ -211,18 +231,21 @@ func (h *HostCallbackHub) GetSecretForAuth(ctx context.Context, auth *PluginSess
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSecret, perm) {
 		return nil, pluginPermissionDeniedError(ctx, auth, perm, fmt.Sprintf("plugin %q lacks permission %q (host.secret@v1)", auth.PluginID, perm))
 	}
-	if strings.TrimSpace(auth.DataDir) == "" {
-		return &pluginv1.GetSecretResponse{Found: false}, nil
+	if strings.TrimSpace(auth.DataDir) != "" {
+		h.authMu.Lock()
+		m, err := LoadPluginSecrets(auth.DataDir)
+		h.authMu.Unlock()
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "read plugin secrets: %v", err)
+		}
+		if val, ok := m[key]; ok && strings.TrimSpace(val) != "" {
+			return &pluginv1.GetSecretResponse{Found: true, Value: val}, nil
+		}
 	}
-	m, err := LoadPluginSecrets(auth.DataDir)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "read plugin secrets: %v", err)
+	if snap, disabled := h.resolveGHCLIAuthForPlugin(ctx, auth, key); !disabled && snap.Available && strings.TrimSpace(snap.Token) != "" {
+		return &pluginv1.GetSecretResponse{Found: true, Value: snap.Token}, nil
 	}
-	val, ok := m[key]
-	if !ok || strings.TrimSpace(val) == "" {
-		return &pluginv1.GetSecretResponse{Found: false}, nil
-	}
-	return &pluginv1.GetSecretResponse{Found: true, Value: val}, nil
+	return &pluginv1.GetSecretResponse{Found: false}, nil
 }
 
 // GetSettingForAuth 从插件隔离目录 `<plugin-data>/<plugin-id>/settings.json` 读取非敏感 JSON 配置项，
@@ -416,7 +439,7 @@ func buildSafeCallbackHTTPClientWithOptions(allowPrivate bool, proxyMgr *netprox
 		Transport: tr,
 		Timeout:   defaultCallbackHTTPTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxCallbackHTTPRedirects {
+			if len(via) > maxCallbackHTTPRedirects {
 				return preview.ErrTooManyRedirects
 			}
 			if !allowPrivate {

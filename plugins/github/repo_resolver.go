@@ -162,8 +162,12 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 		}
 	}
 
-	// 1. 显式传入 owner/repo 时，保留已识别的本地同名仓库挂载信息（供本地 Git 零网络读取与 ui:navigate 使用）。
-	if owner != "" && repo != "" {
+	// 1. 显式传入 owner/repo 时，强制执行标识符白名单校验防路径穿越，并保留已识别的本地同名仓库挂载信息。
+	if owner != "" || repo != "" {
+		if owner == "" || repo == "" || strings.Contains(owner, "..") || strings.Contains(repo, "..") ||
+			!ghOwnerRepoRe.MatchString(owner) || !ghOwnerRepoRe.MatchString(repo) {
+			return resolvedRepo{}, errors.New(t(pluginsdk.LocaleFromContext(ctx), "repo.err_invalid_slug", nil))
+		}
 		res := resolvedRepo{
 			Host:       ghHost,
 			Owner:      owner,

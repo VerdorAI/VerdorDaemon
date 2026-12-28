@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -337,6 +339,12 @@ func (s *WebPreviewService) fetchAndBuild(ctx context.Context, targetURL string,
 
 	httpResp, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, ErrBlockedIP) || errors.Is(err, netproxy.ErrSSRFBlockedIP) {
+			slog.Warn("web preview fetch blocked by ssrf guard",
+				"host", parsed.Hostname(),
+				"error", redact.SanitizeText(netproxy.SanitizeURLError(err)),
+			)
+		}
 		return webFailure(fmt.Sprintf("fetch failed: %v", err))
 	}
 	defer httpResp.Body.Close()
