@@ -65,28 +65,30 @@ type ghBranchRef struct {
 }
 
 type ghPullRequest struct {
-	Number            int          `json:"number"`
-	Title             string       `json:"title"`
-	Body              string       `json:"body"`
-	State             string       `json:"state"`
-	Draft             bool         `json:"draft"`
-	Merged            bool         `json:"merged"`
-	MergedAt          string       `json:"merged_at"`
-	HTMLURL           string       `json:"html_url"`
-	User              ghUser       `json:"user"`
-	Head              ghBranchRef  `json:"head"`
-	Base              ghBranchRef  `json:"base"`
-	Additions         int          `json:"additions"`
-	Deletions         int          `json:"deletions"`
-	ChangedFiles      int          `json:"changed_files,omitempty"`
-	Comments          int          `json:"comments"`
-	ReviewDecision    string       `json:"review_decision,omitempty"`
-	AuthorAssociation string       `json:"author_association,omitempty"`
-	Assignees         []ghUser     `json:"assignees,omitempty"`
-	Milestone         *ghMilestone `json:"milestone,omitempty"`
-	Labels            []ghLabel    `json:"labels"`
-	CreatedAt         string       `json:"created_at,omitempty"`
-	UpdatedAt         string       `json:"updated_at"`
+	Number             int          `json:"number"`
+	Title              string       `json:"title"`
+	Body               string       `json:"body"`
+	State              string       `json:"state"`
+	Draft              bool         `json:"draft"`
+	Merged             bool         `json:"merged"`
+	MergedAt           string       `json:"merged_at"`
+	HTMLURL            string       `json:"html_url"`
+	User               ghUser       `json:"user"`
+	Head               ghBranchRef  `json:"head"`
+	Base               ghBranchRef  `json:"base"`
+	Additions          int          `json:"additions"`
+	Deletions          int          `json:"deletions"`
+	ChangedFiles       int          `json:"changed_files,omitempty"`
+	Comments           int          `json:"comments"`
+	ReviewDecision     string       `json:"review_decision,omitempty"`
+	AuthorAssociation  string       `json:"author_association,omitempty"`
+	Assignees          []ghUser     `json:"assignees,omitempty"`
+	RequestedReviewers []ghUser     `json:"requested_reviewers,omitempty"`
+	RequestedTeams     []ghTeam     `json:"requested_teams,omitempty"`
+	Milestone          *ghMilestone `json:"milestone,omitempty"`
+	Labels             []ghLabel    `json:"labels"`
+	CreatedAt          string       `json:"created_at,omitempty"`
+	UpdatedAt          string       `json:"updated_at"`
 }
 
 type ghPRFile struct {
@@ -101,21 +103,22 @@ type ghPRFile struct {
 }
 
 type ghReviewComment struct {
-	ID           int64  `json:"id"`
-	Path         string `json:"path,omitempty"`
-	Line         int    `json:"line,omitempty"`
-	StartLine    int    `json:"start_line,omitempty"`
-	OriginalLine int    `json:"original_line,omitempty"`
-	Side         string `json:"side,omitempty"`
-	Body         string `json:"body"`
-	HTMLURL      string `json:"html_url,omitempty"`
-	CreatedAt    string `json:"created_at,omitempty"`
-	UpdatedAt    string `json:"updated_at,omitempty"`
-	User         ghUser `json:"user"`
-	InReplyToID  int64  `json:"in_reply_to_id,omitempty"`
-	Resolved     bool   `json:"resolved,omitempty"`
-	Outdated     bool   `json:"outdated,omitempty"`
-	ThreadID     string `json:"thread_id,omitempty"`
+	ID                  int64  `json:"id"`
+	PullRequestReviewID int64  `json:"pull_request_review_id,omitempty"`
+	Path                string `json:"path,omitempty"`
+	Line                int    `json:"line,omitempty"`
+	StartLine           int    `json:"start_line,omitempty"`
+	OriginalLine        int    `json:"original_line,omitempty"`
+	Side                string `json:"side,omitempty"`
+	Body                string `json:"body"`
+	HTMLURL             string `json:"html_url,omitempty"`
+	CreatedAt           string `json:"created_at,omitempty"`
+	UpdatedAt           string `json:"updated_at,omitempty"`
+	User                ghUser `json:"user"`
+	InReplyToID         int64  `json:"in_reply_to_id,omitempty"`
+	Resolved            bool   `json:"resolved,omitempty"`
+	Outdated            bool   `json:"outdated,omitempty"`
+	ThreadID            string `json:"thread_id,omitempty"`
 }
 
 type ghIssueComment struct {
@@ -181,15 +184,26 @@ type ghCommitDetail struct {
 }
 
 type ghPullRequestBundle struct {
-	PR             *ghPullRequest
-	Checks         []ghCheckRun
-	ReviewComments []ghReviewComment
-	IssueComments  []ghIssueComment
-	ViaGraphQL     bool
-	Partial        bool
-	ChecksErr      error
-	ReviewsErr     error
-	CommentsErr    error
+	PR                    *ghPullRequest
+	Checks                []ghCheckRun
+	ReviewComments        []ghReviewComment
+	IssueComments         []ghIssueComment
+	Reviews               []ghPullRequestReview
+	OpinionatedReviews    []ghPullRequestReview
+	RawReviewTotalCount   int
+	RawLastReviewID       int64
+	RawLastReviewState    string
+	RequestedReviewers    []ghReviewRequest
+	Timeline              []rawTimelineItem
+	TimelineTotalCount    int
+	TimelineRawShownCount int
+	TimelineTruncated     bool
+	TimelineDegraded      bool
+	ViaGraphQL            bool
+	Partial               bool
+	ChecksErr             error
+	ReviewsErr            error
+	CommentsErr           error
 }
 
 type githubAPIError struct {
@@ -948,6 +962,298 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
           author { login avatarUrl }
         }
       }
+      latestOpinionatedReviews(first: 20) {
+        nodes {
+          databaseId
+          state
+          submittedAt
+          author { login avatarUrl }
+        }
+      }
+      latestReviews(first: 20) {
+        nodes {
+          databaseId
+          state
+          submittedAt
+          author { login avatarUrl }
+        }
+      }
+      reviewRequests(first: 15) {
+        nodes {
+          requestedReviewer {
+            __typename
+            ... on User { login avatarUrl }
+            ... on Team { name slug combinedSlug }
+            ... on Bot { login avatarUrl }
+            ... on Mannequin { login avatarUrl }
+          }
+        }
+      }
+      reviews(last: 1) {
+        totalCount
+        nodes {
+          databaseId
+          state
+        }
+      }
+      timelineItems(last: 80, itemTypes: [
+        ISSUE_COMMENT,
+        PULL_REQUEST_REVIEW,
+        PULL_REQUEST_COMMIT,
+        REVIEW_DISMISSED_EVENT,
+        REVIEW_REQUESTED_EVENT,
+        REVIEW_REQUEST_REMOVED_EVENT,
+        HEAD_REF_FORCE_PUSHED_EVENT,
+        BASE_REF_CHANGED_EVENT,
+        HEAD_REF_DELETED_EVENT,
+        HEAD_REF_RESTORED_EVENT,
+        RENAMED_TITLE_EVENT,
+        CLOSED_EVENT,
+        REOPENED_EVENT,
+        MERGED_EVENT,
+        CONVERT_TO_DRAFT_EVENT,
+        READY_FOR_REVIEW_EVENT,
+        LABELED_EVENT,
+        UNLABELED_EVENT,
+        ASSIGNED_EVENT,
+        UNASSIGNED_EVENT,
+        MILESTONED_EVENT,
+        DEMILESTONED_EVENT,
+        CROSS_REFERENCED_EVENT,
+        REFERENCED_EVENT,
+        LOCKED_EVENT,
+        UNLOCKED_EVENT,
+        PINNED_EVENT,
+        UNPINNED_EVENT
+      ]) {
+        totalCount
+        nodes {
+          __typename
+          ... on IssueComment {
+            id
+            databaseId
+            body
+            authorAssociation
+            createdAt
+            url
+            author { login avatarUrl }
+          }
+          ... on PullRequestReview {
+            id
+            databaseId
+            state
+            body
+            authorAssociation
+            submittedAt
+            createdAt
+            url
+            commit { oid abbreviatedOid }
+            author { login avatarUrl }
+          }
+          ... on PullRequestCommit {
+            id
+            url
+            commit {
+              oid
+              abbreviatedOid
+              messageHeadline
+              committedDate
+              author {
+                name
+                avatarUrl
+                user { login avatarUrl }
+              }
+              statusCheckRollup { state }
+            }
+          }
+          ... on ReviewDismissedEvent {
+            id
+            createdAt
+            dismissalMessage
+            previousReviewState
+            actor { login avatarUrl }
+            review {
+              databaseId
+              author { login avatarUrl }
+            }
+          }
+          ... on ReviewRequestedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            requestedReviewer {
+              __typename
+              ... on User { login avatarUrl }
+              ... on Team { name slug combinedSlug }
+              ... on Bot { login avatarUrl }
+              ... on Mannequin { login avatarUrl }
+            }
+          }
+          ... on ReviewRequestRemovedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            requestedReviewer {
+              __typename
+              ... on User { login avatarUrl }
+              ... on Team { name slug combinedSlug }
+              ... on Bot { login avatarUrl }
+              ... on Mannequin { login avatarUrl }
+            }
+          }
+          ... on HeadRefForcePushedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            beforeCommit { oid abbreviatedOid }
+            afterCommit { oid abbreviatedOid }
+          }
+          ... on BaseRefChangedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            previousRefName
+            currentRefName
+          }
+          ... on HeadRefDeletedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            headRefName
+          }
+          ... on HeadRefRestoredEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+          }
+          ... on RenamedTitleEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            previousTitle
+            currentTitle
+          }
+          ... on ClosedEvent {
+            id
+            createdAt
+            stateReason
+            actor { login avatarUrl }
+            closer {
+              __typename
+              ... on Commit { oid abbreviatedOid url repository { nameWithOwner } }
+              ... on PullRequest { number title state merged isDraft url repository { nameWithOwner } }
+            }
+          }
+          ... on ReopenedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+          }
+          ... on MergedEvent {
+            id
+            createdAt
+            mergeRefName
+            actor { login avatarUrl }
+            commit { oid abbreviatedOid url }
+          }
+          ... on ConvertToDraftEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+          }
+          ... on ReadyForReviewEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+          }
+          ... on LabeledEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            label { name color }
+          }
+          ... on UnlabeledEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            label { name color }
+          }
+          ... on AssignedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            assignee {
+              __typename
+              ... on User { login avatarUrl }
+              ... on Bot { login avatarUrl }
+              ... on Mannequin { login avatarUrl }
+              ... on Organization { login avatarUrl }
+            }
+          }
+          ... on UnassignedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            assignee {
+              __typename
+              ... on User { login avatarUrl }
+              ... on Bot { login avatarUrl }
+              ... on Mannequin { login avatarUrl }
+              ... on Organization { login avatarUrl }
+            }
+          }
+          ... on MilestonedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            milestoneTitle
+          }
+          ... on DemilestonedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            milestoneTitle
+          }
+          ... on CrossReferencedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            source {
+              __typename
+              ... on PullRequest { number title state merged isDraft url repository { nameWithOwner } }
+              ... on Issue { number title state url repository { nameWithOwner } }
+            }
+          }
+          ... on ReferencedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            commit { oid abbreviatedOid messageHeadline url }
+            commitRepository { nameWithOwner }
+          }
+          ... on LockedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+            lockReason
+          }
+          ... on UnlockedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+          }
+          ... on PinnedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+          }
+          ... on UnpinnedEvent {
+            id
+            createdAt
+            actor { login avatarUrl }
+          }
+        }
+      }
       reviewThreads(first: 40) {
         nodes {
           id
@@ -964,6 +1270,7 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
               createdAt
               url
               author { login avatarUrl }
+              pullRequestReview { databaseId }
             }
           }
         }
@@ -1048,16 +1355,18 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 	}
 	bundle := &ghPullRequestBundle{PR: pr}
 	var (
-		wg          sync.WaitGroup
-		checksErr   error
-		reviewsErr  error
-		commentsErr error
+		wg           sync.WaitGroup
+		checksErr    error
+		reviewsErr   error
+		prReviewsErr error
+		commentsErr  error
 	)
+	untrackedCtx := withoutHTTPProbeTracker(ctx)
 	if pr.Head.SHA != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			runs, cErr := p.fetchCheckRuns(ctx, host, owner, repo, pr.Head.SHA)
+			runs, cErr := p.fetchCheckRuns(untrackedCtx, host, owner, repo, pr.Head.SHA)
 			if cErr != nil {
 				checksErr = cErr
 				return
@@ -1067,10 +1376,10 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 			}
 		}()
 	}
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		rcs, rErr := p.fetchPullRequestReviewComments(ctx, host, owner, repo, number)
+		rcs, rErr := p.fetchPullRequestReviewComments(untrackedCtx, host, owner, repo, number)
 		if rErr != nil {
 			reviewsErr = rErr
 			return
@@ -1079,14 +1388,73 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 	}()
 	go func() {
 		defer wg.Done()
+		revs, rvErr := p.fetchPullRequestReviews(ctx, host, owner, repo, number)
+		if rvErr != nil {
+			prReviewsErr = rvErr
+			return
+		}
+		bundle.Reviews = revs
+		bundle.RawReviewTotalCount = len(revs)
+		if len(revs) > 0 {
+			last := revs[len(revs)-1]
+			bundle.RawLastReviewID = last.ID
+			bundle.RawLastReviewState = strings.ToUpper(strings.TrimSpace(last.State))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		tlCtx, tlTracker := withHTTPProbeTracker(ctx)
+		tlRes, tlErr := p.fetchIssueTimeline(tlCtx, host, owner, repo, number)
+		if tlErr == nil {
+			probeTrackerFromContext(ctx).mergeFrom(tlTracker)
+			bundle.Timeline = tlRes.Items
+			bundle.IssueComments = tlRes.IssueComments
+			bundle.TimelineTotalCount = tlRes.TotalCount
+			bundle.TimelineRawShownCount = tlRes.RawShownCount
+			bundle.TimelineTruncated = tlRes.Truncated
+			return
+		}
+		p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN,
+			"pr bundle timeline degraded to comments: "+tlErr.Error(), nil)
 		ics, iErr := p.fetchIssueComments(ctx, host, owner, repo, number, 30)
 		if iErr != nil {
 			commentsErr = iErr
 			return
 		}
 		bundle.IssueComments = ics
+		bundle.TimelineDegraded = true
+		bundle.Timeline = issueCommentsToRawTimeline(ics)
+		bundle.TimelineTotalCount = len(ics)
+		bundle.TimelineRawShownCount = len(ics)
+		bundle.TimelineTruncated = false
 	}()
 	wg.Wait()
+
+	for _, u := range pr.RequestedReviewers {
+		if login := strings.TrimSpace(u.Login); login != "" {
+			bundle.RequestedReviewers = append(bundle.RequestedReviewers, ghReviewRequest{
+				Login:     login,
+				AvatarURL: strings.TrimSpace(u.AvatarURL),
+			})
+		}
+	}
+	for _, tm := range pr.RequestedTeams {
+		if name := firstNonEmpty(strings.TrimSpace(tm.CombinedSlug), strings.TrimSpace(tm.Slug), strings.TrimSpace(tm.Name)); name != "" {
+			bundle.RequestedReviewers = append(bundle.RequestedReviewers, ghReviewRequest{
+				Login:  name,
+				IsTeam: true,
+			})
+		}
+	}
+	if len(bundle.Reviews) == 0 && len(bundle.Timeline) > 0 {
+		bundle.Reviews = extractReviewsFromTimelineItems(bundle.Timeline)
+	}
+	if strings.TrimSpace(pr.ReviewDecision) == "" {
+		if derived := deriveReviewDecisionFromReviews(pr.User.Login, nil, bundle.Reviews, bundle.RequestedReviewers); derived != "" {
+			pr.ReviewDecision = derived
+		}
+	}
+
 	if checksErr != nil {
 		bundle.Partial = true
 		bundle.ChecksErr = checksErr
@@ -1098,6 +1466,11 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 		bundle.ReviewsErr = reviewsErr
 		p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN,
 			"pr bundle review-comments sub-request degraded: "+reviewsErr.Error(), nil)
+	}
+	if prReviewsErr != nil {
+		bundle.Partial = true
+		p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN,
+			"pr bundle reviews sub-request degraded: "+prReviewsErr.Error(), nil)
 	}
 	if commentsErr != nil {
 		bundle.Partial = true
@@ -1172,6 +1545,44 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 						} `json:"author"`
 					} `json:"nodes"`
 				} `json:"comments"`
+				LatestOpinionatedReviews struct {
+					Nodes []struct {
+						DatabaseID  int64  `json:"databaseId"`
+						State       string `json:"state"`
+						SubmittedAt string `json:"submittedAt"`
+						Author      *struct {
+							Login     string `json:"login"`
+							AvatarURL string `json:"avatarUrl"`
+						} `json:"author"`
+					} `json:"nodes"`
+				} `json:"latestOpinionatedReviews"`
+				LatestReviews struct {
+					Nodes []struct {
+						DatabaseID  int64  `json:"databaseId"`
+						State       string `json:"state"`
+						SubmittedAt string `json:"submittedAt"`
+						Author      *struct {
+							Login     string `json:"login"`
+							AvatarURL string `json:"avatarUrl"`
+						} `json:"author"`
+					} `json:"nodes"`
+				} `json:"latestReviews"`
+				ReviewRequests struct {
+					Nodes []struct {
+						RequestedReviewer *gqlActorNode `json:"requestedReviewer"`
+					} `json:"nodes"`
+				} `json:"reviewRequests"`
+				Reviews struct {
+					TotalCount int `json:"totalCount"`
+					Nodes      []struct {
+						DatabaseID int64  `json:"databaseId"`
+						State      string `json:"state"`
+					} `json:"nodes"`
+				} `json:"reviews"`
+				TimelineItems struct {
+					TotalCount int                   `json:"totalCount"`
+					Nodes      []gqlTimelineItemNode `json:"nodes"`
+				} `json:"timelineItems"`
 				ReviewThreads struct {
 					Nodes []struct {
 						ID         string `json:"id"`
@@ -1191,6 +1602,9 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 									Login     string `json:"login"`
 									AvatarURL string `json:"avatarUrl"`
 								} `json:"author"`
+								PullRequestReview *struct {
+									DatabaseID int64 `json:"databaseId"`
+								} `json:"pullRequestReview"`
 							} `json:"nodes"`
 						} `json:"comments"`
 					} `json:"nodes"`
@@ -1303,21 +1717,85 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 			if c.Author != nil {
 				cu = ghUser{Login: c.Author.Login, AvatarURL: c.Author.AvatarURL}
 			}
+			var revID int64
+			if c.PullRequestReview != nil {
+				revID = c.PullRequestReview.DatabaseID
+			}
 			reviewComments = append(reviewComments, ghReviewComment{
-				ID:        c.DatabaseID,
-				Path:      th.Path,
-				Line:      th.Line,
-				StartLine: th.StartLine,
-				Side:      th.DiffSide,
-				Body:      c.Body,
-				HTMLURL:   c.URL,
-				CreatedAt: c.CreatedAt,
-				User:      cu,
-				Resolved:  th.IsResolved,
-				Outdated:  th.IsOutdated,
-				ThreadID:  th.ID,
+				ID:                  c.DatabaseID,
+				PullRequestReviewID: revID,
+				Path:                th.Path,
+				Line:                th.Line,
+				StartLine:           th.StartLine,
+				Side:                th.DiffSide,
+				Body:                c.Body,
+				HTMLURL:             c.URL,
+				CreatedAt:           c.CreatedAt,
+				User:                cu,
+				Resolved:            th.IsResolved,
+				Outdated:            th.IsOutdated,
+				ThreadID:            th.ID,
 			})
 		}
+	}
+
+	var opinionatedReviews []ghPullRequestReview
+	for _, r := range node.LatestOpinionatedReviews.Nodes {
+		var ru ghUser
+		if r.Author != nil {
+			ru = ghUser{Login: r.Author.Login, AvatarURL: r.Author.AvatarURL}
+		}
+		opinionatedReviews = append(opinionatedReviews, ghPullRequestReview{
+			ID:          r.DatabaseID,
+			User:        ru,
+			State:       r.State,
+			SubmittedAt: r.SubmittedAt,
+		})
+	}
+	var latestReviews []ghPullRequestReview
+	for _, r := range node.LatestReviews.Nodes {
+		var ru ghUser
+		if r.Author != nil {
+			ru = ghUser{Login: r.Author.Login, AvatarURL: r.Author.AvatarURL}
+		}
+		latestReviews = append(latestReviews, ghPullRequestReview{
+			ID:          r.DatabaseID,
+			User:        ru,
+			State:       r.State,
+			SubmittedAt: r.SubmittedAt,
+		})
+	}
+	var requestedReviewers []ghReviewRequest
+	for _, rr := range node.ReviewRequests.Nodes {
+		if reqItem, ok := gqlActorToReviewRequest(rr.RequestedReviewer); ok {
+			requestedReviewers = append(requestedReviewers, reqItem)
+		}
+	}
+	rawReviewTotal := node.Reviews.TotalCount
+	var (
+		rawLastReviewID    int64
+		rawLastReviewState string
+	)
+	if len(node.Reviews.Nodes) > 0 {
+		last := node.Reviews.Nodes[len(node.Reviews.Nodes)-1]
+		rawLastReviewID = last.DatabaseID
+		rawLastReviewState = strings.ToUpper(strings.TrimSpace(last.State))
+	}
+
+	ghHost := p.resolveGitHubHost(ctx, host)
+	loc := pluginsdk.LocaleFromContext(ctx)
+	timelineItems := parseGraphQLTimelineItems(node.TimelineItems.Nodes, ghHost, owner, repo, loc)
+	rawShown := len(node.TimelineItems.Nodes)
+	rawTotal := node.TimelineItems.TotalCount
+	if rawTotal < rawShown {
+		rawTotal = rawShown
+	}
+	timelineTruncated := rawTotal > rawShown
+	if rawShown == 0 && node.TimelineItems.TotalCount == 0 && len(issueComments) > 0 {
+		timelineItems = issueCommentsToRawTimeline(issueComments)
+		rawShown = len(issueComments)
+		rawTotal = len(issueComments)
+		timelineTruncated = false
 	}
 
 	var checks []ghCheckRun
@@ -1353,11 +1831,21 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	}
 
 	return &ghPullRequestBundle{
-		PR:             pr,
-		Checks:         checks,
-		ReviewComments: reviewComments,
-		IssueComments:  issueComments,
-		ViaGraphQL:     true,
+		PR:                    pr,
+		Checks:                checks,
+		ReviewComments:        reviewComments,
+		IssueComments:         issueComments,
+		Reviews:               latestReviews,
+		OpinionatedReviews:    opinionatedReviews,
+		RawReviewTotalCount:   rawReviewTotal,
+		RawLastReviewID:       rawLastReviewID,
+		RawLastReviewState:    rawLastReviewState,
+		RequestedReviewers:    requestedReviewers,
+		Timeline:              timelineItems,
+		TimelineTotalCount:    rawTotal,
+		TimelineRawShownCount: rawShown,
+		TimelineTruncated:     timelineTruncated,
+		ViaGraphQL:            true,
 	}, nil
 }
 
@@ -1485,6 +1973,140 @@ func (p *Plugin) fetchIssueComments(ctx context.Context, host *pluginsdk.HostCli
 		return nil, err
 	}
 	return comments, nil
+}
+
+func (p *Plugin) fetchPullRequestReviews(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) ([]ghPullRequestReview, error) {
+	q := url.Values{}
+	q.Set("per_page", "100")
+	var reviews []ghPullRequestReview
+	if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/pulls/%d/reviews", number), q), &reviews); err != nil {
+		return nil, err
+	}
+	return reviews, nil
+}
+
+func (p *Plugin) fetchIssueTimelinePage(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number, page int) ([]json.RawMessage, http.Header, error) {
+	loc := pluginsdk.LocaleFromContext(ctx)
+	client, tr, err := p.newRESTClient(ctx, host, "application/vnd.github+json", 8000)
+	if err != nil {
+		return nil, nil, err
+	}
+	q := url.Values{}
+	q.Set("per_page", strconv.Itoa(timelineRESTPerPage))
+	if page > 1 {
+		q.Set("page", strconv.Itoa(page))
+	}
+	var rawEvents []json.RawMessage
+	apiPath := buildRepoPath(owner, repo, fmt.Sprintf("/issues/%d/timeline", number), q)
+	if err := client.DoWithContext(ctx, http.MethodGet, strings.TrimPrefix(apiPath, "/"), nil, &rawEvents); err != nil {
+		return nil, nil, wrapGitHubClientError(loc, err)
+	}
+	return rawEvents, cloneHTTPHeader(tr.lastHeaders), nil
+}
+
+// fetchIssueTimeline 拉取 PR / Issue 统一 REST 时间线并实现滑动尾窗回溯（design/0078 §10.2）：
+//   - lastPage <= 1：直接返回第 1 页；
+//   - lastPage == 2：零额外请求拼接 page1 + page2 并截取尾 100 条（根治 101 条悬崖塌缩）；
+//   - lastPage >= 3：拉取尾页，若尾页 < 40 条再补拉 page=lastPage-1（硬上限 3 次 HTTP 请求），截取尾 100 条。
+func (p *Plugin) fetchIssueTimeline(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) (*ghTimelineResult, error) {
+	page1, hdr1, err := p.fetchIssueTimelinePage(ctx, host, owner, repo, number, 1)
+	if err != nil {
+		return nil, err
+	}
+	lastPage := parseLinkHeaderLastPage(hdr1.Get("Link"))
+
+	var (
+		window     []json.RawMessage
+		totalCount int
+		truncated  bool
+	)
+	switch {
+	case lastPage <= 1:
+		window = page1
+		totalCount = len(page1)
+		truncated = false
+
+	case lastPage == 2:
+		page2, _, err2 := p.fetchIssueTimelinePage(ctx, host, owner, repo, number, 2)
+		if err2 != nil {
+			return nil, err2
+		}
+		combined := make([]json.RawMessage, 0, len(page1)+len(page2))
+		combined = append(combined, page1...)
+		combined = append(combined, page2...)
+		totalCount = len(combined)
+		if len(combined) > timelineRESTPerPage {
+			window = combined[len(combined)-timelineRESTPerPage:]
+			truncated = true
+		} else {
+			window = combined
+			truncated = false
+		}
+
+	default:
+		lastRaw, _, errLast := p.fetchIssueTimelinePage(ctx, host, owner, repo, number, lastPage)
+		if errLast != nil {
+			return nil, errLast
+		}
+		perPageEst := len(page1)
+		if perPageEst <= 0 {
+			perPageEst = timelineRESTPerPage
+		}
+		totalCount = (lastPage-1)*perPageEst + len(lastRaw)
+		if len(lastRaw) < timelineTailMinCount {
+			prevRaw, _, errPrev := p.fetchIssueTimelinePage(ctx, host, owner, repo, number, lastPage-1)
+			if errPrev != nil {
+				return nil, errPrev
+			}
+			combined := make([]json.RawMessage, 0, len(prevRaw)+len(lastRaw))
+			combined = append(combined, prevRaw...)
+			combined = append(combined, lastRaw...)
+			if len(combined) > timelineRESTPerPage {
+				window = combined[len(combined)-timelineRESTPerPage:]
+			} else {
+				window = combined
+			}
+			truncated = totalCount > len(window)
+		} else {
+			window = lastRaw
+			truncated = totalCount > len(window)
+		}
+	}
+
+	ghHost := p.resolveGitHubHost(ctx, host)
+	loc := pluginsdk.LocaleFromContext(ctx)
+	items, comments := parseRESTTimelineEvents(window, ghHost, owner, repo, loc)
+	if totalCount < len(window) {
+		totalCount = len(window)
+	}
+	return &ghTimelineResult{
+		Items:         items,
+		IssueComments: comments,
+		TotalCount:    totalCount,
+		RawShownCount: len(window),
+		Truncated:     truncated,
+	}, nil
+}
+
+func extractReviewsFromTimelineItems(items []rawTimelineItem) []ghPullRequestReview {
+	var out []ghPullRequestReview
+	for _, it := range items {
+		if it.Entry.EntryKind != "review" {
+			continue
+		}
+		st := strings.ToUpper(strings.TrimSpace(it.RawReviewState))
+		if st == "" {
+			st = strings.ToUpper(strings.TrimSpace(it.Entry.State))
+		}
+		out = append(out, ghPullRequestReview{
+			ID:          it.ReviewDatabaseID,
+			User:        ghUser{Login: it.Entry.Author, AvatarURL: it.Entry.AuthorAvatar},
+			Body:        it.Entry.Body,
+			State:       st,
+			SubmittedAt: it.OccurredAt.UTC().Format(time.RFC3339),
+		})
+	}
+	return out
 }
 
 func (p *Plugin) fetchIssue(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) (*ghIssue, error) {

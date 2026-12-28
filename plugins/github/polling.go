@@ -105,6 +105,19 @@ func (t *httpProbeTracker) maxPollIntervalSec() int {
 	return best
 }
 
+func (t *httpProbeTracker) mergeFrom(other *httpProbeTracker) {
+	if t == nil || other == nil {
+		return
+	}
+	recs := other.snapshot()
+	if len(recs) == 0 {
+		return
+	}
+	t.mu.Lock()
+	t.records = append(t.records, recs...)
+	t.mu.Unlock()
+}
+
 func withConditionalRevalidate(ctx context.Context) context.Context {
 	return context.WithValue(ctx, conditionalRevalidateCtxKey{}, true)
 }
@@ -117,6 +130,10 @@ func isConditionalRevalidate(ctx context.Context) bool {
 func withHTTPProbeTracker(ctx context.Context) (context.Context, *httpProbeTracker) {
 	tracker := &httpProbeTracker{}
 	return context.WithValue(ctx, httpProbeTrackerCtxKey{}, tracker), tracker
+}
+
+func withoutHTTPProbeTracker(ctx context.Context) context.Context {
+	return context.WithValue(ctx, httpProbeTrackerCtxKey{}, (*httpProbeTracker)(nil))
 }
 
 func probeTrackerFromContext(ctx context.Context) *httpProbeTracker {
@@ -134,20 +151,23 @@ type slicePollMeta struct {
 // cachedSliceSnapshot 记录某业务切片 ETag 与其构建所依赖的上游 HTTP 验证器，
 // 防止底层 httpCache 被其他路径更新后，304 误将过期切片当作未变化返回。
 type cachedSliceSnapshot struct {
-	SliceETag         string
-	Deps              map[string]string // cacheKey -> upstream ETag
-	HasCompleteDeps   bool
-	PollMeta          slicePollMeta
-	LastFullGraphQLAt time.Time
-	HeadSHA           string
-	PRState           string
-	PRUpdatedAt       string
-	PRCommentCount    int
-	PRLastCommentID   int64
-	PRReviewCount     int
-	PRLastReviewID    int64
-	PRLastReviewState string
-	UpdatedAt         time.Time
+	SliceETag             string
+	Deps                  map[string]string // cacheKey -> upstream ETag
+	HasCompleteDeps       bool
+	HasSnapshotBaseline   bool
+	IssueTimelineDegraded bool
+	PollMeta              slicePollMeta
+	LastFullGraphQLAt     time.Time
+	HeadSHA               string
+	PRState               string
+	PRTitle               string
+	PRUpdatedAt           string
+	PRCommentCount        int
+	PRLastCommentID       int64
+	PRReviewCount         int
+	PRLastReviewID        int64
+	PRLastReviewState     string
+	UpdatedAt             time.Time
 }
 
 type rateLimitCooldown struct {
@@ -341,6 +361,22 @@ func (p *Plugin) invalidatePRBundle(ctx context.Context, host *pluginsdk.HostCli
 	p.mu.Unlock()
 }
 
+// invalidateEntityTimelineHTTPCache 在条件探针未全量 304 回落主路径前驱逐同实体 `/issues/{n}/timeline*` 的软 TTL 缓存，
+// 防止事件数 100 → 101 跨页时 page=1 命中 30s 软 TTL 或陈旧 304 响应头导致新尾页被吞没（design/0078 §10.2）。
+func (p *Plugin) invalidateEntityTimelineHTTPCache(owner, repo string, number int) {
+	if p == nil || strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" || number <= 0 {
+		return
+	}
+	needle := strings.ToLower(fmt.Sprintf("/repos/%s/%s/issues/%d/timeline", url.PathEscape(owner), url.PathEscape(repo), number))
+	p.mu.Lock()
+	for k := range p.httpCache {
+		if strings.Contains(strings.ToLower(k), needle) {
+			delete(p.httpCache, k)
+		}
+	}
+	p.mu.Unlock()
+}
+
 // computeBusinessSliceETag 对业务切片载荷计算 SHA-256 ETag，排除易变的 `avatarMap` 字典，
 // 防止头像缓存冷热变化扰动业务 ETag；保留 `_pollMeta` 以确保节拍/停止指令变更可送达客户端。
 func computeBusinessSliceETag(payload any) (string, []byte, error) {
@@ -492,11 +528,12 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 		return nil, false, nil
 	}
 
-	// pr:*:discussion 低频完整 GraphQL 聚合兜底周期到达：定向清 bundleCache 走完整重验。
+	// pr:*:discussion 低频完整 GraphQL 聚合兜底周期到达：定向清 bundleCache 与时间线软缓存走完整重验。
 	if strings.HasPrefix(key, "pr:") && strings.HasSuffix(key, ":discussion") &&
 		!snap.LastFullGraphQLAt.IsZero() && now.Sub(snap.LastFullGraphQLAt) >= prDiscussionGraphQLFallbackTTL {
 		if target, num, ok := p.parsePRKeyForProbe(ctx, host, loc, key, repoHint); ok {
 			p.invalidatePRBundle(ctx, host, target.Owner, target.Repo, num)
+			p.invalidateEntityTimelineHTTPCache(target.Owner, target.Repo, num)
 		}
 		return nil, false, nil
 	}
@@ -512,10 +549,20 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 		if _, err := p.fetchIssue(probeCtx, host, target.Owner, target.Repo, num); err != nil {
 			return nil, false, err
 		}
-		if _, err := p.fetchIssueComments(probeCtx, host, target.Owner, target.Repo, num, 50); err != nil {
-			return nil, false, err
+		if snap.IssueTimelineDegraded {
+			if _, err := p.fetchIssueComments(probeCtx, host, target.Owner, target.Repo, num, 50); err != nil {
+				return nil, false, err
+			}
+		} else {
+			if _, err := p.fetchIssueTimeline(probeCtx, host, target.Owner, target.Repo, num); err != nil {
+				return nil, false, err
+			}
 		}
-		return p.finalizeProbeResult(snapKey, snap, tracker, staleMs)
+		resp, handled, fErr := p.finalizeProbeResult(snapKey, snap, tracker, staleMs)
+		if !handled {
+			p.invalidateEntityTimelineHTTPCache(target.Owner, target.Repo, num)
+		}
+		return resp, handled, fErr
 
 	case strings.HasPrefix(key, "pr:") && strings.HasSuffix(key, ":discussion"):
 		target, num, ok := p.parsePRKeyForProbe(ctx, host, loc, key, repoHint)
@@ -530,23 +577,53 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 		if rErr != nil {
 			return nil, false, rErr
 		}
-		comments, cErr := p.fetchIssueComments(probeCtx, host, target.Owner, target.Repo, num, 30)
-		if cErr != nil {
-			return nil, false, cErr
+		var (
+			probeComments     []ghIssueComment
+			timelineTruncated bool
+			timelineDegraded  = snap.IssueTimelineDegraded
+		)
+		if snap.IssueTimelineDegraded {
+			comments, cErr := p.fetchIssueComments(probeCtx, host, target.Owner, target.Repo, num, 30)
+			if cErr != nil {
+				return nil, false, cErr
+			}
+			probeComments = comments
+		} else {
+			tlCtx, tlTracker := withHTTPProbeTracker(probeCtx)
+			tlRes, tlErr := p.fetchIssueTimeline(tlCtx, host, target.Owner, target.Repo, num)
+			if tlErr == nil {
+				tracker.mergeFrom(tlTracker)
+				probeComments = tlRes.IssueComments
+				timelineTruncated = tlRes.Truncated
+			} else {
+				var apiErr *githubAPIError
+				if errors.As(tlErr, &apiErr) && (apiErr.StatusCode == http.StatusUnauthorized ||
+					apiErr.StatusCode == http.StatusTooManyRequests ||
+					(apiErr.StatusCode == http.StatusForbidden && apiErr.RateLimit == "0")) {
+					return nil, false, tlErr
+				}
+				comments, cErr := p.fetchIssueComments(probeCtx, host, target.Owner, target.Repo, num, 30)
+				if cErr != nil {
+					return nil, false, cErr
+				}
+				probeComments = comments
+				timelineDegraded = true
+			}
 		}
 
 		// 若尚未建立 REST 依赖基线（首次 GraphQL 加载后的第一次条件探针），
-		// 先比对可观测字段是否与快照完全一致；一致则建立依赖基线并免调 GraphQL 返回 NotModified。
+		// 先按同口径字段比对快照是否完全一致；一致则建立依赖基线并免调 GraphQL 返回 NotModified。
 		if !snap.HasCompleteDeps {
-			if prMatchesDiscussionSnapshot(pr, comments, reviews, snap) {
+			if prMatchesDiscussionSnapshot(pr, probeComments, reviews, timelineTruncated, snap) {
 				if deps, complete := tracker.depsMap(); complete {
 					snap.Deps = deps
 					snap.HasCompleteDeps = true
+					snap.IssueTimelineDegraded = timelineDegraded
 					snap.PRReviewCount = len(reviews)
 					if len(reviews) > 0 {
 						last := reviews[len(reviews)-1]
 						snap.PRLastReviewID = last.ID
-						snap.PRLastReviewState = last.State
+						snap.PRLastReviewState = strings.ToUpper(strings.TrimSpace(last.State))
 					}
 					p.putSliceSnapshot(snapKey, snap)
 					return &pluginv1.QueryDataResponse{
@@ -557,12 +634,14 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 				}
 			}
 			p.invalidatePRBundle(ctx, host, target.Owner, target.Repo, num)
+			p.invalidateEntityTimelineHTTPCache(target.Owner, target.Repo, num)
 			return nil, false, nil
 		}
 
 		resp, handled, fErr := p.finalizeProbeResult(snapKey, snap, tracker, staleMs)
 		if !handled {
 			p.invalidatePRBundle(ctx, host, target.Owner, target.Repo, num)
+			p.invalidateEntityTimelineHTTPCache(target.Owner, target.Repo, num)
 		}
 		return resp, handled, fErr
 
@@ -624,7 +703,13 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 	return nil, false, nil
 }
 
-func prMatchesDiscussionSnapshot(pr *ghPullRequest, comments []ghIssueComment, reviews []ghPRReviewProbeItem, snap cachedSliceSnapshot) bool {
+func prMatchesDiscussionSnapshot(
+	pr *ghPullRequest,
+	comments []ghIssueComment,
+	reviews []ghPRReviewProbeItem,
+	timelineTruncated bool,
+	snap cachedSliceSnapshot,
+) bool {
 	if pr == nil {
 		return false
 	}
@@ -634,8 +719,51 @@ func prMatchesDiscussionSnapshot(pr *ghPullRequest, comments []ghIssueComment, r
 	if snap.PRUpdatedAt != "" && strings.TrimSpace(pr.UpdatedAt) != snap.PRUpdatedAt {
 		return false
 	}
+	if snap.PRTitle != "" && strings.TrimSpace(pr.Title) != snap.PRTitle {
+		return false
+	}
 	if snap.HeadSHA != "" && strings.TrimSpace(pr.Head.SHA) != "" && strings.TrimSpace(pr.Head.SHA) != snap.HeadSHA {
 		return false
+	}
+	if snap.HasSnapshotBaseline {
+		if !timelineTruncated && snap.PRCommentCount < 30 {
+			if len(comments) != snap.PRCommentCount {
+				return false
+			}
+			if snap.PRCommentCount > 0 && snap.PRLastCommentID > 0 {
+				if len(comments) == 0 || comments[len(comments)-1].ID != snap.PRLastCommentID {
+					return false
+				}
+			}
+		} else if timelineTruncated {
+			if snap.PRCommentCount == 0 && (len(comments) > 0 || pr.Comments > 0) {
+				return false
+			}
+			if snap.PRCommentCount > 0 && pr.Comments > 0 && pr.Comments != snap.PRCommentCount {
+				return false
+			}
+			if len(comments) > 0 && snap.PRLastCommentID > 0 && comments[len(comments)-1].ID != snap.PRLastCommentID {
+				return false
+			}
+		}
+		if snap.PRReviewCount < 100 {
+			if len(reviews) != snap.PRReviewCount {
+				return false
+			}
+			if snap.PRReviewCount > 0 {
+				if len(reviews) == 0 {
+					return false
+				}
+				last := reviews[len(reviews)-1]
+				if snap.PRLastReviewID > 0 && last.ID != snap.PRLastReviewID {
+					return false
+				}
+				if snap.PRLastReviewState != "" && !strings.EqualFold(strings.TrimSpace(last.State), snap.PRLastReviewState) {
+					return false
+				}
+			}
+		}
+		return true
 	}
 	if snap.PRCommentCount > 0 && len(comments) != snap.PRCommentCount {
 		return false

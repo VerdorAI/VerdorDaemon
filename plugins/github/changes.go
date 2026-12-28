@@ -161,7 +161,7 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 	case strings.HasPrefix(key, "pr:"):
 		payload, snapHint, err = p.queryPRSlice(queryCtx, host, loc, strings.TrimPrefix(key, "pr:"), repoHint)
 	case strings.HasPrefix(key, "issue:"):
-		payload, err = p.queryIssueSlice(queryCtx, host, loc, strings.TrimPrefix(key, "issue:"), repoHint)
+		payload, snapHint, err = p.queryIssueSlice(queryCtx, host, loc, strings.TrimPrefix(key, "issue:"), repoHint)
 	case strings.HasPrefix(key, "commit:"):
 		staleMs = commitSliceStaleMs
 		payload, err = p.queryCommitSlice(queryCtx, host, loc, strings.TrimPrefix(key, "commit:"), repoHint)
@@ -220,12 +220,18 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 			PollMeta:  pollMeta,
 		}
 		if snapHint != nil {
+			nextSnap.HasSnapshotBaseline = snapHint.HasSnapshotBaseline
 			nextSnap.LastFullGraphQLAt = snapHint.LastFullGraphQLAt
 			nextSnap.HeadSHA = snapHint.HeadSHA
 			nextSnap.PRState = snapHint.PRState
+			nextSnap.PRTitle = snapHint.PRTitle
 			nextSnap.PRUpdatedAt = snapHint.PRUpdatedAt
 			nextSnap.PRCommentCount = snapHint.PRCommentCount
 			nextSnap.PRLastCommentID = snapHint.PRLastCommentID
+			nextSnap.PRReviewCount = snapHint.PRReviewCount
+			nextSnap.PRLastReviewID = snapHint.PRLastReviewID
+			nextSnap.PRLastReviewState = snapHint.PRLastReviewState
+			nextSnap.IssueTimelineDegraded = snapHint.IssueTimelineDegraded
 		}
 		if deps, complete := tracker.depsMap(); complete && nextSnap.LastFullGraphQLAt.IsZero() {
 			nextSnap.Deps = deps
@@ -384,6 +390,33 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 		}
 		pr := bundle.PR
 		threadComments := buildThreadCommentSliceItems(bundle.IssueComments)
+		rawItems := cloneRawTimelineItems(bundle.Timeline)
+		attachReviewInlineComments(rawItems, bundle.ReviewComments)
+		backfillReviewDismissals(rawItems, bundle.Reviews)
+		timelineEntries := compactTimelineEntries(rawItems)
+		reviewsSummary := buildReviewsSummary(loc, pr, bundle.OpinionatedReviews, bundle.Reviews, bundle.RequestedReviewers, timelineEntries)
+
+		effectiveDecision := firstNonEmpty(strings.TrimSpace(reviewsSummary.Decision), strings.TrimSpace(pr.ReviewDecision))
+		timelineSource := "rest"
+		if bundle.ViaGraphQL {
+			timelineSource = "graphql"
+		}
+		shownCount := bundle.TimelineRawShownCount
+		if shownCount == 0 && len(rawItems) > 0 {
+			shownCount = len(rawItems)
+		}
+		totalCount := bundle.TimelineTotalCount
+		if totalCount < shownCount {
+			totalCount = shownCount
+		}
+		timelineMeta := sliceTimelineMeta{
+			TotalCount: totalCount,
+			ShownCount: shownCount,
+			Truncated:  bundle.TimelineTruncated,
+			Degraded:   bundle.TimelineDegraded,
+			Source:     timelineSource,
+		}
+
 		bodyMD := strings.TrimSpace(pr.Body)
 		if bodyMD == "" {
 			bodyMD = t(loc, "view.pr_body_empty", nil)
@@ -392,7 +425,7 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 		if pr.Head.Ref != "" && pr.Base.Ref != "" {
 			branchFlow = fmt.Sprintf("%s → %s", pr.Head.Ref, pr.Base.Ref)
 		}
-		avatarURLs := make([]string, 0, 1+len(pr.Assignees)+len(bundle.IssueComments))
+		avatarURLs := make([]string, 0, 1+len(pr.Assignees)+len(bundle.IssueComments)+len(timelineEntries))
 		if pr.User.AvatarURL != "" {
 			avatarURLs = append(avatarURLs, pr.User.AvatarURL)
 		}
@@ -410,6 +443,8 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 				avatarURLs = append(avatarURLs, c.User.AvatarURL)
 			}
 		}
+		avatarURLs = append(avatarURLs, collectTimelineAvatarURLs(timelineEntries, &reviewsSummary)...)
+
 		res := map[string]any{
 			"entityKind":          "pr",
 			"repo":                target.Slug(),
@@ -417,8 +452,8 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 			"url":                 firstNonEmpty(pr.HTMLURL, fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), target.Slug(), pr.Number)),
 			"state":               prDisplayState(pr),
 			"stateLabel":          prLocalizedStateLabel(loc, pr),
-			"reviewDecision":      strings.TrimSpace(pr.ReviewDecision),
-			"reviewDecisionLabel": formatReviewDecision(loc, pr.ReviewDecision),
+			"reviewDecision":      effectiveDecision,
+			"reviewDecisionLabel": formatReviewDecision(loc, effectiveDecision),
 			"branchFlow":          branchFlow,
 			"additions":           pr.Additions,
 			"deletions":           pr.Deletions,
@@ -434,16 +469,29 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 			"assignees":           buildUserSliceItems(pr.Assignees),
 			"milestone":           buildMilestoneSliceItem(pr.Milestone),
 			"comments":            threadComments,
+			"timeline":            timelineEntries,
+			"reviewsSummary":      reviewsSummary,
+			"timelineMeta":        timelineMeta,
 		}
 		if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
 			res["avatarMap"] = avatarMap
 		}
+		commentCount := len(bundle.IssueComments)
+		if pr.Comments > commentCount {
+			commentCount = pr.Comments
+		}
 		hint := &cachedSliceSnapshot{
-			HeadSHA:         strings.TrimSpace(pr.Head.SHA),
-			PRState:         prDisplayState(pr),
-			PRUpdatedAt:     strings.TrimSpace(pr.UpdatedAt),
-			PRCommentCount:  len(bundle.IssueComments),
-			PRLastCommentID: lastCommentID,
+			HasSnapshotBaseline:   true,
+			HeadSHA:               strings.TrimSpace(pr.Head.SHA),
+			PRState:               prDisplayState(pr),
+			PRTitle:               strings.TrimSpace(pr.Title),
+			PRUpdatedAt:           strings.TrimSpace(pr.UpdatedAt),
+			PRCommentCount:        commentCount,
+			PRLastCommentID:       lastCommentID,
+			PRReviewCount:         bundle.RawReviewTotalCount,
+			PRLastReviewID:        bundle.RawLastReviewID,
+			PRLastReviewState:     bundle.RawLastReviewState,
+			IssueTimelineDegraded: bundle.TimelineDegraded,
 		}
 		if bundle.ViaGraphQL {
 			hint.LastFullGraphQLAt = time.Now()
@@ -569,10 +617,10 @@ func (p *Plugin) queryRepoListSlice(ctx context.Context, host *pluginsdk.HostCli
 	}
 }
 
-func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient, loc, rest, repoHint string) (any, error) {
+func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient, loc, rest, repoHint string) (any, *cachedSliceSnapshot, error) {
 	idx := strings.LastIndexByte(rest, ':')
 	if idx <= 0 {
-		return nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "issue:" + rest}))
+		return nil, nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "issue:" + rest}))
 	}
 	targetPart := rest[:idx]
 	subKind := rest[idx+1:]
@@ -581,16 +629,18 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 	}
 	target, num, err := p.parseRepoAndNumberSpec(ctx, host, loc, targetPart)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if subKind != "discussion" {
-		return nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "issue:" + rest}))
+		return nil, nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "issue:" + rest}))
 	}
 	var (
 		issue    *ghIssue
 		iErr     error
+		tlRes    *ghTimelineResult
 		comments []ghIssueComment
 		cErr     error
+		degraded bool
 		wg       sync.WaitGroup
 	)
 	wg.Add(2)
@@ -600,15 +650,53 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 	}()
 	go func() {
 		defer wg.Done()
+		tlCtx, tlTracker := withHTTPProbeTracker(ctx)
+		res, tlErr := p.fetchIssueTimeline(tlCtx, host, target.Owner, target.Repo, num)
+		if tlErr == nil {
+			probeTrackerFromContext(ctx).mergeFrom(tlTracker)
+			tlRes = res
+			return
+		}
+		p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN,
+			"issue timeline degraded to comments: "+tlErr.Error(), nil)
+		degraded = true
 		comments, cErr = p.fetchIssueComments(ctx, host, target.Owner, target.Repo, num, 50)
 	}()
 	wg.Wait()
 	if iErr != nil {
-		return nil, iErr
+		return nil, nil, iErr
 	}
-	if cErr != nil {
-		return nil, cErr
+	if degraded && cErr != nil {
+		return nil, nil, cErr
 	}
+
+	var (
+		issueComments   []ghIssueComment
+		timelineEntries []sliceTimelineEntry
+		timelineMeta    sliceTimelineMeta
+	)
+	if !degraded && tlRes != nil {
+		issueComments = tlRes.IssueComments
+		timelineEntries = compactTimelineEntries(cloneRawTimelineItems(tlRes.Items))
+		timelineMeta = sliceTimelineMeta{
+			TotalCount: tlRes.TotalCount,
+			ShownCount: tlRes.RawShownCount,
+			Truncated:  tlRes.Truncated,
+			Degraded:   false,
+			Source:     "rest",
+		}
+	} else {
+		issueComments = comments
+		timelineEntries = compactTimelineEntries(issueCommentsToRawTimeline(comments))
+		timelineMeta = sliceTimelineMeta{
+			TotalCount: len(comments),
+			ShownCount: len(comments),
+			Truncated:  false,
+			Degraded:   true,
+			Source:     "rest",
+		}
+	}
+
 	isClosed := strings.EqualFold(issue.State, "closed")
 	stateKey := "open"
 	stateLabel := t(loc, "view.state_open", nil)
@@ -620,7 +708,7 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 	if bodyMD == "" {
 		bodyMD = t(loc, "view.issue_body_empty", nil)
 	}
-	avatarURLs := make([]string, 0, 1+len(issue.Assignees)+len(comments))
+	avatarURLs := make([]string, 0, 1+len(issue.Assignees)+len(issueComments)+len(timelineEntries))
 	if issue.User.AvatarURL != "" {
 		avatarURLs = append(avatarURLs, issue.User.AvatarURL)
 	}
@@ -629,11 +717,12 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 			avatarURLs = append(avatarURLs, a.AvatarURL)
 		}
 	}
-	for _, c := range comments {
+	for _, c := range issueComments {
 		if c.User.AvatarURL != "" {
 			avatarURLs = append(avatarURLs, c.User.AvatarURL)
 		}
 	}
+	avatarURLs = append(avatarURLs, collectTimelineAvatarURLs(timelineEntries, nil)...)
 	res := map[string]any{
 		"entityKind":       "issue",
 		"repo":             target.Slug(),
@@ -653,12 +742,18 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 		"labels":           buildLabelSliceItems(issue.Labels),
 		"assignees":        buildUserSliceItems(issue.Assignees),
 		"milestone":        buildMilestoneSliceItem(issue.Milestone),
-		"comments":         buildThreadCommentSliceItems(comments),
+		"comments":         buildThreadCommentSliceItems(issueComments),
+		"timeline":         timelineEntries,
+		"timelineMeta":     timelineMeta,
 	}
 	if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
 		res["avatarMap"] = avatarMap
 	}
-	return res, nil
+	hint := &cachedSliceSnapshot{
+		HasSnapshotBaseline:   true,
+		IssueTimelineDegraded: degraded,
+	}
+	return res, hint, nil
 }
 
 func normalizeAuthorAssociation(raw string) string {
@@ -904,7 +999,7 @@ type refLookupCandidateItem struct {
 	Repo         string         `json:"repo"`
 	ShortRepo    string         `json:"shortRepo"`
 	MountAlias   string         `json:"mountAlias,omitempty"`
-	Kind         string         `json:"kind"` // "pr" | "issue"
+	Kind         string         `json:"kind"`  // "pr" | "issue"
 	State        string         `json:"state"` // "open" | "draft" | "merged" | "closed"
 	Icon         string         `json:"icon"`
 	IconTone     string         `json:"iconTone"`

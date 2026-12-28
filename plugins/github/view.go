@@ -456,7 +456,7 @@ func (p *Plugin) buildUnboundEdgeDocument(
 		ViewId:       viewID,
 		ChromeMode:   edgeChromeMode,
 		StaleAfterMs: defaultViewStaleMs,
-		DataRev: p.computeUnboundDataRev(loc, slot, viewID, configured, accountMeta, authSnap, customOAuthClientID),
+		DataRev:      p.computeUnboundDataRev(loc, slot, viewID, configured, accountMeta, authSnap, customOAuthClientID),
 		StateJson: mustJSON(map[string]any{
 			"tokenPresent":   configured,
 			"accountLogin":   accountLogin,
@@ -1110,6 +1110,13 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, n
 		"replySubmitLabel":     t(loc, "view.reply_submit_btn", nil),
 		"replyActionId":        "reply_issue_or_pr",
 		"avatarResolveDataKey": "avatars:resolve",
+		"diffTabStateKey":      "detail_tab",
+		"diffTabValue":         "changes",
+		"diffFileStateKey":     "active_file",
+		"diffTargetId":         "pr-diff-viewer",
+		"commitViewIdPrefix":   fmt.Sprintf("commit-%s@", slug),
+		"commitDrillActionId":  "drill_commit",
+		"openItemActionId":     "open_item",
 		"polling":              detailPolling,
 		"replyPayload": map[string]any{
 			"repo":   slug,
@@ -1428,6 +1435,9 @@ func (p *Plugin) buildIssueSheetDocument(loc, viewID string, target resolvedRepo
 		"replySubmitLabel":     t(loc, "view.reply_submit_btn", nil),
 		"replyActionId":        "reply_issue_or_pr",
 		"avatarResolveDataKey": "avatars:resolve",
+		"commitViewIdPrefix":   fmt.Sprintf("commit-%s@", slug),
+		"commitDrillActionId":  "drill_commit",
+		"openItemActionId":     "open_item",
 		"polling": map[string]any{
 			"enabled":       true,
 			"intervalMs":    defaultOpenEntityPollMs,
