@@ -105,8 +105,12 @@ func applySubagentUpdatePatch(
 	}
 
 	if upd.State.IsNull() {
-		next.State = ""
-		next.IdleReason = ""
+		// ACP state == null 表示上游不再保证前台活跃态，绝不清空为 ""（否则前端可能退回兜底为 running）；
+		// 已进入终态的条目保留原终态，原活跃态收敛为显式 "unknown"。
+		if next.State == "" || next.State == "running" || next.State == "requires_action" {
+			next.State = "unknown"
+			next.IdleReason = ""
+		}
 	} else if st, ok := upd.State.Value(); ok {
 		next.State, next.IdleReason = decodeACPSubagentState(st)
 	}

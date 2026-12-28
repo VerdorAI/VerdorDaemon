@@ -140,6 +140,10 @@ func (s *acpSession) ensureMetaSubagentAnnounced(virtualID, parentTCID, title, m
 		return
 	}
 	s.metaSubagents[virtualID] = struct{}{}
+	if s.activeMetaSubagents == nil {
+		s.activeMetaSubagents = make(map[string]string)
+	}
+	s.activeMetaSubagents[virtualID] = parentTCID
 	s.mu.Unlock()
 
 	s.emit(contracts.CanonicalEvent{
@@ -375,9 +379,12 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				sess.emit(subEv)
 			}
 			if isMetaStart && !cc.IsAsync {
+				sess.mu.Lock()
+				delete(sess.activeMetaSubagents, linkedSubID)
+				sess.mu.Unlock()
 				endState := "idle"
 				if tc.Status == acp.ToolCallStatusFailed {
-					endState = "unknown"
+					endState = "failed"
 				}
 				sess.emit(contracts.CanonicalEvent{
 					Kind:              contracts.CanonicalEventSubagentUpdated,
@@ -551,6 +558,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		}
 
 		if staleMetaIDToClose != "" {
+			sess.mu.Lock()
+			delete(sess.activeMetaSubagents, staleMetaIDToClose)
+			sess.mu.Unlock()
 			sess.emit(contracts.CanonicalEvent{
 				Kind:              contracts.CanonicalEventSubagentUpdated,
 				SubagentID:        staleMetaIDToClose,
@@ -624,9 +634,12 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				sess.emit(subEv)
 			}
 			if isMetaStart && !cc.IsAsync && linkedSubID != "" {
+				sess.mu.Lock()
+				delete(sess.activeMetaSubagents, linkedSubID)
+				sess.mu.Unlock()
 				endState := "idle"
 				if status == acp.ToolCallStatusFailed {
-					endState = "unknown"
+					endState = "failed"
 				}
 				sess.emit(contracts.CanonicalEvent{
 					Kind:              contracts.CanonicalEventSubagentUpdated,
@@ -723,8 +736,11 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			} else if routedSubID != "" {
 				sender = routedSubID
 			}
-			if routedSubID == "" && recipient == "" && sess.agyAdapter != nil {
-				sess.agyAdapter.OnScheduleNotificationText(text)
+			if routedSubID == "" && recipient == "" {
+				if sess.agyAdapter != nil {
+					sess.agyAdapter.OnScheduleNotificationText(text)
+				}
+				sess.observeAgySubagentNotificationText(text)
 			}
 			sess.emit(contracts.CanonicalEvent{
 				Kind:                contracts.CanonicalEventSubagentMessage,
@@ -1049,8 +1065,11 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				})
 			}
 		}
-		if sess.agyAdapter != nil && strings.TrimSpace(msg) != "" {
-			sess.agyAdapter.OnScheduleNotificationText(msg)
+		if strings.TrimSpace(msg) != "" {
+			if sess.agyAdapter != nil {
+				sess.agyAdapter.OnScheduleNotificationText(msg)
+			}
+			sess.observeAgySubagentNotificationText(msg)
 		}
 		sess.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventSystemNotice,

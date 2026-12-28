@@ -124,6 +124,13 @@ func (a *SessionActor) handleNativeToolEvent(ev contracts.NativeToolEvent) {
 	ctx, cancel := a.contextWithStop(defaultControlRPCTimeout)
 	defer cancel()
 	_, _ = a.persistAndFanout(ctx, "native_tool_updated", frame, nil, nil)
+	if matchedSlot.subagentID == "" {
+		phase := rec.meta.GetPhase()
+		if phase == corev1.NativeToolPhase_NATIVE_TOOL_PHASE_PREPARING ||
+			phase == corev1.NativeToolPhase_NATIVE_TOOL_PHASE_RUNNING {
+			a.noteMainForegroundActivity(mainActivityToolRunning, nowMs)
+		}
+	}
 }
 
 func (a *SessionActor) syncAccBlockToolMeta(toolCallID string, meta *corev1.ToolInvocationMeta) {

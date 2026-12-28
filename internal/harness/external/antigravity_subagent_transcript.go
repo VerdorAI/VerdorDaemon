@@ -26,14 +26,24 @@ import (
 
 const (
 	defaultAgySubagentPollInterval  = 250 * time.Millisecond
+	defaultAgyParentNotifiedQuiesce = 400 * time.Millisecond
+	defaultAgyLocalTailQuiesce      = 1200 * time.Millisecond
 	maxAgyTranscriptReadChunkBytes  = bgtrack.DefaultSafeTailMaxBytes
 	maxAgyTranscriptDrainChunks     = 64
 	maxAgyTranscriptLineBytes       = 8 << 20 // 单行上限 8 MiB，防止畸形超长行耗尽内存
-	maxAgyTranscriptToolOutputBytes  = 64 << 10
-	maxAgyKnownSubagentEntries       = 64
-	agyParentMatchTimeToleranceMs    = 30_000
-	agySubagentTranscriptRelFull     = "transcript_full.jsonl"
-	agySubagentTranscriptRelCompact  = "transcript.jsonl"
+	maxAgyTranscriptToolOutputBytes = 64 << 10
+	maxAgyKnownSubagentEntries      = 64
+	agyParentMatchTimeToleranceMs   = 30_000
+	agySubagentTranscriptRelFull    = "transcript_full.jsonl"
+	agySubagentTranscriptRelCompact = "transcript.jsonl"
+)
+
+type agySubagentWatchState uint8
+
+const (
+	agyWatchRunning  agySubagentWatchState = iota // 活跃运行态：持续增量读取并判定静默收敛
+	agyWatchIdleWarm                              // 热观察空闲态：已收敛为 idle，保留 O(1) Lstat 监控以自愈复燃
+	agyWatchInactive                              // 停用态：父回合已结算或显式终结，仅保留偏移量待后续 send_message 续接
 )
 
 var (
@@ -46,10 +56,12 @@ var (
 )
 
 type agyPendingTranscriptTool struct {
-	toolCallID  string
-	toolName    string
-	startedAtMs int64
-	skipResult  bool
+	toolCallID      string
+	toolName        string
+	startedAtMs     int64
+	skipResult      bool
+	isInternalAsync bool
+	isCommandTool   bool
 }
 
 type agyParentPendingSubagentCall struct {
@@ -61,23 +73,32 @@ type agyParentPendingSubagentCall struct {
 }
 
 type agyWatchedSubagent struct {
-	subagentID       string
-	parentToolCallID string
-	kind             agySubagentToolKind
-	title            string
-	prompt           string
-	workerName       string
-	conversationID   string
-	transcriptPath   string
-	isCompactFormat  bool
-	startedAtMs      int64
-	active           bool
-	offset           int64
-	lineBuf          []byte
-	skipOversized    bool
-	lastStepIndex    int
-	observedModel    string
-	pendingTools     []agyPendingTranscriptTool
+	subagentID           string
+	parentToolCallID     string
+	kind                 agySubagentToolKind
+	title                string
+	prompt               string
+	workerName           string
+	conversationID       string
+	transcriptPath       string
+	isCompactFormat      bool
+	startedAtMs          int64
+	watchState           agySubagentWatchState
+	offset               int64
+	lineBuf              []byte
+	skipOversized        bool
+	lastStepIndex        int
+	observedModel        string
+	pendingTools         []agyPendingTranscriptTool
+	lastStepKind         string
+	pendingInternalAsync int
+	lastStepObservedAt   time.Time
+	lastReactivatedAt    time.Time
+	parentNotifiedAt     time.Time
+}
+
+func (s *agyWatchedSubagent) isWatched() bool {
+	return s != nil && (s.watchState == agyWatchRunning || s.watchState == agyWatchIdleWarm)
 }
 
 type agySubagentRef struct {
@@ -105,18 +126,25 @@ type agyTranscriptCall struct {
 
 // agySubagentTranscriptBridge 安全轮询 Antigravity 子代理的 `transcript_full.jsonl` / `transcript.jsonl`，
 // 将子代理内部思考、工具调用、工具输出与跨会话消息实时映射为标准 [contracts.CanonicalEvent]，
-// 补齐 `agy` 未实现原生 ACP `subagent_update` 子流推送时 `SubagentConversationView` 仅剩初始 Prompt 的缺口。
+// 并实现「活跃运行 ⇄ 热观察空闲（IDLE_WARM_WATCH）→ 停用」三态单实例收敛状态机，
+// 解决单个子代理在父回合尚未结算前已完成汇报却长期显示运行中的问题（BUG 0195）。
 //
-// 锁序不变量：严格遵守 `drainMu -> mu`，且 `mu` 持有期间严禁执行任何磁盘 I/O 或调用 `emitFn`；
-// 全部磁盘读取均通过 [bgtrack.SafeFileTailer] 在 Go 1.26 `os.OpenRoot` 白名单边界内执行，零符号链接穿透。
+// 锁序不变量：严格遵守 `drainMu ≺ mu` 且 `drainMu ≺ session.mu`，`mu` 与 `session.mu` 永不嵌套；
+// `mu` 持有期间严禁执行任何磁盘 I/O、调用 `emitFn` 或调用 `onStateChange`；
+// 全部磁盘读取与 `StatSize` 探测均通过 [bgtrack.SafeFileTailer] 在 Go 1.26 `os.OpenRoot` 白名单边界内执行，零符号链接穿透。
 type agySubagentTranscriptBridge struct {
-	tailer         *bgtrack.SafeFileTailer
-	parentConvIDFn func() string
-	emitFn         func(contracts.CanonicalEvent)
-	pollInterval   time.Duration
+	tailer                *bgtrack.SafeFileTailer
+	parentConvIDFn        func() string
+	emitFn                func(contracts.CanonicalEvent)
+	pollInterval          time.Duration
+	parentNotifiedQuiesce time.Duration
+	localTailQuiesce      time.Duration
+	nowFn                 func() time.Time
 
 	drainMu sync.Mutex // 串行化后台轮询与终态同步排空，确保事件严格保序且零重复读
-	mu      sync.Mutex // 保护下方元数据状态表；绝不在持锁期做 I/O 或发事件
+	mu      sync.Mutex // 保护下方元数据状态表；绝不在持锁期做 I/O、发事件或调用 onStateChange
+
+	onStateChange func(subagentID, newState, idleReason string, nowMs int64)
 
 	closed     bool
 	pollStopCh chan struct{}
@@ -146,15 +174,51 @@ func newAgySubagentTranscriptBridge(
 		pollInterval = defaultAgySubagentPollInterval
 	}
 	return &agySubagentTranscriptBridge{
-		tailer:         bgtrack.NewSafeFileTailer(allowedLogRoots),
-		parentConvIDFn: parentConvIDFn,
-		emitFn:         emitFn,
-		pollInterval:   pollInterval,
-		entries:        make(map[string]*agyWatchedSubagent),
-		byParentTool:   make(map[string][]string),
-		convToSubID:    make(map[string]string),
-		parentLastStep: -1,
+		tailer:                bgtrack.NewSafeFileTailer(allowedLogRoots),
+		parentConvIDFn:        parentConvIDFn,
+		emitFn:                emitFn,
+		pollInterval:          pollInterval,
+		parentNotifiedQuiesce: defaultAgyParentNotifiedQuiesce,
+		localTailQuiesce:      defaultAgyLocalTailQuiesce,
+		nowFn:                 time.Now,
+		entries:               make(map[string]*agyWatchedSubagent),
+		byParentTool:          make(map[string][]string),
+		convToSubID:           make(map[string]string),
+		parentLastStep:        -1,
 	}
+}
+
+// SetStateChangeCallback 注册子代理单实例运行态切换回调（`running -> idle` 静默收敛与 `idle -> running` 热观察复燃）。
+// 回调严格在持有 `drainMu` 且已释放 `mu` 时同步调用，回调方严禁反调桥接器的 `Drain*` 方法。
+func (b *agySubagentTranscriptBridge) SetStateChangeCallback(fn func(subagentID, newState, idleReason string, nowMs int64)) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.onStateChange = fn
+	b.mu.Unlock()
+}
+
+// SetQuiesceThresholds 调整父通知快通道与本地尾步静默收敛防抖阈值（主要供确定性单元测试使用）。
+func (b *agySubagentTranscriptBridge) SetQuiesceThresholds(parentNotified, localTail time.Duration) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if parentNotified > 0 {
+		b.parentNotifiedQuiesce = parentNotified
+	}
+	if localTail > 0 {
+		b.localTailQuiesce = localTail
+	}
+	b.mu.Unlock()
+}
+
+func (b *agySubagentTranscriptBridge) now() time.Time {
+	if b != nil && b.nowFn != nil {
+		return b.nowFn()
+	}
+	return time.Now()
 }
 
 // RegisterEntries 登记或更新待追踪的 Antigravity 子代理条目，并按需懒启动后台轮询协程。
@@ -170,6 +234,7 @@ func (b *agySubagentTranscriptBridge) RegisterEntries(entries []agySubagentEntry
 		b.mu.Unlock()
 		return
 	}
+	now := b.now()
 	for _, spec := range entries {
 		subID := strings.TrimSpace(spec.SubagentID)
 		if subID == "" {
@@ -179,16 +244,17 @@ func (b *agySubagentTranscriptBridge) RegisterEntries(entries []agySubagentEntry
 		if cur == nil {
 			b.evictOldestInactiveLocked()
 			cur = &agyWatchedSubagent{
-				subagentID:       subID,
-				parentToolCallID: strings.TrimSpace(spec.ParentToolCallID),
-				kind:             spec.Kind,
-				title:            strings.TrimSpace(spec.Title),
-				prompt:           strings.TrimSpace(spec.Description),
-				workerName:       strings.TrimSpace(spec.WorkerName),
-				conversationID:   strings.TrimSpace(spec.ConversationID),
-				startedAtMs:      nowMs,
-				active:           true,
-				lastStepIndex:    -1,
+				subagentID:        subID,
+				parentToolCallID:  strings.TrimSpace(spec.ParentToolCallID),
+				kind:              spec.Kind,
+				title:             strings.TrimSpace(spec.Title),
+				prompt:            strings.TrimSpace(spec.Description),
+				workerName:        strings.TrimSpace(spec.WorkerName),
+				conversationID:    strings.TrimSpace(spec.ConversationID),
+				startedAtMs:       nowMs,
+				watchState:        agyWatchRunning,
+				lastStepIndex:     -1,
+				lastReactivatedAt: now,
 			}
 			b.entries[subID] = cur
 			b.order = append(b.order, subID)
@@ -199,7 +265,11 @@ func (b *agySubagentTranscriptBridge) RegisterEntries(entries []agySubagentEntry
 				b.convToSubID[cur.conversationID] = subID
 			}
 		} else {
-			cur.active = true
+			if cur.watchState != agyWatchRunning {
+				cur.watchState = agyWatchRunning
+				cur.lastReactivatedAt = now
+				cur.parentNotifiedAt = time.Time{}
+			}
 			if cur.parentToolCallID == "" && strings.TrimSpace(spec.ParentToolCallID) != "" {
 				cur.parentToolCallID = strings.TrimSpace(spec.ParentToolCallID)
 				b.byParentTool[cur.parentToolCallID] = appendUniqueString(b.byParentTool[cur.parentToolCallID], subID)
@@ -248,11 +318,11 @@ func (b *agySubagentTranscriptBridge) BindFromToolOutput(parentToolCallID, outpu
 		}
 	}
 	for _, subID := range toDrain {
-		b.drainSingleSubagentHeld(subID)
+		b.drainSingleSubagentHeld(subID, false)
 	}
 }
 
-// ReactivateByConversationID 当父会话通过 `send_message` 唤醒已落盘的既有子代理时，
+// ReactivateByConversationID 当父会话通过 `send_message` 唤醒已收敛或已落盘的既有子代理时，
 // 重新激活该子代理的实时 transcript 采集，返回用于补发 `running` 状态更新的条目副本。
 func (b *agySubagentTranscriptBridge) ReactivateByConversationID(convID string) (*agySubagentEntry, bool) {
 	if b == nil {
@@ -275,8 +345,11 @@ func (b *agySubagentTranscriptBridge) ReactivateByConversationID(convID string) 
 	if slot == nil {
 		return nil, false
 	}
-	wasActive := slot.active
-	slot.active = true
+	wasRunning := slot.watchState == agyWatchRunning
+	slot.watchState = agyWatchRunning
+	slot.lastReactivatedAt = b.now()
+	slot.parentNotifiedAt = time.Time{}
+	slot.lastStepObservedAt = time.Time{}
 	b.ensurePollerLocked()
 	return &agySubagentEntry{
 		SubagentID:       slot.subagentID,
@@ -287,12 +360,12 @@ func (b *agySubagentTranscriptBridge) ReactivateByConversationID(convID string) 
 		Async:            true,
 		WorkerName:       slot.workerName,
 		ConversationID:   slot.conversationID,
-	}, !wasActive
+	}, !wasRunning
 }
 
 // ObserveParentNotificationText 解析父会话收到的 `<SYSTEM_MESSAGE>` 跨代理通知：
-// 若命中已知子代理 `sender=<convID>`，立刻排空其 transcript；若尚有未解析子代理且该 `convID`
-// 在白名单内存在合法 transcript 文件，则顺势完成绑定并排空。
+// 若命中已知子代理 `sender=<convID>`，登记父通知到达时刻并立刻排空其 transcript；若尚有未解析子代理且该 `convID`
+// 在白名单内存在合法 transcript 文件，则顺势完成绑定、登记到达时刻并排空。
 func (b *agySubagentTranscriptBridge) ObserveParentNotificationText(text string) {
 	if b == nil || strings.TrimSpace(text) == "" {
 		return
@@ -309,6 +382,7 @@ func (b *agySubagentTranscriptBridge) ObserveParentNotificationText(text string)
 	b.drainMu.Lock()
 	defer b.drainMu.Unlock()
 
+	now := b.now()
 	for _, sender := range senders {
 		if !isSafeAgyConversationID(sender) || (parentID != "" && sender == parentID) {
 			continue
@@ -320,22 +394,32 @@ func (b *agySubagentTranscriptBridge) ObserveParentNotificationText(text string)
 		}
 		knownSubID := b.convToSubID[sender]
 		hasUnresolved := b.hasUnresolvedActiveLocked()
+		if knownSubID != "" {
+			if slot := b.entries[knownSubID]; slot != nil {
+				slot.parentNotifiedAt = now
+			}
+		}
 		b.mu.Unlock()
 
 		if knownSubID != "" {
-			b.drainSingleSubagentHeld(knownSubID)
+			b.drainSingleSubagentHeld(knownSubID, false)
 			continue
 		}
 		if !hasUnresolved {
 			continue
 		}
 		if subID := b.bindRefForUnresolved(agySubagentRef{conversationID: sender}, agySubagentToolNone, "", "", ""); subID != "" {
-			b.drainSingleSubagentHeld(subID)
+			b.mu.Lock()
+			if slot := b.entries[subID]; slot != nil {
+				slot.parentNotifiedAt = now
+			}
+			b.mu.Unlock()
+			b.drainSingleSubagentHeld(subID, false)
 		}
 	}
 }
 
-// DrainAll 同步执行一轮完整的父 transcript 发现与全部活跃子代理 transcript 增量采集。
+// DrainAll 同步执行一轮完整的父 transcript 发现与全部受监控子代理 transcript 增量采集。
 func (b *agySubagentTranscriptBridge) DrainAll() {
 	if b == nil {
 		return
@@ -345,8 +429,8 @@ func (b *agySubagentTranscriptBridge) DrainAll() {
 	b.pollOnceHeld()
 }
 
-// DrainAndDeactivate 在子代理进入终态（idle/cancelled/failed）前执行最后一次同步排空，
-// 随后将这些条目标记为非活跃（保留偏移量与 step 游标以便后续 `send_message` 续接）。
+// DrainAndDeactivate 在子代理进入终态（父回合结算/显式取消/同步完成）前执行最后一次同步排空，
+// 随后将这些条目标记为停用（保留偏移量与 step 游标以便后续 `send_message` 续接）。
 func (b *agySubagentTranscriptBridge) DrainAndDeactivate(subagentIDs []string) {
 	if b == nil || len(subagentIDs) == 0 {
 		return
@@ -360,13 +444,13 @@ func (b *agySubagentTranscriptBridge) DrainAndDeactivate(subagentIDs []string) {
 		if subID == "" {
 			continue
 		}
-		b.drainSingleSubagentHeld(subID)
+		b.drainSingleSubagentHeld(subID, true)
 	}
 
 	b.mu.Lock()
 	for _, rawID := range subagentIDs {
 		if slot := b.entries[strings.TrimSpace(rawID)]; slot != nil {
-			slot.active = false
+			slot.watchState = agyWatchInactive
 		}
 	}
 	b.mu.Unlock()
@@ -432,7 +516,7 @@ func (b *agySubagentTranscriptBridge) ensurePollerLocked() {
 
 func (b *agySubagentTranscriptBridge) hasActiveSlotsLocked() bool {
 	for _, slot := range b.entries {
-		if slot != nil && slot.active {
+		if slot.isWatched() {
 			return true
 		}
 	}
@@ -441,7 +525,7 @@ func (b *agySubagentTranscriptBridge) hasActiveSlotsLocked() bool {
 
 func (b *agySubagentTranscriptBridge) hasUnresolvedActiveLocked() bool {
 	for _, slot := range b.entries {
-		if slot != nil && slot.active && slot.transcriptPath == "" {
+		if slot.isWatched() && slot.transcriptPath == "" {
 			return true
 		}
 	}
@@ -453,7 +537,7 @@ func (b *agySubagentTranscriptBridge) evictOldestInactiveLocked() {
 		return
 	}
 	for _, id := range b.order {
-		if slot := b.entries[id]; slot != nil && !slot.active {
+		if slot := b.entries[id]; slot != nil && slot.watchState == agyWatchInactive {
 			b.removeSlotLocked(id)
 			return
 		}
@@ -538,17 +622,17 @@ func (b *agySubagentTranscriptBridge) pollOnceHeld() {
 		b.mu.Unlock()
 		return
 	}
-	activeIDs := make([]string, 0, len(b.order))
+	watchedIDs := make([]string, 0, len(b.order))
 	for _, id := range b.order {
 		slot := b.entries[id]
-		if slot != nil && slot.active {
-			activeIDs = append(activeIDs, id)
+		if slot.isWatched() {
+			watchedIDs = append(watchedIDs, id)
 		}
 	}
 	b.mu.Unlock()
 
-	for _, id := range activeIDs {
-		b.drainSingleSubagentHeld(id)
+	for _, id := range watchedIDs {
+		b.drainSingleSubagentHeld(id, false)
 	}
 }
 
@@ -680,7 +764,7 @@ func (b *agySubagentTranscriptBridge) bindRefForUnresolved(
 	cleanWorker := strings.TrimSpace(workerName)
 	for _, id := range b.order {
 		slot := b.entries[id]
-		if slot == nil || !slot.active || slot.transcriptPath != "" {
+		if !slot.isWatched() || slot.transcriptPath != "" {
 			continue
 		}
 		if kind != agySubagentToolNone && slot.kind != kind {
@@ -735,7 +819,7 @@ func (b *agySubagentTranscriptBridge) discoverFromParentTranscriptHeld() {
 	reqOffset := b.parentOffset
 	earliestStartMs := int64(0)
 	for _, slot := range b.entries {
-		if slot != nil && slot.active && slot.transcriptPath == "" {
+		if slot.isWatched() && slot.transcriptPath == "" {
 			if earliestStartMs == 0 || slot.startedAtMs < earliestStartMs {
 				earliestStartMs = slot.startedAtMs
 			}
@@ -872,17 +956,18 @@ func (b *agySubagentTranscriptBridge) consumeParentTranscriptLineHeld(rawLine []
 	}
 }
 
-func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string) {
+func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string, forceDrain bool) {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
 		return
 	}
 	slot := b.entries[subID]
-	if slot == nil {
+	if slot == nil || (!forceDrain && !slot.isWatched()) {
 		b.mu.Unlock()
 		return
 	}
+	watchState := slot.watchState
 	path := slot.transcriptPath
 	convID := slot.conversationID
 	reqOffset := slot.offset
@@ -907,12 +992,20 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string) {
 			slot.transcriptPath = resolvedPath
 			slot.isCompactFormat = isCompact
 		}
+		watchState = slot.watchState
 		path = slot.transcriptPath
 		reqOffset = slot.offset
 		b.mu.Unlock()
 	}
 	if path == "" {
 		return
+	}
+
+	// 热观察（IDLE_WARM_WATCH）常规拍采用 O(1) Lstat 字节长度探测，文件未增长时直接跳过 Open/ReadAll。
+	if !forceDrain && watchState == agyWatchIdleWarm {
+		if size, exists, statErr := b.tailer.StatSize(path); statErr == nil && (!exists || size == reqOffset) {
+			return
+		}
 	}
 
 	parentConvID := ""
@@ -933,10 +1026,15 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string) {
 			return
 		}
 		if !exists || (len(data) == 0 && nextOffset == reqOffset) {
-			return
+			break
 		}
 
-		var outEvents []contracts.CanonicalEvent
+		now := b.now()
+		var (
+			outEvents           []contracts.CanonicalEvent
+			reactivatedRunning  bool
+			stateChangeCallback func(subagentID, newState, idleReason string, nowMs int64)
+		)
 		b.mu.Lock()
 		if b.closed {
 			b.mu.Unlock()
@@ -953,11 +1051,30 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string) {
 		}
 		cur.offset = nextOffset
 		lines := splitBufferedJSONLLines(&cur.lineBuf, &cur.skipOversized, data)
+		parsedAnyStep := false
 		for _, rawLine := range lines {
-			outEvents = append(outEvents, parseChildTranscriptLineLocked(cur, rawLine, parentConvID)...)
+			evs, parsed := parseChildTranscriptLineWithStepLocked(cur, rawLine, parentConvID)
+			if parsed {
+				parsedAnyStep = true
+			}
+			outEvents = append(outEvents, evs...)
+		}
+		if parsedAnyStep {
+			cur.lastStepObservedAt = now
+			if cur.watchState == agyWatchIdleWarm && !forceDrain {
+				cur.watchState = agyWatchRunning
+				cur.lastReactivatedAt = now
+				cur.parentNotifiedAt = time.Time{}
+				reactivatedRunning = true
+				stateChangeCallback = b.onStateChange
+			}
 		}
 		b.mu.Unlock()
 
+		// 热观察复燃回 running 时严格先发 SubagentUpdated(running)，再按序发射新步骤事件。
+		if reactivatedRunning && stateChangeCallback != nil {
+			stateChangeCallback(subID, "running", "", now.UnixMilli())
+		}
 		if b.emitFn != nil {
 			for _, ev := range outEvents {
 				b.emitFn(ev)
@@ -966,18 +1083,73 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string) {
 
 		reqOffset = nextOffset
 		if int64(len(data)) < maxAgyTranscriptReadChunkBytes {
-			return
+			break
 		}
+	}
+
+	if forceDrain {
+		return
+	}
+
+	// 单实例双通道静默收敛判定（严格在 drainMu 下且释放 mu 后触发回调）：
+	//   - 通道 A（父通知快通道，默认 400ms）：父会话已收到该子代理 sender 汇报且无未完工具/内部异步；
+	//   - 通道 B（本地尾步通道，默认 1200ms）：子代理末步为无工具纯正文回复且无未完工具/内部异步（阻断形态 D 内部定时误判）。
+	now := b.now()
+	var (
+		transitionedIdle    bool
+		stateChangeCallback func(subagentID, newState, idleReason string, nowMs int64)
+	)
+	b.mu.Lock()
+	if !b.closed {
+		if cur := b.entries[subID]; cur != nil && cur.watchState == agyWatchRunning &&
+			len(cur.pendingTools) == 0 && cur.pendingInternalAsync == 0 && !cur.lastStepObservedAt.IsZero() {
+			parentQuiesce := b.parentNotifiedQuiesce
+			if parentQuiesce <= 0 {
+				parentQuiesce = defaultAgyParentNotifiedQuiesce
+			}
+			localQuiesce := b.localTailQuiesce
+			if localQuiesce <= 0 {
+				localQuiesce = defaultAgyLocalTailQuiesce
+			}
+			shouldConverge := false
+			if !cur.parentNotifiedAt.IsZero() && !cur.parentNotifiedAt.Before(cur.lastReactivatedAt) {
+				anchor := cur.lastStepObservedAt
+				if cur.parentNotifiedAt.After(anchor) {
+					anchor = cur.parentNotifiedAt
+				}
+				if now.Sub(anchor) >= parentQuiesce {
+					shouldConverge = true
+				}
+			}
+			if !shouldConverge && cur.lastStepKind == "planner_text" && now.Sub(cur.lastStepObservedAt) >= localQuiesce {
+				shouldConverge = true
+			}
+			if shouldConverge {
+				cur.watchState = agyWatchIdleWarm
+				transitionedIdle = true
+				stateChangeCallback = b.onStateChange
+			}
+		}
+	}
+	b.mu.Unlock()
+
+	if transitionedIdle && stateChangeCallback != nil {
+		stateChangeCallback(subID, "idle", "completed", now.UnixMilli())
 	}
 }
 
 func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, parentConvID string) []contracts.CanonicalEvent {
+	evs, _ := parseChildTranscriptLineWithStepLocked(slot, rawLine, parentConvID)
+	return evs
+}
+
+func parseChildTranscriptLineWithStepLocked(slot *agyWatchedSubagent, rawLine []byte, parentConvID string) ([]contracts.CanonicalEvent, bool) {
 	var line agyTranscriptLine
 	if err := json.Unmarshal(rawLine, &line); err != nil {
-		return nil
+		return nil, false
 	}
 	if line.StepIndex <= slot.lastStepIndex {
-		return nil
+		return nil, false
 	}
 	slot.lastStepIndex = line.StepIndex
 
@@ -1015,11 +1187,13 @@ func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, pa
 			})
 		}
 
+		dispatchedTools := 0
 		for i, tc := range line.ToolCalls {
 			toolName := strings.TrimSpace(tc.Name)
 			if toolName == "" {
 				continue
 			}
+			dispatchedTools++
 			normName := normalizeHeuristicToolName(toolName)
 			argsJSON := normalizeAgyTranscriptToolArgs(tc.Args, slot.isCompactFormat)
 			if normName == "send_message" {
@@ -1040,10 +1214,13 @@ func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, pa
 			}
 
 			tcID := fmt.Sprintf("agy-step-%d-tc-%d", line.StepIndex, i)
+			isInternalAsync, isCommandTool := classifyAgyChildToolAsyncNature(normName, argsJSON)
 			slot.pendingTools = append(slot.pendingTools, agyPendingTranscriptTool{
-				toolCallID:  tcID,
-				toolName:    toolName,
-				startedAtMs: stepTsMs,
+				toolCallID:      tcID,
+				toolName:        toolName,
+				startedAtMs:     stepTsMs,
+				isInternalAsync: isInternalAsync,
+				isCommandTool:   isCommandTool,
 			})
 			events = append(events, contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventToolCallStarted,
@@ -1057,7 +1234,8 @@ func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, pa
 			})
 		}
 
-		if content := strings.TrimSpace(line.Content); content != "" {
+		content := strings.TrimSpace(line.Content)
+		if content != "" {
 			events = append(events, contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventTextDelta,
 				ItemID:           fmt.Sprintf("agy-step-%d-text", line.StepIndex),
@@ -1067,8 +1245,16 @@ func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, pa
 				TimestampUnixMs:  stepTsMs,
 			})
 		}
+		if dispatchedTools > 0 {
+			slot.lastStepKind = "planner_tools"
+		} else if content != "" || strings.TrimSpace(line.Thinking) != "" {
+			slot.lastStepKind = "planner_text"
+		} else {
+			slot.lastStepKind = "planner_empty"
+		}
 
 	case "GENERIC":
+		slot.lastStepKind = "generic"
 		var pending agyPendingTranscriptTool
 		hasPending := false
 		if len(slot.pendingTools) > 0 {
@@ -1077,7 +1263,7 @@ func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, pa
 			hasPending = true
 		}
 		if hasPending && pending.skipResult {
-			return nil
+			return nil, true
 		}
 		tcID := pending.toolCallID
 		toolName := pending.toolName
@@ -1091,6 +1277,13 @@ func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, pa
 		}
 		isErr := strings.EqualFold(strings.TrimSpace(line.Status), "ERROR") ||
 			(line.ExitCode != nil && *line.ExitCode != 0)
+		if !isErr && hasPending {
+			if pending.isInternalAsync {
+				slot.pendingInternalAsync++
+			} else if pending.isCommandTool && isAgyChildCommandBackgroundedOutput(body) {
+				slot.pendingInternalAsync++
+			}
+		}
 		events = append(events, contracts.CanonicalEvent{
 			Kind:             contracts.CanonicalEventToolCallCompleted,
 			ToolCallID:       tcID,
@@ -1104,17 +1297,22 @@ func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, pa
 		})
 
 	case "SYSTEM_MESSAGE":
+		slot.lastStepKind = "system_message"
 		// step_index == 0 为初始委派任务指令，前端 SubagentConversationView 已由父工具 Prompt 展示，避免重复双气泡。
 		if line.StepIndex == 0 {
-			return nil
+			return nil, true
+		}
+		// 任意后续 SYSTEM_MESSAGE（含内部定时器唤醒或后台命令完成通知）均消费一层挂起的内部异步等待计数。
+		if slot.pendingInternalAsync > 0 {
+			slot.pendingInternalAsync--
 		}
 		sender, body, ok := extractAgySystemMessagePayload(line.Content)
 		if !ok || strings.TrimSpace(body) == "" {
-			return nil
+			return nil, true
 		}
 		// 仅透出具备合法会话 ID 的父会话或同级代理发来的跟进消息，过滤带 `/task-*` 等后缀的内部后台命令/定时通知。
 		if sender == "" || !isSafeAgyConversationID(sender) {
-			return nil
+			return nil, true
 		}
 		events = append(events, contracts.CanonicalEvent{
 			Kind:                contracts.CanonicalEventSubagentMessage,
@@ -1125,7 +1323,55 @@ func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, pa
 			TimestampUnixMs:     stepTsMs,
 		})
 	}
-	return events
+	return events, true
+}
+
+func classifyAgyChildToolAsyncNature(normName, argsJSON string) (isInternalAsync bool, isCommandTool bool) {
+	switch normName {
+	case "schedule":
+		obj := decodeJSONObject(argsJSON)
+		if len(obj) > 0 && readJSONBoolField(obj, "IsDaemon", "is_daemon", "isDaemon") {
+			return false, false
+		}
+		return true, false
+	case "invoke_subagent":
+		return true, false
+	case "swarm":
+		obj := decodeJSONObject(argsJSON)
+		if strings.EqualFold(readJSONStringField(obj, "action", "Action"), "add") {
+			return true, false
+		}
+		return false, false
+	case "run_command", "bash", "shell", "execute_command", "exec_command":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func isAgyChildCommandBackgroundedOutput(body string) bool {
+	lower := strings.ToLower(strings.TrimSpace(body))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "running in the background") ||
+		strings.Contains(lower, "background task") ||
+		strings.Contains(lower, "backgrounded") ||
+		(strings.Contains(lower, "taskid") && !strings.Contains(lower, "exit code"))
+}
+
+func readJSONBoolField(obj map[string]json.RawMessage, keys ...string) bool {
+	for _, key := range keys {
+		raw, ok := obj[key]
+		if !ok {
+			continue
+		}
+		var b bool
+		if err := json.Unmarshal(raw, &b); err == nil {
+			return b
+		}
+	}
+	return false
 }
 
 // ==============================

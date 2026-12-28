@@ -139,6 +139,16 @@ type SessionActor struct {
 	bgReconcileOnExit             atomic.Bool                     // 标记主循环退出时需在排空后触发 ReconcileSessionHarnessClosed
 	bgPendingUpdates              atomic.Int32                    // 队列中尚未落盘的 Updated 操作数（用于消除休眠判定微竞态）
 	liveObservedTaskIDs           map[string]struct{}             // 仅由主循环维护的已观测活跃外部任务 ID 集
+	observedTasks                 map[string]observedTaskTrack    // 仅由主循环维护的外部/后台任务元数据追踪表（用于 WAITING_ASYNC 5 条件判定，BUG 0195）
+	lastMainActivityMs            int64                           // 最近一次父主线（subagent_id==""）思考/正文/工具活动时间戳（Unix ms）
+	lastMainEventKind             mainActivityKind                // 最近一次父主线活动类别（区分正文 2.5s 与工具完成 4.0s 防抖）
+	turnDispatchedAsyncWaiter     bool                            // 本活跃回合是否已派发或观测到阻断型异步等待物
+	foregroundPhase               corev1.SessionForegroundPhase   // 当前权威前景静默阶段（IDLE / ACTIVE / WAITING_DECISION / WAITING_ASYNC）
+	asyncWaitSummary              *corev1.SessionAsyncWaitSummary // 处于 WAITING_ASYNC 时的活跃等待物汇总
+	asyncQuiesceTimer             *time.Timer                     // 一次性前景静默防抖计时器（仅由 Actor 主循环读写）
+	asyncQuiesceTimerCh           <-chan time.Time                // 静默防抖到期通道（空时为 nil，不触发 select）
+	asyncQuiesceTextDelay         time.Duration                   // 可选测试覆写：正文静默防抖阈值（<=0 使用默认 2.5s）
+	asyncQuiesceToolDelay         time.Duration                   // 可选测试覆写：工具完成静默防抖阈值（<=0 使用默认 4.0s）
 	workspaceCheckpointer         contracts.WorkspaceCheckpointer
 	rollbackFactory               contracts.RollbackCoordinatorFactory
 	rollback                      contracts.SessionRollbackCoordinator
@@ -164,7 +174,8 @@ type SessionActor struct {
 	activeToolCalls          map[string]struct{}                         // 当前轮次在途执行中的工具调用复合键（subagentID + "\x00" + toolCallID）集合（用于安全边界判定）
 	toolStartUnixMs          map[string]int64                            // 当前轮次各工具调用首次进入流式/执行阶段的毫秒时间戳（用于校准完整端到端耗时）
 	boundApprovalToolCallIDs map[string]string                           // 当前轮次已绑定到上游真实 ToolCallID 的外部审批映射（approvalID -> toolCallID），避免并发同名调用冲突
-	harnessApprovalIDs       map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
+	harnessApprovalIDs         map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
+	pendingExternalApprovalIDs map[string]struct{}                         // 当前轮次挂起的外部受控工具待审批 ID 集合（零 I/O 判定 WAITING_DECISION）
 	approvalExecutions       map[string]*corev1.ApprovalExecution        // 审批副作用执行权威状态表（仅由 Actor 主循环独占读写，BUG 0107）
 	runtimeStateRev          uint64                                      // 权威 SessionRuntimeState 单调递增修订号（仅由 Actor 主循环独占读写，BUG 0112）
 	reopeningHarness         bool                                        // 标记是否正在后台异步重建 HarnessSession（仅由 Actor 主循环独占读写，BUG 0112）
@@ -221,8 +232,9 @@ type SessionActor struct {
 	userRenamedMirror  bool                        // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
 	capsMirror          *corev1.HarnessCapabilities // 当前生效能力位图镜像（供跨协程无竞态查询）
 	activePlansMirror   []*corev1.SessionPlanSnapshot // 当前活跃执行计划只读排序镜像（供跨协程唤醒驱动与快照免阻塞读取，design/0075）
-	approvalExecsMirror []*corev1.ApprovalExecution // 审批副作用执行状态只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0107）
-	runtimeStateMirror   *corev1.SessionRuntimeState // 权威 SessionRuntimeState 只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0112）
+	approvalExecsMirror     []*corev1.ApprovalExecution      // 审批副作用执行状态只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0107）
+	runtimeStateMirror      *corev1.SessionRuntimeState      // 权威 SessionRuntimeState 只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0112）
+	externalSubagentsMirror []*corev1.ExternalSubagentSnapshot // 活跃外部子代理只读镜像（供 GetSessionSnapshot 跨回合实况读取，BUG 0195）
 	pendingArchiveMirror *pendingTurnEndArchive      // 当前单轮回合结束归档预约只读镜像（不含回调，供 MCP 工具幂等查询）
 	lastHibernateDone    chan struct{}               // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
 	reopenDone          chan struct{}               // 当前后台异步重建 HarnessSession 的完成信号通道（供 EnsureHarness 等待收敛，避免并发双开）
@@ -433,6 +445,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		quotaObserver:                 cfg.QuotaObserver,
 		bgSink:                        cfg.BackgroundSink,
 		liveObservedTaskIDs:           make(map[string]struct{}),
+		observedTasks:                 make(map[string]observedTaskTrack),
 		workspaceCheckpointer:         cfg.WorkspaceCheckpointer,
 		rollbackFactory:               cfg.RollbackFactory,
 		harness:                       cfg.Harness,
@@ -447,6 +460,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		toolStartUnixMs:               make(map[string]int64),
 		boundApprovalToolCallIDs:      make(map[string]string),
 		harnessApprovalIDs:            make(map[string]struct{}),
+		pendingExternalApprovalIDs:    make(map[string]struct{}),
 		approvalExecutions:            make(map[string]*corev1.ApprovalExecution),
 		earlyCanceledApprovals:        make(map[string]earlyApprovalCancel),
 		externalSubagents:             make(map[string]*corev1.ExternalSubagentSnapshot),
@@ -532,6 +546,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 			actor.externalSubagents[snap.GetSubagentId()] = proto.Clone(snap).(*corev1.ExternalSubagentSnapshot)
 		}
 	}
+	actor.syncExternalSubagentsMirror()
 	initPlans := cfg.InitialPlans
 	if initPlans == nil && cfg.Store != nil && strings.TrimSpace(rec.SessionID) != "" {
 		if ps, ok := cfg.Store.(contracts.PlanStore); ok && ps != nil {
@@ -590,7 +605,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		registerSinkSessionSecret(cfg.BackgroundSink, rec.SessionID, cfg.InitialMCPToken)
 	}
 	actor.delivery.init(cfg.Store, cfg.DeliverySettings)
-	actor.buildRuntimeStateLocked()
+	actor.evaluateForegroundPhaseLocked(time.Now().UnixMilli(), false)
 	if cfg.Harness != nil {
 		actor.startHarnessEventPump(cfg.Harness.Events())
 	}
@@ -1968,6 +1983,7 @@ func (a *SessionActor) loop() {
 			a.nativeTools.Reset()
 		}
 		a.stopWorkspaceSyncTimer()
+		a.stopAsyncQuiesceTimer()
 		a.finishReopenWaiter()
 		a.shutdownBgQueueInLoop()
 		close(a.doneCh)
@@ -2067,6 +2083,8 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 			a.workspaceSyncTimer = nil
 			a.workspaceSyncTimerCh = nil
 			a.handleWorkspaceSyncSignal()
+		case <-a.asyncQuiesceTimerCh:
+			a.handleAsyncQuiesceTimerFired()
 		case req := <-a.attachCh:
 			req.respCh <- a.handleAttach(req)
 		case d := <-a.detachCh:

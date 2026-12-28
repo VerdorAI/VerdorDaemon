@@ -37,22 +37,39 @@ func (a *SessionActor) buildRuntimeStateLocked() *corev1.SessionRuntimeState {
 	if a.pendingArchive != nil {
 		turnEndArchiveAction = a.pendingArchive.worktreeAction
 	}
+	var asyncWaitClone *corev1.SessionAsyncWaitSummary
+	if a.asyncWaitSummary != nil {
+		asyncWaitClone = proto.Clone(a.asyncWaitSummary).(*corev1.SessionAsyncWaitSummary)
+	}
+	foregroundPhase := a.foregroundPhase
+	if foregroundPhase == corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_UNSPECIFIED {
+		if a.waitingForDecision || a.hasPendingApprovalsFast() {
+			foregroundPhase = corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_WAITING_DECISION
+		} else if a.session.ActiveTurnID != "" && a.session.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING {
+			foregroundPhase = corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_ACTIVE
+		} else {
+			foregroundPhase = corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_IDLE
+		}
+	}
 	state := &corev1.SessionRuntimeState{
-		Revision:              a.runtimeStateRev,
-		ActiveTurnId:          a.session.ActiveTurnID,
-		TurnStatus:            a.session.TurnStatus,
-		WaitingForDecision:    a.waitingForDecision,
-		WaitingDecisionTurnId: a.waitingDecisionTurnID,
-		HarnessState:          a.resolveHarnessRuntimeState(),
-		ModeSwitchPending:     a.pendingModeSwitch != nil,
-		WorkspaceSyncPending:  a.pendingWorkspaceSync != nil,
-		InterruptPending:      a.drainingTurnID != "",
-		Queue:                 a.delivery.snapshot(),
-		ApprovalExecutions:    a.SnapshotApprovalExecutions(),
+		Revision:               a.runtimeStateRev,
+		ActiveTurnId:           a.session.ActiveTurnID,
+		TurnStatus:             a.session.TurnStatus,
+		WaitingForDecision:     a.waitingForDecision,
+		WaitingDecisionTurnId:  a.waitingDecisionTurnID,
+		HarnessState:           a.resolveHarnessRuntimeState(),
+		ModeSwitchPending:      a.pendingModeSwitch != nil,
+		WorkspaceSyncPending:   a.pendingWorkspaceSync != nil,
+		InterruptPending:       a.drainingTurnID != "",
+		Queue:                  a.delivery.snapshot(),
+		ApprovalExecutions:     a.SnapshotApprovalExecutions(),
 		TurnEndArchivePending:  turnEndArchivePending,
 		TurnEndArchiveAction:   turnEndArchiveAction,
 		PromptSuggestion:       a.promptSuggestion,
 		PromptSuggestionTurnId: a.promptSuggestionTurnID,
+		ForegroundPhase:        foregroundPhase,
+		AsyncWait:              asyncWaitClone,
+		LastMainActivityUnixMs: a.lastMainActivityMs,
 	}
 	a.metaMu.Lock()
 	a.runtimeStateMirror = proto.Clone(state).(*corev1.SessionRuntimeState)
@@ -98,11 +115,16 @@ func (a *SessionActor) SnapshotRuntimeState() *corev1.SessionRuntimeState {
 	if a.waking.Load() {
 		harnessState = corev1.HarnessRuntimeState_HARNESS_RUNTIME_STATE_WAKING
 	}
+	fallbackPhase := corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_IDLE
+	if activeTurnID != "" {
+		fallbackPhase = corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_ACTIVE
+	}
 	return &corev1.SessionRuntimeState{
 		Revision:           0,
 		ActiveTurnId:       activeTurnID,
 		HarnessState:       harnessState,
 		ApprovalExecutions: a.SnapshotApprovalExecutions(),
+		ForegroundPhase:    fallbackPhase,
 	}
 }
 

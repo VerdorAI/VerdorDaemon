@@ -150,8 +150,11 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 				TimestampUnixMs: nowMs,
 			})
 		}
-		if s.agyAdapter != nil && strings.TrimSpace(msg) != "" {
-			s.agyAdapter.OnScheduleNotificationText(msg)
+		if strings.TrimSpace(msg) != "" {
+			if s.agyAdapter != nil {
+				s.agyAdapter.OnScheduleNotificationText(msg)
+			}
+			s.observeAgySubagentNotificationText(msg)
 		}
 		s.emit(contracts.CanonicalEvent{
 			Kind:              contracts.CanonicalEventSystemNotice,

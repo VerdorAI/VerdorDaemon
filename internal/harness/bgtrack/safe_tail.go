@@ -105,6 +105,44 @@ func (t *SafeFileTailer) AllowedRoots() []string {
 	return out
 }
 
+// StatSize 在白名单根与 `os.OpenRoot` 安全边界内以 O(1) `Lstat` 查询目标常规文件的当前字节大小，
+// 不执行文件打开或内容读取，供热观察（IDLE_WARM_WATCH）阶段低开销探测日志增长。
+func (t *SafeFileTailer) StatSize(targetPath string) (size int64, exists bool, err error) {
+	if t == nil {
+		return 0, false, fmt.Errorf("%w: nil tailer", ErrUnsafeLogPath)
+	}
+	canonicalRoot, rel, err := t.resolveRootAndRel(targetPath)
+	if err != nil {
+		return 0, false, err
+	}
+	root, err := os.OpenRoot(canonicalRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("open allowed root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	if ok, err := verifySafeRelSegments(root, rel); err != nil {
+		return 0, false, err
+	} else if !ok {
+		return 0, false, nil
+	}
+
+	info, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("%w: lstat target: %v", ErrUnsafeLogPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return 0, false, fmt.Errorf("%w: target is not a regular file (mode=%s)", ErrUnsafeLogPath, info.Mode().String())
+	}
+	return info.Size(), true, nil
+}
+
 // ReadDelta 从白名单根内的常规文件 targetPath 自偏移 fromOffset 起读取至多 maxBytes 字节增量数据。
 //
 // 安全与边界语义：

@@ -165,6 +165,7 @@ type acpSession struct {
 	nativeSubagentsActive   bool                                        // 一旦收到真实 L1 subagent_update 即置 true，用于压制同会话 L2 虚拟条目防双卡片
 	toolCallToL1Child       map[string]string                           // 父 toolCallId 到已关联 L1 子会话 ID 的映射表（用于 L1/L2 去重）
 	metaSubagents           map[string]struct{}                         // 已宣告过的 L2 虚拟子代理 ID（"meta:<tcID>"）集合
+	activeMetaSubagents     map[string]string                           // 当前仍处于运行态的 L2 虚拟子代理映射（virtualID -> parentTCID），回合结算时统一收敛
 	agySubagents            *agySubagentTracker                         // Antigravity 工具派生子代理的实时生命周期追踪器（受 mu 保护）
 	agySubagentBridge       *agySubagentTranscriptBridge                // Antigravity 子代理 transcript 实时采集桥（受自身 drainMu/mu 保护，严禁在 s.mu 内阻塞）
 	agySubagentPollInterval time.Duration                               // 可选：测试覆盖子代理 transcript 轮询间隔；<=0 采用默认值 250ms
@@ -815,12 +816,43 @@ func (s *acpSession) settleTurnWithOptions(
 			s.activeTurn = nil
 			s.promptGroup = nil
 		}
+		nowMs := time.Now().UnixMilli()
 		var agySubSettleEvents []contracts.CanonicalEvent
 		if s.agySubagents != nil {
-			agySubSettleEvents = s.agySubagents.onTurnSettledLocked(status, time.Now().UnixMilli())
+			agySubSettleEvents = s.agySubagents.onTurnSettledLocked(status, nowMs)
+		}
+		var metaSubSettleEvents []contracts.CanonicalEvent
+		if len(s.activeMetaSubagents) > 0 {
+			metaState := "idle"
+			metaReason := "end_turn"
+			switch status {
+			case corev1.TurnStatus_TURN_STATUS_ABORTED:
+				metaState = "cancelled"
+				metaReason = "cancelled"
+			case corev1.TurnStatus_TURN_STATUS_FAILED:
+				metaState = "failed"
+				metaReason = "error"
+			}
+			for virtID, parentTCID := range s.activeMetaSubagents {
+				metaSubSettleEvents = append(metaSubSettleEvents, contracts.CanonicalEvent{
+					Kind:               contracts.CanonicalEventSubagentUpdated,
+					SubagentID:         virtID,
+					ParentToolCallID:   parentTCID,
+					RecognitionTier:    "meta_transcript",
+					SubagentState:      metaState,
+					SubagentIdleReason: metaReason,
+					SubagentCanCancel:  false,
+					TimestampUnixMs:    nowMs,
+				})
+			}
+			clear(s.activeMetaSubagents)
 		}
 		s.mu.Unlock()
 		for _, subEv := range agySubSettleEvents {
+			subEv.TurnID = turn.id
+			s.emit(subEv)
+		}
+		for _, subEv := range metaSubSettleEvents {
 			subEv.TurnID = turn.id
 			s.emit(subEv)
 		}
@@ -1901,14 +1933,40 @@ func (s *acpSession) isAntigravitySession() bool {
 
 func (s *acpSession) ensureAgySubagentBridgeLocked() *agySubagentTranscriptBridge {
 	if s.agySubagentBridge == nil && !s.closing && !s.closed {
-		s.agySubagentBridge = newAgySubagentTranscriptBridge(
+		bridge := newAgySubagentTranscriptBridge(
 			effectiveAgyAllowedLogRoots(s.allowedLogRoots, s.workspaceRoot, s.effectiveCWD),
 			s.ExternalSessionID,
 			s.emit,
 			s.agySubagentPollInterval,
 		)
+		bridge.SetStateChangeCallback(s.handleAgySubagentWatchStateChanged)
+		s.agySubagentBridge = bridge
 	}
 	return s.agySubagentBridge
+}
+
+// handleAgySubagentWatchStateChanged 承接 transcript 采集桥的单实例状态切换回调（running ⇄ idle）。
+// 严格遵守锁序 `bridge.drainMu ≺ s.mu`，绝不在回调内反调 bridge.Drain*。
+func (s *acpSession) handleAgySubagentWatchStateChanged(subID, newState, idleReason string, nowMs int64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closing || s.closed || s.agySubagents == nil {
+		s.mu.Unlock()
+		return
+	}
+	var events []contracts.CanonicalEvent
+	switch newState {
+	case "idle":
+		events = s.agySubagents.markIdleLocked(subID, idleReason, nowMs)
+	case "running":
+		events = s.agySubagents.markRunningLocked(subID, nowMs)
+	}
+	s.mu.Unlock()
+	for _, ev := range events {
+		s.emit(ev)
+	}
 }
 
 func (s *acpSession) observeAgySubagentToolStart(
@@ -2017,13 +2075,13 @@ func (s *acpSession) drainAndDeactivateActiveAgySubagents() {
 	}
 	s.mu.Lock()
 	bridge := s.agySubagentBridge
-	var activeIDs []string
+	var knownIDs []string
 	if s.agySubagents != nil {
-		activeIDs = s.agySubagents.activeIDsLocked()
+		knownIDs = s.agySubagents.allKnownIDsLocked()
 	}
 	s.mu.Unlock()
-	if bridge != nil && len(activeIDs) > 0 {
-		bridge.DrainAndDeactivate(activeIDs)
+	if bridge != nil && len(knownIDs) > 0 {
+		bridge.DrainAndDeactivate(knownIDs)
 	}
 }
 

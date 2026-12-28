@@ -226,6 +226,26 @@ enum TurnStatus {
   TURN_STATUS_FAILED = 4;
 }
 
+// SessionForegroundPhase separates foreground conversational activity from transport-level active turns (BUG 0195).
+enum SessionForegroundPhase {
+  SESSION_FOREGROUND_PHASE_UNSPECIFIED = 0;
+  SESSION_FOREGROUND_PHASE_IDLE = 1;
+  SESSION_FOREGROUND_PHASE_ACTIVE = 2;
+  SESSION_FOREGROUND_PHASE_WAITING_DECISION = 3;
+  SESSION_FOREGROUND_PHASE_WAITING_ASYNC = 4;
+}
+
+// SessionAsyncWaitSummary summarizes active turn-blocking asynchronous waiters while foreground output is quiescent.
+message SessionAsyncWaitSummary {
+  uint32 active_subagent_count = 1;
+  uint32 active_schedule_count = 2;
+  uint32 active_command_count = 3;
+  string primary_subagent_id = 4;
+  string primary_task_id = 5;
+  string primary_title = 6;
+  int64 waiting_since_unix_ms = 7;
+}
+
 // SessionControlMode governs who currently owns interactive input and orchestration control of a session.
 enum SessionControlMode {
   SESSION_CONTROL_MODE_UNSPECIFIED = 0;

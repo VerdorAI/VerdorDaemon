@@ -750,14 +750,39 @@ func (s *antigravityStreamSession) consumeToolCallMeta(toolCallID string) (strin
 
 func (s *antigravityStreamSession) ensureAgySubagentBridgeLocked() *agySubagentTranscriptBridge {
 	if s.agySubagentBridge == nil && !s.closing && !s.closed {
-		s.agySubagentBridge = newAgySubagentTranscriptBridge(
+		bridge := newAgySubagentTranscriptBridge(
 			effectiveAgyAllowedLogRoots(s.allowedLogRoots, s.workspaceRoot, s.effectiveCWD),
 			s.ExternalSessionID,
 			s.emit,
 			s.agySubagentPollInterval,
 		)
+		bridge.SetStateChangeCallback(s.handleAgySubagentWatchStateChanged)
+		s.agySubagentBridge = bridge
 	}
 	return s.agySubagentBridge
+}
+
+// handleAgySubagentWatchStateChanged 承接 stream-json 子代理 transcript 采集桥的单实例运行态收敛回调。
+func (s *antigravityStreamSession) handleAgySubagentWatchStateChanged(subID, newState, idleReason string, nowMs int64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closing || s.closed || s.agySubagents == nil {
+		s.mu.Unlock()
+		return
+	}
+	var events []contracts.CanonicalEvent
+	switch newState {
+	case "idle":
+		events = s.agySubagents.markIdleLocked(subID, idleReason, nowMs)
+	case "running":
+		events = s.agySubagents.markRunningLocked(subID, nowMs)
+	}
+	s.mu.Unlock()
+	for _, ev := range events {
+		s.emit(ev)
+	}
 }
 
 func (s *antigravityStreamSession) observeAgySubagentToolStart(tcID, toolName, inputJSON, subID string, nowMs int64) {
@@ -856,13 +881,13 @@ func (s *antigravityStreamSession) drainAndDeactivateActiveAgySubagents() {
 	}
 	s.mu.Lock()
 	bridge := s.agySubagentBridge
-	var activeIDs []string
+	var knownIDs []string
 	if s.agySubagents != nil {
-		activeIDs = s.agySubagents.activeIDsLocked()
+		knownIDs = s.agySubagents.allKnownIDsLocked()
 	}
 	s.mu.Unlock()
-	if bridge != nil && len(activeIDs) > 0 {
-		bridge.DrainAndDeactivate(activeIDs)
+	if bridge != nil && len(knownIDs) > 0 {
+		bridge.DrainAndDeactivate(knownIDs)
 	}
 }
 

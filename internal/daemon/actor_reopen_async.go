@@ -147,7 +147,9 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 	a.activeMCPToken = ""
 	if oldHarness != nil {
 		a.scheduleReconcileHarnessClosed("harness_closed", true)
+		a.convergeExternalSubagentsOnHarnessClosed(context.Background(), "harness_closed")
 	}
+	a.evaluateForegroundPhaseLocked(time.Now().UnixMilli(), false)
 	a.publishRuntimeStateChanged()
 
 	recSnapshot := a.session

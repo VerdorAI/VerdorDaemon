@@ -112,7 +112,8 @@ type codexSession struct {
 	toolStartTimes      map[string]time.Time
 	planMarkdownBufs    map[string]*strings.Builder // 按 ToolCallSlotKey(subID, itemID) 缓冲实验性 item/plan/delta 正文（design/0075）
 	collabSubagentIDs   map[string]string           // collabAgentToolCall item.ID -> 稳定的规范 SubagentID，防止 started/completed 双 ID 分裂
-	collabThreadToSubID map[string]string // Codex 子代理 threadId -> 规范 SubagentID，用于精准隔离路由子线程流式事件
+	collabSubagentSeen  map[string]struct{}         // 已宣告过初始标题的 Codex 子代理集合，防止后续 wait/send_input 覆写原标题
+	collabThreadToSubID map[string]string           // Codex 子代理 threadId -> 规范 SubagentID，用于精准隔离路由子线程流式事件
 	pendingApprovals    map[string]codexPendingServerReq
 	compactWaitCh       chan struct{}
 
@@ -914,8 +915,12 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 		var p codexTurnNotification
 		if json.Unmarshal(rawParams, &p) == nil && strings.TrimSpace(p.Turn.ID) != "" {
 			srvTurn := strings.TrimSpace(p.Turn.ID)
+			childTID := strings.TrimSpace(p.ThreadID)
+			childSubID := ""
 			s.stateMu.Lock()
-			if s.activeTurnID != "" && s.serverTurnID == "" && (p.ThreadID == "" || p.ThreadID == s.threadID) {
+			if childTID != "" && childTID != s.threadID {
+				childSubID = s.collabThreadToSubID[childTID]
+			} else if s.activeTurnID != "" && s.serverTurnID == "" && (childTID == "" || childTID == s.threadID) {
 				s.serverTurnID = srvTurn
 				s.lastServerTurnID = srvTurn
 				s.lastHostTurnID = s.activeTurnID
@@ -925,6 +930,14 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 				s.serverTurnToHost[srvTurn] = s.activeTurnID
 			}
 			s.stateMu.Unlock()
+			if childSubID != "" {
+				s.emitter.Emit(contracts.CanonicalEvent{
+					Kind:            contracts.CanonicalEventSubagentUpdated,
+					SubagentID:      childSubID,
+					RecognitionTier: "acp_native",
+					SubagentState:   "running",
+				})
+			}
 		}
 
 	case "item/agentMessage/delta":
@@ -1161,16 +1174,26 @@ func (s *codexSession) handleItemStartedForThreadTurn(threadID, serverTurnID str
 		if s.collabSubagentIDs == nil {
 			s.collabSubagentIDs = make(map[string]string)
 		}
+		if s.collabSubagentSeen == nil {
+			s.collabSubagentSeen = make(map[string]struct{})
+		}
+		_, alreadySeen := s.collabSubagentSeen[subID]
+		s.collabSubagentSeen[subID] = struct{}{}
 		s.collabSubagentIDs[item.ID] = subID
 		s.registerCollabThreadsLocked(subID, item.ReceiverThreads, item.AgentsStates, item.AgentThreadID)
 		s.stateMu.Unlock()
+		subTitle := utility.FirstNonBlank(item.Tool, "Codex Subagent")
+		if alreadySeen && isCodexCollabControlTool(item.Tool) {
+			// wait / send_input / close_agent / resume_agent 仅控制既有子代理，留空让上游保留原任务标题。
+			subTitle = ""
+		}
 		modelID, modelProvider := s.extractCodexSubagentModel(item)
 		s.emitter.Emit(contracts.CanonicalEvent{
 			Kind:                  contracts.CanonicalEventSubagentUpdated,
 			SubagentID:            subID,
 			ParentToolCallID:      item.ID,
 			RecognitionTier:       "acp_native",
-			SubagentTitle:         utility.FirstNonBlank(item.Tool, "Codex Subagent"),
+			SubagentTitle:         subTitle,
 			SubagentDescription:   strings.TrimSpace(item.Prompt),
 			SubagentModel:         modelID,
 			SubagentModelProvider: modelProvider,
@@ -1482,10 +1505,44 @@ func (s *codexSession) handleTokenUsageUpdated(p codexThreadTokenUsageNotif) {
 	})
 }
 
+func isCodexCollabControlTool(tool string) bool {
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "wait", "wait_agent", "send_input", "close_agent", "resume_agent":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *codexSession) handleTurnCompleted(p codexTurnNotification) {
 	turnID := strings.TrimSpace(p.Turn.ID)
+	childTID := strings.TrimSpace(p.ThreadID)
 	s.stateMu.Lock()
-	if s.activeTurnID == "" || turnID == "" || (p.ThreadID != "" && p.ThreadID != s.threadID) ||
+	if childTID != "" && childTID != s.threadID {
+		childSubID := s.collabThreadToSubID[childTID]
+		s.stateMu.Unlock()
+		if childSubID != "" {
+			subState := "idle"
+			idleReason := "completed"
+			switch strings.ToLower(strings.TrimSpace(p.Turn.Status)) {
+			case "interrupted", "cancelled", "canceled":
+				subState = "cancelled"
+				idleReason = "cancelled"
+			case "failed", "error":
+				subState = "failed"
+				idleReason = "error"
+			}
+			s.emitter.Emit(contracts.CanonicalEvent{
+				Kind:               contracts.CanonicalEventSubagentUpdated,
+				SubagentID:         childSubID,
+				RecognitionTier:    "acp_native",
+				SubagentState:      subState,
+				SubagentIdleReason: idleReason,
+			})
+		}
+		return
+	}
+	if s.activeTurnID == "" || turnID == "" ||
 		(s.serverTurnID != "" && s.serverTurnID != turnID) || (s.serverTurnID == "" && turnID == s.lastCompletedTurnID) {
 		s.stateMu.Unlock()
 		return

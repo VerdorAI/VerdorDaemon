@@ -260,6 +260,7 @@ func (a *SessionActor) shutdownBgQueueInLoop() {
 		a.ensureBgWorkerStarted()
 	}
 	clear(a.liveObservedTaskIDs)
+	clear(a.observedTasks)
 	if a.bgWorkerStarted && a.bgTaskCh != nil {
 		close(a.bgTaskCh)
 		a.bgTaskCh = nil
@@ -300,6 +301,7 @@ func (a *SessionActor) waitBgWorker(ctx context.Context) {
 // 通过每会话保序队列异步收敛残留外部活跃任务为 UNKNOWN 并向订阅者直推 seq=0 更新帧。
 func (a *SessionActor) scheduleReconcileHarnessClosed(reason string, pushFrame bool) {
 	clear(a.liveObservedTaskIDs)
+	clear(a.observedTasks)
 	if a.bgSink == nil {
 		return
 	}
@@ -348,6 +350,16 @@ func (a *SessionActor) trackObservedTaskLiveness(task *corev1.BackgroundTaskSumm
 		a.liveObservedTaskIDs[tid] = struct{}{}
 	} else {
 		delete(a.liveObservedTaskIDs, tid)
+	}
+	becameBlocker, clearedBlocker := a.trackObservedTaskForForeground(task)
+	if becameBlocker {
+		a.noteAsyncWaiterDispatched()
+	}
+	if becameBlocker || clearedBlocker {
+		a.evaluateForegroundPhaseLocked(time.Now().UnixMilli(), true)
+		if clearedBlocker {
+			a.maybeTriggerPendingCutoverAfterWaiterCleared(nil)
+		}
 	}
 }
 

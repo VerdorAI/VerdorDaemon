@@ -1045,13 +1045,23 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 
 	var approvalExecs []*corev1.ApprovalExecution
 	var runtimeState *corev1.SessionRuntimeState
+	externalSubagents := snap.ExternalSubagents
 	p.mu.RLock()
 	activeActor := p.actors[req.GetSessionId()]
 	p.mu.RUnlock()
 	if activeActor != nil {
 		approvalExecs = activeActor.SnapshotApprovalExecutions()
 		runtimeState = activeActor.SnapshotRuntimeState()
+		if activeActor.HasLiveHarness() {
+			if liveSubs := activeActor.SnapshotExternalSubagents(); len(liveSubs) > 0 {
+				externalSubagents = liveSubs
+			}
+		}
 	} else {
+		coldPhase := corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_IDLE
+		if snap.Session.ActiveTurnID != "" && snap.Session.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING {
+			coldPhase = corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_ACTIVE
+		}
 		runtimeState = &corev1.SessionRuntimeState{
 			Revision:           0,
 			ActiveTurnId:       snap.Session.ActiveTurnID,
@@ -1059,6 +1069,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 			HarnessState:       corev1.HarnessRuntimeState_HARNESS_RUNTIME_STATE_DORMANT,
 			Queue:              p.deliverySnapshot(snap),
 			ApprovalExecutions: approvalExecs,
+			ForegroundPhase:    coldPhase,
 		}
 	}
 
@@ -1097,7 +1108,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		RecentEvents:        recent,
 		HasMoreMessages:     snap.HasMoreMessages,
 		OldestMessageSeq:    snap.OldestMessageSeq,
-		ExternalSubagents:   snap.ExternalSubagents,
+		ExternalSubagents:   externalSubagents,
 		AvailableCommands:   snap.AvailableCommands,
 		ContinuationMarkers: snap.ContinuationMarkers,
 		ActiveContinuation:  snap.ActiveContinuation,
@@ -3120,7 +3131,13 @@ func (p *DaemonCorePool) buildSessionSummaryWithOpts(
 	actor := p.actors[rec.SessionID]
 	p.mu.RUnlock()
 	if actor != nil {
-		summary.WaitingForDecision = actor.SnapshotRuntimeState().GetWaitingForDecision()
+		rt := actor.SnapshotRuntimeState()
+		summary.WaitingForDecision = rt.GetWaitingForDecision()
+		summary.ForegroundPhase = rt.GetForegroundPhase()
+	} else if summary.ActiveTurnId != "" && summary.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING {
+		summary.ForegroundPhase = corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_ACTIVE
+	} else {
+		summary.ForegroundPhase = corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_IDLE
 	}
 	if _, ok := p.store.(contracts.DeliveryStore); ok {
 		var liveHarness contracts.HarnessSession

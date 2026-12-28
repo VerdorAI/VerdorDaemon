@@ -152,8 +152,9 @@ func (a *SessionActor) handlePermissionModeSwitch(
 	a.pendingModeSwitch = pending
 	a.publishRuntimeStateChanged()
 
-	// 场景 C：存在在途工具调用，等待本次工具调用全部完成后再于安全边界掐断重启并续跑。
-	if len(a.activeToolCalls) > 0 {
+	// 场景 C：存在在途工具调用或阻断型异步等待物（运行中子代理/定时调度/本轮异步命令），
+	// 等待全部落盘收敛后再于安全边界掐断重启并续跑，严禁中途误杀在途后台工作（BUG 0195）。
+	if len(a.activeToolCalls) > 0 || a.hasTurnBlockingAsyncWaiters() {
 		a.emitModeSwitchNotice(
 			ctx,
 			"info",
@@ -314,8 +315,8 @@ func (a *SessionActor) handleEffortSwitch(
 	a.pendingModeSwitch = pending
 	a.publishRuntimeStateChanged()
 
-	// 场景 C：存在在途工具调用，静默等待工具落盘完成后于安全边界切档续跑。
-	if len(a.activeToolCalls) > 0 {
+	// 场景 C：存在在途工具调用或阻断型异步等待物，静默等待全部收敛后于安全边界切档续跑（BUG 0195）。
+	if len(a.activeToolCalls) > 0 || a.hasTurnBlockingAsyncWaiters() {
 		ackMsg := "effort switch scheduled at tool boundary"
 		a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: a.session.ActiveTurnID, message: ackMsg})
 		return &corev1.SendSessionCommandResponse{
@@ -464,8 +465,8 @@ func (a *SessionActor) handleModelSwitch(
 	a.pendingModeSwitch = pending
 	a.publishRuntimeStateChanged()
 
-	// 场景 C：存在在途工具调用，静默挂起等待工具完成安全边界。
-	if len(a.activeToolCalls) > 0 {
+	// 场景 C：存在在途工具调用或阻断型异步等待物，静默挂起等待全部收敛后再于安全边界切档续跑（BUG 0195）。
+	if len(a.activeToolCalls) > 0 || a.hasTurnBlockingAsyncWaiters() {
 		ackMsg := "model switch scheduled at tool boundary"
 		a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: a.session.ActiveTurnID, message: ackMsg})
 		return &corev1.SendSessionCommandResponse{
@@ -570,7 +571,9 @@ func (a *SessionActor) executeMidTurnModeCutover(ctx context.Context) error {
 	a.toolStartUnixMs = make(map[string]int64)
 	a.boundApprovalToolCallIDs = make(map[string]string)
 	a.harnessApprovalIDs = make(map[string]struct{})
+	a.pendingExternalApprovalIDs = make(map[string]struct{})
 	a.turnUsageEmitted = false
+	a.resetTurnForegroundTracking(nowMs, false)
 	a.convergePendingSteerOnInterrupt(ctx, interruptReason)
 
 	if oldTurnID != "" {
@@ -659,6 +662,7 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 	a.activeMCPToken = ""
 	if oldHarness != nil {
 		a.scheduleReconcileHarnessClosed("harness_closed", true)
+		a.convergeExternalSubagentsOnHarnessClosed(ctx, "harness_closed")
 	}
 	a.closeHarnessAsync(oldHarness, oldToken)
 

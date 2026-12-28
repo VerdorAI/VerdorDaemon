@@ -183,6 +183,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "text_delta", frame, nil, nil)
+		if ev.SubagentID == "" {
+			a.noteMainForegroundActivity(mainActivityText, nowMs)
+		}
 
 	case contracts.CanonicalEventThinkingDelta:
 		if ev.SubagentID == "" {
@@ -202,6 +205,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "thinking_delta", frame, nil, nil)
+		if ev.SubagentID == "" {
+			a.noteMainForegroundActivity(mainActivityThinking, nowMs)
+		}
 
 	case contracts.CanonicalEventToolEditProgress:
 		if slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID); true {
@@ -347,6 +353,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 							a.recaps.pause(a.sessionID)
 						}
 						if a.waitingForDecision != prevWait || a.waitingDecisionTurnID != prevWaitTurn {
+							a.evaluateForegroundPhaseLocked(nowMs, false)
 							a.publishRuntimeStateChanged()
 							if a.waitingForDecision != prevWait && a.noticeBus != nil {
 								a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
@@ -356,6 +363,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 									TurnStatus:         a.session.TurnStatus,
 									LatestSeq:          seqBackfill,
 									WaitingForDecision: a.waitingForDecision,
+									ForegroundPhase:    a.foregroundPhase,
 								})
 							}
 						}
@@ -457,6 +465,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 			waitingDecisionChanged = a.waitingForDecision != prevWait
 			if waitingDecisionChanged || a.waitingDecisionTurnID != prevWaitTurn {
+				a.evaluateForegroundPhaseLocked(nowMs, false)
 				a.publishRuntimeStateChanged()
 			}
 		}
@@ -478,6 +487,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		seq, _ := a.persistAndFanout(ctx, "tool_call_started", frame, nil, nil)
+		if ev.SubagentID == "" {
+			a.noteMainForegroundActivity(mainActivityToolRunning, nowMs)
+		}
 		if waitingDecisionChanged && a.noticeBus != nil {
 			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 				SessionId:          a.sessionID,
@@ -486,6 +498,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				TurnStatus:         a.session.TurnStatus,
 				LatestSeq:          seq,
 				WaitingForDecision: a.waitingForDecision,
+				ForegroundPhase:    a.foregroundPhase,
 			})
 		}
 
@@ -514,6 +527,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "tool_call_delta", frame, nil, nil)
+		if ev.SubagentID == "" {
+			a.noteMainForegroundActivity(mainActivityToolRunning, nowMs)
+		}
 
 	case contracts.CanonicalEventToolCallCompleted:
 		slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
@@ -657,6 +673,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			a.waitingDecisionTurnID = ""
 		}
 		if a.waitingForDecision != prevWaitDone || a.waitingDecisionTurnID != prevWaitTurnDone {
+			a.evaluateForegroundPhaseLocked(nowMs, false)
 			a.publishRuntimeStateChanged()
 			if a.waitingForDecision != prevWaitDone && a.noticeBus != nil {
 				a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
@@ -666,17 +683,25 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					TurnStatus:         a.session.TurnStatus,
 					LatestSeq:          seqDone,
 					WaitingForDecision: a.waitingForDecision,
+					ForegroundPhase:    a.foregroundPhase,
 				})
 			}
 		}
-		// 黄金安全边界：当所有在途工具调用落盘完成后、准备发起下一次模型请求前，
+		if ev.SubagentID == "" {
+			a.noteMainForegroundActivity(mainActivityToolCompleted, nowMs)
+		}
+		// 黄金安全边界：当所有在途工具调用落盘完成且无阻断型异步等待物时，准备发起下一次模型请求前，
 		// 优先执行权限模式切桶重启（天然携带最新挂载目录）；否则若有待同步的虚拟项目挂载变更，执行同桶无感重连并续跑。
 		if len(a.activeToolCalls) == 0 {
-			if a.pendingModeSwitch != nil {
-				_ = a.executeMidTurnModeCutover(ctx)
-			} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
-				_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
-			} else if tracked && ev.SubagentID == "" && toolErr == nil {
+			if !a.hasTurnBlockingAsyncWaiters() {
+				if a.pendingModeSwitch != nil {
+					_ = a.executeMidTurnModeCutover(ctx)
+				} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
+					_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
+				} else if tracked && ev.SubagentID == "" && toolErr == nil {
+					a.requestBoundaryStop(ctx)
+				}
+			} else if tracked && ev.SubagentID == "" && toolErr == nil && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil {
 				a.requestBoundaryStop(ctx)
 			}
 		}
@@ -964,19 +989,27 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.activeTurnAskQuestionToolIDs = nil
 		a.activeTurnPrevWaitingForDecision = false
 		a.activeTurnPrevWaitingDecisionTurnID = ""
-		if restoredDecisionWait || clearedDecisionWaitOnAbnormalSettle || pendingArchiveCleared || clearedPromptSuggestionOnAbnormalSettle {
+		// 父回合结算后：仅保留底层 Harness 存活且支持跨回合后台运行的外部子代理（Claude Agent / Codex / 原生 ACP L1）；
+		// 单回合启发式/虚拟子代理或已失联句柄下的孤儿运行态统一收敛为 unknown，并同步只读镜像（BUG 0195）。
+		for _, snap := range a.externalSubagents {
+			if snap == nil || !isSubagentActiveState(snap.State) {
+				continue
+			}
+			if a.harness != nil && isCrossTurnCapableSubagent(snap) {
+				continue
+			}
+			snap.State = "unknown"
+		}
+		a.syncExternalSubagentsMirror()
+		prevForegroundBeforeSettle := a.foregroundPhase
+		a.resetTurnForegroundTracking(nowMs, false)
+		if restoredDecisionWait || clearedDecisionWaitOnAbnormalSettle || pendingArchiveCleared || clearedPromptSuggestionOnAbnormalSettle || a.foregroundPhase != prevForegroundBeforeSettle {
 			a.publishRuntimeStateChanged()
 		} else {
 			a.buildRuntimeStateLocked()
 		}
 		if turnEndArchiveAbortCod != "" {
 			a.emitTurnEndArchiveNoticeLocked(ctx, turnID, turnEndArchiveAbortLvl, turnEndArchiveAbortCod, nil)
-		}
-		// 父回合结算后同步收敛内存态孤儿 running/requires_action 子代理为 unknown，与冷 SQLite 水合保持严格一致。
-		for _, snap := range a.externalSubagents {
-			if snap != nil && (snap.State == "running" || snap.State == "requires_action") {
-				snap.State = "unknown"
-			}
 		}
 
 		if a.noticeBus != nil {
@@ -997,6 +1030,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				PreviewSummary:     previewSummary,
 				ErrorSummary:       errorSummary,
 				WaitingForDecision: waitingDecision,
+				ForegroundPhase:    a.foregroundPhase,
 			})
 		}
 		if a.onAutomationTurnSettled != nil && turnID != "" {
@@ -1157,6 +1191,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		runtimesnapshot.FillSubagentMetadata(snap, prevSnap)
 		a.externalSubagents[subID] = proto.Clone(snap).(*corev1.ExternalSubagentSnapshot)
+		a.syncExternalSubagentsMirror()
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
@@ -1168,16 +1203,23 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "subagent_updated", frame, nil, nil)
-		// 仅当子代理明确进入 idle 终态时清理其残留工具槽位（state == null 或 unknown 不代表工具已停止，严禁提前触发热切）。
-		if ev.SubagentState == "idle" {
-			if clearSubagentToolCallSlots(a.activeToolCalls, subID) && len(a.activeToolCalls) == 0 {
-				if a.pendingModeSwitch != nil {
-					_ = a.executeMidTurnModeCutover(ctx)
-				} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
-					_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
-				} else {
-					a.requestBoundaryStop(ctx)
-				}
+		nowSubActive := isSubagentActiveState(snap.GetState())
+		if nowSubActive {
+			a.noteAsyncWaiterDispatched()
+		}
+		// 仅当子代理明确进入终态（idle / failed / cancelled）时清理其残留工具槽位（state == null 或 unknown 不代表工具已停止，严禁提前触发热切）。
+		clearedSubTools := false
+		if ev.SubagentState == "idle" || ev.SubagentState == "failed" || ev.SubagentState == "cancelled" {
+			clearedSubTools = clearSubagentToolCallSlots(a.activeToolCalls, subID)
+		}
+		a.evaluateForegroundPhaseLocked(nowMs, true)
+		if !nowSubActive && len(a.activeToolCalls) == 0 && !a.hasTurnBlockingAsyncWaiters() {
+			if a.pendingModeSwitch != nil {
+				_ = a.executeMidTurnModeCutover(ctx)
+			} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
+				_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
+			} else if clearedSubTools {
+				a.requestBoundaryStop(ctx)
 			}
 		}
 
@@ -1284,6 +1326,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			return
 		}
 		delete(a.harnessApprovalIDs, approvalID)
+		delete(a.pendingExternalApprovalIDs, approvalID)
 		decKind := corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_DENY
 		if ev.AutoAllowed {
 			decKind = corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW
@@ -1360,6 +1403,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			})
 		}
 		a.resumeDeliveriesAfterGateClear(ctx)
+		a.evaluateForegroundPhaseLocked(nowMs, true)
 	}
 }
 
@@ -1591,6 +1635,13 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 	if _, err := a.persistAndFanout(ctx, "approval_requested", frame, nil, nil); err != nil {
 		return err
 	}
+	if a.pendingExternalApprovalIDs == nil {
+		a.pendingExternalApprovalIDs = make(map[string]struct{})
+	}
+	if rec.ApprovalID != "" {
+		a.pendingExternalApprovalIDs[rec.ApprovalID] = struct{}{}
+	}
+	a.evaluateForegroundPhaseLocked(rec.CreatedUnixMs, true)
 	if hostID != "" && a.onSubSessionApprovalRequested != nil {
 		parentApproval := proto.Clone(pendingProto).(*corev1.PendingApproval)
 		if parentApproval.OriginSessionId == "" {
@@ -1884,6 +1935,8 @@ func extractSubSessionOutcomeSummary(msg *contracts.StoredMessage, errMsg string
 
 func (a *SessionActor) handleExternalApprovalResolved(req externalApprovalResolvedReq) error {
 	delete(a.boundApprovalToolCallIDs, req.approvalID)
+	delete(a.harnessApprovalIDs, req.approvalID)
+	delete(a.pendingExternalApprovalIDs, req.approvalID)
 	nowMs := time.Now().UnixMilli()
 	toolCallID := ""
 	toolName := ""
@@ -1914,6 +1967,7 @@ func (a *SessionActor) handleExternalApprovalResolved(req externalApprovalResolv
 	if _, err := a.persistAndFanout(req.ctx, "approval_resolved", frame, nil, nil); err != nil {
 		return err
 	}
+	a.evaluateForegroundPhaseLocked(nowMs, true)
 	hostID := a.attentionHostSessionID()
 	if hostID != "" && !req.skipParentForward && a.onSubSessionApprovalResolved != nil {
 		a.onSubSessionApprovalResolved(hostID, &corev1.SessionServerFrame{

@@ -861,6 +861,62 @@ func (TurnStatus) EnumDescriptor() ([]byte, []int) {
 	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{14}
 }
 
+// SessionForegroundPhase separates foreground conversational activity from transport-level active turns (BUG 0195).
+type SessionForegroundPhase int32
+
+const (
+	SessionForegroundPhase_SESSION_FOREGROUND_PHASE_UNSPECIFIED      SessionForegroundPhase = 0
+	SessionForegroundPhase_SESSION_FOREGROUND_PHASE_IDLE             SessionForegroundPhase = 1
+	SessionForegroundPhase_SESSION_FOREGROUND_PHASE_ACTIVE           SessionForegroundPhase = 2
+	SessionForegroundPhase_SESSION_FOREGROUND_PHASE_WAITING_DECISION SessionForegroundPhase = 3
+	SessionForegroundPhase_SESSION_FOREGROUND_PHASE_WAITING_ASYNC    SessionForegroundPhase = 4
+)
+
+// Enum value maps for SessionForegroundPhase.
+var (
+	SessionForegroundPhase_name = map[int32]string{
+		0: "SESSION_FOREGROUND_PHASE_UNSPECIFIED",
+		1: "SESSION_FOREGROUND_PHASE_IDLE",
+		2: "SESSION_FOREGROUND_PHASE_ACTIVE",
+		3: "SESSION_FOREGROUND_PHASE_WAITING_DECISION",
+		4: "SESSION_FOREGROUND_PHASE_WAITING_ASYNC",
+	}
+	SessionForegroundPhase_value = map[string]int32{
+		"SESSION_FOREGROUND_PHASE_UNSPECIFIED":      0,
+		"SESSION_FOREGROUND_PHASE_IDLE":             1,
+		"SESSION_FOREGROUND_PHASE_ACTIVE":           2,
+		"SESSION_FOREGROUND_PHASE_WAITING_DECISION": 3,
+		"SESSION_FOREGROUND_PHASE_WAITING_ASYNC":    4,
+	}
+)
+
+func (x SessionForegroundPhase) Enum() *SessionForegroundPhase {
+	p := new(SessionForegroundPhase)
+	*p = x
+	return p
+}
+
+func (x SessionForegroundPhase) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SessionForegroundPhase) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_common_proto_enumTypes[15].Descriptor()
+}
+
+func (SessionForegroundPhase) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_common_proto_enumTypes[15]
+}
+
+func (x SessionForegroundPhase) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SessionForegroundPhase.Descriptor instead.
+func (SessionForegroundPhase) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{15}
+}
+
 // SessionControlMode governs who currently owns interactive input and orchestration control of a session.
 type SessionControlMode int32
 
@@ -898,11 +954,11 @@ func (x SessionControlMode) String() string {
 }
 
 func (SessionControlMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[15].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[16].Descriptor()
 }
 
 func (SessionControlMode) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[15]
+	return &file_verdor_core_v1_common_proto_enumTypes[16]
 }
 
 func (x SessionControlMode) Number() protoreflect.EnumNumber {
@@ -911,7 +967,7 @@ func (x SessionControlMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SessionControlMode.Descriptor instead.
 func (SessionControlMode) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{15}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{16}
 }
 
 // TaskScope differentiates session-owned background tasks from workspace-owned user PTYs.
@@ -948,11 +1004,11 @@ func (x TaskScope) String() string {
 }
 
 func (TaskScope) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[16].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[17].Descriptor()
 }
 
 func (TaskScope) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[16]
+	return &file_verdor_core_v1_common_proto_enumTypes[17]
 }
 
 func (x TaskScope) Number() protoreflect.EnumNumber {
@@ -961,7 +1017,7 @@ func (x TaskScope) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TaskScope.Descriptor instead.
 func (TaskScope) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{16}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{17}
 }
 
 // TaskStatus represents the lifecycle state of a managed background task or PTY.
@@ -1013,11 +1069,11 @@ func (x TaskStatus) String() string {
 }
 
 func (TaskStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[17].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[18].Descriptor()
 }
 
 func (TaskStatus) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[17]
+	return &file_verdor_core_v1_common_proto_enumTypes[18]
 }
 
 func (x TaskStatus) Number() protoreflect.EnumNumber {
@@ -1026,7 +1082,7 @@ func (x TaskStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TaskStatus.Descriptor instead.
 func (TaskStatus) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{17}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{18}
 }
 
 // InstructionSource identifies which user-level global instruction file was selected.
@@ -1069,11 +1125,11 @@ func (x InstructionSource) String() string {
 }
 
 func (InstructionSource) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[18].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[19].Descriptor()
 }
 
 func (InstructionSource) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[18]
+	return &file_verdor_core_v1_common_proto_enumTypes[19]
 }
 
 func (x InstructionSource) Number() protoreflect.EnumNumber {
@@ -1082,7 +1138,7 @@ func (x InstructionSource) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use InstructionSource.Descriptor instead.
 func (InstructionSource) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{18}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{19}
 }
 
 // HarnessCapabilities declares honest runtime capabilities of a harness.
@@ -1773,6 +1829,99 @@ func (x *HarnessInfo) GetAccounts() []*HarnessAccountSummary {
 	return nil
 }
 
+// SessionAsyncWaitSummary summarizes active turn-blocking asynchronous waiters while foreground output is quiescent.
+type SessionAsyncWaitSummary struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	ActiveSubagentCount uint32                 `protobuf:"varint,1,opt,name=active_subagent_count,json=activeSubagentCount,proto3" json:"active_subagent_count,omitempty"`
+	ActiveScheduleCount uint32                 `protobuf:"varint,2,opt,name=active_schedule_count,json=activeScheduleCount,proto3" json:"active_schedule_count,omitempty"`
+	ActiveCommandCount  uint32                 `protobuf:"varint,3,opt,name=active_command_count,json=activeCommandCount,proto3" json:"active_command_count,omitempty"`
+	PrimarySubagentId   string                 `protobuf:"bytes,4,opt,name=primary_subagent_id,json=primarySubagentId,proto3" json:"primary_subagent_id,omitempty"`
+	PrimaryTaskId       string                 `protobuf:"bytes,5,opt,name=primary_task_id,json=primaryTaskId,proto3" json:"primary_task_id,omitempty"`
+	PrimaryTitle        string                 `protobuf:"bytes,6,opt,name=primary_title,json=primaryTitle,proto3" json:"primary_title,omitempty"`
+	WaitingSinceUnixMs  int64                  `protobuf:"varint,7,opt,name=waiting_since_unix_ms,json=waitingSinceUnixMs,proto3" json:"waiting_since_unix_ms,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *SessionAsyncWaitSummary) Reset() {
+	*x = SessionAsyncWaitSummary{}
+	mi := &file_verdor_core_v1_common_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionAsyncWaitSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionAsyncWaitSummary) ProtoMessage() {}
+
+func (x *SessionAsyncWaitSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_common_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionAsyncWaitSummary.ProtoReflect.Descriptor instead.
+func (*SessionAsyncWaitSummary) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *SessionAsyncWaitSummary) GetActiveSubagentCount() uint32 {
+	if x != nil {
+		return x.ActiveSubagentCount
+	}
+	return 0
+}
+
+func (x *SessionAsyncWaitSummary) GetActiveScheduleCount() uint32 {
+	if x != nil {
+		return x.ActiveScheduleCount
+	}
+	return 0
+}
+
+func (x *SessionAsyncWaitSummary) GetActiveCommandCount() uint32 {
+	if x != nil {
+		return x.ActiveCommandCount
+	}
+	return 0
+}
+
+func (x *SessionAsyncWaitSummary) GetPrimarySubagentId() string {
+	if x != nil {
+		return x.PrimarySubagentId
+	}
+	return ""
+}
+
+func (x *SessionAsyncWaitSummary) GetPrimaryTaskId() string {
+	if x != nil {
+		return x.PrimaryTaskId
+	}
+	return ""
+}
+
+func (x *SessionAsyncWaitSummary) GetPrimaryTitle() string {
+	if x != nil {
+		return x.PrimaryTitle
+	}
+	return ""
+}
+
+func (x *SessionAsyncWaitSummary) GetWaitingSinceUnixMs() int64 {
+	if x != nil {
+		return x.WaitingSinceUnixMs
+	}
+	return 0
+}
+
 // InstructionSnapshotMeta carries non-sensitive metadata of a resolved instruction snapshot.
 type InstructionSnapshotMeta struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1786,7 +1935,7 @@ type InstructionSnapshotMeta struct {
 
 func (x *InstructionSnapshotMeta) Reset() {
 	*x = InstructionSnapshotMeta{}
-	mi := &file_verdor_core_v1_common_proto_msgTypes[4]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1798,7 +1947,7 @@ func (x *InstructionSnapshotMeta) String() string {
 func (*InstructionSnapshotMeta) ProtoMessage() {}
 
 func (x *InstructionSnapshotMeta) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_common_proto_msgTypes[4]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1811,7 +1960,7 @@ func (x *InstructionSnapshotMeta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstructionSnapshotMeta.ProtoReflect.Descriptor instead.
 func (*InstructionSnapshotMeta) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{4}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *InstructionSnapshotMeta) GetSource() InstructionSource {
@@ -1857,7 +2006,7 @@ type UsageMetrics struct {
 
 func (x *UsageMetrics) Reset() {
 	*x = UsageMetrics{}
-	mi := &file_verdor_core_v1_common_proto_msgTypes[5]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1869,7 +2018,7 @@ func (x *UsageMetrics) String() string {
 func (*UsageMetrics) ProtoMessage() {}
 
 func (x *UsageMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_common_proto_msgTypes[5]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1882,7 +2031,7 @@ func (x *UsageMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageMetrics.ProtoReflect.Descriptor instead.
 func (*UsageMetrics) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{5}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *UsageMetrics) GetInputTokens() uint64 {
@@ -1947,7 +2096,7 @@ type SessionConfigChoice struct {
 
 func (x *SessionConfigChoice) Reset() {
 	*x = SessionConfigChoice{}
-	mi := &file_verdor_core_v1_common_proto_msgTypes[6]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1959,7 +2108,7 @@ func (x *SessionConfigChoice) String() string {
 func (*SessionConfigChoice) ProtoMessage() {}
 
 func (x *SessionConfigChoice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_common_proto_msgTypes[6]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1972,7 +2121,7 @@ func (x *SessionConfigChoice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionConfigChoice.ProtoReflect.Descriptor instead.
 func (*SessionConfigChoice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{6}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SessionConfigChoice) GetValue() string {
@@ -2041,7 +2190,7 @@ type SessionConfigOption struct {
 
 func (x *SessionConfigOption) Reset() {
 	*x = SessionConfigOption{}
-	mi := &file_verdor_core_v1_common_proto_msgTypes[7]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2053,7 +2202,7 @@ func (x *SessionConfigOption) String() string {
 func (*SessionConfigOption) ProtoMessage() {}
 
 func (x *SessionConfigOption) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_common_proto_msgTypes[7]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2066,7 +2215,7 @@ func (x *SessionConfigOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionConfigOption.ProtoReflect.Descriptor instead.
 func (*SessionConfigOption) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{7}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *SessionConfigOption) GetId() string {
@@ -2139,7 +2288,7 @@ type SlashCommandInfo struct {
 
 func (x *SlashCommandInfo) Reset() {
 	*x = SlashCommandInfo{}
-	mi := &file_verdor_core_v1_common_proto_msgTypes[8]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2151,7 +2300,7 @@ func (x *SlashCommandInfo) String() string {
 func (*SlashCommandInfo) ProtoMessage() {}
 
 func (x *SlashCommandInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_common_proto_msgTypes[8]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2164,7 +2313,7 @@ func (x *SlashCommandInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SlashCommandInfo.ProtoReflect.Descriptor instead.
 func (*SlashCommandInfo) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{8}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SlashCommandInfo) GetName() string {
@@ -2223,7 +2372,7 @@ type StreamRecoveryInfo struct {
 
 func (x *StreamRecoveryInfo) Reset() {
 	*x = StreamRecoveryInfo{}
-	mi := &file_verdor_core_v1_common_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2235,7 +2384,7 @@ func (x *StreamRecoveryInfo) String() string {
 func (*StreamRecoveryInfo) ProtoMessage() {}
 
 func (x *StreamRecoveryInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_common_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2248,7 +2397,7 @@ func (x *StreamRecoveryInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamRecoveryInfo.ProtoReflect.Descriptor instead.
 func (*StreamRecoveryInfo) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{9}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *StreamRecoveryInfo) GetDaemonEpoch() string {
@@ -2303,7 +2452,7 @@ type MarketplaceLiveMetrics struct {
 
 func (x *MarketplaceLiveMetrics) Reset() {
 	*x = MarketplaceLiveMetrics{}
-	mi := &file_verdor_core_v1_common_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2315,7 +2464,7 @@ func (x *MarketplaceLiveMetrics) String() string {
 func (*MarketplaceLiveMetrics) ProtoMessage() {}
 
 func (x *MarketplaceLiveMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_common_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_common_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2328,7 +2477,7 @@ func (x *MarketplaceLiveMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarketplaceLiveMetrics.ProtoReflect.Descriptor instead.
 func (*MarketplaceLiveMetrics) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{10}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *MarketplaceLiveMetrics) GetActivePlugins() uint32 {
@@ -2465,7 +2614,15 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\x11has_system_binary\x18\x1a \x01(\bR\x0fhasSystemBinary\x12^\n" +
 	"\x15multi_account_support\x18\x1b \x01(\x0e2*.verdor.core.v1.HarnessMultiAccountSupportR\x13multiAccountSupport\x12,\n" +
 	"\x12default_account_id\x18\x1c \x01(\tR\x10defaultAccountId\x12A\n" +
-	"\baccounts\x18\x1d \x03(\v2%.verdor.core.v1.HarnessAccountSummaryR\baccounts\"\x9d\x01\n" +
+	"\baccounts\x18\x1d \x03(\v2%.verdor.core.v1.HarnessAccountSummaryR\baccounts\"\xe3\x02\n" +
+	"\x17SessionAsyncWaitSummary\x122\n" +
+	"\x15active_subagent_count\x18\x01 \x01(\rR\x13activeSubagentCount\x122\n" +
+	"\x15active_schedule_count\x18\x02 \x01(\rR\x13activeScheduleCount\x120\n" +
+	"\x14active_command_count\x18\x03 \x01(\rR\x12activeCommandCount\x12.\n" +
+	"\x13primary_subagent_id\x18\x04 \x01(\tR\x11primarySubagentId\x12&\n" +
+	"\x0fprimary_task_id\x18\x05 \x01(\tR\rprimaryTaskId\x12#\n" +
+	"\rprimary_title\x18\x06 \x01(\tR\fprimaryTitle\x121\n" +
+	"\x15waiting_since_unix_ms\x18\a \x01(\x03R\x12waitingSinceUnixMs\"\x9d\x01\n" +
 	"\x17InstructionSnapshotMeta\x129\n" +
 	"\x06source\x18\x01 \x01(\x0e2!.verdor.core.v1.InstructionSourceR\x06source\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x16\n" +
@@ -2608,7 +2765,13 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\x13TURN_STATUS_RUNNING\x10\x01\x12\x19\n" +
 	"\x15TURN_STATUS_COMPLETED\x10\x02\x12\x17\n" +
 	"\x13TURN_STATUS_ABORTED\x10\x03\x12\x16\n" +
-	"\x12TURN_STATUS_FAILED\x10\x04*\xb1\x01\n" +
+	"\x12TURN_STATUS_FAILED\x10\x04*\xe5\x01\n" +
+	"\x16SessionForegroundPhase\x12(\n" +
+	"$SESSION_FOREGROUND_PHASE_UNSPECIFIED\x10\x00\x12!\n" +
+	"\x1dSESSION_FOREGROUND_PHASE_IDLE\x10\x01\x12#\n" +
+	"\x1fSESSION_FOREGROUND_PHASE_ACTIVE\x10\x02\x12-\n" +
+	")SESSION_FOREGROUND_PHASE_WAITING_DECISION\x10\x03\x12*\n" +
+	"&SESSION_FOREGROUND_PHASE_WAITING_ASYNC\x10\x04*\xb1\x01\n" +
 	"\x12SessionControlMode\x12$\n" +
 	" SESSION_CONTROL_MODE_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"SESSION_CONTROL_MODE_USER_STANDARD\x10\x01\x12#\n" +
@@ -2648,8 +2811,8 @@ func file_verdor_core_v1_common_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_common_proto_rawDescData
 }
 
-var file_verdor_core_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 19)
-var file_verdor_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_verdor_core_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 20)
+var file_verdor_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_verdor_core_v1_common_proto_goTypes = []any{
 	(HarnessKind)(0),                // 0: verdor.core.v1.HarnessKind
 	(HarnessIsolationMode)(0),       // 1: verdor.core.v1.HarnessIsolationMode
@@ -2666,39 +2829,41 @@ var file_verdor_core_v1_common_proto_goTypes = []any{
 	(ApprovalDecisionKind)(0),       // 12: verdor.core.v1.ApprovalDecisionKind
 	(CommandAckStatus)(0),           // 13: verdor.core.v1.CommandAckStatus
 	(TurnStatus)(0),                 // 14: verdor.core.v1.TurnStatus
-	(SessionControlMode)(0),         // 15: verdor.core.v1.SessionControlMode
-	(TaskScope)(0),                  // 16: verdor.core.v1.TaskScope
-	(TaskStatus)(0),                 // 17: verdor.core.v1.TaskStatus
-	(InstructionSource)(0),          // 18: verdor.core.v1.InstructionSource
-	(*HarnessCapabilities)(nil),     // 19: verdor.core.v1.HarnessCapabilities
-	(*HarnessAuthMethod)(nil),       // 20: verdor.core.v1.HarnessAuthMethod
-	(*HarnessAccountSummary)(nil),   // 21: verdor.core.v1.HarnessAccountSummary
-	(*HarnessInfo)(nil),             // 22: verdor.core.v1.HarnessInfo
-	(*InstructionSnapshotMeta)(nil), // 23: verdor.core.v1.InstructionSnapshotMeta
-	(*UsageMetrics)(nil),            // 24: verdor.core.v1.UsageMetrics
-	(*SessionConfigChoice)(nil),     // 25: verdor.core.v1.SessionConfigChoice
-	(*SessionConfigOption)(nil),     // 26: verdor.core.v1.SessionConfigOption
-	(*SlashCommandInfo)(nil),        // 27: verdor.core.v1.SlashCommandInfo
-	(*StreamRecoveryInfo)(nil),      // 28: verdor.core.v1.StreamRecoveryInfo
-	(*MarketplaceLiveMetrics)(nil),  // 29: verdor.core.v1.MarketplaceLiveMetrics
+	(SessionForegroundPhase)(0),     // 15: verdor.core.v1.SessionForegroundPhase
+	(SessionControlMode)(0),         // 16: verdor.core.v1.SessionControlMode
+	(TaskScope)(0),                  // 17: verdor.core.v1.TaskScope
+	(TaskStatus)(0),                 // 18: verdor.core.v1.TaskStatus
+	(InstructionSource)(0),          // 19: verdor.core.v1.InstructionSource
+	(*HarnessCapabilities)(nil),     // 20: verdor.core.v1.HarnessCapabilities
+	(*HarnessAuthMethod)(nil),       // 21: verdor.core.v1.HarnessAuthMethod
+	(*HarnessAccountSummary)(nil),   // 22: verdor.core.v1.HarnessAccountSummary
+	(*HarnessInfo)(nil),             // 23: verdor.core.v1.HarnessInfo
+	(*SessionAsyncWaitSummary)(nil), // 24: verdor.core.v1.SessionAsyncWaitSummary
+	(*InstructionSnapshotMeta)(nil), // 25: verdor.core.v1.InstructionSnapshotMeta
+	(*UsageMetrics)(nil),            // 26: verdor.core.v1.UsageMetrics
+	(*SessionConfigChoice)(nil),     // 27: verdor.core.v1.SessionConfigChoice
+	(*SessionConfigOption)(nil),     // 28: verdor.core.v1.SessionConfigOption
+	(*SlashCommandInfo)(nil),        // 29: verdor.core.v1.SlashCommandInfo
+	(*StreamRecoveryInfo)(nil),      // 30: verdor.core.v1.StreamRecoveryInfo
+	(*MarketplaceLiveMetrics)(nil),  // 31: verdor.core.v1.MarketplaceLiveMetrics
 }
 var file_verdor_core_v1_common_proto_depIdxs = []int32{
 	2,  // 0: verdor.core.v1.HarnessCapabilities.steer_capability:type_name -> verdor.core.v1.SteerCapability
 	10, // 1: verdor.core.v1.HarnessAccountSummary.kind:type_name -> verdor.core.v1.HarnessAccountKind
 	6,  // 2: verdor.core.v1.HarnessAccountSummary.auth_state:type_name -> verdor.core.v1.HarnessAuthState
-	20, // 3: verdor.core.v1.HarnessAccountSummary.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
+	21, // 3: verdor.core.v1.HarnessAccountSummary.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
 	0,  // 4: verdor.core.v1.HarnessInfo.kind:type_name -> verdor.core.v1.HarnessKind
-	19, // 5: verdor.core.v1.HarnessInfo.capabilities:type_name -> verdor.core.v1.HarnessCapabilities
+	20, // 5: verdor.core.v1.HarnessInfo.capabilities:type_name -> verdor.core.v1.HarnessCapabilities
 	3,  // 6: verdor.core.v1.HarnessInfo.group:type_name -> verdor.core.v1.HarnessGroup
 	4,  // 7: verdor.core.v1.HarnessInfo.tier:type_name -> verdor.core.v1.HarnessCatalogTier
 	5,  // 8: verdor.core.v1.HarnessInfo.install_state:type_name -> verdor.core.v1.HarnessInstallState
 	6,  // 9: verdor.core.v1.HarnessInfo.auth_state:type_name -> verdor.core.v1.HarnessAuthState
-	20, // 10: verdor.core.v1.HarnessInfo.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
+	21, // 10: verdor.core.v1.HarnessInfo.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
 	9,  // 11: verdor.core.v1.HarnessInfo.multi_account_support:type_name -> verdor.core.v1.HarnessMultiAccountSupport
-	21, // 12: verdor.core.v1.HarnessInfo.accounts:type_name -> verdor.core.v1.HarnessAccountSummary
-	18, // 13: verdor.core.v1.InstructionSnapshotMeta.source:type_name -> verdor.core.v1.InstructionSource
-	25, // 14: verdor.core.v1.SessionConfigChoice.effort_choices:type_name -> verdor.core.v1.SessionConfigChoice
-	25, // 15: verdor.core.v1.SessionConfigOption.choices:type_name -> verdor.core.v1.SessionConfigChoice
+	22, // 12: verdor.core.v1.HarnessInfo.accounts:type_name -> verdor.core.v1.HarnessAccountSummary
+	19, // 13: verdor.core.v1.InstructionSnapshotMeta.source:type_name -> verdor.core.v1.InstructionSource
+	27, // 14: verdor.core.v1.SessionConfigChoice.effort_choices:type_name -> verdor.core.v1.SessionConfigChoice
+	27, // 15: verdor.core.v1.SessionConfigOption.choices:type_name -> verdor.core.v1.SessionConfigChoice
 	16, // [16:16] is the sub-list for method output_type
 	16, // [16:16] is the sub-list for method input_type
 	16, // [16:16] is the sub-list for extension type_name
@@ -2716,8 +2881,8 @@ func file_verdor_core_v1_common_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_common_proto_rawDesc), len(file_verdor_core_v1_common_proto_rawDesc)),
-			NumEnums:      19,
-			NumMessages:   11,
+			NumEnums:      20,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

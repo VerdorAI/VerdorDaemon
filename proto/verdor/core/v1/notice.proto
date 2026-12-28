@@ -104,7 +104,7 @@ message NoticeGapEvent {
 
 message SessionChangedNotice {
   string session_id = 1;
-  string action = 2; // "created" | "updated" | "archived" | "unarchived" | "deleted" | "turn_settled"
+  string action = 2; // "created" | "updated" | "archived" | "unarchived" | "deleted" | "turn_settled" | "runtime_phase_changed"
   string title = 3;
   TurnStatus turn_status = 4;
   uint64 latest_seq = 5;
@@ -112,6 +112,7 @@ message SessionChangedNotice {
   string preview_summary = 7;
   string error_summary = 8;
   bool waiting_for_decision = 9;
+  SessionForegroundPhase foreground_phase = 10;
 }
 
 message SessionRightSideChangedNotice {

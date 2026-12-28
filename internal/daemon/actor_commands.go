@@ -756,6 +756,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.activeToolCalls = make(map[string]struct{})
 	a.boundApprovalToolCallIDs = make(map[string]string)
 	a.harnessApprovalIDs = make(map[string]struct{})
+	a.resetTurnForegroundTracking(nowMs, true)
 	if len(a.activeTurnAskQuestionToolIDs) > 0 {
 		if a.priorAskQuestionToolIDs == nil {
 			a.priorAskQuestionToolIDs = make(map[string]struct{}, len(a.activeTurnAskQuestionToolIDs))
@@ -801,11 +802,12 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 
 	if a.noticeBus != nil {
 		a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
-			SessionId:  a.sessionID,
-			Action:     "turn_started",
-			Title:      a.session.Title,
-			TurnStatus: a.session.TurnStatus,
-			LatestSeq:  seq,
+			SessionId:       a.sessionID,
+			Action:          "turn_started",
+			Title:           a.session.Title,
+			TurnStatus:      a.session.TurnStatus,
+			LatestSeq:       seq,
+			ForegroundPhase: a.foregroundPhase,
 		})
 	}
 	if !a.firstUserPromptFired && a.parentSessionID == "" && strings.TrimSpace(cmd.GetPrompt()) != "" {
@@ -1011,6 +1013,9 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 	a.session.ActiveTurnID = ""
 	a.setActiveTurnID("")
 	a.session.TurnStatus = abortedStatus
+	a.harnessApprovalIDs = make(map[string]struct{})
+	a.pendingExternalApprovalIDs = make(map[string]struct{})
+	a.resetTurnForegroundTracking(nowMs, false)
 	hadPendingArchive := a.pendingArchive != nil
 	if hadPendingArchive {
 		a.setPendingArchiveLocked(nil)
@@ -1028,6 +1033,7 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 			TurnStatus:         abortedStatus,
 			LatestSeq:          seq,
 			SpawnedBySessionId: a.session.ParentSessionID,
+			ForegroundPhase:    a.foregroundPhase,
 		})
 	}
 	cancelReason := strings.TrimSpace(reason)
@@ -1131,6 +1137,8 @@ func (a *SessionActor) cancelPendingApprovalsInLoop(ctx context.Context, reason 
 		if rErr != nil || alreadyResolved {
 			continue
 		}
+		delete(a.harnessApprovalIDs, item.ApprovalID)
+		delete(a.pendingExternalApprovalIDs, item.ApprovalID)
 		toolCallID := item.ToolCallID
 		turnID := item.TurnID
 		if resolvedRec != nil {
@@ -1264,6 +1272,7 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 
 	delete(a.boundApprovalToolCallIDs, cmd.GetApprovalId())
 	delete(a.harnessApprovalIDs, cmd.GetApprovalId())
+	delete(a.pendingExternalApprovalIDs, cmd.GetApprovalId())
 	nowMs := time.Now().UnixMilli()
 	toolCallID := ""
 	toolName := ""
@@ -1304,6 +1313,7 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
+	a.evaluateForegroundPhaseLocked(nowMs, true)
 
 	hostID := a.attentionHostSessionID()
 	if hostID != "" && a.onSubSessionApprovalResolved != nil {

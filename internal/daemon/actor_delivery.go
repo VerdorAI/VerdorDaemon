@@ -700,6 +700,7 @@ func (a *SessionActor) startSteer(readyCh chan struct{}) {
 		d.steerCancel()
 	}
 	d.steerCancel = cancel
+	a.evaluateForegroundPhaseLocked(time.Now().UnixMilli(), true)
 	go func() {
 		defer cancel()
 		if native {

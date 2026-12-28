@@ -52,13 +52,15 @@ type agySubagentEntry struct {
 // 所有方法由调用方外部持锁（`acpSession.mu` 或 `antigravityStreamSession.mu`）串行访问，
 // 仅返回待发射的规范事件切片，严禁在持锁期间直接执行通道发送。
 type agySubagentTracker struct {
-	active map[string]*agySubagentEntry // subagentID -> 运行中子代理状态
+	active map[string]*agySubagentEntry // subagentID -> 当前处于运行态的子代理状态
+	known  map[string]*agySubagentEntry // subagentID -> 本回合所有未终结的子代理状态（含已静默收敛的热观察条目）
 	byTool map[string][]string          // parentToolCallID -> 归属 subagentIDs（保留创建顺序）
 	order  []string                     // 全局创建顺序，确保批量收敛与取消顺序确定
 }
 
 func (t *agySubagentTracker) resetLocked() {
 	t.active = nil
+	t.known = nil
 	t.byTool = nil
 	t.order = nil
 }
@@ -70,7 +72,11 @@ func (t *agySubagentTracker) entriesForToolLocked(toolCallID string) []agySubage
 	}
 	out := make([]agySubagentEntry, 0, len(t.byTool[tcID]))
 	for _, subID := range t.byTool[tcID] {
-		if entry := t.active[subID]; entry != nil {
+		entry := t.active[subID]
+		if entry == nil {
+			entry = t.known[subID]
+		}
+		if entry != nil {
 			out = append(out, *entry)
 		}
 	}
@@ -90,6 +96,63 @@ func (t *agySubagentTracker) activeIDsLocked() []string {
 	return out
 }
 
+// allKnownIDsLocked 返回本回合全部已知未终结子代理 ID（包含 running 与已静默收敛处于热观察态的条目），
+// 供父回合结算时统一执行最终排空与停表去活。
+func (t *agySubagentTracker) allKnownIDsLocked() []string {
+	if len(t.order) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(t.order))
+	for _, subID := range t.order {
+		if t.active[subID] != nil || t.known[subID] != nil {
+			out = append(out, subID)
+		}
+	}
+	return out
+}
+
+// markIdleLocked 在子代理 transcript 静默收敛或向父汇报完毕后将其从 active 迁入热观察 idle 态，
+// 保留 known 元数据以便后续新步骤或 send_message 复燃时无损恢复，绝不重复发射终态事件。
+func (t *agySubagentTracker) markIdleLocked(subagentID, idleReason string, nowMs int64) []contracts.CanonicalEvent {
+	subID := strings.TrimSpace(subagentID)
+	if subID == "" {
+		return nil
+	}
+	entry := t.active[subID]
+	if entry == nil {
+		return nil
+	}
+	delete(t.active, subID)
+	if t.known == nil {
+		t.known = make(map[string]*agySubagentEntry)
+	}
+	t.known[subID] = entry
+	if strings.TrimSpace(idleReason) == "" {
+		idleReason = "completed"
+	}
+	return []contracts.CanonicalEvent{buildAgySubagentEvent(entry, "idle", idleReason, nowMs)}
+}
+
+// markRunningLocked 在处于热观察 idle 态的子代理出现新 transcript 步骤时立刻复燃回 running 态。
+func (t *agySubagentTracker) markRunningLocked(subagentID string, nowMs int64) []contracts.CanonicalEvent {
+	subID := strings.TrimSpace(subagentID)
+	if subID == "" {
+		return nil
+	}
+	if t.active[subID] != nil {
+		return nil
+	}
+	entry := t.known[subID]
+	if entry == nil {
+		return nil
+	}
+	if t.active == nil {
+		t.active = make(map[string]*agySubagentEntry)
+	}
+	t.active[subID] = entry
+	return []contracts.CanonicalEvent{buildAgySubagentEvent(entry, "running", "", nowMs)}
+}
+
 func (t *agySubagentTracker) reactivateEntryLocked(entry agySubagentEntry, nowMs int64) []contracts.CanonicalEvent {
 	subID := strings.TrimSpace(entry.SubagentID)
 	if subID == "" {
@@ -97,17 +160,36 @@ func (t *agySubagentTracker) reactivateEntryLocked(entry agySubagentEntry, nowMs
 	}
 	if t.active == nil {
 		t.active = make(map[string]*agySubagentEntry)
+	}
+	if t.known == nil {
+		t.known = make(map[string]*agySubagentEntry)
+	}
+	if t.byTool == nil {
 		t.byTool = make(map[string][]string)
 	}
 	if existing := t.active[subID]; existing != nil {
 		return nil
 	}
+	if prev := t.known[subID]; prev != nil {
+		if strings.TrimSpace(entry.Title) != "" {
+			prev.Title = entry.Title
+		}
+		if strings.TrimSpace(entry.Description) != "" {
+			prev.Description = entry.Description
+		}
+		if strings.TrimSpace(entry.ConversationID) != "" && prev.ConversationID == "" {
+			prev.ConversationID = entry.ConversationID
+		}
+		t.active[subID] = prev
+		return []contracts.CanonicalEvent{buildAgySubagentEvent(prev, "running", "", nowMs)}
+	}
 	cp := entry
 	t.active[subID] = &cp
+	t.known[subID] = &cp
 	if cp.ParentToolCallID != "" {
 		t.byTool[cp.ParentToolCallID] = appendUniqueString(t.byTool[cp.ParentToolCallID], subID)
 	}
-	t.order = append(t.order, subID)
+	t.order = appendUniqueString(t.order, subID)
 	return []contracts.CanonicalEvent{buildAgySubagentEvent(&cp, "running", "", nowMs)}
 }
 
@@ -148,6 +230,11 @@ func (t *agySubagentTracker) onToolStartLocked(
 
 	if t.active == nil {
 		t.active = make(map[string]*agySubagentEntry)
+	}
+	if t.known == nil {
+		t.known = make(map[string]*agySubagentEntry)
+	}
+	if t.byTool == nil {
 		t.byTool = make(map[string][]string)
 	}
 
@@ -185,11 +272,12 @@ func (t *agySubagentTracker) onToolStartLocked(
 		}
 		// 若 swarm 入参从占位升级为多 worker 分片（n > 1 / tasks），仅追加尚未登记的条目。
 		for _, spec := range specs {
-			if _, exists := t.active[spec.SubagentID]; exists {
+			if _, exists := t.known[spec.SubagentID]; exists {
 				continue
 			}
 			cp := spec
 			t.active[cp.SubagentID] = &cp
+			t.known[cp.SubagentID] = &cp
 			t.byTool[tcID] = append(t.byTool[tcID], cp.SubagentID)
 			t.order = append(t.order, cp.SubagentID)
 			events = append(events, buildAgySubagentEvent(&cp, "running", "", nowMs))
@@ -200,6 +288,7 @@ func (t *agySubagentTracker) onToolStartLocked(
 	for _, spec := range specs {
 		cp := spec
 		t.active[cp.SubagentID] = &cp
+		t.known[cp.SubagentID] = &cp
 		t.byTool[tcID] = append(t.byTool[tcID], cp.SubagentID)
 		t.order = append(t.order, cp.SubagentID)
 		events = append(events, buildAgySubagentEvent(&cp, "running", "", nowMs))
@@ -252,7 +341,7 @@ func (t *agySubagentTracker) onToolEndLocked(
 		return events
 	}
 
-	if isError || len(t.active) == 0 {
+	if isError || (len(t.active) == 0 && len(t.known) == 0) {
 		return nil
 	}
 
@@ -284,10 +373,11 @@ func (t *agySubagentTracker) dismissForParentToolCallLocked(parentToolCallID str
 	return events
 }
 
-// onTurnSettledLocked 在父回合结算时收敛所有尚未结束的异步 Antigravity 子代理，
-// 确保回合完成、中断或失败后看板绝不残留僵尸运行条目。
+// onTurnSettledLocked 在父回合结算时收敛所有仍处于运行态的异步 Antigravity 子代理，
+// 已提前通过 transcript 静默收敛为 idle 的条目不再被二次覆盖，同时清空本回合元数据表。
 func (t *agySubagentTracker) onTurnSettledLocked(status corev1.TurnStatus, nowMs int64) []contracts.CanonicalEvent {
 	if len(t.active) == 0 {
+		t.resetLocked()
 		return nil
 	}
 	subState := "idle"
@@ -319,11 +409,17 @@ func (t *agySubagentTracker) handleManageSubagentsEndLocked(inputJSON string, no
 		return nil
 	}
 	action := strings.ToLower(readJSONStringField(obj, "Action", "action"))
+	lookupEntry := func(subID string) *agySubagentEntry {
+		if e := t.active[subID]; e != nil {
+			return e
+		}
+		return t.known[subID]
+	}
 	switch action {
 	case "kill_all":
 		var toCancel []string
 		for _, subID := range t.order {
-			if entry := t.active[subID]; entry != nil && entry.Kind == agySubagentToolInvoke {
+			if entry := lookupEntry(subID); entry != nil && entry.Kind == agySubagentToolInvoke {
 				toCancel = append(toCancel, subID)
 			}
 		}
@@ -348,7 +444,7 @@ func (t *agySubagentTracker) handleManageSubagentsEndLocked(inputJSON string, no
 		}
 		var toCancel []string
 		for _, subID := range t.order {
-			entry := t.active[subID]
+			entry := lookupEntry(subID)
 			if entry == nil || entry.Kind != agySubagentToolInvoke {
 				continue
 			}
@@ -391,6 +487,9 @@ func (t *agySubagentTracker) handleSwarmKillEndLocked(inputJSON string, nowMs in
 	var toCancel []string
 	for _, subID := range t.order {
 		entry := t.active[subID]
+		if entry == nil {
+			entry = t.known[subID]
+		}
 		if entry == nil || entry.Kind != agySubagentToolSwarm {
 			continue
 		}
@@ -410,9 +509,13 @@ func (t *agySubagentTracker) handleSwarmKillEndLocked(inputJSON string, nowMs in
 func (t *agySubagentTracker) removeLocked(subagentID string) *agySubagentEntry {
 	entry := t.active[subagentID]
 	if entry == nil {
+		entry = t.known[subagentID]
+	}
+	if entry == nil {
 		return nil
 	}
 	delete(t.active, subagentID)
+	delete(t.known, subagentID)
 	if ids := t.byTool[entry.ParentToolCallID]; len(ids) > 0 {
 		filtered := ids[:0]
 		for _, id := range ids {

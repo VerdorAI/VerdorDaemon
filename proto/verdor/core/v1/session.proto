@@ -228,6 +228,7 @@ message SessionSummary {
   string account_label = 45;
   string workspace_id = 46;
   bool waiting_for_decision = 47;
+  SessionForegroundPhase foreground_phase = 48;
 }
 
 message CreateSessionRequest {
@@ -529,6 +530,9 @@ message SessionRuntimeState {
   ArchiveWorktreeAction turn_end_archive_action = 13;
   string prompt_suggestion = 14;
   string prompt_suggestion_turn_id = 15;
+  SessionForegroundPhase foreground_phase = 16;
+  SessionAsyncWaitSummary async_wait = 17;
+  int64 last_main_activity_unix_ms = 18;
 }
 
 message RuntimeStateChangedEvent {

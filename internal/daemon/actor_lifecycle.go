@@ -812,7 +812,7 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 		return false
 	}
 	if !req.forceLRU {
-		if a.hasLiveExternalTasks() {
+		if a.hasLiveExternalTasks() || a.hasRunningExternalSubagents() {
 			return false
 		}
 		if req.idleTTL <= 0 {
@@ -833,6 +833,7 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 	}
 	a.pauseDeliveries()
 	a.scheduleReconcileHarnessClosed("harness_closed", true)
+	a.convergeExternalSubagentsOnHarnessClosed(context.Background(), "harness_closed")
 
 	done := make(chan struct{})
 	var releasePoolBarrier func()
@@ -914,7 +915,7 @@ func (a *SessionActor) handleTryMarkEvicting(req evictActorReq) bool {
 	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil || a.continuationOp != nil {
 		return false
 	}
-	if a.hasLiveExternalTasks() {
+	if a.hasLiveExternalTasks() || a.hasRunningExternalSubagents() {
 		return false
 	}
 	if req.idleActorTTL > 0 {
@@ -947,6 +948,7 @@ func (a *SessionActor) handleSessionDetached() {
 	a.setHarness(nil)
 	a.activeMCPToken = ""
 	a.scheduleReconcileHarnessClosed("harness_closed", true)
+	a.convergeExternalSubagentsOnHarnessClosed(context.Background(), "harness_closed")
 	if a.onHibernateCleanup != nil && oldToken != "" {
 		go a.onHibernateCleanup(a.sessionID, oldToken)
 	} else if oldToken != "" {
@@ -1032,7 +1034,7 @@ func (a *SessionActor) handleWorkspaceSyncSignal() {
 		needsContinueTurn: true,
 		resumePrompt:      defaultWorkspaceSyncResumePrompt,
 	}
-	if len(a.activeToolCalls) == 0 && a.pendingModeSwitch == nil {
+	if len(a.activeToolCalls) == 0 && !a.hasTurnBlockingAsyncWaiters() && a.pendingModeSwitch == nil {
 		syncCtx, cancel := a.contextWithStop(defaultWorkspaceSyncTimeout)
 		defer cancel()
 		_ = a.executeMidTurnWorkspaceSyncCutover(syncCtx)
@@ -1079,6 +1081,8 @@ func (a *SessionActor) executeMidTurnWorkspaceSyncCutover(ctx context.Context) e
 	a.harnessGen++
 	a.activeToolCalls = make(map[string]struct{})
 	a.harnessApprovalIDs = make(map[string]struct{})
+	a.pendingExternalApprovalIDs = make(map[string]struct{})
+	a.resetTurnForegroundTracking(nowMs, false)
 
 	if oldTurnID != "" {
 		emptyTurn := ""
