@@ -951,7 +951,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				a.recaps.enqueueWithContext(recapCtx, a.sessionID, turnID, seq)
 			}
 		}
-		a.finalizeRollbackAfterTurn(ctx, turnID)
+		a.finalizeRollbackAfterTurn(ctx, turnID, false)
 		if finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && turnID != "" {
 			a.lastSettledTurnID = turnID
 		} else {
@@ -1112,6 +1112,19 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					a.hibernateAfterTurn.Store(false)
 				}
 			}
+		}
+
+		// 仅在回合正常完成、未触发排队续发/归档/重启/休眠且底层句柄健康时，在空闲窗口异步预热下一轮快照（BUG 0197 P2-1）。
+		if persistErr == nil &&
+			finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
+			turnEndArchiveToRun == nil &&
+			a.pendingModeSwitch == nil &&
+			a.pendingWorkspaceSync == nil &&
+			a.session.ActiveTurnID == "" &&
+			a.harness != nil &&
+			!isHarnessUnusable(a.harness) &&
+			a.rollback != nil {
+			a.rollback.ScheduleIdlePreFork(ctx, turnID)
 		}
 		if a.parentSessionID != "" {
 			nextSubState := contracts.SubSessionStateCompleted

@@ -2181,10 +2181,18 @@ func (a *SessionActor) capabilities() *corev1.HarnessCapabilities {
 		base = &corev1.HarnessCapabilities{}
 	}
 	if a.rollback != nil {
-		a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+		a.applyEffectiveRollbackLimits()
 		rbCaps := a.rollback.Capabilities()
 		if a.currentHarness() != nil {
 			base.SupportsConversationRollback = rbCaps.SupportsConversation
+		} else {
+			requiresPreCapture := a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO &&
+				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_PI &&
+				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE &&
+				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_CODEX
+			if requiresPreCapture && (a.resolveEffectiveMaxCheckpoints() == 0 || a.resolveEffectiveHeavyPreForkMaxCheckpoints() == 0) {
+				base.SupportsConversationRollback = false
+			}
 		}
 		base.SupportsCheckpointUndo = rbCaps.SupportsFiles
 	}

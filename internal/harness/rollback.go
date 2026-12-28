@@ -399,6 +399,9 @@ func (c *RollbackCoordinator) PrepareTurn(ctx context.Context, turnIndex int, tu
 	if caps.RequiresPreTurnCapture {
 		shouldCaptureConv = shouldCaptureConv && convMaxCP > 0 && turnIndex > 0
 	}
+	if shouldCaptureConv {
+		c.syncActivePreForkIDsToStrategy(ctx, strat)
+	}
 	shouldCaptureFiles := ws != nil && wsOK && maxCP > 0
 
 	var (
@@ -494,56 +497,83 @@ func (c *RollbackCoordinator) PrepareTurn(ctx context.Context, turnIndex int, tu
 	return nil
 }
 
-// FinalizeTurn 在回合结束结算时记录工作区 PostTurn 树哈希及本轮文件增删统计（design/0043），
-// 并在重型预分叉引擎启用时于空闲窗口触发下一轮后台异步预分叉（BUG 0197）。
+// FinalizeTurn 在回合结束结算时记录工作区 PostTurn 树哈希及本轮文件增删统计（design/0043）。
 func (c *RollbackCoordinator) FinalizeTurn(ctx context.Context, turnID string) error {
 	if c == nil || c.store == nil || strings.TrimSpace(turnID) == "" {
 		return nil
 	}
 	c.mu.RLock()
-	strat := c.strategy
 	ws := c.wsCheckpointer
 	wsScope := c.wsScope
 	wsOK := c.wsEligible
+	c.mu.RUnlock()
+
+	if ws == nil || !wsOK {
+		return nil
+	}
+	activeCPs, err := c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusActive)
+	if err != nil {
+		return err
+	}
+	for _, cp := range activeCPs {
+		if cp.TurnID != turnID {
+			continue
+		}
+		preSnap := decodeWorkspaceSnapshot(cp.WorkspaceSnapshotJSON)
+		if preSnap == nil || len(preSnap.Mounts) == 0 {
+			return nil
+		}
+		settled, sErr := ws.FinalizeTurnEnd(ctx, wsScope, preSnap)
+		if sErr != nil || settled == nil {
+			return sErr
+		}
+		cp.WorkspaceSnapshotJSON = encodeWorkspaceSnapshot(settled)
+		return c.store.SaveTurnCheckpoint(ctx, cp)
+	}
+	return nil
+}
+
+// ScheduleIdlePreFork 仅在回合正常完成且即将进入用户阅读/打字空闲窗口时触发后台异步预分叉（BUG 0197），
+// 避免异常终态、即将自动归档/休眠/切模式重启或有排队连发回合时产生无意义的 50 MB 拷贝与回收抖动。
+func (c *RollbackCoordinator) ScheduleIdlePreFork(ctx context.Context, turnID string) {
+	if c == nil || c.store == nil {
+		return
+	}
+	c.mu.RLock()
+	strat := c.strategy
 	convMaxCP := c.effectiveHeavyPreForkMaxCheckpointsLocked()
 	c.mu.RUnlock()
 
-	var finalizeErr error
-	if ws != nil && wsOK {
-		activeCPs, err := c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusActive)
-		if err != nil {
-			finalizeErr = err
-		} else {
-			for _, cp := range activeCPs {
-				if cp.TurnID != turnID {
-					continue
-				}
-				preSnap := decodeWorkspaceSnapshot(cp.WorkspaceSnapshotJSON)
-				if preSnap == nil || len(preSnap.Mounts) == 0 {
-					break
-				}
-				settled, sErr := ws.FinalizeTurnEnd(ctx, wsScope, preSnap)
-				if sErr == nil && settled != nil {
-					cp.WorkspaceSnapshotJSON = encodeWorkspaceSnapshot(settled)
-					finalizeErr = c.store.SaveTurnCheckpoint(ctx, cp)
-				}
-				break
-			}
-		}
+	if convMaxCP <= 0 {
+		return
 	}
-
-	// 回合结算进入空闲期：后台异步预热下一轮快照（非阻塞），使下次发送延迟降至 0 ms。
-	if convMaxCP > 0 {
-		if idleStrat, ok := strat.(contracts.IdlePreForkStrategy); ok {
-			idleStrat.OnTurnSettled(ctx, turnID)
-		}
+	idleStrat, ok := strat.(contracts.IdlePreForkStrategy)
+	if !ok {
+		return
 	}
-	return finalizeErr
+	c.syncActivePreForkIDsToStrategy(ctx, strat)
+	idleStrat.OnTurnSettled(ctx, turnID)
 }
 
-// Rollback 执行 Inclusive（含目标轮次撤回并回填重编辑）零上下文丢失原位对话回退。
-//
-// Rollback 执行双轨三模（CONVERSATION_ONLY / CONVERSATION_AND_FILES / FILES_ONLY）零损原位回退（design/0040 & design/0043）。
+func (c *RollbackCoordinator) syncActivePreForkIDsToStrategy(ctx context.Context, strat contracts.RollbackStrategy) {
+	aware, ok := strat.(contracts.HeavyPreForkBudgetAwareStrategy)
+	if !ok || c == nil || c.store == nil {
+		return
+	}
+	activeCPs, err := c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusActive)
+	if err != nil {
+		return
+	}
+	ids := make([]string, 0, len(activeCPs))
+	for _, cp := range activeCPs {
+		if id := strings.TrimSpace(cp.PreTurnExternalID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	aware.SetActivePreForkIDs(ids)
+}
+
+// Rollback 执行双轨三模（CONVERSATION_ONLY / CONVERSATION_AND_FILES / FILES_ONLY）Inclusive 零损原位回退（design/0040 & design/0043）。
 func (c *RollbackCoordinator) Rollback(
 	ctx context.Context,
 	targetTurnID string,

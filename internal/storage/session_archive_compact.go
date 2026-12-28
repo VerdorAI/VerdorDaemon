@@ -179,6 +179,15 @@ func retireArchiveCheckpoints(ctx context.Context, tx *sql.Tx, rec *contracts.Se
 				return err
 			}
 		}
+		// 若无工作区 Git 快照的重型预分叉检查点被归档回收，同步校正 sessions.undo_count 避免解档后展示过期可撤回轮数（P2-5）。
+		if len(markPurgedTurnIDs) > 0 {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE sessions SET undo_count=(SELECT COUNT(*) FROM session_turn_checkpoints WHERE session_id=? AND status='active') WHERE session_id=?`,
+				rec.SessionID, rec.SessionID,
+			); err != nil {
+				return err
+			}
+		}
 	}
 	profileMap := map[string]string{
 		"effective_cwd":  strings.TrimSpace(rec.EffectiveCWD),
@@ -196,9 +205,9 @@ func retireArchiveCheckpoints(ctx context.Context, tx *sql.Tx, rec *contracts.Se
 		trimmedPath := strings.TrimSpace(path)
 		var protected bool
 		err := tx.QueryRowContext(ctx, `SELECT
-   EXISTS(SELECT 1 FROM sessions s WHERE s.provider_id=? AND s.harness_kind=? AND
+   EXISTS(SELECT 1 FROM sessions s WHERE (s.provider_id=? OR s.provider_id='') AND s.harness_kind=? AND
      (s.external_session_id=? OR EXISTS(SELECT 1 FROM session_turn_checkpoints c WHERE c.session_id=s.session_id AND c.status!='purged' AND c.pre_turn_external_id=?)))
-   OR EXISTS(SELECT 1 FROM session_segments seg WHERE ((seg.provider_id=? AND seg.harness_kind=?) OR seg.session_id=?) AND
+   OR EXISTS(SELECT 1 FROM session_segments seg WHERE (((seg.provider_id=? OR seg.provider_id='') AND seg.harness_kind=?) OR seg.session_id=?) AND
      ((? <> '' AND seg.external_session_id=?) OR (? <> '' AND seg.external_session_path=?)))`,
 			rec.ProviderID, rec.HarnessKind, id, id,
 			rec.ProviderID, rec.HarnessKind, rec.SessionID,
@@ -220,5 +229,6 @@ func isHeavyPreForkArchiveSession(rec *contracts.SessionRecord) bool {
 		return false
 	}
 	return rec.HarnessKind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY ||
+		rec.HarnessKind == corev1.HarnessKind_HARNESS_KIND_ACP ||
 		strings.EqualFold(strings.TrimSpace(rec.ProviderID), "antigravity")
 }

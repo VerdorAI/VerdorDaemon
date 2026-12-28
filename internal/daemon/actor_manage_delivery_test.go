@@ -317,7 +317,9 @@ type stubDeliveryRollbackCoordinator struct{}
 func (stubDeliveryRollbackCoordinator) SetStrategy(contracts.RollbackStrategy) {}
 func (stubDeliveryRollbackCoordinator) SetWorkspace(contracts.WorkspaceScope, contracts.WorkspaceCheckpointer) {
 }
-func (stubDeliveryRollbackCoordinator) SetMaxCheckpoints(int) {}
+func (stubDeliveryRollbackCoordinator) SetMaxCheckpoints(int)              {}
+func (stubDeliveryRollbackCoordinator) SetHeavyPreForkMaxCheckpoints(int)  {}
+func (stubDeliveryRollbackCoordinator) ScheduleIdlePreFork(context.Context, string) {}
 func (stubDeliveryRollbackCoordinator) Capabilities() contracts.RollbackStrategyCapabilities {
 	return contracts.RollbackStrategyCapabilities{SupportsConversation: true}
 }

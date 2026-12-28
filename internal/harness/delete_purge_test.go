@@ -3,8 +3,11 @@ package harness_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -179,4 +182,130 @@ func TestExternalPurgeWorkerBatchDrainPartialFailureIsolation(t *testing.T) {
 	if len(dueLater) != 1 || dueLater[0].ExternalSessionID != "fail-1" || dueLater[0].AttemptCount != 1 {
 		t.Fatalf("expected only fail-1 rescheduled with attempt=1, got %+v", dueLater)
 	}
+}
+
+func TestExternalPurgeWorkerContinuesPastFullUnsupportedBatchAndCancelsOnStop(t *testing.T) {
+	ctx := t.Context()
+
+	// 1. P1-4.3：前 32 条全为 ErrUnsupported，后 3 条为正常任务；Start 后 drainUntilIdle 必须连续排空全部 35 条。
+	store1, err := storage.Open(filepath.Join(t.TempDir(), "unsupported_full_batch.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store1.Close()
+
+	var batchItems []contracts.PendingExternalPurge
+	for i := 0; i < 35; i++ {
+		extID := fmt.Sprintf("unsupported-%02d", i)
+		if i >= 32 {
+			extID = fmt.Sprintf("ok-%02d", i)
+		}
+		batchItems = append(batchItems, contracts.PendingExternalPurge{
+			PurgeID:           fmt.Sprintf("p-%02d", i),
+			OriginSessionID:   "s-batch",
+			ProviderID:        "antigravity",
+			HarnessKind:       corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			ExternalSessionID: extID,
+		})
+	}
+	if err := store1.EnqueueExternalPurges(ctx, batchItems); err != nil {
+		t.Fatal(err)
+	}
+
+	var okCleared atomic.Int32
+	stub1 := &batchPurgerStub{
+		fn: func(targets []contracts.HarnessStoragePurgeTarget) map[int]error {
+			errs := make(map[int]error)
+			for i, tgt := range targets {
+				if len(tgt.ExternalSessionID) >= 11 && tgt.ExternalSessionID[:11] == "unsupported" {
+					errs[i] = contracts.ErrUnsupported
+				} else {
+					okCleared.Add(1)
+				}
+			}
+			return errs
+		},
+	}
+	worker1 := harness.NewExternalPurgeWorker(store1, stub1,
+		harness.WithPurgePollInterval(1*time.Hour),
+		harness.WithPurgeBatchPace(0),
+	)
+	worker1.Start(ctx)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if okCleared.Load() == 3 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	worker1.Stop()
+	if got := okCleared.Load(); got != 3 {
+		t.Fatalf("P1-4.3 violation: expected drainUntilIdle to advance past 32 ErrUnsupported items and clear 3 ok items, got %d", got)
+	}
+	rem1, err := store1.ListDueExternalPurges(ctx, 1<<62, 64)
+	if err != nil || len(rem1) != 0 {
+		t.Fatalf("expected outbox completely drained, got %+v err=%v", rem1, err)
+	}
+
+	// 2. P1-4：Stop() 必须立即取消正在执行的 45s 批次且不把停机中断计入失败重试退避！
+	store2, err := storage.Open(filepath.Join(t.TempDir(), "stop_cancel_batch.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store2.Close()
+
+	if err := store2.EnqueueExternalPurges(ctx, []contracts.PendingExternalPurge{
+		{PurgeID: "p-hang-1", OriginSessionID: "s-stop", ProviderID: "antigravity", HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, ExternalSessionID: "hang-1"},
+		{PurgeID: "p-hang-2", OriginSessionID: "s-stop", ProviderID: "antigravity", HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, ExternalSessionID: "hang-2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{}, 1)
+	stopStub := &ctxAwareBatchPurgerStub{
+		fn: func(bctx context.Context, targets []contracts.HarnessStoragePurgeTarget) map[int]error {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-bctx.Done()
+			errs := make(map[int]error, len(targets))
+			for i := range targets {
+				errs[i] = bctx.Err()
+			}
+			return errs
+		},
+	}
+	worker2 := harness.NewExternalPurgeWorker(store2, stopStub, harness.WithPurgePollInterval(1*time.Hour))
+	worker2.Start(ctx)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for worker2 batch start")
+	}
+	stopStart := time.Now()
+	worker2.Stop()
+	if elapsed := time.Since(stopStart); elapsed > 1500*time.Millisecond {
+		t.Fatalf("Stop() blocked waiting for in-flight 45s batch: took %v", elapsed)
+	}
+	rem2, err := store2.ListDueExternalPurges(ctx, 1<<62, 10)
+	if err != nil || len(rem2) != 2 {
+		t.Fatalf("expected both canceled items preserved for next startup, got %+v err=%v", rem2, err)
+	}
+	for _, it := range rem2 {
+		if it.AttemptCount != 0 {
+			t.Fatalf("shutdown cancellation must not increment AttemptCount backoff, got %+v", it)
+		}
+	}
+}
+
+type ctxAwareBatchPurgerStub struct {
+	fn func(context.Context, []contracts.HarnessStoragePurgeTarget) map[int]error
+}
+
+func (s *ctxAwareBatchPurgerStub) PurgeExternalSession(context.Context, contracts.HarnessStoragePurgeTarget) error {
+	return errors.New("unexpected single purge")
+}
+
+func (s *ctxAwareBatchPurgerStub) PurgeExternalSessionsBatch(ctx context.Context, targets []contracts.HarnessStoragePurgeTarget) map[int]error {
+	return s.fn(ctx, targets)
 }

@@ -200,13 +200,13 @@ func (w *ExternalPurgeWorker) PurgeNow(ctx context.Context, item contracts.Pendi
 
 // DrainOnce 同步消费当前一批到期任务，返回本次处理完成的任务数（供启动恢复及确定性单元测试直接调用）。
 func (w *ExternalPurgeWorker) DrainOnce(ctx context.Context) int {
-	completed, _ := w.drainBatch(ctx)
+	completed, _, _ := w.drainBatch(ctx)
 	return completed
 }
 
-func (w *ExternalPurgeWorker) drainBatch(ctx context.Context) (completed int, fetched int) {
+func (w *ExternalPurgeWorker) drainBatch(ctx context.Context) (completed int, progressed int, fetched int) {
 	if w == nil || w.store == nil || w.purger == nil {
-		return 0, 0
+		return 0, 0, 0
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -215,15 +215,23 @@ func (w *ExternalPurgeWorker) drainBatch(ctx context.Context) (completed int, fe
 	items, err := w.store.ListDueExternalPurges(ctx, now, defaultPurgeBatchLimit)
 	if err != nil {
 		slog.Warn("external purge worker failed to list due tasks", "error", err)
-		return 0, 0
+		return 0, 0, 0
 	}
 	fetched = len(items)
 	if fetched == 0 {
-		return 0, 0
+		return 0, 0, 0
 	}
 
 	if batchPurger, ok := w.purger.(contracts.HarnessStorageBatchPurger); ok {
-		return w.drainViaBatchPurger(ctx, items, batchPurger), fetched
+		completed, progressed = w.drainViaBatchPurger(ctx, items, batchPurger)
+		if completed > 0 {
+			slog.Info("external purge batch completed",
+				"completed", completed,
+				"progressed", progressed,
+				"fetched", fetched,
+			)
+		}
+		return completed, progressed, fetched
 	}
 
 	for _, item := range items {
@@ -234,31 +242,42 @@ func (w *ExternalPurgeWorker) drainBatch(ctx context.Context) (completed int, fe
 		purgeErr := w.PurgeNow(taskCtx, item)
 		cancel()
 		if errors.Is(purgeErr, contracts.ErrUnsupported) {
+			progressed++
 			slog.Warn("external purge unsupported by agent", "purge_id", item.PurgeID)
 			continue
 		}
 		if purgeErr == nil {
 			completed++
+			progressed++
 			continue
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		w.rescheduleFailedItem(ctx, item, purgeErr)
 	}
-	return completed, fetched
+	if completed > 0 {
+		slog.Info("external purge batch completed",
+			"completed", completed,
+			"progressed", progressed,
+			"fetched", fetched,
+		)
+	}
+	return completed, progressed, fetched
 }
 
 func (w *ExternalPurgeWorker) drainViaBatchPurger(
 	ctx context.Context,
 	items []contracts.PendingExternalPurge,
 	batchPurger contracts.HarnessStorageBatchPurger,
-) int {
+) (completed int, progressed int) {
 	cs, _ := w.store.(contracts.ContinuationStore)
 	eligible := make([]contracts.PendingExternalPurge, 0, len(items))
 	targets := make([]contracts.HarnessStoragePurgeTarget, 0, len(items))
-	completed := 0
 
 	for _, item := range items {
 		if ctx.Err() != nil {
-			return completed
+			return completed, progressed
 		}
 		if cs != nil {
 			owned, checkErr := cs.IsExternalHandleOwnedByActiveSegment(
@@ -268,6 +287,9 @@ func (w *ExternalPurgeWorker) drainViaBatchPurger(
 				item.ExternalSessionPath,
 			)
 			if checkErr != nil {
+				if ctx.Err() != nil {
+					return completed, progressed
+				}
 				w.rescheduleFailedItem(ctx, item, checkErr)
 				continue
 			}
@@ -278,9 +300,12 @@ func (w *ExternalPurgeWorker) drainViaBatchPurger(
 					"provider_id", item.ProviderID,
 				)
 				if ackErr := w.store.CompleteExternalPurge(ctx, item.PurgeID); ackErr != nil {
-					w.rescheduleFailedItem(ctx, item, ackErr)
+					if ctx.Err() == nil {
+						w.rescheduleFailedItem(ctx, item, ackErr)
+					}
 				} else {
 					completed++
+					progressed++
 				}
 				continue
 			}
@@ -296,7 +321,7 @@ func (w *ExternalPurgeWorker) drainViaBatchPurger(
 		})
 	}
 	if len(eligible) == 0 {
-		return completed
+		return completed, progressed
 	}
 
 	batchTimeout := w.taskTimeout
@@ -310,20 +335,37 @@ func (w *ExternalPurgeWorker) drainViaBatchPurger(
 	for i, item := range eligible {
 		purgeErr := errByIdx[i]
 		if purgeErr != nil && !errors.Is(purgeErr, contracts.ErrUnsupported) {
+			// 外层 ctx 取消（如 Worker Stop 停机）不属于任务自身故障，保留发件箱原状供下次启动立即续清。
+			if ctx.Err() != nil {
+				continue
+			}
 			w.rescheduleFailedItem(ctx, item, purgeErr)
 			continue
 		}
-		if ackErr := w.store.CompleteExternalPurge(ctx, item.PurgeID); ackErr != nil {
-			w.rescheduleFailedItem(ctx, item, ackErr)
+		// 即使停机在批次后半程触发，对已物理删净的项使用独立短超时尽力结清发件箱，防止重启重复报 not found。
+		ackCtx := ctx
+		var ackCancel context.CancelFunc
+		if ctx.Err() != nil {
+			ackCtx, ackCancel = context.WithTimeout(context.Background(), 2*time.Second)
+		}
+		ackErr := w.store.CompleteExternalPurge(ackCtx, item.PurgeID)
+		if ackCancel != nil {
+			ackCancel()
+		}
+		if ackErr != nil {
+			if ctx.Err() == nil {
+				w.rescheduleFailedItem(ctx, item, ackErr)
+			}
 			continue
 		}
+		progressed++
 		if errors.Is(purgeErr, contracts.ErrUnsupported) {
 			slog.Warn("external purge unsupported by agent", "purge_id", item.PurgeID)
 			continue
 		}
 		completed++
 	}
-	return completed
+	return completed, progressed
 }
 
 func (w *ExternalPurgeWorker) rescheduleFailedItem(ctx context.Context, item contracts.PendingExternalPurge, purgeErr error) {
@@ -345,9 +387,10 @@ func (w *ExternalPurgeWorker) rescheduleFailedItem(ctx context.Context, item con
 
 func (w *ExternalPurgeWorker) drainUntilIdle(ctx context.Context) {
 	for {
-		completed, fetched := w.drainBatch(ctx)
-		// 仅在满批且确有进展时按 batchPace 节流续排，避免失败项立即空转重试。
-		if fetched < defaultPurgeBatchLimit || completed == 0 {
+		_, progressed, fetched := w.drainBatch(ctx)
+		// 仅在满批且确有发件箱出队进展（含成功、跳过及 ErrUnsupported 结清）时按 batchPace 节流续排，
+		// 既避免全批 ErrUnsupported 提前停摆（P1-4.3），也避免全批失败项立即空转重试。
+		if fetched < defaultPurgeBatchLimit || progressed == 0 {
 			return
 		}
 		if w.batchPace <= 0 {
@@ -377,15 +420,31 @@ func (w *ExternalPurgeWorker) drainUntilIdle(ctx context.Context) {
 func (w *ExternalPurgeWorker) loop(ctx context.Context) {
 	defer close(w.doneCh)
 
+	// 将 stopCh 桥接到可取消的 loopCtx，确保 Stop() 能即时中止在途最长 45s 的批量外部清理（P1-4）。
+	loopCtx, loopCancel := context.WithCancel(ctx)
+	stopWatchDone := make(chan struct{})
+	go func() {
+		defer close(stopWatchDone)
+		select {
+		case <-w.stopCh:
+			loopCancel()
+		case <-loopCtx.Done():
+		}
+	}()
+	defer func() {
+		loopCancel()
+		<-stopWatchDone
+	}()
+
 	// 启动后立即扫一次，追杀上次 Daemon 异常退出遗留的未完成外部销毁任务。
-	w.drainUntilIdle(ctx)
+	w.drainUntilIdle(loopCtx)
 
 	ticker := time.NewTicker(w.pollInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-loopCtx.Done():
 			return
 		case <-w.stopCh:
 			return
@@ -393,7 +452,7 @@ func (w *ExternalPurgeWorker) loop(ctx context.Context) {
 			if w.debounce > 0 {
 				timer := time.NewTimer(w.debounce)
 				select {
-				case <-ctx.Done():
+				case <-loopCtx.Done():
 					timer.Stop()
 					return
 				case <-w.stopCh:
@@ -402,9 +461,9 @@ func (w *ExternalPurgeWorker) loop(ctx context.Context) {
 				case <-timer.C:
 				}
 			}
-			w.drainUntilIdle(ctx)
+			w.drainUntilIdle(loopCtx)
 		case <-ticker.C:
-			w.drainUntilIdle(ctx)
+			w.drainUntilIdle(loopCtx)
 		}
 	}
 }

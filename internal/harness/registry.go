@@ -381,8 +381,12 @@ func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.Ha
 	return contracts.ErrUnsupported
 }
 
+// fallbackSinglePurgeItemTimeout 为 Registry.PurgeExternalSessionsBatch 回退至非批量驱动逐条执行时的单条超时上限（P1-4.1），
+// 防止单个挂死连接耗尽整个 45s 批次预算并饿死同批次其余驱动（如 Antigravity 批量清理）。
+var fallbackSinglePurgeItemTimeout = defaultPurgeTaskTimeout
+
 // PurgeExternalSessionsBatch 实现 [contracts.HarnessStorageBatchPurger]，按驱动分组路由批量销毁任务；
-// 未实现批量接口的驱动自动平滑回退至逐条 [contracts.HarnessStoragePurger.PurgeExternalSession]。
+// 未实现批量接口的驱动自动平滑回退至带独立单条超时边界的逐条 [contracts.HarnessStoragePurger.PurgeExternalSession]。
 func (r *Registry) PurgeExternalSessionsBatch(
 	ctx context.Context,
 	targets []contracts.HarnessStoragePurgeTarget,
@@ -390,6 +394,9 @@ func (r *Registry) PurgeExternalSessionsBatch(
 	result := make(map[int]error)
 	if len(targets) == 0 {
 		return result
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if r == nil {
 		for i := range targets {
@@ -422,8 +429,19 @@ func (r *Registry) PurgeExternalSessionsBatch(
 		g.items = append(g.items, target)
 	}
 
+	itemTimeout := fallbackSinglePurgeItemTimeout
+	if itemTimeout <= 0 {
+		itemTimeout = defaultPurgeTaskTimeout
+	}
+
 	for _, key := range order {
 		g := byDriver[key]
+		if ctx.Err() != nil {
+			for _, origIdx := range g.indices {
+				result[origIdx] = ctx.Err()
+			}
+			continue
+		}
 		if batchPurger, ok := g.drv.(contracts.HarnessStorageBatchPurger); ok {
 			subErrs := batchPurger.PurgeExternalSessionsBatch(ctx, g.items)
 			for localIdx, err := range subErrs {
@@ -441,7 +459,14 @@ func (r *Registry) PurgeExternalSessionsBatch(
 			continue
 		}
 		for localIdx, item := range g.items {
-			if err := purger.PurgeExternalSession(ctx, item); err != nil {
+			if ctx.Err() != nil {
+				result[g.indices[localIdx]] = ctx.Err()
+				continue
+			}
+			itemCtx, cancel := context.WithTimeout(ctx, itemTimeout)
+			err := purger.PurgeExternalSession(itemCtx, item)
+			cancel()
+			if err != nil {
 				result[g.indices[localIdx]] = err
 			}
 		}

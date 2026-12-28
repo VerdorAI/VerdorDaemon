@@ -114,9 +114,37 @@ ORDER BY session_id ASC, turn_seq ASC, created_unix_ms ASC`)
 	return out, nil
 }
 
-// ReadAntigravityParentLinks 以严格只读（immutable）模式读取指定 Antigravity 隔离目录下的
+// buildSQLiteReadOnlyURI 为跨平台（含 Windows 盘符 `C:\...`、UNC 与含空格/`#`/`?` 路径）构造
+// 合规的只读 SQLite file: URI，使用 mode=ro + query_only + busy_timeout 以正确读取活跃 WAL 帧（BUG 0197 P0-3）。
+func buildSQLiteReadOnlyURI(dbPath string) string {
+	raw := strings.ReplaceAll(strings.TrimSpace(dbPath), "\\", "/")
+	u := &url.URL{
+		Scheme:   "file",
+		RawQuery: "mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)",
+	}
+	// 显式保留 UNC 路径前导双斜杠（POSIX 上 filepath.Clean 会将 //host 折叠为 /host）。
+	if strings.HasPrefix(raw, "//") && !strings.HasPrefix(raw, "///") {
+		rest := strings.TrimPrefix(raw, "//")
+		if host, p, ok := strings.Cut(rest, "/"); ok && host != "" {
+			u.Host = host
+			u.Path = filepath.ToSlash(filepath.Clean("/" + p))
+			return u.String()
+		}
+	}
+	slashed := filepath.ToSlash(filepath.Clean(raw))
+	if !strings.HasPrefix(slashed, "/") {
+		// Windows 绝对盘符路径（如 C:/Users/...）必须补前导斜杠生成 file:///C:/...，避免 C: 落入 URI Authority。
+		slashed = "/" + slashed
+	}
+	u.Path = slashed
+	return u.String()
+}
+
+// ReadAntigravityParentLinks 以严格只读（含活跃 WAL 读取、零写入）模式读取指定 Antigravity 隔离目录下的
 // `conversation_summaries.db`，提取非空的父子会话归属关系以保护活跃 SubAgent 子轨迹不被误判为孤儿。
-// 文件缺失、为符号链接或旧版表结构缺列时安全返回空切片，绝不写入或锁定外部数据库。
+//
+// 仅当文件不存在或 PRAGMA table_info 证实旧版库无父子列时返回 nil, nil；
+// 若文件存在但为符号链接、打开失败或查询异常，则返回非 nil 错误供上层 Fail-Closed 拒删孤儿（BUG 0197 P0-3）。
 func (s *SQLiteStore) ReadAntigravityParentLinks(ctx context.Context, summariesDBPath string) ([]contracts.AntigravityParentLink, error) {
 	trimmed := strings.TrimSpace(summariesDBPath)
 	if trimmed == "" {
@@ -127,42 +155,67 @@ func (s *SQLiteStore) ReadAntigravityParentLinks(ctx context.Context, summariesD
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, nil
+		return nil, fmt.Errorf("stat antigravity summaries db: %w", err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
-		return nil, nil
+		return nil, fmt.Errorf("refuse reading non-regular antigravity summaries db %q", trimmed)
 	}
 
-	uri := (&url.URL{
-		Scheme:   "file",
-		Path:     filepath.ToSlash(trimmed),
-		RawQuery: "mode=ro&immutable=1",
-	}).String()
+	uri := buildSQLiteReadOnlyURI(trimmed)
 	extDB, err := sql.Open("sqlite", uri)
 	if err != nil {
-		return nil, nil
+		return nil, fmt.Errorf("open antigravity summaries db: %w", err)
 	}
 	defer func() { _ = extDB.Close() }()
 	extDB.SetMaxOpenConns(1)
 
-	rows, err := extDB.QueryContext(ctx, `
-SELECT conversation_id,
-       COALESCE(parent_conversation_id, ''),
-       COALESCE(spawner_conversation_id, '')
-FROM conversation_summaries
-WHERE TRIM(COALESCE(parent_conversation_id, '')) <> ''
-   OR TRIM(COALESCE(spawner_conversation_id, '')) <> ''`)
+	// 先通过 PRAGMA table_info 明确核验表与列是否存在，严格区分"旧版 schema 缺列"与"数据库损坏/锁死"。
+	colRows, err := extDB.QueryContext(ctx, `PRAGMA table_info(conversation_summaries)`)
 	if err != nil {
-		// 兼容旧版 agy（不含 spawner_conversation_id 列），降级仅查 parent_conversation_id。
-		rows, err = extDB.QueryContext(ctx, `
-SELECT conversation_id,
-       COALESCE(parent_conversation_id, ''),
-       ''
-FROM conversation_summaries
-WHERE TRIM(COALESCE(parent_conversation_id, '')) <> ''`)
-		if err != nil {
-			return nil, nil
+		return nil, fmt.Errorf("inspect antigravity summaries schema: %w", err)
+	}
+	hasParentCol := false
+	hasSpawnerCol := false
+	colCount := 0
+	for colRows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notnull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if scanErr := colRows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); scanErr != nil {
+			_ = colRows.Close()
+			return nil, fmt.Errorf("scan antigravity summaries schema: %w", scanErr)
 		}
+		colCount++
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "parent_conversation_id":
+			hasParentCol = true
+		case "spawner_conversation_id":
+			hasSpawnerCol = true
+		}
+	}
+	if err := colRows.Err(); err != nil {
+		_ = colRows.Close()
+		return nil, fmt.Errorf("iterate antigravity summaries schema: %w", err)
+	}
+	_ = colRows.Close()
+	if colCount == 0 || (!hasParentCol && !hasSpawnerCol) {
+		return nil, nil
+	}
+
+	query := `SELECT conversation_id, COALESCE(parent_conversation_id, ''), '' FROM conversation_summaries WHERE TRIM(COALESCE(parent_conversation_id, '')) <> ''`
+	if hasParentCol && hasSpawnerCol {
+		query = `SELECT conversation_id, COALESCE(parent_conversation_id, ''), COALESCE(spawner_conversation_id, '') FROM conversation_summaries WHERE TRIM(COALESCE(parent_conversation_id, '')) <> '' OR TRIM(COALESCE(spawner_conversation_id, '')) <> ''`
+	} else if hasSpawnerCol {
+		query = `SELECT conversation_id, '', COALESCE(spawner_conversation_id, '') FROM conversation_summaries WHERE TRIM(COALESCE(spawner_conversation_id, '')) <> ''`
+	}
+
+	rows, err := extDB.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("query antigravity summaries parent links: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -170,7 +223,7 @@ WHERE TRIM(COALESCE(parent_conversation_id, '')) <> ''`)
 	for rows.Next() {
 		var link contracts.AntigravityParentLink
 		if err := rows.Scan(&link.ConversationID, &link.ParentID, &link.SpawnerID); err != nil {
-			continue
+			return nil, fmt.Errorf("scan antigravity summaries parent link: %w", err)
 		}
 		link.ConversationID = strings.TrimSpace(link.ConversationID)
 		link.ParentID = strings.TrimSpace(link.ParentID)
@@ -178,6 +231,9 @@ WHERE TRIM(COALESCE(parent_conversation_id, '')) <> ''`)
 		if link.ConversationID != "" {
 			out = append(out, link)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate antigravity summaries parent links: %w", err)
 	}
 	return out, nil
 }

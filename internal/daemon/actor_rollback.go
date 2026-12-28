@@ -147,7 +147,8 @@ func (a *SessionActor) ListTurnCheckpoints(ctx context.Context, includeFileList 
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
-	// 若底层引擎当前处于休眠态，使用持久化的 capsMirror 与已存锚点修正对话可回退标记，避免误报 false。
+	// 若底层引擎当前处于休眠态，使用持久化的 capsMirror、生效窗口配额与已存锚点修正对话可回退标记，
+	// 严格遵守 max_checkpoints=0 时诚实关闭对话回退的契约（BUG 0197 P1-5）。
 	if a.currentHarness() == nil && resp != nil {
 		caps := a.capabilities()
 		if caps.GetSupportsConversationRollback() {
@@ -155,23 +156,26 @@ func (a *SessionActor) ListTurnCheckpoints(ctx context.Context, includeFileList 
 				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_PI &&
 				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE &&
 				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_CODEX
-			var anchorHasConv map[string]bool
-			if requiresPreCapture && a.store != nil {
-				if anchors, aErr := a.store.ListTurnCheckpoints(ctx, a.sessionID, contracts.TurnCheckpointStatusActive); aErr == nil {
-					anchorHasConv = make(map[string]bool, len(anchors))
-					for _, anc := range anchors {
-						if strings.TrimSpace(anc.PreTurnExternalID) != "" || strings.TrimSpace(anc.PreTurnExternalPath) != "" {
-							anchorHasConv[anc.TurnID] = true
+			convAllowed := !requiresPreCapture || (a.resolveEffectiveMaxCheckpoints() > 0 && a.resolveEffectiveHeavyPreForkMaxCheckpoints() > 0)
+			if convAllowed {
+				var anchorHasConv map[string]bool
+				if requiresPreCapture && a.store != nil {
+					if anchors, aErr := a.store.ListTurnCheckpoints(ctx, a.sessionID, contracts.TurnCheckpointStatusActive); aErr == nil {
+						anchorHasConv = make(map[string]bool, len(anchors))
+						for _, anc := range anchors {
+							if strings.TrimSpace(anc.PreTurnExternalID) != "" || strings.TrimSpace(anc.PreTurnExternalPath) != "" {
+								anchorHasConv[anc.TurnID] = true
+							}
 						}
 					}
 				}
-			}
-			for idx, cp := range resp.GetCheckpoints() {
-				if cp == nil || cp.GetCanRollbackConversation() {
-					continue
-				}
-				if !requiresPreCapture || idx == 0 || anchorHasConv[cp.GetTurnId()] {
-					cp.CanRollbackConversation = true
+				for idx, cp := range resp.GetCheckpoints() {
+					if cp == nil || cp.GetCanRollbackConversation() {
+						continue
+					}
+					if !requiresPreCapture || idx == 0 || anchorHasConv[cp.GetTurnId()] {
+						cp.CanRollbackConversation = true
+					}
 				}
 			}
 		}
@@ -222,8 +226,11 @@ func (a *SessionActor) resolveEffectiveMaxCheckpoints() int {
 	return contracts.DefaultMaxRollbackCheckpoints
 }
 
-type heavyPreForkLimitSetter interface {
-	SetHeavyPreForkMaxCheckpoints(limit int)
+func (a *SessionActor) resolveEffectiveHeavyPreForkMaxCheckpoints() int {
+	if a != nil && a.onResolveHeavyPreForkMaxCheckpoints != nil {
+		return a.onResolveHeavyPreForkMaxCheckpoints()
+	}
+	return a.resolveEffectiveMaxCheckpoints()
 }
 
 func (a *SessionActor) applyEffectiveRollbackLimits() {
@@ -232,9 +239,7 @@ func (a *SessionActor) applyEffectiveRollbackLimits() {
 	}
 	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
 	if a.onResolveHeavyPreForkMaxCheckpoints != nil {
-		if setter, ok := a.rollback.(heavyPreForkLimitSetter); ok {
-			setter.SetHeavyPreForkMaxCheckpoints(a.onResolveHeavyPreForkMaxCheckpoints())
-		}
+		a.rollback.SetHeavyPreForkMaxCheckpoints(a.onResolveHeavyPreForkMaxCheckpoints())
 	}
 }
 
@@ -346,11 +351,14 @@ func (a *SessionActor) prepareRollbackBeforeTurn(ctx context.Context, turnID str
 	_ = a.rollback.PrepareTurn(ctx, turnIndex, turnID, turnSeq)
 }
 
-func (a *SessionActor) finalizeRollbackAfterTurn(ctx context.Context, turnID string) {
+func (a *SessionActor) finalizeRollbackAfterTurn(ctx context.Context, turnID string, allowIdlePreFork bool) {
 	if a == nil || a.rollback == nil || strings.TrimSpace(turnID) == "" {
 		return
 	}
 	_ = a.rollback.FinalizeTurn(ctx, turnID)
+	if allowIdlePreFork {
+		a.rollback.ScheduleIdlePreFork(ctx, turnID)
+	}
 }
 
 func (a *SessionActor) ensureRollbackPreconditions(ctx context.Context, requireHarness bool) error {
@@ -468,7 +476,7 @@ func (a *SessionActor) handleRedoSession(ctx context.Context, req *corev1.RedoSe
 		return nil, status.Error(codes.Unimplemented, "redo is not available")
 	}
 	a.refreshRollbackWorkspaceBinding()
-	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+	a.applyEffectiveRollbackLimits()
 
 	requireHarness := a.rollback.NeedsHarnessForRedo(ctx, req.GetSteps())
 	if err := a.ensureRollbackPreconditions(ctx, requireHarness); err != nil {
@@ -791,9 +799,7 @@ func (a *SessionActor) buildRollbackCoordinator(rec contracts.SessionRecord, h c
 		a.onPurgeQueued,
 	)
 	if coord != nil && a.onResolveHeavyPreForkMaxCheckpoints != nil {
-		if setter, ok := coord.(heavyPreForkLimitSetter); ok {
-			setter.SetHeavyPreForkMaxCheckpoints(a.onResolveHeavyPreForkMaxCheckpoints())
-		}
+		coord.SetHeavyPreForkMaxCheckpoints(a.onResolveHeavyPreForkMaxCheckpoints())
 	}
 	if coord != nil && a.workspaceCheckpointer != nil {
 		coord.SetWorkspace(buildActorWorkspaceScope(rec), a.workspaceCheckpointer)

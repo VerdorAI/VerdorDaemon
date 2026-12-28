@@ -163,3 +163,116 @@ func TestBug0197DualTrackWindowDecouplingAndO1ActiveTurnCount(t *testing.T) {
 		t.Fatalf("expected 2 evicted heavy pre-fork purges, got %d (%+v)", len(purges), purges)
 	}
 }
+
+func TestBug0197DormantListTurnCheckpointsHonorsZeroMaxCheckpoints(t *testing.T) {
+	ctx := context.Background()
+	store, _, _ := openBug0197StoreAndConfig(t)
+	now := time.Now().UnixMilli()
+
+	rec := &contracts.SessionRecord{
+		SessionID:     "sess-dormant-zero",
+		WorkspaceRoot: "/ws",
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		ProviderID:    "antigravity",
+		CreatedUnixMs: now,
+		UpdatedUnixMs: now,
+	}
+	if err := store.CreateSession(ctx, rec); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		tid := fmt.Sprintf("turn-d-%d", i)
+		if _, err := store.CommitTurnTx(ctx, contracts.CommitTurnParams{
+			SessionID:       rec.SessionID,
+			TurnID:          tid,
+			TimestampUnixMs: now + int64(i),
+			Event: &contracts.StoredEvent{
+				SessionID:       rec.SessionID,
+				TurnID:          tid,
+				EventType:       "user_turn_committed",
+				TimestampUnixMs: now + int64(i),
+				Frame:           &corev1.SessionServerFrame{SessionId: rec.SessionID, TurnId: tid},
+			},
+			Message: &contracts.StoredMessage{
+				MessageID:     "msg-" + tid,
+				SessionID:     rec.SessionID,
+				TurnID:        tid,
+				Role:          corev1.MessageRole_MESSAGE_ROLE_USER,
+				CreatedUnixMs: now + int64(i),
+			},
+		}); err != nil {
+			t.Fatalf("CommitTurnTx %d: %v", i, err)
+		}
+		if i == 1 {
+			if err := store.SaveTurnCheckpoint(ctx, contracts.TurnRollbackAnchor{
+				SessionID:         rec.SessionID,
+				TurnID:            tid,
+				TurnSeq:           uint64(i + 1),
+				PreTurnExternalID: "ext-snap-1",
+				Status:            contracts.TurnCheckpointStatusActive,
+				CreatedUnixMs:     now + int64(i),
+			}); err != nil {
+				t.Fatalf("SaveTurnCheckpoint: %v", err)
+			}
+		}
+	}
+
+	limit := 20
+	h := &dummyHibernateHarness{events: make(chan contracts.CanonicalEvent, 4)}
+	actor := NewSessionActor(SessionActorConfig{
+		Session:         rec,
+		Harness:         h,
+		Store:           store,
+		RollbackFactory: harness.NewRollbackCoordinatorFactory(),
+		OnResolveMaxCheckpoints: func() int { return limit },
+		OnResolveHeavyPreForkMaxCheckpoints: func() int {
+			if limit == 0 {
+				return 0
+			}
+			return 5
+		},
+	})
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = actor.Close(cctx)
+	}()
+
+	// 先经真实 HibernateIfIdle 进入休眠态（保留历史 capabilities 镜像且 harness 置 nil），随后将配置热切换为 0。
+	if !actor.HibernateIfIdle(ctx, 0, true) {
+		t.Fatalf("expected HibernateIfIdle to transition actor into dormant state")
+	}
+	limit = 0
+
+	// P1-5.1：当用户显式设置 max_checkpoints = 0 时，休眠态 capabilities 与 ListTurnCheckpoints 均须诚实关闭对话回退！
+	if actor.capabilities().GetSupportsConversationRollback() {
+		t.Fatalf("P1-5.1 violation: dormant capabilities must report SupportsConversationRollback=false when max_checkpoints=0")
+	}
+	respZero, err := actor.ListTurnCheckpoints(ctx, false)
+	if err != nil {
+		t.Fatalf("ListTurnCheckpoints(0): %v", err)
+	}
+	for _, cp := range respZero.GetCheckpoints() {
+		if cp.GetCanRollbackConversation() {
+			t.Fatalf("P1-5.1 violation: turn %s reported CanRollbackConversation=true when max_checkpoints=0", cp.GetTurnId())
+		}
+	}
+
+	// 动态恢复非 0 配置后，休眠态 ListTurnCheckpoints 立即恢复准确标记（Turn 0 免分叉 + Turn 1 有锚点）。
+	limit = 20
+	if !actor.capabilities().GetSupportsConversationRollback() {
+		t.Fatalf("expected dormant capabilities to restore SupportsConversationRollback=true when limit=20")
+	}
+	respRestored, err := actor.ListTurnCheckpoints(ctx, false)
+	if err != nil {
+		t.Fatalf("ListTurnCheckpoints(20): %v", err)
+	}
+	if len(respRestored.GetCheckpoints()) != 2 {
+		t.Fatalf("expected 2 checkpoints, got %d", len(respRestored.GetCheckpoints()))
+	}
+	for _, cp := range respRestored.GetCheckpoints() {
+		if !cp.GetCanRollbackConversation() {
+			t.Fatalf("expected turn %s CanRollbackConversation=true after restoring limit=20", cp.GetTurnId())
+		}
+	}
+}

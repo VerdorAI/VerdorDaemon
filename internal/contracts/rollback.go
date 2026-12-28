@@ -108,10 +108,11 @@ type OrphanPurgeNotifier interface {
 	SetOrphanPurgeHandler(fn func(targets []HarnessStoragePurgeTarget))
 }
 
-// HeavyPreForkBudgetAwareStrategy 为需要回合前整库预分叉的重型引擎提供自定义预分叉上限通知接口，
-// 便于双轨配额解耦（工作区 Git 轨保持 20 轮，重型对话预分叉轨默认 5 轮并受体积/耗时熔断护栏约束）。
+// HeavyPreForkBudgetAwareStrategy 为需要回合前整库预分叉的重型引擎提供自定义预分叉上限与真实活跃快照 ID 同步接口，
+// 便于双轨配额解耦与精确核算当前会话已存快照磁盘总字节（BUG 0197）。
 type HeavyPreForkBudgetAwareStrategy interface {
 	SetMaxPreForkCheckpoints(limit int)
+	SetActivePreForkIDs(ids []string)
 }
 
 // ==============================
@@ -377,11 +378,13 @@ type SessionRollbackCoordinator interface {
 	SetStrategy(strategy RollbackStrategy)
 	SetWorkspace(scope WorkspaceScope, checkpointer WorkspaceCheckpointer)
 	SetMaxCheckpoints(limit int)
+	SetHeavyPreForkMaxCheckpoints(limit int)
 	Capabilities() RollbackStrategyCapabilities
 	NeedsHarnessForRollback(mode corev1.RollbackMode) bool
 	NeedsHarnessForRedo(ctx context.Context, steps uint32) bool
 	PrepareTurn(ctx context.Context, turnIndex int, turnID string, turnSeq uint64) error
 	FinalizeTurn(ctx context.Context, turnID string) error
+	ScheduleIdlePreFork(ctx context.Context, turnID string)
 	Rollback(ctx context.Context, targetTurnID string, steps uint32, mode corev1.RollbackMode, force bool) (*RollbackOutcome, error)
 	Redo(ctx context.Context, steps uint32) (*RedoOutcome, error)
 	ListCheckpoints(ctx context.Context, includeFileList bool) (*corev1.ListTurnCheckpointsResponse, error)

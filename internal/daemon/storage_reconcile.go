@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -23,12 +24,11 @@ import (
 // ==============================
 
 const (
-	antigravityReconcileVersionV1     = "antigravity_purge_reconcile_v1"
-	storageGCStateFileName            = "storage-gc-state.json"
-	storageReconcileStartupDelay      = 8 * time.Second
-	storageReconcileOrphanCooldown    = 24 * time.Hour
-	storageReconcilePeriodicInterval  = 24 * time.Hour
-	storageReconcileMaxOrphanAgeHours = 24
+	antigravityReconcileVersionV1    = "antigravity_purge_reconcile_v1"
+	storageGCStateFileName           = "storage-gc-state.json"
+	storageReconcileStartupDelay     = 8 * time.Second
+	storageReconcileOrphanCooldown   = 24 * time.Hour
+	storageReconcilePeriodicInterval = 24 * time.Hour
 )
 
 // StorageReconcileReport 汇总一次 Antigravity 存量自愈扫描的分类统计，供日志观测与单元测试断言。
@@ -55,9 +55,15 @@ type managedAntigravityDir struct {
 }
 
 type reconcilePurgeProfile struct {
-	BinaryPath string `json:"binary_path,omitempty"`
-	GeminiDir  string `json:"gemini_dir,omitempty"`
-	AccountID  string `json:"account_id,omitempty"`
+	BinaryPath    string `json:"binary_path,omitempty"`
+	GeminiDir     string `json:"gemini_dir,omitempty"`
+	AccountID     string `json:"account_id,omitempty"`
+	IsolationMode string `json:"isolation_mode,omitempty"`
+}
+
+type reconcileCheckpointRef struct {
+	sessionID string
+	turnID    string
 }
 
 // ReconcileAntigravityStorageNow 立即执行一次受控的 Antigravity 隔离目录存量自愈扫描与入队，
@@ -87,7 +93,10 @@ func (p *DaemonCorePool) runUpgradeStorageReconcile(ctx context.Context) {
 	nowMs := time.Now().UnixMilli()
 	report, err := p.reconcileAntigravityStorage(ctx, nowMs, true)
 	if err != nil {
-		slog.Warn("antigravity upgrade storage reconcile failed; will retry on next startup", "error", err)
+		slog.Warn("antigravity upgrade storage reconcile incomplete; watermark preserved for next startup retry",
+			"error", err,
+			"total_enqueued", report.TotalEnqueued,
+		)
 		return
 	}
 	if gcState.CompletedMigrations == nil {
@@ -108,7 +117,7 @@ func (p *DaemonCorePool) runUpgradeStorageReconcile(ctx context.Context) {
 			"over_window", report.EnqueuedOverWindow,
 			"orphans", report.EnqueuedOrphans,
 			"total_enqueued", report.TotalEnqueued,
-			"reclaimable_bytes", report.EstimatedReclaimableByte,
+			"estimated_reclaimable_bytes", report.EstimatedReclaimableByte,
 		)
 	}
 }
@@ -123,7 +132,6 @@ func (p *DaemonCorePool) runPeriodicStorageOrphanSweep(ctx context.Context) {
 	}
 	nowMs := time.Now().UnixMilli()
 	gcState := loadStorageGCState(stateDir)
-	// 若升级自愈水印尚未落盘（例如首次启动阶段中途取消或报错），优先补跑一次升级全量自愈。
 	if gcState.CompletedMigrations[antigravityReconcileVersionV1] == 0 {
 		p.runUpgradeStorageReconcile(ctx)
 		return
@@ -133,7 +141,7 @@ func (p *DaemonCorePool) runPeriodicStorageOrphanSweep(ctx context.Context) {
 	}
 	report, err := p.reconcileAntigravityStorage(ctx, nowMs, false)
 	if err != nil {
-		slog.Warn("periodic antigravity orphan storage sweep failed", "error", err)
+		slog.Warn("periodic antigravity orphan storage sweep incomplete", "error", err)
 		return
 	}
 	gcState.LastOrphanSweepMs = nowMs
@@ -144,7 +152,7 @@ func (p *DaemonCorePool) runPeriodicStorageOrphanSweep(ctx context.Context) {
 			"archived_checkpoints", report.EnqueuedArchivedStale,
 			"orphans", report.EnqueuedOrphans,
 			"total_enqueued", report.TotalEnqueued,
-			"reclaimable_bytes", report.EstimatedReclaimableByte,
+			"estimated_reclaimable_bytes", report.EstimatedReclaimableByte,
 		)
 	}
 }
@@ -166,7 +174,7 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 		return report, nil
 	}
 
-	// 红线 1：仅扫描 Verdor 自己受管的隔离目录，绝不触碰宿主机原生 ~/.gemini/。
+	// 红线 1：仅扫描 Verdor 自己受管的隔离目录（严验父目录链拒软链），绝不触碰宿主机原生 ~/.gemini/。
 	managedDirs := discoverManagedAntigravityDirs(stateDir)
 	if len(managedDirs) == 0 {
 		report.Skipped = true
@@ -208,11 +216,11 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 		}
 	}
 
-	// 按会话归纳全部 Antigravity 检查点：区分需保护的窗口内快照 vs 三类数据库确认待回收目标。
+	// 第一阶段：收集三类数据库候选待回收映射（延迟到保护闭包收敛且磁盘实命中后再决定清空哪些 DB 检查点，防 P1-2）。
 	purgedDBIDs := make(map[string]string)   // extID -> originSessionID
 	archivedDBIDs := make(map[string]string) // extID -> originSessionID
 	overWinDBIDs := make(map[string]string)  // extID -> originSessionID
-	clearTurnIDsBySession := make(map[string][]string)
+	candidateRefs := make(map[string][]reconcileCheckpointRef)
 
 	activeBySession := make(map[string][]contracts.StorageReconcileCheckpoint)
 	for _, cp := range checkpoints {
@@ -223,7 +231,6 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 		sess, exists := sessByID[cp.SessionID]
 		isAgy := !exists || isAntigravityReconcileSession(sess)
 		if !isAgy {
-			// 非 Antigravity 引擎的检查点 ID 亦一律保护，避免极端跨引擎碰撞。
 			if cp.Status != contracts.TurnCheckpointStatusPurged {
 				protected[extID] = struct{}{}
 			}
@@ -239,18 +246,16 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 			if exists && sess.ArchivedUnixMs > 0 {
 				if _, isProt := protected[extID]; !isProt {
 					archivedDBIDs[extID] = cp.SessionID
-					clearTurnIDsBySession[cp.SessionID] = append(clearTurnIDsBySession[cp.SessionID], cp.TurnID)
+					candidateRefs[extID] = append(candidateRefs[extID], reconcileCheckpointRef{sessionID: cp.SessionID, turnID: cp.TurnID})
 				}
 			} else {
-				// 活跃会话的 superseded 检查点仍可能参与 /redo，予以保护。
 				protected[extID] = struct{}{}
 			}
 		case contracts.TurnCheckpointStatusActive:
 			if exists && sess.ArchivedUnixMs > 0 {
-				// 类 2：已归档 Antigravity 会话的历史中间预分叉快照（保留最终本体 external_session_id）。
 				if _, isProt := protected[extID]; !isProt {
 					archivedDBIDs[extID] = cp.SessionID
-					clearTurnIDsBySession[cp.SessionID] = append(clearTurnIDsBySession[cp.SessionID], cp.TurnID)
+					candidateRefs[extID] = append(candidateRefs[extID], reconcileCheckpointRef{sessionID: cp.SessionID, turnID: cp.TurnID})
 				}
 			} else {
 				activeBySession[cp.SessionID] = append(activeBySession[cp.SessionID], cp)
@@ -260,8 +265,7 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 		}
 	}
 
-	// 红线 5 + 类 3：对活跃 Antigravity 会话，按默认窄窗（5 轮，若用户未显式锁死 max_checkpoints）保护最新检查点，
-	// 仅在 upgrade 全量自愈时裁剪超出窄窗的历史超窗快照。
+	// 红线 5 + 类 3：按默认窄窗（5 轮，用户未显式锁定时）保护最新检查点，超窗仅标记候选映射。
 	keepWindow := effectiveMaxCP
 	if includeWindowTrim && !explicitMaxCP && keepWindow > contracts.DefaultHeavyPreForkRollbackCheckpoints {
 		keepWindow = contracts.DefaultHeavyPreForkRollbackCheckpoints
@@ -280,33 +284,45 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 		for i, cp := range list {
 			extID := strings.TrimSpace(cp.PreTurnExternalID)
 			if i < cut {
-				if _, isProt := protected[extID]; !isProt {
-					overWinDBIDs[extID] = sid
-					clearTurnIDsBySession[sid] = append(clearTurnIDsBySession[sid], cp.TurnID)
-				}
+				overWinDBIDs[extID] = sid
+				candidateRefs[extID] = append(candidateRefs[extID], reconcileCheckpointRef{sessionID: sid, turnID: cp.TurnID})
 			} else {
 				protected[extID] = struct{}{}
 			}
 		}
 	}
 
-	// 红线 6A：只读扫描每个隔离目录的 conversation_summaries.db，保护所有归属受保护主会话的 SubAgent 子轨迹。
+	// 红线 6A：只读扫描每个受管隔离目录的 conversation_summaries.db（含 WAL）；
+	// 发生读取错误时对该目录实施 Fail-Closed（禁止清理该目录的类 4 未登记孤儿，且阻断封死升级水印，防 P0-3）。
+	orphanBlockedDirs := make(map[string]bool)
+	var partialErrors []string
 	for _, md := range managedDirs {
 		summariesPath := filepath.Join(md.geminiDir, "antigravity-cli", "conversation_summaries.db")
-		links, _ := rStore.ReadAntigravityParentLinks(ctx, summariesPath)
+		links, lErr := rStore.ReadAntigravityParentLinks(ctx, summariesPath)
+		if lErr != nil {
+			orphanBlockedDirs[md.geminiDir] = true
+			partialErrors = append(partialErrors, fmt.Sprintf("read summaries %s: %v", md.accountID, lErr))
+			slog.Warn("antigravity summaries read failed; fail-closed orphan sweep for managed dir",
+				"account_id", md.accountID,
+				"error", lErr,
+			)
+			continue
+		}
 		expandProtectedSubagentClosure(links, protected)
 	}
 	report.ProtectedCount = len(protected)
 
-	// 二次清洗待清映射，确保被 SubAgent 传递闭包新加入 protected 的任何 ID 绝不被误删。
+	// 二次清洗：将最终 protected 集合从全部待清映射与候选 DB 检查点引用中彻底剔除（防 P1-2）。
 	for id := range protected {
 		delete(purgedDBIDs, id)
 		delete(archivedDBIDs, id)
 		delete(overWinDBIDs, id)
+		delete(candidateRefs, id)
 	}
 
-	// 扫描受管隔离目录磁盘文件，仅对真实存在于磁盘上的目标入队发件箱，同步估算可释放字节。
+	// 扫描受管隔离目录磁盘文件，仅对在受管目录真实命中的目标入队并清空对应 DB 外部句柄。
 	cooldownMs := storageReconcileOrphanCooldown.Milliseconds()
+	clearTurnIDsBySession := make(map[string]map[string]struct{})
 	purgesBySession := make(map[string][]contracts.PendingExternalPurge)
 	var orphanPurges []contracts.PendingExternalPurge
 	seenEnqueue := make(map[string]struct{})
@@ -315,15 +331,27 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 		if ctx.Err() != nil {
 			return report, ctx.Err()
 		}
+		if !isRegularDirChain(md.geminiDir, "antigravity-cli", "conversations") {
+			// 若 conversations 目录尚未创建属正常空态；若中间节点为符号链接则直接跳过。
+			continue
+		}
 		convDir := filepath.Join(md.geminiDir, "antigravity-cli", "conversations")
-		entries, err := os.ReadDir(convDir)
-		if err != nil {
+		entries, rErr := os.ReadDir(convDir)
+		if rErr != nil {
+			if !errors.Is(rErr, os.ErrNotExist) {
+				partialErrors = append(partialErrors, fmt.Sprintf("readdir %s: %v", md.accountID, rErr))
+				slog.Warn("failed to read managed antigravity conversations dir",
+					"account_id", md.accountID,
+					"error", rErr,
+				)
+			}
 			continue
 		}
 		profBytes, _ := json.Marshal(reconcilePurgeProfile{
-			BinaryPath: binPath,
-			GeminiDir:  md.geminiDir,
-			AccountID:  md.accountID,
+			BinaryPath:    binPath,
+			GeminiDir:     md.geminiDir,
+			AccountID:     md.accountID,
+			IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
 		})
 		profJSON := string(profBytes)
 
@@ -346,7 +374,7 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 			if _, isProt := protected[extID]; isProt {
 				continue
 			}
-			dedupKey := md.geminiDir + "|" + extID
+			dedupKey := "antigravity:" + filepath.Clean(md.geminiDir) + "\x00" + extID
 			if _, dup := seenEnqueue[dedupKey]; dup {
 				continue
 			}
@@ -368,9 +396,12 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 				matched = true
 				report.EnqueuedOverWindow++
 			} else {
-				// 红线 6B：未登记文件必须超过 24 小时冷却期才按无主孤儿回收，防并发建会或活跃子代理误杀。
-				ageMs := nowMs - info.ModTime().UnixMilli()
-				if ageMs < cooldownMs {
+				// Fail-Closed：当本目录 summaries 读取失败时严禁删除类 4 未登记孤儿（防 P0-3）。
+				if orphanBlockedDirs[md.geminiDir] {
+					continue
+				}
+				// 红线 6B：未登记文件必须超过 24 小时冷却期才按无主孤儿回收。
+				if nowMs-info.ModTime().UnixMilli() < cooldownMs {
 					continue
 				}
 				originSID = "storage_reconcile"
@@ -385,11 +416,23 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 			report.TotalEnqueued++
 			report.EstimatedReclaimableByte += info.Size()
 
+			// 仅当磁盘真实命中该受管隔离文件时，才将其关联的候选 DB 检查点纳入清空列表（防误抹 passthrough 会话锚点）。
+			if refs := candidateRefs[extID]; len(refs) > 0 {
+				for _, ref := range refs {
+					if clearTurnIDsBySession[ref.sessionID] == nil {
+						clearTurnIDsBySession[ref.sessionID] = make(map[string]struct{})
+					}
+					clearTurnIDsBySession[ref.sessionID][ref.turnID] = struct{}{}
+				}
+			}
+
 			item := contracts.PendingExternalPurge{
 				PurgeID:           "purge_" + uuid.NewString(),
 				OriginSessionID:   originSID,
 				ProviderID:        "antigravity",
 				HarnessKind:       corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+				NamespaceKey:      "antigravity:" + filepath.Clean(md.geminiDir),
+				DedupKey:          dedupKey,
 				ExternalSessionID: extID,
 				LaunchProfileJSON: profJSON,
 				NextRetryUnixMs:   nowMs,
@@ -404,16 +447,20 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 	}
 
 	// 按会话事务原子清空被回收检查点的外部句柄（保留轻量 Git 快照）并入队发件箱。
-	for sid, turnIDs := range clearTurnIDsBySession {
+	for sid, turnSet := range clearTurnIDsBySession {
 		if ctx.Err() != nil {
 			return report, ctx.Err()
 		}
+		turnIDs := make([]string, 0, len(turnSet))
+		for tid := range turnSet {
+			turnIDs = append(turnIDs, tid)
+		}
+		sort.Strings(turnIDs)
 		if err := rStore.ClearTurnCheckpointsExternalOnlyTx(ctx, sid, turnIDs, purgesBySession[sid]); err != nil {
 			return report, err
 		}
 		delete(purgesBySession, sid)
 	}
-	// 补齐剩余纯发件箱入队项（类 1 滞留 purged 与类 4 超冷却孤儿）。
 	for _, list := range purgesBySession {
 		orphanPurges = append(orphanPurges, list...)
 	}
@@ -425,6 +472,9 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 	if report.TotalEnqueued > 0 {
 		p.notifyPurgeWorker()
 	}
+	if len(partialErrors) > 0 {
+		return report, fmt.Errorf("partial storage reconcile failures: %s", strings.Join(partialErrors, "; "))
+	}
 	return report, nil
 }
 
@@ -434,33 +484,51 @@ func (p *DaemonCorePool) reconcileAntigravityStorage(
 
 func discoverManagedAntigravityDirs(stateDir string) []managedAntigravityDir {
 	trimmed := strings.TrimSpace(stateDir)
-	if trimmed == "" {
+	if trimmed == "" || !isRegularDirChain(trimmed) {
 		return nil
 	}
 	var out []managedAntigravityDir
-	agyClean := filepath.Join(trimmed, "harness-profiles", "agy-clean")
-	if info, err := os.Lstat(agyClean); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
-		out = append(out, managedAntigravityDir{accountID: "default", geminiDir: agyClean})
+	if isRegularDirChain(trimmed, "harness-profiles", "agy-clean") {
+		out = append(out, managedAntigravityDir{
+			accountID: "default",
+			geminiDir: filepath.Join(trimmed, "harness-profiles", "agy-clean"),
+		})
 	}
-	acctsRoot := filepath.Join(trimmed, "harness-accounts", "antigravity")
-	entries, err := os.ReadDir(acctsRoot)
-	if err == nil {
-		for _, ent := range entries {
-			name := ent.Name()
-			if !ent.IsDir() || name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
-				continue
-			}
-			acctDir := filepath.Join(acctsRoot, name)
-			if info, aErr := os.Lstat(acctDir); aErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-				continue
-			}
-			gemDir := filepath.Join(acctDir, ".gemini")
-			if info, gErr := os.Lstat(gemDir); gErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
-				out = append(out, managedAntigravityDir{accountID: name, geminiDir: gemDir})
+	if isRegularDirChain(trimmed, "harness-accounts", "antigravity") {
+		acctsRoot := filepath.Join(trimmed, "harness-accounts", "antigravity")
+		entries, err := os.ReadDir(acctsRoot)
+		if err == nil {
+			for _, ent := range entries {
+				name := ent.Name()
+				if !ent.IsDir() || name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+					continue
+				}
+				if isRegularDirChain(acctsRoot, name, ".gemini") {
+					out = append(out, managedAntigravityDir{
+						accountID: name,
+						geminiDir: filepath.Join(acctsRoot, name, ".gemini"),
+					})
+				}
 			}
 		}
 	}
 	return out
+}
+
+func isRegularDirChain(base string, parts ...string) bool {
+	cur := filepath.Clean(base)
+	info, err := os.Lstat(cur)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	for _, part := range parts {
+		cur = filepath.Join(cur, part)
+		info, err = os.Lstat(cur)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveAntigravityReconcileSettings(settings *contracts.SettingsConfig) (binPath string, explicitMaxCP bool, effectiveMaxCP int) {
@@ -470,9 +538,12 @@ func resolveAntigravityReconcileSettings(settings *contracts.SettingsConfig) (bi
 	}
 	var agyOpts map[string]string
 	if settings.Harnesses != nil {
-		if entry, ok := settings.Harnesses["antigravity"]; ok {
-			binPath = strings.TrimSpace(entry.BinaryPath)
-			agyOpts = entry.Options
+		for k, entry := range settings.Harnesses {
+			if contracts.NormalizeProviderID(k) == "antigravity" {
+				binPath = strings.TrimSpace(entry.BinaryPath)
+				agyOpts = entry.Options
+				break
+			}
 		}
 	}
 	explicitMaxCP = contracts.HasExplicitMaxRollbackCheckpoints(settings.Rollback, agyOpts)
@@ -530,6 +601,9 @@ func expandProtectedSubagentClosure(links []contracts.AntigravityParentLink, pro
 }
 
 func loadStorageGCState(stateDir string) storageGCState {
+	if !isRegularDirChain(stateDir) {
+		return storageGCState{}
+	}
 	path := filepath.Join(stateDir, storageGCStateFileName)
 	info, err := os.Lstat(path)
 	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -549,6 +623,9 @@ func loadStorageGCState(stateDir string) storageGCState {
 func saveStorageGCState(stateDir string, st storageGCState) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
+	}
+	if !isRegularDirChain(stateDir) {
+		return fmt.Errorf("refuse writing storage gc state into non-regular dir %q", stateDir)
 	}
 	path := filepath.Join(stateDir, storageGCStateFileName)
 	if info, err := os.Lstat(path); err == nil && (info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
@@ -570,7 +647,10 @@ func saveStorageGCState(stateDir string, st storageGCState) error {
 		}
 	}()
 	if runtime.GOOS != "windows" {
-		_ = tmp.Chmod(0o600)
+		if chErr := tmp.Chmod(0o600); chErr != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("chmod temp storage gc state: %w", chErr)
+		}
 	}
 	if _, err := tmp.Write(raw); err != nil {
 		_ = tmp.Close()

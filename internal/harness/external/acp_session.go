@@ -124,6 +124,8 @@ type acpSession struct {
 	planTracker            *plan.Tracker                   // 本会话多槽位执行计划归约状态机（design/0075）
 	claudeTasks            *plan.ClaudeTaskTracker         // ACP 工具旁路兜底用的增量任务归约器（design/0075）
 	purgeProfileJSON       string                          // 脱敏隔离环境描述 JSON，供外部快照异步销毁发件箱使用
+	rollbackStratOnce      sync.Once                       // 缓存稳定回退策略实例，避免重复 SetStrategy 误判策略变更（BUG 0197）
+	rollbackStrat          *acpRollbackStrategy            // 绑定到本会话的唯一回退策略对象
 	prefork                acpPreForkState                 // 空闲期后台异步预分叉、超时防孤儿与体积/耗时熔断状态（BUG 0197）
 	mcpServers             []acp.McpServer                 // 建会期下发的 MCP Server 列表（回退/重做重绑时原样透传）
 	addDirs                []string                        // 建会期下发的附加目录列表（回退/重做重绑时原样透传）
@@ -569,6 +571,10 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 		turn.preflightCh = make(chan error, 1)
 		s.mu.Unlock()
 	}
+
+	// 即将向远端 extID 发起新回合 Prompt 变更状态：立即失效并回收任何早于本轮的残留空闲预热快照，
+	// 根治跨轮陈旧快照投毒（BUG 0197 P0-2）。
+	s.invalidateStagedPreForkForTurnStart()
 
 	go s.runTurn(turnCtx, turn, acp.SessionId(extID), blocks, imageFallbackBlocks)
 
@@ -1487,6 +1493,7 @@ func (s *acpSession) handleSharedProcessExit(waitErr error, stderrTail string, p
 	s.mu.Unlock()
 
 	s.closeBGTracker()
+	s.discardStagedPreForkOnClose()
 	s.releaseManagedTerminals(residualTerminals, verdorSessionID)
 	s.signalClosed()
 	s.cancelAllPendingApprovals()
@@ -1545,6 +1552,7 @@ func (s *acpSession) watchProcess() {
 	close(s.procWaitDone)
 
 	s.closeBGTracker()
+	s.discardStagedPreForkOnClose()
 	s.releaseManagedTerminals(residualTerminals, verdorSessionID)
 	s.signalClosed()
 	s.cancelAllPendingApprovals()

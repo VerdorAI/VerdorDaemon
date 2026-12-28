@@ -606,7 +606,7 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 	if a.rollback != nil && req.targetTurnID != "" {
 		stageDiscardedRedoStack(a.rollback, req.priorRedoStackJSON)
 		a.refreshRollbackWorkspaceBinding()
-		a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+		a.applyEffectiveRollbackLimits()
 		_ = a.rollback.PrepareTurn(req.ctx, 0, req.targetTurnID, req.userTurnSeq)
 	}
 

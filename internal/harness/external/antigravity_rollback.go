@@ -29,10 +29,11 @@ var (
 )
 
 type antigravityPurgeProfile struct {
-	BinaryPath string `json:"binary_path,omitempty"`
-	GeminiDir  string `json:"gemini_dir,omitempty"`
-	AccountID  string `json:"account_id,omitempty"`
-	Managed    bool   `json:"managed,omitempty"`
+	BinaryPath    string `json:"binary_path,omitempty"`
+	GeminiDir     string `json:"gemini_dir,omitempty"`
+	AccountID     string `json:"account_id,omitempty"`
+	IsolationMode string `json:"isolation_mode,omitempty"`
+	Managed       bool   `json:"managed,omitempty"`
 }
 
 func buildAntigravityPurgeProfileJSON(binPath, accountID string, isoProfile *AntigravityIsolationProfile) string {
@@ -41,6 +42,7 @@ func buildAntigravityPurgeProfileJSON(binPath, accountID string, isoProfile *Ant
 		AccountID:  strings.TrimSpace(accountID),
 	}
 	if isoProfile != nil {
+		prof.IsolationMode = strings.TrimSpace(isoProfile.Mode)
 		// 仅记录脱敏隔离目录路径（不含任何明文密钥或 Token），用于还原 agy conversations clean 的隔离域。
 		for i := 0; i < len(isoProfile.ExtraACPArgs); i++ {
 			arg := isoProfile.ExtraACPArgs[i]
@@ -69,9 +71,9 @@ func buildAntigravityPurgeProfileJSON(binPath, accountID string, isoProfile *Ant
 //
 // 实机契约（BUG 0197）：`agy conversations clean` 不读取 `GEMINI_DIR` 且不支持 `--gemini-dir`，
 // 仅按 `$HOME/.gemini/antigravity-cli/conversations/` 解析目标目录；本实现通过受控 `HOME`
-//（对 `acct_*` 直接指向隔离账号根目录，对 `agy-clean` 创建 `0700` 临时单层 `.gemini` 桥接目录）
-// 精确路由，并在命令返回后强制通过 `os.Lstat` 复核磁盘文件是否已真正移除，绝不将误查宿主目录的
-// `not found` 静默当作幂等成功。
+//（对 `acct_*` 直接指向隔离账号根目录，对 `agy-clean` 创建 `0700` 临时单层 `.gemini` 桥接目录，
+// 对 `passthrough` 精确路由宿主机 `~/.gemini`）执行删除，并在命令返回后强制通过 `os.Lstat`
+// 复核磁盘文件是否已真正移除，绝不将误查目录的 `not found` 静默当作幂等成功。
 func (d *AntigravityDriver) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
 	errs := d.PurgeExternalSessionsBatch(ctx, []contracts.HarnessStoragePurgeTarget{target})
 	return errs[0]
@@ -142,7 +144,11 @@ func (d *AntigravityDriver) PurgeExternalSessionsBatch(
 			binPath = resolvedDefaultBin
 		}
 
-		geminiDir, alreadyGone := d.resolvePurgeGeminiDir(prof, extID)
+		geminiDir, alreadyGone, resolveErr := d.resolvePurgeGeminiDir(prof, extID)
+		if resolveErr != nil {
+			result[idx] = resolveErr
+			continue
+		}
 		if alreadyGone {
 			continue
 		}
@@ -188,73 +194,112 @@ func (d *AntigravityDriver) PurgeExternalSessionsBatch(
 // 私有隔离域解析、受控 HOME 桥接与删后磁盘复核
 // ==============================
 
-// resolvePurgeGeminiDir 解析本次清理应作用的 Antigravity 隔离目录；
-// 当 LaunchProfileJSON 缺失 gemini_dir（例如归档/压缩或旧版发件箱记录）时，按 account_id 与受管状态目录兜底定位，
-// 绝不在受管场景下静默误查宿主机 ~/.gemini/。
-func (d *AntigravityDriver) resolvePurgeGeminiDir(prof antigravityPurgeProfile, extID string) (geminiDir string, alreadyGone bool) {
+// resolvePurgeGeminiDir 解析本次清理应作用的 Antigravity 配置目录（兼容 verdor_managed 与 passthrough）：
+//   - 显式携带 GeminiDir 时必须为绝对路径；
+//   - 显式 passthrough 模式直指宿主机 ~/.gemini/，绝不误导向 agy-clean（P1-1）；
+//   - 缺省 isolation_mode 且 account_id == "default" 时，优先命中 agy-clean，再兜底探测宿主机 ~/.gemini/；
+//   - 独立账号 account_id == "acct_*" 精准路由至 harness-accounts/antigravity/<acct_id>/.gemini。
+func (d *AntigravityDriver) resolvePurgeGeminiDir(prof antigravityPurgeProfile, extID string) (geminiDir string, alreadyGone bool, err error) {
 	if trimmed := strings.TrimSpace(prof.GeminiDir); trimmed != "" {
-		return filepath.Clean(trimmed), false
+		cleaned := filepath.Clean(trimmed)
+		if !filepath.IsAbs(cleaned) {
+			return "", false, fmt.Errorf("refuse relative antigravity gemini_dir %q", trimmed)
+		}
+		return cleaned, false, nil
 	}
+	if strings.EqualFold(strings.TrimSpace(prof.IsolationMode), contracts.HarnessIsolationModePassthrough) {
+		if homeDir, hErr := os.UserHomeDir(); hErr == nil && strings.TrimSpace(homeDir) != "" {
+			return filepath.Join(homeDir, ".gemini"), false, nil
+		}
+		return "", false, nil
+	}
+
 	stateDir := ""
 	if d != nil {
 		stateDir = strings.TrimSpace(d.stateDir)
 	}
 	if stateDir == "" {
-		return "", false
+		return "", false, nil
 	}
 
 	acctID := strings.TrimSpace(prof.AccountID)
-	if acctID != "" {
-		if strings.EqualFold(acctID, "default") {
-			return filepath.Join(stateDir, "harness-profiles", "agy-clean"), false
+	if acctID != "" && !strings.EqualFold(acctID, "default") {
+		if !isSafeSinglePathSegment(acctID) {
+			return "", false, fmt.Errorf("invalid antigravity account_id %q for purge", acctID)
 		}
-		if isSafeSinglePathSegment(acctID) {
-			return filepath.Join(stateDir, "harness-accounts", "antigravity", acctID, ".gemini"), false
-		}
+		return filepath.Join(stateDir, "harness-accounts", "antigravity", acctID, ".gemini"), false, nil
 	}
 
-	// 旧版发件箱或历史归档记录可能既无 gemini_dir 也无 account_id：优先在全部受管隔离目录中精准定位。
+	if strings.EqualFold(acctID, "default") {
+		agyClean := filepath.Join(stateDir, "harness-profiles", "agy-clean")
+		if isRegularDirChain(stateDir, "harness-profiles", "agy-clean") && antigravitySnapshotExistsOnDisk(agyClean, extID) {
+			return agyClean, false, nil
+		}
+		// 兼容旧版归档/删会话记录（未写 isolation_mode）：若 agy-clean 中不存在而宿主 ~/.gemini 中存在，说明源自 passthrough。
+		if homeDir, hErr := os.UserHomeDir(); hErr == nil && strings.TrimSpace(homeDir) != "" {
+			hostGemini := filepath.Join(homeDir, ".gemini")
+			if antigravitySnapshotExistsOnDisk(hostGemini, extID) {
+				return hostGemini, false, nil
+			}
+		}
+		return "", true, nil
+	}
+
+	// 既无 gemini_dir 也无 account_id 的极旧发件箱记录：优先在全部受管隔离目录中精准定位。
 	for _, candidate := range listManagedAntigravityGeminiDirs(stateDir) {
 		if antigravitySnapshotExistsOnDisk(candidate, extID) {
-			return candidate, false
+			return candidate, false, nil
 		}
 	}
-
-	// 若任何受管隔离目录均无该快照，仅当宿主机默认 ~/.gemini 中真实存在时放行默认目录（兼容 passthrough），
-	// 否则按幂等已不存在直接返回，避免无意义拉起子进程。
-	if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
+	if homeDir, hErr := os.UserHomeDir(); hErr == nil && strings.TrimSpace(homeDir) != "" {
 		hostGemini := filepath.Join(homeDir, ".gemini")
 		if antigravitySnapshotExistsOnDisk(hostGemini, extID) {
-			return hostGemini, false
+			return hostGemini, false, nil
 		}
 	}
-	return "", true
+	return "", true, nil
 }
 
 func listManagedAntigravityGeminiDirs(stateDir string) []string {
 	trimmed := strings.TrimSpace(stateDir)
-	if trimmed == "" {
+	if trimmed == "" || !isRegularDirChain(trimmed) {
 		return nil
 	}
 	out := make([]string, 0, 4)
-	agyClean := filepath.Join(trimmed, "harness-profiles", "agy-clean")
-	if info, err := os.Lstat(agyClean); err == nil && info.IsDir() {
-		out = append(out, agyClean)
+	if isRegularDirChain(trimmed, "harness-profiles", "agy-clean") {
+		out = append(out, filepath.Join(trimmed, "harness-profiles", "agy-clean"))
 	}
-	acctsRoot := filepath.Join(trimmed, "harness-accounts", "antigravity")
-	entries, err := os.ReadDir(acctsRoot)
-	if err == nil {
-		for _, ent := range entries {
-			if !ent.IsDir() || !isSafeSinglePathSegment(ent.Name()) {
-				continue
-			}
-			gemDir := filepath.Join(acctsRoot, ent.Name(), ".gemini")
-			if info, sErr := os.Lstat(gemDir); sErr == nil && info.IsDir() {
-				out = append(out, gemDir)
+	if isRegularDirChain(trimmed, "harness-accounts", "antigravity") {
+		acctsRoot := filepath.Join(trimmed, "harness-accounts", "antigravity")
+		entries, err := os.ReadDir(acctsRoot)
+		if err == nil {
+			for _, ent := range entries {
+				if !ent.IsDir() || !isSafeSinglePathSegment(ent.Name()) {
+					continue
+				}
+				if isRegularDirChain(acctsRoot, ent.Name(), ".gemini") {
+					out = append(out, filepath.Join(acctsRoot, ent.Name(), ".gemini"))
+				}
 			}
 		}
 	}
 	return out
+}
+
+func isRegularDirChain(base string, parts ...string) bool {
+	cur := filepath.Clean(base)
+	info, err := os.Lstat(cur)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	for _, part := range parts {
+		cur = filepath.Join(cur, part)
+		info, err = os.Lstat(cur)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *AntigravityDriver) runAntigravityCleanChunk(
@@ -267,17 +312,13 @@ func (d *AntigravityDriver) runAntigravityCleanChunk(
 		return errs
 	}
 
-	// 批量场景下优先跳过磁盘上已不存在的条目，避免 agy 因单个缺失 ID 提前中止整批删除；
-	// 若全批次均不存在于已存在的 conversations 目录中则直接幂等完成；若目录本身尚未创建（如单测 mock），保留原有调用一次。
 	var (
 		runIndices []int
 		runIDs     []string
 	)
 	convDirExists := false
-	if geminiDir != "" {
-		if info, err := os.Lstat(filepath.Join(geminiDir, "antigravity-cli", "conversations")); err == nil && info.IsDir() {
-			convDirExists = true
-		}
+	if geminiDir != "" && isRegularDirChain(geminiDir, "antigravity-cli", "conversations") {
+		convDirExists = true
 	}
 	for i, id := range ids {
 		if !convDirExists || antigravitySnapshotExistsOnDisk(geminiDir, id) {
@@ -307,9 +348,16 @@ func (d *AntigravityDriver) runAntigravityCleanChunk(
 		}
 	}
 
-	// 多 ID 批次遇到部分失败（例如其中某个 ID 在并发期间消失导致 CLI 中止后续删除）时，对滞留项逐一重试。
-	if len(stillRemaining) > 0 && len(runIndices) > 1 {
+	// 仅在多 ID 批次取得部分进展或因单个缺失 ID 中断（not found）时降级逐条补删，
+	// 系统性故障（全批失败且非 not found）直接上报失败，避免 17 倍串行子进程重试风暴（P1-4.2）。
+	shouldRetryIndividually := len(stillRemaining) > 0 && len(runIndices) > 1 &&
+		(len(stillRemaining) < len(runIndices) || isBenignAgyCleanNotFound(cmdOut))
+	if shouldRetryIndividually {
 		for _, idx := range stillRemaining {
+			if ctx.Err() != nil {
+				errs[idx] = ctx.Err()
+				continue
+			}
 			singleOut, singleErr, singleFallback := d.execAntigravityCleanCommand(ctx, binPath, geminiDir, []string{ids[idx]})
 			if geminiDir != "" && antigravitySnapshotExistsOnDisk(geminiDir, ids[idx]) {
 				if singleFallback {
@@ -354,6 +402,9 @@ func (d *AntigravityDriver) execAntigravityCleanCommand(
 	)
 	if geminiDir != "" {
 		cleaned := filepath.Clean(geminiDir)
+		if !filepath.IsAbs(cleaned) {
+			return "", fmt.Errorf("refuse relative antigravity gemini_dir %q", geminiDir), false
+		}
 		if filepath.Base(cleaned) == ".gemini" {
 			homeOverride = filepath.Dir(cleaned)
 		} else {
@@ -387,12 +438,12 @@ func (d *AntigravityDriver) execAntigravityCleanCommand(
 	cmd := utility.NewHiddenCommandContext(ctx, binPath, args...)
 	env := enrichedProcessEnv(applyHarnessProxyBaseEnv(d.networkProxy()), filepath.Dir(binPath))
 	if geminiDir != "" {
-		env = setEnvVar(env, "GEMINI_DIR", geminiDir)
+		env = overlayProcessEnvKey(env, "GEMINI_DIR", geminiDir)
 	}
 	if homeOverride != "" {
-		env = setEnvVar(env, "HOME", homeOverride)
+		env = overlayProcessEnvKey(env, "HOME", homeOverride)
 		if runtime.GOOS == "windows" {
-			env = setEnvVar(env, "USERPROFILE", homeOverride)
+			env = overlayProcessEnvKey(env, "USERPROFILE", homeOverride)
 		}
 	}
 	cmd.Env = netproxy.FinalizeChildEnv(env)
@@ -402,10 +453,14 @@ func (d *AntigravityDriver) execAntigravityCleanCommand(
 }
 
 // removeAntigravitySnapshotFilesSafe 在无法构造 .gemini 符号链接桥接的受限平台下，
-// 通过 os.OpenRoot 将删除范围死锁在 `<geminiDir>/antigravity-cli/conversations/` 内，
-// 仅删除严格通过 UUID 校验且非符号链接的 `.db` / `.db-wal` / `.db-shm` 文件。
+// 通过 os.OpenRoot 将删除范围死锁在 `<geminiDir>/antigravity-cli/conversations/` 与 `brain/` 内，
+// 仅删除严格通过 UUID 校验且非符号链接的 `.db` / `.db-wal` / `.db-shm` 文件与对应 brain 目录。
 func removeAntigravitySnapshotFilesSafe(geminiDir string, ids []string) error {
-	convDir := filepath.Join(filepath.Clean(geminiDir), "antigravity-cli", "conversations")
+	cleaned := filepath.Clean(geminiDir)
+	if !filepath.IsAbs(cleaned) {
+		return fmt.Errorf("refuse non-absolute geminiDir %q", geminiDir)
+	}
+	convDir := filepath.Join(cleaned, "antigravity-cli", "conversations")
 	root, err := os.OpenRoot(convDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -414,6 +469,15 @@ func removeAntigravitySnapshotFilesSafe(geminiDir string, ids []string) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+
+	var brainRoot *os.Root
+	brainDir := filepath.Join(cleaned, "antigravity-cli", "brain")
+	if isRegularDirChain(cleaned, "antigravity-cli", "brain") {
+		if br, bErr := os.OpenRoot(brainDir); bErr == nil {
+			brainRoot = br
+			defer func() { _ = brainRoot.Close() }()
+		}
+	}
 
 	var firstErr error
 	for _, id := range ids {
@@ -445,6 +509,11 @@ func removeAntigravitySnapshotFilesSafe(geminiDir string, ids []string) error {
 				if firstErr == nil {
 					firstErr = rmErr
 				}
+			}
+		}
+		if brainRoot != nil {
+			if bInfo, bErr := brainRoot.Lstat(id); bErr == nil && bInfo.IsDir() && bInfo.Mode()&os.ModeSymlink == 0 {
+				_ = brainRoot.RemoveAll(id)
 			}
 		}
 	}
@@ -489,15 +558,4 @@ func isSafeSinglePathSegment(seg string) bool {
 		return false
 	}
 	return !strings.ContainsAny(trimmed, "/\\\x00")
-}
-
-func setEnvVar(env []string, key, value string) []string {
-	prefix := key + "="
-	for i, entry := range env {
-		if strings.HasPrefix(entry, prefix) {
-			env[i] = prefix + value
-			return env
-		}
-	}
-	return append(env, prefix+value)
 }

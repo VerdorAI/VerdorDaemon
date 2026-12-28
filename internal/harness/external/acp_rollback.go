@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +23,7 @@ import (
 
 const (
 	defaultHeavyPreForkMaxDBBytes      int64         = 50 << 20                // 单主库 > 50 MiB 自动熔断停打每轮全库预分叉
-	defaultHeavyPreForkMaxTotalBytes   int64         = 256 << 20               // 单会话估算预分叉总量 > 256 MiB 自动熔断
+	defaultHeavyPreForkMaxTotalBytes   int64         = 256 << 20               // 单会话真实已存快照总量 + 本轮预估 > 256 MiB 自动熔断
 	defaultHeavyPreForkSlowThreshold                 = 1500 * time.Millisecond // 单次 fork 超过 1.5s 计入慢操作连击
 	defaultHeavyPreForkSlowStreakLimit               = 2                       // 连续 2 次慢 fork 触发软熔断
 	defaultHeavyPreForkIdleJoinWait                  = 400 * time.Millisecond  // 连发撞上在途异步预分叉时的最大短尾等待
@@ -39,12 +40,14 @@ var (
 
 type acpInFlightFork struct {
 	sourceID string
+	turnID   string
 	gen      uint64
 	done     chan struct{}
 	snapID   string
 	err      error
 	duration time.Duration
 	claimed  bool
+	disposed bool // 已在 runForkAsync 中决定入队销毁，claimCompletedFlight 严禁再领用（防 Use-After-Dispose）
 }
 
 // acpPreForkState 维护绑定到单个 [acpSession] 的空闲期异步预分叉、超时防孤儿与体积/耗时软熔断状态。
@@ -54,11 +57,13 @@ type acpPreForkState struct {
 	closed             bool
 	generation         uint64
 	stagedSourceID     string
+	stagedTurnID       string
 	stagedSnapID       string
 	inFlight           *acpInFlightFork
 	slowStreak         int
 	circuitTripped     bool
 	maxConvCheckpoints int
+	activePreForkIDs   []string
 	maxDBBytes         int64
 	maxTotalBytes      int64
 	slowThreshold      time.Duration
@@ -66,7 +71,7 @@ type acpPreForkState struct {
 	orphanHandler      func([]contracts.HarnessStoragePurgeTarget)
 }
 
-func (st *acpPreForkState) limitsLocked() (maxDB, maxTotal int64, slowThresh, joinWait time.Duration, maxConv int) {
+func (st *acpPreForkState) limitsLocked() (maxDB, maxTotal int64, slowThresh, joinWait time.Duration) {
 	maxDB = st.maxDBBytes
 	if maxDB <= 0 {
 		maxDB = defaultHeavyPreForkMaxDBBytes
@@ -83,33 +88,46 @@ func (st *acpPreForkState) limitsLocked() (maxDB, maxTotal int64, slowThresh, jo
 	if joinWait <= 0 {
 		joinWait = defaultHeavyPreForkIdleJoinWait
 	}
-	maxConv = st.maxConvCheckpoints
-	if maxConv <= 0 {
-		maxConv = contracts.DefaultHeavyPreForkRollbackCheckpoints
-	}
-	return maxDB, maxTotal, slowThresh, joinWait, maxConv
+	return maxDB, maxTotal, slowThresh, joinWait
 }
 
-// RollbackStrategy 返回绑定到当前 ACP 会话的零损预分叉回退策略实现（状态由 acpSession 持久持有）。
+// RollbackStrategy 返回绑定到当前 ACP 会话的稳定唯一回退策略实例（避免重复 SetStrategy 误销毁预热快照）。
 func (s *acpSession) RollbackStrategy() contracts.RollbackStrategy {
-	return &acpRollbackStrategy{sess: s}
+	if s == nil {
+		return nil
+	}
+	s.rollbackStratOnce.Do(func() {
+		s.rollbackStrat = &acpRollbackStrategy{sess: s}
+	})
+	return s.rollbackStrat
+}
+
+func (s *acpSession) invalidateStagedPreForkForTurnStart() {
+	if s == nil {
+		return
+	}
+	strat, _ := s.RollbackStrategy().(*acpRollbackStrategy)
+	if strat != nil {
+		strat.invalidateAndDisposeStaged()
+	}
 }
 
 func (s *acpSession) discardStagedPreForkOnClose() {
 	if s == nil {
 		return
 	}
-	strat := &acpRollbackStrategy{sess: s}
+	strat, _ := s.RollbackStrategy().(*acpRollbackStrategy)
 	s.prefork.mu.Lock()
 	s.prefork.closed = true
 	s.prefork.generation++
 	staleID := s.prefork.stagedSnapID
 	s.prefork.stagedSnapID = ""
 	s.prefork.stagedSourceID = ""
+	s.prefork.stagedTurnID = ""
 	handler := s.prefork.orphanHandler
 	s.prefork.mu.Unlock()
 
-	if staleID != "" && handler != nil {
+	if staleID != "" && handler != nil && strat != nil {
 		handler(strat.buildSinglePurgeTarget(staleID))
 	}
 }
@@ -193,9 +211,19 @@ func (a *acpRollbackStrategy) SetMaxPreForkCheckpoints(limit int) {
 	a.sess.prefork.mu.Unlock()
 }
 
+func (a *acpRollbackStrategy) SetActivePreForkIDs(ids []string) {
+	if a == nil || a.sess == nil {
+		return
+	}
+	copied := append([]string(nil), ids...)
+	a.sess.prefork.mu.Lock()
+	a.sess.prefork.activePreForkIDs = copied
+	a.sess.prefork.mu.Unlock()
+}
+
 // OnTurnSettled 在上一轮结算后的空闲期异步预分叉下一轮所需快照（BUG 0197），
-// 绝不阻塞调用方；若主库体积/估算总量/连续慢操作命中软熔断则自动跳过预分叉。
-func (a *acpRollbackStrategy) OnTurnSettled(_ context.Context, _ string) {
+// 绝不阻塞调用方；若已有任意在途后台 fork（无论代次）或命中体积/耗时软熔断则直接跳过，杜绝并发风暴。
+func (a *acpRollbackStrategy) OnTurnSettled(_ context.Context, settledTurnID string) {
 	if a == nil || a.sess == nil || !a.Capabilities().SupportsConversation {
 		return
 	}
@@ -207,6 +235,7 @@ func (a *acpRollbackStrategy) OnTurnSettled(_ context.Context, _ string) {
 		return
 	}
 
+	settledTurnID = strings.TrimSpace(settledTurnID)
 	var (
 		staleID string
 		handler func([]contracts.HarnessStoragePurgeTarget)
@@ -218,11 +247,12 @@ func (a *acpRollbackStrategy) OnTurnSettled(_ context.Context, _ string) {
 		st.mu.Unlock()
 		return
 	}
-	if st.stagedSnapID != "" && st.stagedSourceID == curID {
+	// 严禁在已有未结束的后台 fork 时叠加派生第二个并发整库拷贝（P1-3 防风暴）。
+	if st.inFlight != nil {
 		st.mu.Unlock()
 		return
 	}
-	if st.inFlight != nil && st.inFlight.sourceID == curID && st.inFlight.gen == st.generation {
+	if st.stagedSnapID != "" && st.stagedSourceID == curID && (settledTurnID == "" || st.stagedTurnID == settledTurnID) {
 		st.mu.Unlock()
 		return
 	}
@@ -230,10 +260,12 @@ func (a *acpRollbackStrategy) OnTurnSettled(_ context.Context, _ string) {
 		staleID = st.stagedSnapID
 		st.stagedSnapID = ""
 		st.stagedSourceID = ""
+		st.stagedTurnID = ""
 	}
 	handler = st.orphanHandler
 	flight = &acpInFlightFork{
 		sourceID: curID,
+		turnID:   settledTurnID,
 		gen:      st.generation,
 		done:     make(chan struct{}),
 	}
@@ -258,6 +290,7 @@ func (a *acpRollbackStrategy) DiscardStagedSnapshot() []contracts.HarnessStorage
 	staleID := st.stagedSnapID
 	st.stagedSnapID = ""
 	st.stagedSourceID = ""
+	st.stagedTurnID = ""
 	st.mu.Unlock()
 	if staleID == "" {
 		return nil
@@ -279,21 +312,27 @@ func (a *acpRollbackStrategy) BeforeTurn(ctx context.Context, turnIndex int, tur
 
 	st := &a.sess.prefork
 	var (
-		staleID string
-		handler func([]contracts.HarnessStoragePurgeTarget)
-		flight  *acpInFlightFork
-		joinDur time.Duration
+		staleID        string
+		handler        func([]contracts.HarnessStoragePurgeTarget)
+		flight         *acpInFlightFork
+		hasOtherFlight bool
+		joinDur        time.Duration
 	)
 
 	// 1. O(1) 零延迟快路径：直接领用上一轮空闲期已预热好的快照 ID（0 ms）。
 	st.mu.Lock()
-	_, _, _, joinDur, _ = st.limitsLocked()
+	if st.closed {
+		st.mu.Unlock()
+		return nil, nil
+	}
+	_, _, _, joinDur = st.limitsLocked()
 	handler = st.orphanHandler
 	if st.stagedSnapID != "" {
 		if st.stagedSourceID == curID {
 			snapID := st.stagedSnapID
 			st.stagedSnapID = ""
 			st.stagedSourceID = ""
+			st.stagedTurnID = ""
 			st.generation++
 			st.mu.Unlock()
 			return &contracts.TurnRollbackAnchor{
@@ -304,9 +343,14 @@ func (a *acpRollbackStrategy) BeforeTurn(ctx context.Context, turnIndex int, tur
 		staleID = st.stagedSnapID
 		st.stagedSnapID = ""
 		st.stagedSourceID = ""
+		st.stagedTurnID = ""
 	}
-	if st.inFlight != nil && st.inFlight.sourceID == curID && st.inFlight.gen == st.generation {
-		flight = st.inFlight
+	if st.inFlight != nil {
+		if st.inFlight.sourceID == curID && st.inFlight.gen == st.generation {
+			flight = st.inFlight
+		} else {
+			hasOtherFlight = true
+		}
 	}
 	st.mu.Unlock()
 
@@ -326,28 +370,34 @@ func (a *acpRollbackStrategy) BeforeTurn(ctx context.Context, turnIndex int, tur
 					PreTurnExternalID: snapID,
 				}, nil
 			}
-			// 若在途异步 fork 失败，推进代次并跳过本轮预快照（不阻塞主发送）。
-			a.bumpGeneration()
+			a.invalidateAndDisposeStaged()
 			return nil, flight.err
 		case <-ctx.Done():
-			a.bumpGeneration()
+			a.invalidateAndDisposeStaged()
 			return nil, ctx.Err()
 		case <-timer.C:
-			// 短尾超时不阻塞用户发送；递增代次确保迟到完成的异步 fork 由后台直接回收，绝不漏出孤儿。
-			a.bumpGeneration()
+			// 短尾超时不阻塞用户发送；递增代次并同步清掉任何竞态落入 stagedSnapID 的陈旧快照（防 P0-2）。
+			a.invalidateAndDisposeStaged()
 			return nil, nil
 		}
 	}
 
+	// 若前序旧代后台 fork 尚未结束（P1-3），绝不叠加派生并发大库克隆，直接跳过本轮预快照（Git 文件轨照常生效）。
+	if hasOtherFlight {
+		a.invalidateAndDisposeStaged()
+		return nil, nil
+	}
+
 	// 3. 冷态/唤醒首轮兜底路径：先查体积/预算/慢连击软熔断；未熔断时以防孤儿异步协程执行同步等待。
 	if a.shouldSkipPreFork(curID) {
-		a.bumpGeneration()
+		a.invalidateAndDisposeStaged()
 		return nil, nil
 	}
 
 	st.mu.Lock()
-	if st.closed {
+	if st.closed || st.inFlight != nil {
 		st.mu.Unlock()
+		a.invalidateAndDisposeStaged()
 		return nil, nil
 	}
 	st.generation++
@@ -370,18 +420,20 @@ func (a *acpRollbackStrategy) BeforeTurn(ctx context.Context, turnIndex int, tur
 				PreTurnExternalID: snapID,
 			}, nil
 		}
-		a.bumpGeneration()
+		a.invalidateAndDisposeStaged()
 		if syncFlight.err != nil {
 			return nil, syncFlight.err
 		}
 		return nil, fmt.Errorf("acp pre-turn session/fork returned empty sessionId")
 	case <-ctx.Done():
-		// 即使调用方 3s 超时放弃，递增代次后后台 runForkAsync 会在 agy 返回时自动 CloseSession 并入队回收！
-		a.bumpGeneration()
+		// 即使调用方 3s 超时放弃，递增代次并清理任意竞态 stagedSnapID；迟到返回由 runForkAsync 直接回收！
+		a.invalidateAndDisposeStaged()
 		return nil, ctx.Err()
 	}
 }
 
+// claimCompletedFlight 严格校验关闭态、已销毁态与代次一致性（防 P0-1 Use-After-Dispose），
+// 绝不领用任何已被 runForkAsync 投递销毁或已被并发操作作废的快照 ID。
 func (a *acpRollbackStrategy) claimCompletedFlight(flight *acpInFlightFork) (string, bool) {
 	if a == nil || a.sess == nil || flight == nil {
 		return "", false
@@ -389,27 +441,41 @@ func (a *acpRollbackStrategy) claimCompletedFlight(flight *acpInFlightFork) (str
 	st := &a.sess.prefork
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if st.closed || flight.disposed || flight.claimed || st.generation != flight.gen {
+		return "", false
+	}
 	if flight.err != nil || strings.TrimSpace(flight.snapID) == "" {
 		return "", false
 	}
-	// 若 runForkAsync 已将其暂存到 stagedSnapID，一并取走清空，防止后续重复清理。
+	// 若 runForkAsync 已将其暂存到 stagedSnapID，一并取走清空，防止后续重复清理或跨轮误用。
 	if st.stagedSnapID == flight.snapID {
 		st.stagedSnapID = ""
 		st.stagedSourceID = ""
+		st.stagedTurnID = ""
 	}
 	flight.claimed = true
 	st.generation++
 	return flight.snapID, true
 }
 
-func (a *acpRollbackStrategy) bumpGeneration() {
+// invalidateAndDisposeStaged 原子递增代次并同步弹出/回收任何残留的 stagedSnapID（防 P0-2 跨轮快照投毒）。
+func (a *acpRollbackStrategy) invalidateAndDisposeStaged() {
 	if a == nil || a.sess == nil {
 		return
 	}
 	st := &a.sess.prefork
 	st.mu.Lock()
 	st.generation++
+	staleID := st.stagedSnapID
+	st.stagedSnapID = ""
+	st.stagedSourceID = ""
+	st.stagedTurnID = ""
+	handler := st.orphanHandler
 	st.mu.Unlock()
+
+	if staleID != "" && handler != nil {
+		handler(a.buildSinglePurgeTarget(staleID))
+	}
 }
 
 func (a *acpRollbackStrategy) runForkAsync(
@@ -455,7 +521,7 @@ func (a *acpRollbackStrategy) runForkAsync(
 	)
 	st := &a.sess.prefork
 	st.mu.Lock()
-	_, _, slowThresh, _, _ := st.limitsLocked()
+	_, _, slowThresh, _ := st.limitsLocked()
 	if err == nil {
 		if elapsed >= slowThresh {
 			st.slowStreak++
@@ -471,14 +537,16 @@ func (a *acpRollbackStrategy) runForkAsync(
 	}
 	handler = st.orphanHandler
 	if snapID != "" {
-		// 仅当仍在同一代次、会话未关闭且未被立即领用时才暂存；否则立刻作为迟到孤儿入队销毁！
+		// 仅当仍在同一代次、会话未关闭且未被领用时才暂存；否则置 disposed=true 防止竞态领用并立刻入队销毁！
 		if !st.closed && !flight.claimed && st.generation == flight.gen {
 			if st.stagedSnapID != "" && st.stagedSnapID != snapID {
 				disposeID = st.stagedSnapID
 			}
 			st.stagedSourceID = curID
+			st.stagedTurnID = flight.turnID
 			st.stagedSnapID = snapID
 		} else if !flight.claimed {
+			flight.disposed = true
 			disposeID = snapID
 		}
 	}
@@ -496,12 +564,16 @@ func (a *acpRollbackStrategy) shouldSkipPreFork(curID string) bool {
 	}
 	st := &a.sess.prefork
 	st.mu.Lock()
-	maxDB, maxTotal, _, _, maxConv := st.limitsLocked()
+	maxDB, maxTotal, _, _ := st.limitsLocked()
 	slowStreak := st.slowStreak
 	wasTripped := st.circuitTripped
+	activeIDs := append([]string(nil), st.activePreForkIDs...)
 	st.mu.Unlock()
 
-	var dbSize int64
+	var (
+		dbSize            int64
+		existingSnapBytes int64
+	)
 	if geminiDir := a.extractPurgeGeminiDir(); geminiDir != "" {
 		if p := antigravitySnapshotPath(geminiDir, curID); p != "" {
 			if info, err := os.Stat(p); err == nil {
@@ -515,14 +587,22 @@ func (a *acpRollbackStrategy) shouldSkipPreFork(curID string) bool {
 				}
 			}
 		}
+		// 精确统计本会话当前实际已存的活跃预分叉 .db 总字节，彻底消除 maxConv 乘数配置悖论（P2-2）。
+		for _, snapID := range activeIDs {
+			if sp := antigravitySnapshotPath(geminiDir, snapID); sp != "" {
+				if sInfo, sErr := os.Stat(sp); sErr == nil {
+					existingSnapBytes += sInfo.Size()
+				}
+			}
+		}
 	}
 
 	reason := ""
 	switch {
 	case dbSize > maxDB:
 		reason = fmt.Sprintf("db_size=%d exceeds limit=%d", dbSize, maxDB)
-	case dbSize > 0 && maxConv > 0 && dbSize*int64(maxConv) > maxTotal:
-		reason = fmt.Sprintf("estimated_window_bytes=%d exceeds budget=%d", dbSize*int64(maxConv), maxTotal)
+	case dbSize > 0 && existingSnapBytes > 0 && existingSnapBytes+dbSize > maxTotal:
+		reason = fmt.Sprintf("active_snapshots_bytes=%d plus next=%d exceeds budget=%d", existingSnapBytes, dbSize, maxTotal)
 	case slowStreak >= defaultHeavyPreForkSlowStreakLimit:
 		reason = fmt.Sprintf("consecutive_slow_forks=%d", slowStreak)
 	}
@@ -561,7 +641,15 @@ func (a *acpRollbackStrategy) extractPurgeGeminiDir() string {
 	if err := json.Unmarshal([]byte(raw), &prof); err != nil {
 		return ""
 	}
-	return strings.TrimSpace(prof.GeminiDir)
+	if dir := strings.TrimSpace(prof.GeminiDir); dir != "" {
+		return dir
+	}
+	if strings.EqualFold(strings.TrimSpace(prof.IsolationMode), contracts.HarnessIsolationModePassthrough) {
+		if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
+			return filepath.Join(homeDir, ".gemini")
+		}
+	}
+	return ""
 }
 
 func (a *acpRollbackStrategy) buildSinglePurgeTarget(extID string) []contracts.HarnessStoragePurgeTarget {
