@@ -198,6 +198,7 @@ type githubAPIError struct {
 	Message    string
 	RateLimit  string
 	ResetUnix  string
+	RetryAfter string
 }
 
 func (e *githubAPIError) Error() string {
@@ -234,6 +235,7 @@ func (e *githubAPIError) Error() string {
 type hostHTTPTransport struct {
 	plugin      *Plugin
 	host        *pluginsdk.HostClient
+	ghHost      string
 	locale      string
 	rawToken    string
 	hasToken    bool
@@ -261,6 +263,8 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 	}
 
 	isGet := req.Method == http.MethodGet
+	conditional := isConditionalRevalidate(req.Context())
+	tracker := probeTrackerFromContext(req.Context())
 	acceptHdr := req.Header.Get("Accept")
 	cacheKey := tr.tokenFP + "|" + req.Method + "|" + req.URL.String() + "|" + acceptHdr
 
@@ -276,7 +280,7 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}
 		tr.plugin.mu.Unlock()
 
-		if hasCached && time.Since(cached.fetchedAt) < httpCacheSoftTTL && len(cached.body) > 0 {
+		if !conditional && hasCached && time.Since(cached.fetchedAt) < httpCacheSoftTTL && len(cached.body) > 0 {
 			ct := cached.contentType
 			if ct == "" {
 				ct = "application/json; charset=utf-8"
@@ -290,6 +294,14 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 				hdr.Set("ETag", cached.etag)
 			}
 			tr.lastHeaders = cloneHTTPHeader(hdr)
+			tracker.record(httpProbeRecord{
+				CacheKey:        cacheKey,
+				URL:             req.URL.String(),
+				Outcome:         httpOutcomeHitSoftTTL,
+				ETag:            cached.etag,
+				PollIntervalSec: parsePollIntervalHeader(hdr),
+				StatusCode:      http.StatusOK,
+			})
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Status:     "200 OK",
@@ -371,7 +383,16 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 			mergedHdr.Set("ETag", cached.etag)
 		}
 		tr.lastHeaders = cloneHTTPHeader(mergedHdr)
+		tr.plugin.clearRateLimitCooldown(tr.ghHost, tr.tokenFP)
 		tr.plugin.storeHTTPCache(cacheKey, mergedHdr.Get("ETag"), ct, mergedHdr, cached.body)
+		tracker.record(httpProbeRecord{
+			CacheKey:        cacheKey,
+			URL:             req.URL.String(),
+			Outcome:         httpOutcomeUpstream304,
+			ETag:            strings.TrimSpace(mergedHdr.Get("ETag")),
+			PollIntervalSec: parsePollIntervalHeader(mergedHdr),
+			StatusCode:      http.StatusNotModified,
+		})
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Status:     "200 OK",
@@ -392,17 +413,34 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 	}
 
 	if code >= 400 && tr.plugin != nil {
+		tracker.record(httpProbeRecord{
+			CacheKey:   cacheKey,
+			URL:        req.URL.String(),
+			Outcome:    httpOutcomeError,
+			StatusCode: code,
+		})
 		if code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusTooManyRequests {
+			tr.plugin.recordRateLimitCooldown(tr.ghHost, tr.tokenFP, code, respHeader, time.Now())
 			apiErr := parseGitHubError(tr.locale, code, respHeader, body)
 			tr.plugin.emitDiagnosticLog(req.Context(), tr.host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN,
 				apiErr.Error(), map[string]string{
-					"status":     strconv.Itoa(code),
-					"rate_rem":   apiErr.RateLimit,
-					"rate_reset": apiErr.ResetUnix,
+					"status":      strconv.Itoa(code),
+					"rate_rem":    apiErr.RateLimit,
+					"rate_reset":  apiErr.ResetUnix,
+					"retry_after": apiErr.RetryAfter,
 				})
 		}
 	} else if code >= 200 && code < 300 && isGet && tr.plugin != nil {
+		tr.plugin.clearRateLimitCooldown(tr.ghHost, tr.tokenFP)
 		tr.plugin.storeHTTPCache(cacheKey, respHeader.Get("ETag"), respHeader.Get("Content-Type"), respHeader, body)
+		tracker.record(httpProbeRecord{
+			CacheKey:        cacheKey,
+			URL:             req.URL.String(),
+			Outcome:         httpOutcomeUpstream200,
+			ETag:            strings.TrimSpace(respHeader.Get("ETag")),
+			PollIntervalSec: parsePollIntervalHeader(respHeader),
+			StatusCode:      code,
+		})
 	}
 
 	return &http.Response{
@@ -476,6 +514,7 @@ func (p *Plugin) buildClientOptions(ctx context.Context, host *pluginsdk.HostCli
 	tr := &hostHTTPTransport{
 		plugin:    p,
 		host:      host,
+		ghHost:    normHost,
 		locale:    pluginsdk.LocaleFromContext(ctx),
 		rawToken:  strings.TrimSpace(token),
 		hasToken:  hasToken && strings.TrimSpace(token) != "",
@@ -544,9 +583,11 @@ func wrapGitHubClientError(locale string, err error) error {
 	if errors.As(err, &httpErr) {
 		rateRem := ""
 		rateReset := ""
+		retryAfter := ""
 		if httpErr.Headers != nil {
 			rateRem = strings.TrimSpace(httpErr.Headers.Get("X-RateLimit-Remaining"))
 			rateReset = strings.TrimSpace(httpErr.Headers.Get("X-RateLimit-Reset"))
+			retryAfter = strings.TrimSpace(httpErr.Headers.Get("Retry-After"))
 		}
 		return &githubAPIError{
 			Locale:     locale,
@@ -554,6 +595,7 @@ func wrapGitHubClientError(locale string, err error) error {
 			Message:    strings.TrimSpace(httpErr.Message),
 			RateLimit:  rateRem,
 			ResetUnix:  rateReset,
+			RetryAfter: retryAfter,
 		}
 	}
 	return err
@@ -564,10 +606,11 @@ func parseGitHubError(locale string, code int, headers http.Header, body []byte)
 		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(body, &parsed)
-	var rateRem, rateReset string
+	var rateRem, rateReset, retryAfter string
 	if headers != nil {
 		rateRem = strings.TrimSpace(headers.Get("X-RateLimit-Remaining"))
 		rateReset = strings.TrimSpace(headers.Get("X-RateLimit-Reset"))
+		retryAfter = strings.TrimSpace(headers.Get("Retry-After"))
 	}
 	return &githubAPIError{
 		Locale:     locale,
@@ -575,6 +618,7 @@ func parseGitHubError(locale string, code int, headers http.Header, body []byte)
 		Message:    strings.TrimSpace(parsed.Message),
 		RateLimit:  rateRem,
 		ResetUnix:  rateReset,
+		RetryAfter: retryAfter,
 	}
 }
 
@@ -633,6 +677,7 @@ func (p *Plugin) invalidateHTTPCache() {
 	p.mu.Lock()
 	p.httpCache = make(map[string]cachedHTTPResponse)
 	p.bundleCache = make(map[string]cachedPRBundle)
+	p.sliceSnapshots = make(map[string]cachedSliceSnapshot)
 	p.mu.Unlock()
 }
 

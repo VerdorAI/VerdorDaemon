@@ -163,29 +163,36 @@ func (p *Plugin) UntrackBoardStatus(ctx context.Context, host *pluginsdk.HostCli
 	}, nil
 }
 
-// autoTrackMCPEntity 在 10 个单实体 AI 工具成功执行且 `sessionID != ""` 时幂等登记 `track_source: "mcp"`：
+// autoTrackMCPEntity 在单实体只读 AI 工具成功执行且 `sessionID != ""` 时幂等登记 `track_source: "mcp"` 并推送看板刷新：
 //   - 若该条目此前已被本会话用户 `dismissed`，直接跳过不重弹；
 //   - 若该条目已是 `manual` 人工登记，则保留 `manual` 优先级绝不降级。
 func (p *Plugin) autoTrackMCPEntity(ctx context.Context, host *pluginsdk.HostClient, sessionID string, track storedBoardTrack) {
+	if !p.upsertMCPEntityTrackOnly(ctx, host, sessionID, track) {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
+		RefreshBoardStatus: true,
+		SessionId:          sid,
+	})
+}
+
+// upsertMCPEntityTrackOnly 仅执行看板登记持久化（保留 `dismissed` 与 `manual` 优先级语义），不单独广播 UI Effect，
+// 供写操作路径在收尾时与 `RefreshView` 合并为单次 `EmitUiEffectRequest`，消除双重并发看板刷新。
+func (p *Plugin) upsertMCPEntityTrackOnly(ctx context.Context, host *pluginsdk.HostClient, sessionID string, track storedBoardTrack) bool {
 	sid := strings.TrimSpace(sessionID)
 	if host == nil || sid == "" || track.ItemID == "" {
-		return
+		return false
 	}
 	state := p.loadBoardSessionState(ctx, host, sid)
 	if state.Dismissed[track.ItemID] {
-		return
+		return false
 	}
 	track.TrackSource = "mcp"
 	track.UpdatedUnixMs = time.Now().UnixMilli()
 	track.Lifecycle = lifecycleForEntityState(track.State)
 	state.Tracks = upsertBoardTrack(state.Tracks, track, false)
-	if err := p.saveBoardSessionState(ctx, host, sid, state); err != nil {
-		return
-	}
-	_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
-		RefreshBoardStatus: true,
-		SessionId:          sid,
-	})
+	return p.saveBoardSessionState(ctx, host, sid, state) == nil
 }
 
 // ==============================

@@ -675,19 +675,19 @@ func (p *Plugin) toolGHProxy(ctx context.Context, host *pluginsdk.HostClient, se
 	case "issue":
 		return p.ghProxyIssue(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "run":
-		return p.ghProxyRun(ctx, host, parsed.Owner, parsed.Repo, rest)
+		return p.ghProxyRun(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "workflow":
-		return p.ghProxyWorkflow(ctx, host, parsed.Owner, parsed.Repo, rest)
+		return p.ghProxyWorkflow(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "repo":
 		return p.ghProxyRepo(ctx, host, parsed.Owner, parsed.Repo, rest)
 	case "release":
-		return p.ghProxyRelease(ctx, host, parsed.Owner, parsed.Repo, rest)
+		return p.ghProxyRelease(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "commit", "commits":
 		return p.ghProxyCommit(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "search":
 		return p.ghProxySearch(ctx, host, rest)
 	case "api":
-		return p.ghProxyAPI(ctx, host, parsed.Owner, parsed.Repo, rest)
+		return p.ghProxyAPI(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	default:
 		return toolErr(t(loc, "tools.err_gh_unsupported_cmd", map[string]string{"command": cmd})), nil
 	}
@@ -1001,6 +1001,8 @@ func (p *Plugin) ghProxyPR(ctx context.Context, host *pluginsdk.HostClient, sess
 			return toolErr(rErr.Error()), nil
 		}
 		p.invalidateHTTPCache()
+		p.trackPRByNumberWithoutNotify(ctx, host, sessionID, target, num)
+		p.emitMutationRefresh(ctx, host, sessionID, formatPRViewID(target.Slug(), num), "", true)
 		return toolJSON(map[string]any{
 			"ok":     true,
 			"repo":   target.Slug(),
@@ -1035,6 +1037,8 @@ func (p *Plugin) ghProxyPR(ctx context.Context, host *pluginsdk.HostClient, sess
 			return toolErr(mErr.Error()), nil
 		}
 		p.invalidateHTTPCache()
+		p.trackPRByNumberWithoutNotify(ctx, host, sessionID, target, num)
+		p.emitMutationRefresh(ctx, host, sessionID, formatPRViewID(target.Slug(), num), "", true)
 		return toolJSON(map[string]any{
 			"ok":           true,
 			"repo":         target.Slug(),
@@ -1049,11 +1053,13 @@ func (p *Plugin) ghProxyPR(ctx context.Context, host *pluginsdk.HostClient, sess
 		if err != nil {
 			return toolErr(err.Error()), nil
 		}
+		commentPosted := false
 		if comment := flags.get("comment", "c"); comment != "" {
 			cPath := fmt.Sprintf("repos/%s/%s/issues/%d/comments", url.PathEscape(target.Owner), url.PathEscape(target.Repo), num)
 			if cErr := p.githubPostPath(ctx, host, cPath, map[string]string{"body": comment}, nil); cErr != nil {
 				return toolErr(cErr.Error()), nil
 			}
+			commentPosted = true
 		}
 		nextState := "closed"
 		if sub == "reopen" {
@@ -1062,9 +1068,20 @@ func (p *Plugin) ghProxyPR(ctx context.Context, host *pluginsdk.HostClient, sess
 		apiPath := fmt.Sprintf("repos/%s/%s/pulls/%d", url.PathEscape(target.Owner), url.PathEscape(target.Repo), num)
 		var pr ghPullRequest
 		if uErr := p.githubRequestPath(ctx, host, http.MethodPatch, apiPath, nil, map[string]any{"state": nextState}, &pr); uErr != nil {
+			if commentPosted {
+				// 前置评论已真实写入，即使后续状态 PATCH 失败亦须清缓存并刷新视图与看板。
+				p.invalidateHTTPCache()
+				p.trackPRByNumberWithoutNotify(ctx, host, sessionID, target, num)
+				p.emitMutationRefresh(ctx, host, sessionID, formatPRViewID(target.Slug(), num), "", true)
+			}
 			return toolErr(uErr.Error()), nil
 		}
 		p.invalidateHTTPCache()
+		if pr.Number <= 0 {
+			pr.Number = num
+		}
+		p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildPRBoardTrack(target, &pr))
+		p.emitMutationRefresh(ctx, host, sessionID, formatPRViewID(target.Slug(), pr.Number), "", true)
 		return toolJSON(map[string]any{
 			"ok":     true,
 			"repo":   target.Slug(),
@@ -1098,6 +1115,11 @@ func (p *Plugin) ghProxyPR(ctx context.Context, host *pluginsdk.HostClient, sess
 			return toolErr(uErr.Error()), nil
 		}
 		p.invalidateHTTPCache()
+		if pr.Number <= 0 {
+			pr.Number = num
+		}
+		p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildPRBoardTrack(target, &pr))
+		p.emitMutationRefresh(ctx, host, sessionID, formatPRViewID(target.Slug(), pr.Number), "", true)
 		return toolJSON(map[string]any{
 			"ok":     true,
 			"repo":   target.Slug(),
@@ -1175,11 +1197,13 @@ func (p *Plugin) ghProxyIssue(ctx context.Context, host *pluginsdk.HostClient, s
 		if err != nil {
 			return toolErr(err.Error()), nil
 		}
+		commentPosted := false
 		if comment := flags.get("comment", "c"); comment != "" {
 			cPath := fmt.Sprintf("repos/%s/%s/issues/%d/comments", url.PathEscape(target.Owner), url.PathEscape(target.Repo), num)
 			if cErr := p.githubPostPath(ctx, host, cPath, map[string]string{"body": comment}, nil); cErr != nil {
 				return toolErr(cErr.Error()), nil
 			}
+			commentPosted = true
 		}
 		nextState := "closed"
 		if sub == "reopen" {
@@ -1188,9 +1212,19 @@ func (p *Plugin) ghProxyIssue(ctx context.Context, host *pluginsdk.HostClient, s
 		apiPath := fmt.Sprintf("repos/%s/%s/issues/%d", url.PathEscape(target.Owner), url.PathEscape(target.Repo), num)
 		var it ghIssue
 		if uErr := p.githubRequestPath(ctx, host, http.MethodPatch, apiPath, nil, map[string]any{"state": nextState}, &it); uErr != nil {
+			if commentPosted {
+				p.invalidateHTTPCache()
+				p.trackIssueByNumberWithoutNotify(ctx, host, sessionID, target, num)
+				p.emitMutationRefresh(ctx, host, sessionID, formatIssueViewID(target.Slug(), num), "", true)
+			}
 			return toolErr(uErr.Error()), nil
 		}
 		p.invalidateHTTPCache()
+		if it.Number <= 0 {
+			it.Number = num
+		}
+		p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildIssueBoardTrack(target, &it))
+		p.emitMutationRefresh(ctx, host, sessionID, formatIssueViewID(target.Slug(), it.Number), "", true)
 		return toolJSON(map[string]any{
 			"ok":     true,
 			"repo":   target.Slug(),
@@ -1225,6 +1259,11 @@ func (p *Plugin) ghProxyIssue(ctx context.Context, host *pluginsdk.HostClient, s
 			return toolErr(uErr.Error()), nil
 		}
 		p.invalidateHTTPCache()
+		if it.Number <= 0 {
+			it.Number = num
+		}
+		p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildIssueBoardTrack(target, &it))
+		p.emitMutationRefresh(ctx, host, sessionID, formatIssueViewID(target.Slug(), it.Number), "", true)
 		return toolJSON(map[string]any{
 			"ok":     true,
 			"repo":   target.Slug(),
@@ -1239,7 +1278,7 @@ func (p *Plugin) ghProxyIssue(ctx context.Context, host *pluginsdk.HostClient, s
 	}
 }
 
-func (p *Plugin) ghProxyRun(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, args []string) (*pluginv1.CallToolResponse, error) {
+func (p *Plugin) ghProxyRun(ctx context.Context, host *pluginsdk.HostClient, sessionID, owner, repo string, args []string) (*pluginv1.CallToolResponse, error) {
 	loc := pluginsdk.LocaleFromContext(ctx)
 	if len(args) == 0 {
 		return toolErr(t(loc, "tools.err_gh_unsupported_cmd", map[string]string{"command": "run"})), nil
@@ -1330,6 +1369,8 @@ func (p *Plugin) ghProxyRun(ctx context.Context, host *pluginsdk.HostClient, own
 		if pErr := p.githubPostPath(ctx, host, apiPath, map[string]any{}, nil); pErr != nil {
 			return toolErr(pErr.Error()), nil
 		}
+		p.invalidateHTTPCache()
+		p.emitMutationRefresh(ctx, host, sessionID, "main", "", true)
 		return toolJSON(map[string]any{"ok": true, "repo": target.Slug(), "run_id": pos[0], "action": suffix}), nil
 
 	case "cancel":
@@ -1340,6 +1381,8 @@ func (p *Plugin) ghProxyRun(ctx context.Context, host *pluginsdk.HostClient, own
 		if pErr := p.githubPostPath(ctx, host, apiPath, map[string]any{}, nil); pErr != nil {
 			return toolErr(pErr.Error()), nil
 		}
+		p.invalidateHTTPCache()
+		p.emitMutationRefresh(ctx, host, sessionID, "main", "", true)
 		return toolJSON(map[string]any{"ok": true, "repo": target.Slug(), "run_id": pos[0], "action": "cancel"}), nil
 
 	default:
@@ -1347,7 +1390,7 @@ func (p *Plugin) ghProxyRun(ctx context.Context, host *pluginsdk.HostClient, own
 	}
 }
 
-func (p *Plugin) ghProxyWorkflow(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, args []string) (*pluginv1.CallToolResponse, error) {
+func (p *Plugin) ghProxyWorkflow(ctx context.Context, host *pluginsdk.HostClient, sessionID, owner, repo string, args []string) (*pluginv1.CallToolResponse, error) {
 	loc := pluginsdk.LocaleFromContext(ctx)
 	if len(args) == 0 {
 		return toolErr(t(loc, "tools.err_gh_unsupported_cmd", map[string]string{"command": "workflow"})), nil
@@ -1398,6 +1441,8 @@ func (p *Plugin) ghProxyWorkflow(ctx context.Context, host *pluginsdk.HostClient
 		if pErr := p.githubPostPath(ctx, host, apiPath, payload, nil); pErr != nil {
 			return toolErr(pErr.Error()), nil
 		}
+		p.invalidateHTTPCache()
+		p.emitMutationRefresh(ctx, host, sessionID, "main", "", true)
 		return toolJSON(map[string]any{"ok": true, "repo": target.Slug(), "workflow": pos[0], "ref": ref}), nil
 
 	default:
@@ -1428,7 +1473,7 @@ func (p *Plugin) ghProxyRepo(ctx context.Context, host *pluginsdk.HostClient, ow
 	return toolJSON(resp), nil
 }
 
-func (p *Plugin) ghProxyRelease(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, args []string) (*pluginv1.CallToolResponse, error) {
+func (p *Plugin) ghProxyRelease(ctx context.Context, host *pluginsdk.HostClient, sessionID, owner, repo string, args []string) (*pluginv1.CallToolResponse, error) {
 	loc := pluginsdk.LocaleFromContext(ctx)
 	if len(args) == 0 {
 		return toolErr(t(loc, "tools.err_gh_unsupported_cmd", map[string]string{"command": "release"})), nil
@@ -1481,6 +1526,8 @@ func (p *Plugin) ghProxyRelease(ctx context.Context, host *pluginsdk.HostClient,
 		if pErr := p.githubPostPath(ctx, host, apiPath, payload, &rel); pErr != nil {
 			return toolErr(pErr.Error()), nil
 		}
+		p.invalidateHTTPCache()
+		p.emitMutationRefresh(ctx, host, sessionID, "main", "", true)
 		return toolJSON(rel), nil
 
 	default:
@@ -1568,7 +1615,7 @@ func (p *Plugin) ghProxySearch(ctx context.Context, host *pluginsdk.HostClient, 
 	return toolJSON(resp), nil
 }
 
-func (p *Plugin) ghProxyAPI(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, args []string) (*pluginv1.CallToolResponse, error) {
+func (p *Plugin) ghProxyAPI(ctx context.Context, host *pluginsdk.HostClient, sessionID, owner, repo string, args []string) (*pluginv1.CallToolResponse, error) {
 	loc := pluginsdk.LocaleFromContext(ctx)
 	parsed, parseErr := parseGHAPIRequest(args)
 	if parseErr != nil {
@@ -1632,8 +1679,9 @@ func (p *Plugin) ghProxyAPI(ctx context.Context, host *pluginsdk.HostClient, own
 	if err != nil {
 		return toolErr(err.Error()), nil
 	}
-	if method != http.MethodGet && method != http.MethodHead {
+	if isGHAPICommandWrite(args) {
 		p.invalidateHTTPCache()
+		p.emitMutationRefresh(ctx, host, sessionID, "main", "", true)
 	}
 
 	var decoded any

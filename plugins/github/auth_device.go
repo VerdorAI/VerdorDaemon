@@ -418,11 +418,12 @@ func (p *Plugin) completeDeviceFlowToken(ctx context.Context, host *pluginsdk.Ho
 		return
 	}
 
-	var login, displayName string
+	var login, displayName, avatarURL string
 	var scopes []string
 	if user, headerScopes, err := p.fetchAuthenticatedUserWithToken(ctx, host, ghHost, accessToken); err == nil && user != nil {
 		login = strings.TrimSpace(user.Login)
 		displayName = strings.TrimSpace(user.Name)
+		avatarURL = strings.TrimSpace(user.AvatarURL)
 		scopes = headerScopes
 	}
 	if len(scopes) == 0 && strings.TrimSpace(rawScope) != "" {
@@ -459,6 +460,9 @@ func (p *Plugin) completeDeviceFlowToken(ctx context.Context, host *pluginsdk.Ho
 	p.mu.Unlock()
 
 	p.invalidateHTTPCache()
+	if login != "" && avatarURL != "" {
+		p.cacheAccountAvatar(ctx, host, ghHost, login, avatarURL)
+	}
 	p.bumpDataRev()
 	toast := t(loc, "auth.toast_connected_generic", nil)
 	if login != "" {
@@ -547,6 +551,9 @@ func (p *Plugin) saveManualPATAction(ctx context.Context, host *pluginsdk.HostCl
 
 	p.replaceDeviceAuthSession(nil)
 	p.invalidateHTTPCache()
+	if login != "" && strings.TrimSpace(user.AvatarURL) != "" {
+		p.cacheAccountAvatar(ctx, host, ghHost, login, user.AvatarURL)
+	}
 	p.bumpDataRev()
 	toast := t(loc, "auth.toast_connected_generic", nil)
 	if login != "" {
@@ -569,6 +576,15 @@ func (p *Plugin) disconnectAccountAction(ctx context.Context, host *pluginsdk.Ho
 	if host == nil {
 		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "client.err_host_unavailable", nil)}, nil
 	}
+	prevConfigured, prevMeta := p.readAccountStatus(ctx, host)
+	prevHost := p.resolveGitHubHost(ctx, host)
+	prevLogin := ""
+	if prevConfigured && prevMeta != nil {
+		if h := strings.TrimSpace(prevMeta.GetHost()); h != "" {
+			prevHost = h
+		}
+		prevLogin = strings.TrimSpace(prevMeta.GetAccountLogin())
+	}
 	p.replaceDeviceAuthSession(nil)
 	clearResp, err := host.Auth().ClearAccount(ctx, secretGitHubTokenKey)
 	if err != nil {
@@ -576,6 +592,9 @@ func (p *Plugin) disconnectAccountAction(ctx context.Context, host *pluginsdk.Ho
 	}
 	if clearResp != nil && !clearResp.GetOk() && clearResp.GetError() != nil {
 		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: clearResp.GetError().GetMessage()}, nil
+	}
+	if prevLogin != "" {
+		p.clearAccountAvatar(ctx, host, prevHost, prevLogin)
 	}
 	// 显式禁用宿主机 gh 自动复用，避免用户点击「断开连接」后立刻被本机 gh 弹回已连接态。
 	_, _ = host.Storage().SetSetting(ctx, &pluginv1.SetSettingRequest{
@@ -624,6 +643,8 @@ func (p *Plugin) useGHCLIAuthAction(ctx context.Context, host *pluginsdk.HostCli
 	}
 
 	p.invalidateHTTPCache()
+	// 本机 gh 复用路径默认无 /user 请求，此处在短超时内可失败降级补全账号头像。
+	_ = p.resolveCurrentAccountAvatar(ctx, host)
 	p.bumpDataRev()
 	login := ""
 	if meta != nil {
@@ -697,7 +718,7 @@ func formatAuthMethodLabel(loc, method string) string {
 	}
 }
 
-func buildDeviceAuthCardNode(loc string, snap deviceAuthSnapshot, configured bool, accountMeta *pluginv1.PluginAuthAccountMeta, defaultHost, customClientID string) *pluginv1.ViewNode {
+func buildDeviceAuthCardNode(loc string, snap deviceAuthSnapshot, configured bool, accountMeta *pluginv1.PluginAuthAccountMeta, defaultHost, customClientID, accountAvatar string) *pluginv1.ViewNode {
 	ghHost := strings.TrimSpace(snap.Host)
 	if ghHost == "" {
 		ghHost = strings.TrimSpace(defaultHost)
@@ -768,6 +789,9 @@ func buildDeviceAuthCardNode(loc string, snap deviceAuthSnapshot, configured boo
 			"intervalSec":               intervalSec,
 			"message":                   msg,
 			"accountLogin":              accountLogin,
+			"accountAvatar":             strings.TrimSpace(accountAvatar),
+			"avatarResolveDataKey":      "avatars:resolve",
+			"avatarResolveTarget":       avatarAccountSelfToken,
 			"authMethod":                authMethod,
 			"authMethodLabel":           formatAuthMethodLabel(loc, authMethod),
 			"allowManualPat":            true,

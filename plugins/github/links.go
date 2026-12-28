@@ -158,12 +158,22 @@ func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient
 
 	if pr, err := p.fetchPullRequest(ctx, host, owner, repo, num); err == nil && pr != nil {
 		populatePRLinkCard(loc, pr, card)
+		if card.Author != nil && strings.TrimSpace(pr.User.AvatarURL) != "" {
+			if dataURL := p.resolveAvatarForLinkCard(ctx, host, pr.User.AvatarURL); dataURL != "" {
+				card.Author.AvatarDataUrl = dataURL
+			}
+		}
 	} else if issue, iErr := p.fetchIssue(ctx, host, owner, repo, num); iErr == nil && issue != nil && issue.PullRequest == nil {
 		issueCanonical := fmt.Sprintf("https://%s/%s/issues/%d", firstNonEmpty(canonicalHost, defaultGitHubHost), repoFull, num)
 		issueViewID := fmt.Sprintf("issue-%s#%d", repoFull, num)
 		card.CanonicalUrl = issueCanonical
 		card.OpenViewId = issueViewID
 		populateIssueLinkCard(loc, issue, card)
+		if card.Author != nil && strings.TrimSpace(issue.User.AvatarURL) != "" {
+			if dataURL := p.resolveAvatarForLinkCard(ctx, host, issue.User.AvatarURL); dataURL != "" {
+				card.Author.AvatarDataUrl = dataURL
+			}
+		}
 	}
 
 	return &pluginv1.ResolveLinkCardResponse{
@@ -244,6 +254,11 @@ func (p *Plugin) buildIssueLinkCard(ctx context.Context, host *pluginsdk.HostCli
 			return p.buildPRLinkCard(ctx, host, loc, canonicalHost, owner, repo, repoFull, num, prCanonical, prViewID)
 		}
 		populateIssueLinkCard(loc, issue, card)
+		if card.Author != nil && strings.TrimSpace(issue.User.AvatarURL) != "" {
+			if dataURL := p.resolveAvatarForLinkCard(ctx, host, issue.User.AvatarURL); dataURL != "" {
+				card.Author.AvatarDataUrl = dataURL
+			}
+		}
 	}
 
 	return &pluginv1.ResolveLinkCardResponse{
@@ -374,6 +389,11 @@ func (p *Plugin) buildCommitLinkCard(ctx context.Context, host *pluginsdk.HostCl
 			card.Author = &pluginv1.LinkCardAuthor{Name: "@" + authorName}
 		} else if commitAuthor := strings.TrimSpace(c.Commit.Author.Name); commitAuthor != "" {
 			card.Author = &pluginv1.LinkCardAuthor{Name: commitAuthor}
+		}
+		if card.Author != nil && strings.TrimSpace(c.Author.AvatarURL) != "" {
+			if dataURL := p.resolveAvatarForLinkCard(ctx, host, c.Author.AvatarURL); dataURL != "" {
+				card.Author.AvatarDataUrl = dataURL
+			}
 		}
 		if c.Stats.Additions > 0 || c.Stats.Deletions > 0 {
 			card.DiffStats = &pluginv1.LinkCardDiffStats{

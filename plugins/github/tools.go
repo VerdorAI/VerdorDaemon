@@ -665,11 +665,15 @@ func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostC
 		return toolErr(err.Error()), nil
 	}
 	p.invalidateHTTPCache()
-	p.notifyViewRefresh(ctx, host, t(loc, "tools.toast_commented", map[string]string{
+	p.trackCommentedIssueOrPRWithoutNotify(ctx, host, sessionID, target, in.Number, created.HTMLURL)
+	targetViewID := formatIssueViewID(target.Slug(), in.Number)
+	if strings.Contains(created.HTMLURL, "/pull/") {
+		targetViewID = formatPRViewID(target.Slug(), in.Number)
+	}
+	p.emitMutationRefresh(ctx, host, sessionID, targetViewID, t(loc, "tools.toast_commented", map[string]string{
 		"repo":   target.Slug(),
 		"number": strconv.Itoa(in.Number),
-	}))
-	p.trackCommentedIssueOrPR(ctx, host, sessionID, target, in.Number, created.HTMLURL)
+	}), true)
 
 	return toolJSON(map[string]any{
 		"repo":       target.Slug(),
@@ -747,15 +751,15 @@ func (p *Plugin) toolReviewPullRequestLine(ctx context.Context, host *pluginsdk.
 		return toolErr(err.Error()), nil
 	}
 	p.invalidateHTTPCache()
-	p.notifyViewRefresh(ctx, host, t(loc, "tools.toast_pr_reviewed", map[string]string{
+	if pr != nil {
+		p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildPRBoardTrack(target, pr))
+	} else {
+		p.trackPRByNumberWithoutNotify(ctx, host, sessionID, target, in.Number)
+	}
+	p.emitMutationRefresh(ctx, host, sessionID, formatPRViewID(target.Slug(), in.Number), t(loc, "tools.toast_pr_reviewed", map[string]string{
 		"repo":   target.Slug(),
 		"number": strconv.Itoa(in.Number),
-	}))
-	if pr != nil {
-		p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, pr))
-	} else {
-		p.trackPRByNumberBestEffort(ctx, host, sessionID, target, in.Number)
-	}
+	}), true)
 
 	return toolJSON(map[string]any{
 		"repo":       target.Slug(),
@@ -798,10 +802,10 @@ func (p *Plugin) toolCreateIssue(ctx context.Context, host *pluginsdk.HostClient
 		created.Title = strings.TrimSpace(in.Title)
 	}
 	p.invalidateHTTPCache()
-	p.notifyViewRefresh(ctx, host, t(loc, "tools.toast_issue_created", map[string]string{
+	p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildIssueBoardTrack(target, &created))
+	p.emitMutationRefresh(ctx, host, sessionID, formatIssueViewID(target.Slug(), created.Number), t(loc, "tools.toast_issue_created", map[string]string{
 		"number": strconv.Itoa(created.Number),
-	}))
-	p.autoTrackMCPEntity(ctx, host, sessionID, buildIssueBoardTrack(target, &created))
+	}), true)
 
 	return toolJSON(map[string]any{
 		"repo":   target.Slug(),
@@ -862,10 +866,10 @@ func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.Host
 	}
 	created.Draft = in.Draft || created.Draft
 	p.invalidateHTTPCache()
-	p.notifyViewRefresh(ctx, host, t(loc, "tools.toast_pr_created", map[string]string{
+	p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildPRBoardTrack(target, &created))
+	p.emitMutationRefresh(ctx, host, sessionID, formatPRViewID(target.Slug(), created.Number), t(loc, "tools.toast_pr_created", map[string]string{
 		"number": strconv.Itoa(created.Number),
-	}))
-	p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, &created))
+	}), true)
 
 	return toolJSON(map[string]any{
 		"repo":   target.Slug(),
@@ -900,6 +904,47 @@ func (p *Plugin) resolveTargetRepoOrLocalMount(ctx context.Context, host *plugin
 		}
 	}
 	return resolvedRepo{}, err
+}
+
+func (p *Plugin) trackPRByNumberWithoutNotify(ctx context.Context, host *pluginsdk.HostClient, sessionID string, target resolvedRepo, num int) {
+	if strings.TrimSpace(sessionID) == "" || num <= 0 {
+		return
+	}
+	if pr, err := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num); err == nil && pr != nil {
+		p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildPRBoardTrack(target, pr))
+		return
+	}
+	p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildPRBoardTrack(target, &ghPullRequest{Number: num, State: "open"}))
+}
+
+func (p *Plugin) trackIssueByNumberWithoutNotify(ctx context.Context, host *pluginsdk.HostClient, sessionID string, target resolvedRepo, num int) {
+	if strings.TrimSpace(sessionID) == "" || num <= 0 {
+		return
+	}
+	if issue, err := p.fetchIssue(ctx, host, target.Owner, target.Repo, num); err == nil && issue != nil {
+		p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildIssueBoardTrack(target, issue))
+		return
+	}
+	p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildIssueBoardTrack(target, &ghIssue{Number: num, State: "open"}))
+}
+
+func (p *Plugin) trackCommentedIssueOrPRWithoutNotify(ctx context.Context, host *pluginsdk.HostClient, sessionID string, target resolvedRepo, num int, commentURL string) {
+	if strings.TrimSpace(sessionID) == "" || num <= 0 {
+		return
+	}
+	if strings.Contains(commentURL, "/pull/") {
+		p.trackPRByNumberWithoutNotify(ctx, host, sessionID, target, num)
+		return
+	}
+	if pr, err := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num); err == nil && pr != nil && pr.Number == num {
+		p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildPRBoardTrack(target, pr))
+		return
+	}
+	if issue, err := p.fetchIssue(ctx, host, target.Owner, target.Repo, num); err == nil && issue != nil {
+		p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildIssueBoardTrack(target, issue))
+		return
+	}
+	p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildIssueBoardTrack(target, &ghIssue{Number: num, State: "open"}))
 }
 
 func (p *Plugin) trackPRByNumberBestEffort(ctx context.Context, host *pluginsdk.HostClient, sessionID string, target resolvedRepo, num int) {
@@ -1016,15 +1061,26 @@ func truncateText(s string, maxRunes int) string {
 	return string(runes[:maxRunes]) + "…"
 }
 
-func (p *Plugin) notifyViewRefresh(ctx context.Context, host *pluginsdk.HostClient, toast string) {
+// emitMutationRefresh 在实际写操作成功且完成缓存失效与看板状态更新后，
+// 递增 `dataRev` 并单次合并下发 `EmitUiEffectRequest`，彻底消除视图与看板的双重并发刷新。
+func (p *Plugin) emitMutationRefresh(ctx context.Context, host *pluginsdk.HostClient, sessionID, viewID, toast string, refreshBoard bool) {
+	p.bumpDataRev()
 	if host == nil {
 		return
 	}
-	p.bumpDataRev()
-	_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
-		ViewId:       "main",
-		RefreshView:  true,
-		ToastMessage: toast,
-		ToastLevel:   "info",
-	})
+	req := &pluginv1.EmitUiEffectRequest{
+		ViewId:             firstNonEmpty(strings.TrimSpace(viewID), "main"),
+		RefreshView:        true,
+		RefreshBoardStatus: refreshBoard,
+		SessionId:          strings.TrimSpace(sessionID),
+	}
+	if strings.TrimSpace(toast) != "" {
+		req.ToastMessage = toast
+		req.ToastLevel = "info"
+	}
+	_ = host.EmitUiEffect(ctx, req)
+}
+
+func (p *Plugin) notifyViewRefresh(ctx context.Context, host *pluginsdk.HostClient, toast string) {
+	p.emitMutationRefresh(ctx, host, "", "main", toast, false)
 }

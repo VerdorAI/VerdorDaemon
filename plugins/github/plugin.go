@@ -42,10 +42,13 @@ func loadEmbeddedPluginVersion() string {
 type Plugin struct {
 	server  *pluginsdk.Server
 	dataRev atomic.Uint64
+	avatars *avatarCache
 
 	mu                     sync.Mutex
 	httpCache              map[string]cachedHTTPResponse // 按凭据指纹 + 方法 + URL + Accept 缓存 GET 响应与 ETag
 	bundleCache            map[string]cachedPRBundle     // 按凭据指纹 + repo#number 缓存 PR Bundle（覆盖 POST /graphql 与 REST 降级）
+	sliceSnapshots         map[string]cachedSliceSnapshot // 有界切片快照一致性索引（供条件探针验证 ETag 与依赖代次）
+	rateLimitCooldowns     map[string]rateLimitCooldown   // 按 githubHost + tokenFP 共享的主/次级限流冷却状态
 	watchedProjectScopes   map[string]bool               // 记录已动态挂载 events:workspace 监听的项目作用域键
 	lastRefreshAt          time.Time                     // 工作区与 Git HEAD/分支事件触发刷新的防抖时间戳
 	deviceAuth             *deviceAuthSession            // 单实例 OAuth Device Flow 状态机与后台轮询句柄
@@ -69,8 +72,11 @@ type cachedPRBundle struct {
 // NewPlugin 构造就绪的官方内置 GitHub [Plugin] 实例并装配公开 [pluginsdk.Server]。
 func NewPlugin() *Plugin {
 	p := &Plugin{
+		avatars:              newAvatarCache(),
 		httpCache:            make(map[string]cachedHTTPResponse),
 		bundleCache:          make(map[string]cachedPRBundle),
+		sliceSnapshots:       make(map[string]cachedSliceSnapshot),
+		rateLimitCooldowns:   make(map[string]rateLimitCooldown),
 		watchedProjectScopes: make(map[string]bool),
 	}
 	p.dataRev.Store(1)
@@ -156,9 +162,14 @@ func (p *Plugin) resetRuntimeState() {
 	p.deviceAuthSeq++
 	p.httpCache = make(map[string]cachedHTTPResponse)
 	p.bundleCache = make(map[string]cachedPRBundle)
+	p.sliceSnapshots = make(map[string]cachedSliceSnapshot)
+	p.rateLimitCooldowns = make(map[string]rateLimitCooldown)
 	p.watchedProjectScopes = make(map[string]bool)
 	p.lastRefreshAt = time.Time{}
 	p.mu.Unlock()
+	if p.avatars != nil {
+		p.avatars.reset()
+	}
 	if cancel != nil {
 		cancel()
 	}

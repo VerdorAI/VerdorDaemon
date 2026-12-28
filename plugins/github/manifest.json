@@ -64,6 +64,7 @@
   "permissions": [
     "network:api.github.com",
     "network:github.com",
+    "network:avatars.githubusercontent.com",
     "secret:github_token",
     "auth:account",
     "storage:own",
