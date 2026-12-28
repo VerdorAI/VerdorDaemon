@@ -192,6 +192,14 @@ func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts
 		// 合并检索仍按最近活动时间排序。
 	default:
 		clauses = append(clauses, `archived_unix_ms = 0`)
+		// 未归档常规分页时将已置顶、运行中及存在待审批的会话稳定排在首页前段，
+		// 避免前端按页懒加载（如每页 50 条）时遗漏早期置顶或后台活跃对话。
+		order = ` ORDER BY CASE` +
+			` WHEN pinned != 0 THEN 0` +
+			` WHEN active_turn_id != '' OR turn_status = 1 OR EXISTS (` +
+			`SELECT 1 FROM approvals a WHERE a.session_id = sessions.session_id AND a.status = 'pending'` +
+			`) THEN 1` +
+			` ELSE 2 END ASC, updated_unix_ms DESC, created_unix_ms DESC, session_id ASC`
 	}
 	whereSQL := ""
 	if len(clauses) > 0 {
