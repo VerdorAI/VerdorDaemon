@@ -181,6 +181,7 @@ type DaemonCorePool struct {
 	reapStopCh              chan struct{}         // 通知后台闲置巡检协程退出的信号通道
 	archiveDoneCh           chan struct{}         // 归档巡检退出信号，与闲置巡检共享 reapCtx
 	reapDoneCh              chan struct{}         // 后台闲置巡检协程退出完成通道
+	skipStartupRecovery     bool                  // 为 true（如 --ephemeral 边车）时严禁执行全库启动恢复与升级存量垃圾自愈（BUG 0181 & BUG 0197）
 	fdSoftMaxOverride       int                   // 测试专用：覆盖外部进程软限制 FD 阈值（0 用默认值）
 	fdHighMaxOverride       int                   // 测试专用：覆盖外部进程高水位 FD 阈值（0 用默认值）
 	fdEmergencyMaxOverride  int                   // 测试专用：覆盖外部进程紧急熔断 FD 阈值（0 用默认值）
@@ -284,6 +285,7 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		reapCancel:              reapCancel,
 		reapStopCh:              make(chan struct{}),
 		reapDoneCh:              make(chan struct{}),
+		skipStartupRecovery:     cfg.SkipStartupRecovery,
 		actors:                  make(map[string]*SessionActor),
 		openingSessions:         make(map[string]openingSessionContext),
 		restoring:               make(map[string]*restoreActorCall),
@@ -344,8 +346,29 @@ func (p *DaemonCorePool) resolveMaxRollbackCheckpointsWithSettings(
 	kind corev1.HarnessKind,
 	providerID, sessionID string,
 ) int {
+	maxCP, _ := p.resolveRollbackLimitsWithSettings(settings, kind, providerID, sessionID)
+	return maxCP
+}
+
+func (p *DaemonCorePool) resolveHeavyPreForkMaxRollbackCheckpoints(kind corev1.HarnessKind, providerID, sessionID string) int {
+	if p == nil || p.config == nil {
+		return contracts.DefaultHeavyPreForkRollbackCheckpoints
+	}
+	settings, err := p.config.Settings(context.Background())
+	if err != nil || settings == nil {
+		return contracts.DefaultHeavyPreForkRollbackCheckpoints
+	}
+	_, heavyMaxCP := p.resolveRollbackLimitsWithSettings(settings, kind, providerID, sessionID)
+	return heavyMaxCP
+}
+
+func (p *DaemonCorePool) resolveRollbackLimitsWithSettings(
+	settings *contracts.SettingsConfig,
+	kind corev1.HarnessKind,
+	providerID, sessionID string,
+) (maxCP int, heavyMaxCP int) {
 	if p == nil || settings == nil {
-		return contracts.DefaultMaxRollbackCheckpoints
+		return contracts.DefaultMaxRollbackCheckpoints, contracts.DefaultHeavyPreForkRollbackCheckpoints
 	}
 	var mergedOpts map[string]string
 	if settings.Harnesses != nil {
@@ -374,7 +397,15 @@ func (p *DaemonCorePool) resolveMaxRollbackCheckpointsWithSettings(
 		}
 	}
 	p.mu.RUnlock()
-	return contracts.ResolveMaxRollbackCheckpoints(settings.Rollback, mergedOpts)
+	maxCP = contracts.ResolveMaxRollbackCheckpoints(settings.Rollback, mergedOpts)
+	if contracts.HasExplicitMaxRollbackCheckpoints(settings.Rollback, mergedOpts) {
+		return maxCP, maxCP
+	}
+	heavyMaxCP = contracts.DefaultHeavyPreForkRollbackCheckpoints
+	if heavyMaxCP > maxCP {
+		heavyMaxCP = maxCP
+	}
+	return maxCP, heavyMaxCP
 }
 
 // NoticeBus 返回当前池关联的全局 [NoticeBus] 实例。
@@ -1759,6 +1790,15 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 				return p.resolveMaxRollbackCheckpoints(live.HarnessKind(), live.ProviderID(), sessionID)
 			}
 			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
+		},
+		OnResolveHeavyPreForkMaxCheckpoints: func() int {
+			p.mu.RLock()
+			live := p.actors[sessionID]
+			p.mu.RUnlock()
+			if live != nil {
+				return p.resolveHeavyPreForkMaxRollbackCheckpoints(live.HarnessKind(), live.ProviderID(), sessionID)
+			}
+			return p.resolveHeavyPreForkMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
 		},
 		OnPurgeQueued:     p.notifyPurgeWorker,
 		DaemonEpoch:       p.daemonEpoch,

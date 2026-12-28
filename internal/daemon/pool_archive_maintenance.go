@@ -26,8 +26,21 @@ func isAutoArchive(ctx context.Context) bool {
 }
 
 // archiveMaintenanceLoop 与闲置巡检独立运行，串行执行，关闭池时取消并等待退出。
+// 非边车常驻实例在启动延迟窗口后自动触发一次升级存量垃圾自愈巡检，后续每日至多补扫一次孤儿快照（BUG 0197）。
 func (p *DaemonCorePool) archiveMaintenanceLoop(ctx context.Context) {
 	defer close(p.archiveDoneCh)
+
+	if !p.skipStartupRecovery {
+		startupTimer := time.NewTimer(storageReconcileStartupDelay)
+		select {
+		case <-ctx.Done():
+			startupTimer.Stop()
+			return
+		case <-startupTimer.C:
+			p.runUpgradeStorageReconcile(ctx)
+		}
+	}
+
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
@@ -36,6 +49,7 @@ func (p *DaemonCorePool) archiveMaintenanceLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			p.runArchiveMaintenance(ctx)
+			p.runPeriodicStorageOrphanSweep(ctx)
 		}
 	}
 }

@@ -778,6 +778,15 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			}
 			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
 		},
+		OnResolveHeavyPreForkMaxCheckpoints: func() int {
+			p.mu.RLock()
+			live := p.actors[sessionID]
+			p.mu.RUnlock()
+			if live != nil {
+				return p.resolveHeavyPreForkMaxRollbackCheckpoints(live.HarnessKind(), live.ProviderID(), sessionID)
+			}
+			return p.resolveHeavyPreForkMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
+		},
 		OnPurgeQueued:     p.notifyPurgeWorker,
 		DaemonEpoch:       p.daemonEpoch,
 		HeartbeatInterval: p.heartbeatInterval,

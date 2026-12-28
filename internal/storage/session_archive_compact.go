@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/google/uuid"
 )
@@ -130,7 +131,63 @@ func retireArchiveCheckpoints(ctx context.Context, tx *sql.Tx, rec *contracts.Se
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	profile, err := json.Marshal(map[string]string{"effective_cwd": rec.EffectiveCWD, "workspace_root": rec.WorkspaceRoot})
+	if !cold && isHeavyPreForkArchiveSession(rec) {
+		// 重型整库预分叉引擎（如 Antigravity）在归档时即刻释放中间预分叉 .db 快照（BUG 0197），
+		// 仅保留最终会话本体 external_session_id 供解档无损续聊，并保留轻量工作区 Git 快照直至冷压缩。
+		activeRows, err := tx.QueryContext(ctx, `SELECT turn_id, pre_turn_external_id, pre_turn_external_path, workspace_snapshot_json
+ FROM session_turn_checkpoints
+ WHERE session_id=? AND status='active' AND (pre_turn_external_id <> '' OR pre_turn_external_path <> '')`, rec.SessionID)
+		if err != nil {
+			return err
+		}
+		var (
+			clearExternalTurnIDs []string
+			markPurgedTurnIDs    []string
+		)
+		for activeRows.Next() {
+			var tid, id, path, wsJSON string
+			if err := activeRows.Scan(&tid, &id, &path, &wsJSON); err != nil {
+				_ = activeRows.Close()
+				return err
+			}
+			add(id, path)
+			trimmedWS := strings.TrimSpace(wsJSON)
+			if trimmedWS == "" || trimmedWS == "{}" || trimmedWS == "null" {
+				markPurgedTurnIDs = append(markPurgedTurnIDs, tid)
+			} else {
+				clearExternalTurnIDs = append(clearExternalTurnIDs, tid)
+			}
+		}
+		if err := activeRows.Err(); err != nil {
+			_ = activeRows.Close()
+			return err
+		}
+		_ = activeRows.Close()
+		for _, tid := range clearExternalTurnIDs {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE session_turn_checkpoints SET pre_turn_external_id='', pre_turn_external_path='' WHERE session_id=? AND turn_id=?`,
+				rec.SessionID, tid,
+			); err != nil {
+				return err
+			}
+		}
+		for _, tid := range markPurgedTurnIDs {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE session_turn_checkpoints SET pre_turn_external_id='', pre_turn_external_path='', status='purged' WHERE session_id=? AND turn_id=?`,
+				rec.SessionID, tid,
+			); err != nil {
+				return err
+			}
+		}
+	}
+	profileMap := map[string]string{
+		"effective_cwd":  strings.TrimSpace(rec.EffectiveCWD),
+		"workspace_root": strings.TrimSpace(rec.WorkspaceRoot),
+	}
+	if acctID := strings.TrimSpace(rec.AccountID); acctID != "" {
+		profileMap["account_id"] = acctID
+	}
+	profile, err := json.Marshal(profileMap)
 	if err != nil {
 		return err
 	}
@@ -156,4 +213,12 @@ func retireArchiveCheckpoints(ctx context.Context, tx *sql.Tx, rec *contracts.Se
 		purges = append(purges, contracts.PendingExternalPurge{PurgeID: uuid.NewString(), OriginSessionID: rec.SessionID, ProviderID: rec.ProviderID, HarnessKind: rec.HarnessKind, ExternalSessionID: id, ExternalSessionPath: path, LaunchProfileJSON: string(profile)})
 	}
 	return insertExternalPurgesInTx(ctx, tx, purges, time.Now().UnixMilli())
+}
+
+func isHeavyPreForkArchiveSession(rec *contracts.SessionRecord) bool {
+	if rec == nil {
+		return false
+	}
+	return rec.HarnessKind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY ||
+		strings.EqualFold(strings.TrimSpace(rec.ProviderID), "antigravity")
 }

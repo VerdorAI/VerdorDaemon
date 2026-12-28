@@ -71,7 +71,8 @@ type SessionActorConfig struct {
 	OnIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool) // 顶层 Bamboo 回合在总开关开启时按需签发自主 Computer Use 逐轮凭据的回调
 	RollbackFactory               contracts.RollbackCoordinatorFactory              // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
 	WorkspaceCheckpointer         contracts.WorkspaceCheckpointer                   // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
-	OnResolveMaxCheckpoints       func() int                                        // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
+	OnResolveMaxCheckpoints             func() int                                        // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
+	OnResolveHeavyPreForkMaxCheckpoints func() int                                        // 可选：独立解析重型预分叉对话轨的保留上限（BUG 0197 双轨配额解耦）
 	OnPurgeQueued                 func()                                            // 异步外部快照销毁发件箱写入新任务时的无锁唤醒回调
 	OnResolveAccountLabel         func(ctx context.Context, providerID, accountID string) string // 可选账号展示别名解析回调（design/0068，用于水合实时事件与握手快照）
 	OnAutomationTurnSettled       func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string) // 可选自动化回合结算回调（design/0065）
@@ -127,7 +128,8 @@ type SessionActor struct {
 	onBrowserTurnEnded            func(ctx context.Context, sessionID, reason string)
 	onArtifactTurnEnded           func(sessionID, turnID, reason string)
 	onIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool)
-	onResolveMaxCheckpoints       func() int
+	onResolveMaxCheckpoints             func() int
+	onResolveHeavyPreForkMaxCheckpoints func() int
 	onPurgeQueued                 func()
 	onResolveAccountLabel         func(ctx context.Context, providerID, accountID string) string
 	onAutomationTurnSettled       func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)
@@ -439,7 +441,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onBrowserTurnEnded:            cfg.OnBrowserTurnEnded,
 		onArtifactTurnEnded:           cfg.OnArtifactTurnEnded,
 		onIssueAutonomousComputerTurn: cfg.OnIssueAutonomousComputerTurn,
-		onResolveMaxCheckpoints:       cfg.OnResolveMaxCheckpoints,
+		onResolveMaxCheckpoints:             cfg.OnResolveMaxCheckpoints,
+		onResolveHeavyPreForkMaxCheckpoints: cfg.OnResolveHeavyPreForkMaxCheckpoints,
 		onPurgeQueued:                 cfg.OnPurgeQueued,
 		onResolveAccountLabel:         cfg.OnResolveAccountLabel,
 		onAutomationTurnSettled:       cfg.OnAutomationTurnSettled,

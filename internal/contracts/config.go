@@ -439,11 +439,28 @@ func ResolveBrowserUseAllowedDomains(cfg *BrowserConfig) []string {
 // 对话回退快照窗口配置（design/0040）
 // ==============================
 
-// 单会话回退检查点保留上限的默认阈值与不可突破硬上限（参见 design/0040）。
+// 单会话回退检查点保留上限的默认阈值与不可突破硬上限（参见 design/0040 & BUG 0197）。
 const (
-	DefaultMaxRollbackCheckpoints = 20 // 默认每会话最多保留 20 轮零损回退节点
-	MaxRollbackCheckpointsLimit   = 50 // 硬上限：任何配置均不允许超过 50 轮，防外部快照磁盘膨胀
+	DefaultMaxRollbackCheckpoints          = 20 // 默认每会话最多保留 20 轮零损回退节点（含工作区 Git 文件检查点）
+	DefaultHeavyPreForkRollbackCheckpoints = 5  // 重型回合前整库预分叉引擎（如 Antigravity）在未显式配置时的默认对话预分叉窄窗上限
+	MaxRollbackCheckpointsLimit            = 50 // 硬上限：任何配置均不允许超过 50 轮，防外部快照磁盘膨胀
 )
+
+// HasExplicitMaxRollbackCheckpoints 判断用户或引擎选项是否显式指定了自定义回退检查点上限，
+// 用于区分"跟随默认双轨配额（Git 20 轮 / 重型预分叉 5 轮）"与"用户主动锁定自定义轮数"（BUG 0197）。
+func HasExplicitMaxRollbackCheckpoints(global *RollbackConfig, harnessOpts map[string]string) bool {
+	if global != nil && global.MaxCheckpoints != nil {
+		return true
+	}
+	if len(harnessOpts) > 0 {
+		if raw, ok := harnessOpts["max_rollback_checkpoints"]; ok {
+			if _, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // RollbackConfig 定义 ~/.verdor/daemon/settings.json 中 rollback 分区的对话回退配置。
 //

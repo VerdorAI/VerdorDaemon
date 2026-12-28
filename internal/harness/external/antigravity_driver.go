@@ -35,9 +35,18 @@ import (
 // 并使用无 64 KiB 截断限制的 `bufio.Reader.ReadBytes('\n')` 持续读取 NDJSON 事件流。
 type AntigravityDriver struct {
 	daemonDir string                           // 可选守护进程根目录，用于读取托管清单 ~/.verdor/daemon/acp-agents/antigravity/manifest.json
+	stateDir  string                           // 可选宿主机状态根目录，用于兜底定位隔离目录（harness-profiles/agy-clean 与 harness-accounts/antigravity/acct_*）
 	proxyMgr  atomic.Pointer[netproxy.Manager] // 可选守护进程统一网络代理管理器（nil-safe）
 	poolOnce  sync.Once                        // 懒初始化实例级连接池，确保并发测试零串扰
 	pool      *acpMuxPool                      // 实例级按隔离指纹桶复用的 Antigravity ACP 共享连接池
+}
+
+// SetStateDir 注入或更新当前宿主机状态根目录（nil-safe），供隔离快照销毁在缺省 profile 下精准路由。
+func (d *AntigravityDriver) SetStateDir(stateDir string) {
+	if d == nil {
+		return
+	}
+	d.stateDir = strings.TrimSpace(stateDir)
 }
 
 // SetNetworkProxy 注入或替换守护进程统一网络代理管理器（nil-safe）。
@@ -63,6 +72,14 @@ func NewAntigravityDriver() *AntigravityDriver {
 // NewAntigravityDriverWithDir 创建绑定守护进程根目录（支持托管 agy_acp_server 双轨回退）的 Antigravity 驱动实例。
 func NewAntigravityDriverWithDir(daemonDir string) *AntigravityDriver {
 	return &AntigravityDriver{daemonDir: strings.TrimSpace(daemonDir)}
+}
+
+// NewAntigravityDriverWithPaths 创建同时绑定守护进程根目录与宿主机状态目录的 Antigravity 驱动实例（BUG 0197）。
+func NewAntigravityDriverWithPaths(daemonDir, stateDir string) *AntigravityDriver {
+	return &AntigravityDriver{
+		daemonDir: strings.TrimSpace(daemonDir),
+		stateDir:  strings.TrimSpace(stateDir),
+	}
 }
 
 // ProviderID 返回 Antigravity 的全局唯一逻辑助手标识。
@@ -628,7 +645,7 @@ func prepareAntigravityACPLaunchPlanWithProxy(
 		EnableElicitation:      poolCfg.EnableACPElicitation,
 		EnableTerminalHost:     enableTerminalHost,
 		PromoteAfter:           promoteAfter,
-		PurgeProfileJSON:       buildAntigravityPurgeProfileJSON(binPath, isoProfile),
+		PurgeProfileJSON:       buildAntigravityPurgeProfileJSON(binPath, accountID, isoProfile),
 	}
 
 	pooledCfg := baseLaunchCfg

@@ -93,6 +93,27 @@ type RollbackCapableSession interface {
 	RollbackStrategy() RollbackStrategy
 }
 
+// IdlePreForkStrategy 为需要回合前整库预分叉的重型引擎提供空闲期后台异步预热与未消费快照回收能力（BUG 0197）。
+// 仅在上一轮结算后后台异步执行，避免同步阻塞用户下一次发消息主链路。
+type IdlePreForkStrategy interface {
+	// OnTurnSettled 在上一轮结算后的空闲期异步预分叉下一轮所需快照（严禁同步阻塞调用方）。
+	OnTurnSettled(ctx context.Context, turnID string)
+	// DiscardStagedSnapshot 丢弃尚未被下一轮消费的空闲期预热快照，返回需要入队销毁的外部目标。
+	DiscardStagedSnapshot() []HarnessStoragePurgeTarget
+}
+
+// OrphanPurgeNotifier 允许底层重型预分叉策略在超时迟到响应或关闭丢弃未消费预热快照时，
+// 将孤儿外部句柄安全入队持久化销毁发件箱（BUG 0197）。
+type OrphanPurgeNotifier interface {
+	SetOrphanPurgeHandler(fn func(targets []HarnessStoragePurgeTarget))
+}
+
+// HeavyPreForkBudgetAwareStrategy 为需要回合前整库预分叉的重型引擎提供自定义预分叉上限通知接口，
+// 便于双轨配额解耦（工作区 Git 轨保持 20 轮，重型对话预分叉轨默认 5 轮并受体积/耗时熔断护栏约束）。
+type HeavyPreForkBudgetAwareStrategy interface {
+	SetMaxPreForkCheckpoints(limit int)
+}
+
 // ==============================
 // 外部 Harness 存储异步销毁契约（与 design/0042 统一共用）
 // ==============================
@@ -113,6 +134,17 @@ type HarnessStoragePurgeTarget struct {
 type HarnessStoragePurger interface {
 	// PurgeExternalSession 物理销毁单条外部会话记录或副本文件；目标已不存在时须返回 nil 保证幂等。
 	PurgeExternalSession(ctx context.Context, target HarnessStoragePurgeTarget) error
+}
+
+// HarnessStorageBatchPurger 为支持同隔离域批量物理销毁的外部驱动提供可选扩展接口（BUG 0197）。
+// 返回值中缺失或为 nil 的索引表示成功，非 nil 错误仅作用于对应索引目标，互不连坐。
+type HarnessStorageBatchPurger interface {
+	PurgeExternalSessionsBatch(ctx context.Context, targets []HarnessStoragePurgeTarget) map[int]error
+}
+
+// ActiveTurnCounter 提供 O(1) 活跃回合计数查询，避免回合前打点全表反序列化 Protobuf 消息块（BUG 0197）。
+type ActiveTurnCounter interface {
+	CountActiveTurns(ctx context.Context, sessionID string) (int, error)
 }
 
 // PendingExternalPurge 映射 SQLite pending_external_purges 持久化销毁发件箱表的一行记录。

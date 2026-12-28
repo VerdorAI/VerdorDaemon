@@ -2112,8 +2112,10 @@ func NewDefaultHarnessProvider(
 	bg *background.BackgroundManager,
 ) (contracts.HarnessProvider, error) {
 	daemonDir := ""
+	stateDir := ""
 	if cfg != nil {
 		daemonDir = cfg.Paths().DaemonDir
+		stateDir = cfg.Paths().StateDir
 	}
 	var authTerm contracts.AuthTerminalRunner
 	var managedTerm contracts.ManagedTerminalRunner
@@ -2129,7 +2131,7 @@ func NewDefaultHarnessProvider(
 			ManagedTerminal: managedTerm,
 		},
 		bamboo.NewDriver(cfg),
-		external.NewAntigravityDriverWithDir(daemonDir),
+		external.NewAntigravityDriverWithPaths(daemonDir, stateDir),
 		external.NewPiDriver(),
 		harness.NewStrategyDriver(
 			corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,

@@ -121,6 +121,7 @@ type RollbackCoordinator struct {
 	wsCheckpointer      contracts.WorkspaceCheckpointer
 	wsEligible          bool
 	maxCheckpoints      int
+	heavyMaxCheckpoints int    // 重型预分叉对话轨独立上限（<0 表示跟随 maxCheckpoints；BUG 0197 双轨配额解耦）
 	stagedRedoStackJSON string // 暂存已在 CommitTurnTx/CommitContinuationSegmentTx 原子清零前的旧 redoStack，供后续异步回收外部快照与隐藏 Git 引用
 }
 
@@ -138,15 +139,18 @@ func NewRollbackCoordinator(
 	if strategy == nil {
 		strategy = UnsupportedRollbackStrategy{}
 	}
-	return &RollbackCoordinator{
-		sessionID:       sessionID,
-		harnessKind:     harnessKind,
-		store:           store,
-		beforeTurnDelay: defaultBeforeTurnTimeout,
-		onPurgeQueued:   onPurgeQueued,
-		strategy:        strategy,
-		maxCheckpoints:  clampRollbackCheckpoints(maxCheckpoints),
+	c := &RollbackCoordinator{
+		sessionID:           sessionID,
+		harnessKind:         harnessKind,
+		store:               store,
+		beforeTurnDelay:     defaultBeforeTurnTimeout,
+		onPurgeQueued:       onPurgeQueued,
+		strategy:            strategy,
+		maxCheckpoints:      clampRollbackCheckpoints(maxCheckpoints),
+		heavyMaxCheckpoints: -1,
 	}
+	c.bindStrategyHooks(strategy, c.maxCheckpoints)
+	return c
 }
 
 // SetStrategy 热替换底层 Provider 回退策略（例如会话从休眠懒唤醒重新挂载 HarnessSession 后调用）。
@@ -158,8 +162,79 @@ func (c *RollbackCoordinator) SetStrategy(strategy contracts.RollbackStrategy) {
 		strategy = UnsupportedRollbackStrategy{}
 	}
 	c.mu.Lock()
+	prev := c.strategy
 	c.strategy = strategy
+	convMax := c.effectiveHeavyPreForkMaxCheckpointsLocked()
 	c.mu.Unlock()
+
+	if prev != nil && prev != strategy {
+		if idlePrev, ok := prev.(contracts.IdlePreForkStrategy); ok {
+			if targets := idlePrev.DiscardStagedSnapshot(); len(targets) > 0 {
+				c.enqueueOrphanPurges(targets)
+			}
+		}
+	}
+	c.bindStrategyHooks(strategy, convMax)
+}
+
+// SetHeavyPreForkMaxCheckpoints 独立配置重型回合前整库预分叉对话轨的保留上限（0..50，BUG 0197），
+// 实现与工作区 Git 文件检查点轨（默认 20 轮）的配额解耦。
+func (c *RollbackCoordinator) SetHeavyPreForkMaxCheckpoints(limit int) {
+	if c == nil {
+		return
+	}
+	clamped := clampRollbackCheckpoints(limit)
+	c.mu.Lock()
+	c.heavyMaxCheckpoints = clamped
+	strat := c.strategy
+	eff := c.effectiveHeavyPreForkMaxCheckpointsLocked()
+	c.mu.Unlock()
+	if aware, ok := strat.(contracts.HeavyPreForkBudgetAwareStrategy); ok {
+		aware.SetMaxPreForkCheckpoints(eff)
+	}
+}
+
+func (c *RollbackCoordinator) effectiveHeavyPreForkMaxCheckpointsLocked() int {
+	if c.heavyMaxCheckpoints < 0 {
+		return c.maxCheckpoints
+	}
+	if c.heavyMaxCheckpoints > c.maxCheckpoints {
+		return c.maxCheckpoints
+	}
+	return c.heavyMaxCheckpoints
+}
+
+func (c *RollbackCoordinator) bindStrategyHooks(strat contracts.RollbackStrategy, convMax int) {
+	if c == nil || strat == nil {
+		return
+	}
+	if notifier, ok := strat.(contracts.OrphanPurgeNotifier); ok {
+		notifier.SetOrphanPurgeHandler(c.enqueueOrphanPurges)
+	}
+	if aware, ok := strat.(contracts.HeavyPreForkBudgetAwareStrategy); ok {
+		aware.SetMaxPreForkCheckpoints(convMax)
+	}
+}
+
+func (c *RollbackCoordinator) enqueueOrphanPurges(targets []contracts.HarnessStoragePurgeTarget) {
+	if c == nil || c.store == nil || len(targets) == 0 {
+		return
+	}
+	purges := buildPendingPurges(c.sessionID, c.harnessKind, targets, time.Now().UnixMilli())
+	if len(purges) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.store.EnqueueExternalPurges(ctx, purges); err != nil {
+		slog.Warn("failed to enqueue orphan pre-fork snapshot purge",
+			"session_id", c.sessionID,
+			"count", len(purges),
+			"error", err,
+		)
+		return
+	}
+	c.notifyPurgeQueued()
 }
 
 // SetWorkspace 绑定或刷新会话的工作区文件检查点作用域与宿主快照管理器（design/0043）。
@@ -188,7 +263,12 @@ func (c *RollbackCoordinator) SetMaxCheckpoints(limit int) {
 	}
 	c.mu.Lock()
 	c.maxCheckpoints = clampRollbackCheckpoints(limit)
+	strat := c.strategy
+	eff := c.effectiveHeavyPreForkMaxCheckpointsLocked()
 	c.mu.Unlock()
+	if aware, ok := strat.(contracts.HeavyPreForkBudgetAwareStrategy); ok {
+		aware.SetMaxPreForkCheckpoints(eff)
+	}
 }
 
 // StageDiscardedRedoStack 暂存已在写事务中原子清零前的旧 redoStack JSON，
@@ -228,10 +308,11 @@ func (c *RollbackCoordinator) Capabilities() contracts.RollbackStrategyCapabilit
 	ws := c.wsCheckpointer
 	wsOK := c.wsEligible
 	maxCP := c.maxCheckpoints
+	convMaxCP := c.effectiveHeavyPreForkMaxCheckpointsLocked()
 	c.mu.RUnlock()
 
 	caps := strat.Capabilities()
-	if caps.RequiresPreTurnCapture && maxCP == 0 {
+	if caps.RequiresPreTurnCapture && convMaxCP == 0 {
 		caps.SupportsConversation = false
 	}
 	caps.SupportsFiles = ws != nil && wsOK && maxCP > 0
@@ -290,6 +371,7 @@ func (c *RollbackCoordinator) PrepareTurn(ctx context.Context, turnIndex int, tu
 	wsScope := c.wsScope
 	wsOK := c.wsEligible
 	maxCP := c.maxCheckpoints
+	convMaxCP := c.effectiveHeavyPreForkMaxCheckpointsLocked()
 	timeout := c.beforeTurnDelay
 	c.mu.RUnlock()
 
@@ -311,15 +393,57 @@ func (c *RollbackCoordinator) PrepareTurn(ctx context.Context, turnIndex int, tu
 		CreatedUnixMs: time.Now().UnixMilli(),
 	}
 
-	// 2A. 对话轨道打点（Turn 1 免备份短路：需要预分叉的引擎在首轮直接回退到空起点，无需克隆空库）。
+	// 2. 并发执行对话轨道打点（2A）与工作区文件轨道打点（2B），消除串行叠加延迟（BUG 0197）。
+	//    Turn 1 免备份短路：需要预分叉的引擎在首轮直接回退到空起点，无需克隆空库。
 	shouldCaptureConv := caps.SupportsConversation
 	if caps.RequiresPreTurnCapture {
-		shouldCaptureConv = shouldCaptureConv && maxCP > 0 && turnIndex > 0
+		shouldCaptureConv = shouldCaptureConv && convMaxCP > 0 && turnIndex > 0
 	}
-	if shouldCaptureConv {
+	shouldCaptureFiles := ws != nil && wsOK && maxCP > 0
+
+	var (
+		captured *contracts.TurnRollbackAnchor
+		capErr   error
+		wsSnap   *contracts.WorkspaceTurnSnapshot
+		wsErr    error
+	)
+
+	switch {
+	case shouldCaptureConv && shouldCaptureFiles:
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			capCtx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			captured, capErr = strat.BeforeTurn(capCtx, turnIndex, turnID)
+		}()
+		go func() {
+			defer wg.Done()
+			fileTimeout := timeout
+			if fileTimeout < 5*time.Second {
+				fileTimeout = 5 * time.Second
+			}
+			fileCtx, cancel := context.WithTimeout(ctx, fileTimeout)
+			defer cancel()
+			wsSnap, wsErr = ws.CaptureTurnStart(fileCtx, wsScope, turnID)
+		}()
+		wg.Wait()
+	case shouldCaptureConv:
 		capCtx, cancel := context.WithTimeout(ctx, timeout)
-		captured, capErr := strat.BeforeTurn(capCtx, turnIndex, turnID)
+		captured, capErr = strat.BeforeTurn(capCtx, turnIndex, turnID)
 		cancel()
+	case shouldCaptureFiles:
+		fileTimeout := timeout
+		if fileTimeout < 5*time.Second {
+			fileTimeout = 5 * time.Second
+		}
+		fileCtx, cancel := context.WithTimeout(ctx, fileTimeout)
+		wsSnap, wsErr = ws.CaptureTurnStart(fileCtx, wsScope, turnID)
+		cancel()
+	}
+
+	if shouldCaptureConv {
 		if capErr != nil {
 			slog.Warn("pre-turn rollback capture skipped due to provider error",
 				"session_id", c.sessionID,
@@ -338,15 +462,7 @@ func (c *RollbackCoordinator) PrepareTurn(ctx context.Context, turnIndex int, tu
 		}
 	}
 
-	// 2B. 工作区文件轨道打点（从第 1 轮起即捕获基线树快照，保护进会话前已有的本地未提交修改）。
-	if ws != nil && wsOK && maxCP > 0 {
-		fileTimeout := timeout
-		if fileTimeout < 5*time.Second {
-			fileTimeout = 5 * time.Second
-		}
-		fileCtx, cancel := context.WithTimeout(ctx, fileTimeout)
-		wsSnap, wsErr := ws.CaptureTurnStart(fileCtx, wsScope, turnID)
-		cancel()
+	if shouldCaptureFiles {
 		if wsErr != nil {
 			slog.Warn("pre-turn workspace file checkpoint capture skipped",
 				"session_id", c.sessionID,
@@ -363,12 +479,13 @@ func (c *RollbackCoordinator) PrepareTurn(ctx context.Context, turnIndex int, tu
 		return fmt.Errorf("save turn rollback checkpoint: %w", err)
 	}
 
-	// 3. 滑动窗口裁剪：按 maxCheckpoints (<=50) 裁剪最老超窗外部快照与隐藏 Git 引用。
+	// 3. 双轨滑动窗口裁剪：重型对话预分叉轨按 convMaxCP 独立瘦身，完整检查点与 Git 引用按 maxCP 裁剪。
 	if (caps.RequiresPreTurnCapture || (ws != nil && wsOK)) && maxCP > 0 {
-		if err := c.trimSlidingWindow(ctx, strat, ws, maxCP); err != nil {
+		if err := c.trimSlidingWindow(ctx, strat, ws, maxCP, convMaxCP); err != nil {
 			slog.Warn("failed to trim rollback checkpoint sliding window",
 				"session_id", c.sessionID,
 				"max_checkpoints", maxCP,
+				"heavy_conv_checkpoints", convMaxCP,
 				"error", err,
 			)
 		}
@@ -377,40 +494,51 @@ func (c *RollbackCoordinator) PrepareTurn(ctx context.Context, turnIndex int, tu
 	return nil
 }
 
-// FinalizeTurn 在回合结束结算时记录工作区 PostTurn 树哈希及本轮文件增删统计（design/0043）。
+// FinalizeTurn 在回合结束结算时记录工作区 PostTurn 树哈希及本轮文件增删统计（design/0043），
+// 并在重型预分叉引擎启用时于空闲窗口触发下一轮后台异步预分叉（BUG 0197）。
 func (c *RollbackCoordinator) FinalizeTurn(ctx context.Context, turnID string) error {
 	if c == nil || c.store == nil || strings.TrimSpace(turnID) == "" {
 		return nil
 	}
 	c.mu.RLock()
+	strat := c.strategy
 	ws := c.wsCheckpointer
 	wsScope := c.wsScope
 	wsOK := c.wsEligible
+	convMaxCP := c.effectiveHeavyPreForkMaxCheckpointsLocked()
 	c.mu.RUnlock()
 
-	if ws == nil || !wsOK {
-		return nil
-	}
-	activeCPs, err := c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusActive)
-	if err != nil {
-		return err
-	}
-	for _, cp := range activeCPs {
-		if cp.TurnID != turnID {
-			continue
+	var finalizeErr error
+	if ws != nil && wsOK {
+		activeCPs, err := c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusActive)
+		if err != nil {
+			finalizeErr = err
+		} else {
+			for _, cp := range activeCPs {
+				if cp.TurnID != turnID {
+					continue
+				}
+				preSnap := decodeWorkspaceSnapshot(cp.WorkspaceSnapshotJSON)
+				if preSnap == nil || len(preSnap.Mounts) == 0 {
+					break
+				}
+				settled, sErr := ws.FinalizeTurnEnd(ctx, wsScope, preSnap)
+				if sErr == nil && settled != nil {
+					cp.WorkspaceSnapshotJSON = encodeWorkspaceSnapshot(settled)
+					finalizeErr = c.store.SaveTurnCheckpoint(ctx, cp)
+				}
+				break
+			}
 		}
-		preSnap := decodeWorkspaceSnapshot(cp.WorkspaceSnapshotJSON)
-		if preSnap == nil || len(preSnap.Mounts) == 0 {
-			return nil
-		}
-		settled, err := ws.FinalizeTurnEnd(ctx, wsScope, preSnap)
-		if err != nil || settled == nil {
-			return err
-		}
-		cp.WorkspaceSnapshotJSON = encodeWorkspaceSnapshot(settled)
-		return c.store.SaveTurnCheckpoint(ctx, cp)
 	}
-	return nil
+
+	// 回合结算进入空闲期：后台异步预热下一轮快照（非阻塞），使下次发送延迟降至 0 ms。
+	if convMaxCP > 0 {
+		if idleStrat, ok := strat.(contracts.IdlePreForkStrategy); ok {
+			idleStrat.OnTurnSettled(ctx, turnID)
+		}
+	}
+	return finalizeErr
 }
 
 // Rollback 执行 Inclusive（含目标轮次撤回并回填重编辑）零上下文丢失原位对话回退。
@@ -1235,16 +1363,74 @@ func (c *RollbackCoordinator) discardPendingRedoBranch(
 	return nil
 }
 
+type externalOnlyCheckpointCleaner interface {
+	ClearTurnCheckpointsExternalOnlyTx(ctx context.Context, sessionID string, turnIDs []string, purges []contracts.PendingExternalPurge) error
+}
+
 func (c *RollbackCoordinator) trimSlidingWindow(
 	ctx context.Context,
 	strat contracts.RollbackStrategy,
 	ws contracts.WorkspaceCheckpointer,
 	maxCheckpoints int,
+	convMaxCheckpoints int,
 ) error {
 	activeCPs, err := c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusActive)
 	if err != nil {
 		return err
 	}
+
+	// 1. 双轨解耦瘦身（BUG 0197）：重型预分叉对话轨窗口（默认 5 轮）窄于 Git 文件轨（默认 20 轮）时，
+	//    先仅淘汰超出 convMaxCheckpoints 的最老外部预分叉 .db 句柄，完整保留其工作区 Git 快照。
+	caps := strat.Capabilities()
+	if caps.RequiresPreTurnCapture && convMaxCheckpoints >= 0 && convMaxCheckpoints < maxCheckpoints {
+		var convCPs []contracts.TurnRollbackAnchor
+		for _, cp := range activeCPs {
+			if strings.TrimSpace(cp.PreTurnExternalID) != "" || strings.TrimSpace(cp.PreTurnExternalPath) != "" {
+				convCPs = append(convCPs, cp)
+			}
+		}
+		if convOverflow := len(convCPs) - convMaxCheckpoints; convOverflow > 0 {
+			convEvict := convCPs[:convOverflow]
+			convTurnIDs := make([]string, 0, len(convEvict))
+			for _, cp := range convEvict {
+				convTurnIDs = append(convTurnIDs, cp.TurnID)
+			}
+			now := time.Now().UnixMilli()
+			targets := strat.BuildPurgeTargets(convEvict)
+			if len(targets) == 0 {
+				if rec, rErr := c.store.GetSession(ctx, c.sessionID); rErr == nil && rec != nil {
+					targets = defaultPurgeTargetsFromAnchors(c.sessionID, c.harnessKind, rec.ProviderID, convEvict)
+					if fallbackProf := buildSessionRecordPurgeProfileJSON(rec); fallbackProf != "" {
+						for i := range targets {
+							if strings.TrimSpace(targets[i].LaunchProfileJSON) == "" {
+								targets[i].LaunchProfileJSON = fallbackProf
+							}
+						}
+					}
+				}
+			}
+			purges := buildPendingPurges(c.sessionID, c.harnessKind, targets, now)
+			if cleaner, ok := c.store.(externalOnlyCheckpointCleaner); ok {
+				if err := cleaner.ClearTurnCheckpointsExternalOnlyTx(ctx, c.sessionID, convTurnIDs, purges); err != nil {
+					return err
+				}
+			} else {
+				if err := c.store.MarkTurnCheckpointsPurgedTx(ctx, c.sessionID, convTurnIDs, false, purges); err != nil {
+					return err
+				}
+			}
+			if len(purges) > 0 {
+				c.notifyPurgeQueued()
+			}
+			// 重新拉取最新 active 列表供后续完整窗口裁剪。
+			activeCPs, err = c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusActive)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	// 2. 完整检查点窗口裁剪（maxCheckpoints，默认 20 轮）：淘汰超窗整条检查点与隐藏 Git 引用。
 	var snapshotCPs []contracts.TurnRollbackAnchor
 	for _, cp := range activeCPs {
 		hasExt := strings.TrimSpace(cp.PreTurnExternalID) != "" || strings.TrimSpace(cp.PreTurnExternalPath) != ""
@@ -1270,11 +1456,16 @@ func (c *RollbackCoordinator) trimSlidingWindow(
 	now := time.Now().UnixMilli()
 	targets := strat.BuildPurgeTargets(evict)
 	if len(targets) == 0 {
-		pid := ""
 		if rec, rErr := c.store.GetSession(ctx, c.sessionID); rErr == nil && rec != nil {
-			pid = rec.ProviderID
+			targets = defaultPurgeTargetsFromAnchors(c.sessionID, c.harnessKind, rec.ProviderID, evict)
+			if fallbackProf := buildSessionRecordPurgeProfileJSON(rec); fallbackProf != "" {
+				for i := range targets {
+					if strings.TrimSpace(targets[i].LaunchProfileJSON) == "" {
+						targets[i].LaunchProfileJSON = fallbackProf
+					}
+				}
+			}
 		}
-		targets = defaultPurgeTargetsFromAnchors(c.sessionID, c.harnessKind, pid, evict)
 	}
 	purges := buildPendingPurges(c.sessionID, c.harnessKind, targets, now)
 	if err := c.store.MarkTurnCheckpointsPurgedTx(ctx, c.sessionID, turnIDs, false, purges); err != nil {
@@ -1496,6 +1687,7 @@ func encodeRedoStack(stack []contracts.RollbackRedoEntry) string {
 type sessionRecordPurgeProfile struct {
 	EffectiveCWD  string `json:"effective_cwd,omitempty"`
 	WorkspaceRoot string `json:"workspace_root,omitempty"`
+	AccountID     string `json:"account_id,omitempty"`
 }
 
 func buildSessionRecordPurgeProfileJSON(rec *contracts.SessionRecord) string {
@@ -1505,8 +1697,9 @@ func buildSessionRecordPurgeProfileJSON(rec *contracts.SessionRecord) string {
 	prof := sessionRecordPurgeProfile{
 		EffectiveCWD:  strings.TrimSpace(rec.EffectiveCWD),
 		WorkspaceRoot: strings.TrimSpace(rec.WorkspaceRoot),
+		AccountID:     strings.TrimSpace(rec.AccountID),
 	}
-	if prof.EffectiveCWD == "" && prof.WorkspaceRoot == "" {
+	if prof.EffectiveCWD == "" && prof.WorkspaceRoot == "" && prof.AccountID == "" {
 		return ""
 	}
 	raw, err := json.Marshal(prof)

@@ -108,6 +108,22 @@ WHERE session_id = ?`
 	return out, nil
 }
 
+// CountActiveTurns 以 O(1) SQL 聚合返回当前会话活跃主线（superseded_by_seq = 0）的去重回合数，
+// 避免回合前打点时全表反序列化历史 Protobuf 消息块（BUG 0197）。
+func (s *SQLiteStore) CountActiveTurns(ctx context.Context, sessionID string) (int, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return 0, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+	var count int
+	if err := s.sqlDB.QueryRowContext(ctx, `
+SELECT COUNT(DISTINCT turn_id)
+FROM messages
+WHERE session_id = ? AND superseded_by_seq = 0 AND TRIM(turn_id) <> ''`, sessionID).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count active turns: %w", err)
+	}
+	return count, nil
+}
+
 // ListAllActiveMessages 按 seq 升序返回指定会话当前活跃主线（superseded_by_seq = 0）的全部消息。
 func (s *SQLiteStore) ListAllActiveMessages(ctx context.Context, sessionID string) ([]*contracts.StoredMessage, error) {
 	if strings.TrimSpace(sessionID) == "" {
@@ -465,6 +481,61 @@ func (s *SQLiteStore) MarkTurnCheckpointsPurgedTx(
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit mark checkpoints purged tx: %w", err)
+	}
+	return nil
+}
+
+// ClearTurnCheckpointsExternalOnlyTx 仅清空指定回合检查点的外部对话预分叉句柄并原子入队销毁发件箱，
+// 保留其轻量工作区 Git 快照（workspace_snapshot_json），用于双轨配额解耦裁剪（BUG 0197）；
+// 若检查点本无有效工作区快照，则同步将 status 置为 purged。
+func (s *SQLiteStore) ClearTurnCheckpointsExternalOnlyTx(
+	ctx context.Context,
+	sessionID string,
+	turnIDs []string,
+	purges []contracts.PendingExternalPurge,
+) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+	if len(turnIDs) == 0 && len(purges) == 0 {
+		return nil
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin clear checkpoints external only tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UnixMilli()
+	for _, tid := range turnIDs {
+		trimmed := strings.TrimSpace(tid)
+		if trimmed == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE session_turn_checkpoints
+SET pre_turn_external_id = '',
+    pre_turn_external_path = '',
+    status = CASE
+      WHEN TRIM(workspace_snapshot_json) IN ('', '{}', 'null') THEN ?
+      ELSE status
+    END
+WHERE session_id = ? AND turn_id = ?`,
+			contracts.TurnCheckpointStatusPurged, sessionID, trimmed,
+		); err != nil {
+			return fmt.Errorf("clear checkpoint external handle (%s/%s): %w", sessionID, trimmed, err)
+		}
+	}
+
+	if err := insertExternalPurgesInTx(ctx, tx, purges, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit clear checkpoints external only tx: %w", err)
 	}
 	return nil
 }

@@ -371,6 +371,85 @@ func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.Ha
 	if r == nil {
 		return fmt.Errorf("purge registry unavailable")
 	}
+	drv, pid := r.resolvePurgeDriver(target)
+	if drv == nil {
+		return fmt.Errorf("purge provider %q unavailable", pid)
+	}
+	if purger, ok := drv.(contracts.HarnessStoragePurger); ok {
+		return purger.PurgeExternalSession(ctx, target)
+	}
+	return contracts.ErrUnsupported
+}
+
+// PurgeExternalSessionsBatch 实现 [contracts.HarnessStorageBatchPurger]，按驱动分组路由批量销毁任务；
+// 未实现批量接口的驱动自动平滑回退至逐条 [contracts.HarnessStoragePurger.PurgeExternalSession]。
+func (r *Registry) PurgeExternalSessionsBatch(
+	ctx context.Context,
+	targets []contracts.HarnessStoragePurgeTarget,
+) map[int]error {
+	result := make(map[int]error)
+	if len(targets) == 0 {
+		return result
+	}
+	if r == nil {
+		for i := range targets {
+			result[i] = fmt.Errorf("purge registry unavailable")
+		}
+		return result
+	}
+
+	type groupedTargets struct {
+		drv     Driver
+		indices []int
+		items   []contracts.HarnessStoragePurgeTarget
+	}
+	byDriver := make(map[string]*groupedTargets)
+	order := make([]string, 0)
+	for i, target := range targets {
+		drv, pid := r.resolvePurgeDriver(target)
+		if drv == nil {
+			result[i] = fmt.Errorf("purge provider %q unavailable", pid)
+			continue
+		}
+		key := fmt.Sprintf("%s|%d", pid, int32(drv.Kind()))
+		g := byDriver[key]
+		if g == nil {
+			g = &groupedTargets{drv: drv}
+			byDriver[key] = g
+			order = append(order, key)
+		}
+		g.indices = append(g.indices, i)
+		g.items = append(g.items, target)
+	}
+
+	for _, key := range order {
+		g := byDriver[key]
+		if batchPurger, ok := g.drv.(contracts.HarnessStorageBatchPurger); ok {
+			subErrs := batchPurger.PurgeExternalSessionsBatch(ctx, g.items)
+			for localIdx, err := range subErrs {
+				if err != nil && localIdx >= 0 && localIdx < len(g.indices) {
+					result[g.indices[localIdx]] = err
+				}
+			}
+			continue
+		}
+		purger, ok := g.drv.(contracts.HarnessStoragePurger)
+		if !ok {
+			for _, origIdx := range g.indices {
+				result[origIdx] = contracts.ErrUnsupported
+			}
+			continue
+		}
+		for localIdx, item := range g.items {
+			if err := purger.PurgeExternalSession(ctx, item); err != nil {
+				result[g.indices[localIdx]] = err
+			}
+		}
+	}
+	return result
+}
+
+func (r *Registry) resolvePurgeDriver(target contracts.HarnessStoragePurgeTarget) (Driver, string) {
 	pid := contracts.ResolveEffectiveProviderID(target.ProviderID, target.HarnessKind)
 	var drv Driver
 	r.mu.RLock()
@@ -386,13 +465,7 @@ func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.Ha
 		}
 	}
 	r.mu.RUnlock()
-	if drv == nil {
-		return fmt.Errorf("purge provider %q unavailable", pid)
-	}
-	if purger, ok := drv.(contracts.HarnessStoragePurger); ok {
-		return purger.PurgeExternalSession(ctx, target)
-	}
-	return contracts.ErrUnsupported
+	return drv, pid
 }
 
 // Close 优雅关闭所有已注册驱动内部维护的共享连接池并终止其受管外部子进程。

@@ -121,3 +121,62 @@ func TestDeletePurgeRejectsCorruptRedo(t *testing.T) {
 		t.Fatal("corrupt redo stack must block permanent deletion")
 	}
 }
+
+type batchPurgerStub struct {
+	batchCalls int
+	fn         func([]contracts.HarnessStoragePurgeTarget) map[int]error
+}
+
+func (b *batchPurgerStub) PurgeExternalSession(context.Context, contracts.HarnessStoragePurgeTarget) error {
+	return errors.New("unexpected single purge when batch purger is available")
+}
+
+func (b *batchPurgerStub) PurgeExternalSessionsBatch(_ context.Context, targets []contracts.HarnessStoragePurgeTarget) map[int]error {
+	b.batchCalls++
+	return b.fn(targets)
+}
+
+func TestExternalPurgeWorkerBatchDrainPartialFailureIsolation(t *testing.T) {
+	ctx := t.Context()
+	store, err := storage.Open(filepath.Join(t.TempDir(), "batch_outbox.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	items := []contracts.PendingExternalPurge{
+		{PurgeID: "p1", OriginSessionID: "s1", ProviderID: "antigravity", HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, ExternalSessionID: "ok-1"},
+		{PurgeID: "p2", OriginSessionID: "s1", ProviderID: "antigravity", HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, ExternalSessionID: "fail-1"},
+		{PurgeID: "p3", OriginSessionID: "s1", ProviderID: "antigravity", HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, ExternalSessionID: "ok-2"},
+	}
+	if err := store.EnqueueExternalPurges(ctx, items); err != nil {
+		t.Fatal(err)
+	}
+	stub := &batchPurgerStub{
+		fn: func(targets []contracts.HarnessStoragePurgeTarget) map[int]error {
+			errs := make(map[int]error)
+			for i, tgt := range targets {
+				if tgt.ExternalSessionID == "fail-1" {
+					errs[i] = errors.New("simulated left snapshot on disk")
+				}
+			}
+			return errs
+		},
+	}
+	worker := harness.NewExternalPurgeWorker(store, stub, harness.WithPurgeBatchPace(0))
+	completed := worker.DrainOnce(ctx)
+	if completed != 2 {
+		t.Fatalf("expected 2 succeeded items in batch, got %d", completed)
+	}
+	if stub.batchCalls != 1 {
+		t.Fatalf("expected 1 batched purge call, got %d", stub.batchCalls)
+	}
+	// 仅 fail-1 被退避重排，ok-1 / ok-2 已结清删除。
+	dueLater, err := store.ListDueExternalPurges(ctx, 1<<62, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dueLater) != 1 || dueLater[0].ExternalSessionID != "fail-1" || dueLater[0].AttemptCount != 1 {
+		t.Fatalf("expected only fail-1 rescheduled with attempt=1, got %+v", dueLater)
+	}
+}

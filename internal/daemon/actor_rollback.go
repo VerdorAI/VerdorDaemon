@@ -142,7 +142,7 @@ func (a *SessionActor) ListTurnCheckpoints(ctx context.Context, includeFileList 
 		return nil, errActorEvicting
 	}
 	a.refreshRollbackWorkspaceBinding()
-	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+	a.applyEffectiveRollbackLimits()
 	resp, err := a.rollback.ListCheckpoints(ctx, includeFileList)
 	if err != nil {
 		return nil, mapDomainError(err)
@@ -188,7 +188,7 @@ func (a *SessionActor) GetTurnCheckpointDiff(ctx context.Context, req *corev1.Ge
 		return nil, errActorEvicting
 	}
 	a.refreshRollbackWorkspaceBinding()
-	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+	a.applyEffectiveRollbackLimits()
 	resp, err := a.rollback.GetCheckpointDiff(ctx, req)
 	if err != nil {
 		return nil, mapDomainError(err)
@@ -220,6 +220,22 @@ func (a *SessionActor) resolveEffectiveMaxCheckpoints() int {
 		return a.onResolveMaxCheckpoints()
 	}
 	return contracts.DefaultMaxRollbackCheckpoints
+}
+
+type heavyPreForkLimitSetter interface {
+	SetHeavyPreForkMaxCheckpoints(limit int)
+}
+
+func (a *SessionActor) applyEffectiveRollbackLimits() {
+	if a == nil || a.rollback == nil {
+		return
+	}
+	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+	if a.onResolveHeavyPreForkMaxCheckpoints != nil {
+		if setter, ok := a.rollback.(heavyPreForkLimitSetter); ok {
+			setter.SetHeavyPreForkMaxCheckpoints(a.onResolveHeavyPreForkMaxCheckpoints())
+		}
+	}
 }
 
 func buildActorWorkspaceScope(rec contracts.SessionRecord) contracts.WorkspaceScope {
@@ -261,7 +277,7 @@ func (a *SessionActor) syncRollbackCoordinator(h contracts.HarnessSession) {
 	}
 	a.rollback.SetStrategy(extractRollbackStrategy(h))
 	a.refreshRollbackWorkspaceBinding()
-	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+	a.applyEffectiveRollbackLimits()
 }
 
 type redoStackStager interface {
@@ -306,10 +322,15 @@ func (a *SessionActor) prepareRollbackBeforeTurn(ctx context.Context, turnID str
 		return
 	}
 	a.refreshRollbackWorkspaceBinding()
-	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+	a.applyEffectiveRollbackLimits()
 
 	turnIndex := 0
-	if activeMsgs, err := a.store.ListAllActiveMessages(ctx, a.sessionID); err == nil {
+	if counter, ok := a.store.(contracts.ActiveTurnCounter); ok {
+		if cnt, err := counter.CountActiveTurns(ctx, a.sessionID); err == nil && cnt > 0 {
+			turnIndex = cnt - 1
+			a.session.UndoCount = uint32(cnt)
+		}
+	} else if activeMsgs, err := a.store.ListAllActiveMessages(ctx, a.sessionID); err == nil {
 		seen := make(map[string]struct{})
 		for _, m := range activeMsgs {
 			if m != nil && strings.TrimSpace(m.TurnID) != "" {
@@ -376,7 +397,7 @@ func (a *SessionActor) handleRollbackSession(ctx context.Context, req *corev1.Ro
 		return nil, status.Error(codes.Unimplemented, "rollback is not available")
 	}
 	a.refreshRollbackWorkspaceBinding()
-	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+	a.applyEffectiveRollbackLimits()
 
 	requireHarness := a.rollback.NeedsHarnessForRollback(req.GetMode())
 	if err := a.ensureRollbackPreconditions(ctx, requireHarness); err != nil {
@@ -735,6 +756,20 @@ func (s *segmentExpectedStore) CommitRedoTx(ctx context.Context, params contract
 	return s.Store.CommitRedoTx(ctx, params)
 }
 
+func (s *segmentExpectedStore) ClearTurnCheckpointsExternalOnlyTx(
+	ctx context.Context,
+	sessionID string,
+	turnIDs []string,
+	purges []contracts.PendingExternalPurge,
+) error {
+	if cleaner, ok := s.Store.(interface {
+		ClearTurnCheckpointsExternalOnlyTx(context.Context, string, []string, []contracts.PendingExternalPurge) error
+	}); ok {
+		return cleaner.ClearTurnCheckpointsExternalOnlyTx(ctx, sessionID, turnIDs, purges)
+	}
+	return s.Store.MarkTurnCheckpointsPurgedTx(ctx, sessionID, turnIDs, false, purges)
+}
+
 func (a *SessionActor) buildRollbackCoordinator(rec contracts.SessionRecord, h contracts.HarnessSession) contracts.SessionRollbackCoordinator {
 	if a == nil || a.rollbackFactory == nil {
 		return nil
@@ -755,6 +790,11 @@ func (a *SessionActor) buildRollbackCoordinator(rec contracts.SessionRecord, h c
 		maxCP,
 		a.onPurgeQueued,
 	)
+	if coord != nil && a.onResolveHeavyPreForkMaxCheckpoints != nil {
+		if setter, ok := coord.(heavyPreForkLimitSetter); ok {
+			setter.SetHeavyPreForkMaxCheckpoints(a.onResolveHeavyPreForkMaxCheckpoints())
+		}
+	}
 	if coord != nil && a.workspaceCheckpointer != nil {
 		coord.SetWorkspace(buildActorWorkspaceScope(rec), a.workspaceCheckpointer)
 	}

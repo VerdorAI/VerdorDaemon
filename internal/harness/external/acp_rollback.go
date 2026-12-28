@@ -2,8 +2,12 @@ package external
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -13,14 +17,101 @@ import (
 )
 
 // ==============================
-// 导出 ACP 会话回退策略挂载与共享连接换绑（design/0040）
+// 导出 ACP 会话回退策略挂载、空闲异步预分叉与共享连接换绑（design/0040 & BUG 0197）
 // ==============================
 
-var _ contracts.RollbackCapableSession = (*acpSession)(nil)
+const (
+	defaultHeavyPreForkMaxDBBytes      int64         = 50 << 20                // 单主库 > 50 MiB 自动熔断停打每轮全库预分叉
+	defaultHeavyPreForkMaxTotalBytes   int64         = 256 << 20               // 单会话估算预分叉总量 > 256 MiB 自动熔断
+	defaultHeavyPreForkSlowThreshold                 = 1500 * time.Millisecond // 单次 fork 超过 1.5s 计入慢操作连击
+	defaultHeavyPreForkSlowStreakLimit               = 2                       // 连续 2 次慢 fork 触发软熔断
+	defaultHeavyPreForkIdleJoinWait                  = 400 * time.Millisecond  // 连发撞上在途异步预分叉时的最大短尾等待
+	defaultHeavyPreForkAsyncTimeout                  = 15 * time.Second        // 空闲期后台异步预分叉独立超时上限
+)
 
-// RollbackStrategy 返回绑定到当前 ACP 会话的零损预分叉回退策略实现。
+var (
+	_ contracts.RollbackCapableSession          = (*acpSession)(nil)
+	_ contracts.RollbackStrategy                = (*acpRollbackStrategy)(nil)
+	_ contracts.IdlePreForkStrategy             = (*acpRollbackStrategy)(nil)
+	_ contracts.OrphanPurgeNotifier             = (*acpRollbackStrategy)(nil)
+	_ contracts.HeavyPreForkBudgetAwareStrategy = (*acpRollbackStrategy)(nil)
+)
+
+type acpInFlightFork struct {
+	sourceID string
+	gen      uint64
+	done     chan struct{}
+	snapID   string
+	err      error
+	duration time.Duration
+	claimed  bool
+}
+
+// acpPreForkState 维护绑定到单个 [acpSession] 的空闲期异步预分叉、超时防孤儿与体积/耗时软熔断状态。
+// 独立持有 mu，严禁在持有 mu 期间调用 s.mu 或任何 ACP RPC，杜绝锁序反转。
+type acpPreForkState struct {
+	mu                 sync.Mutex
+	closed             bool
+	generation         uint64
+	stagedSourceID     string
+	stagedSnapID       string
+	inFlight           *acpInFlightFork
+	slowStreak         int
+	circuitTripped     bool
+	maxConvCheckpoints int
+	maxDBBytes         int64
+	maxTotalBytes      int64
+	slowThreshold      time.Duration
+	idleJoinWait       time.Duration
+	orphanHandler      func([]contracts.HarnessStoragePurgeTarget)
+}
+
+func (st *acpPreForkState) limitsLocked() (maxDB, maxTotal int64, slowThresh, joinWait time.Duration, maxConv int) {
+	maxDB = st.maxDBBytes
+	if maxDB <= 0 {
+		maxDB = defaultHeavyPreForkMaxDBBytes
+	}
+	maxTotal = st.maxTotalBytes
+	if maxTotal <= 0 {
+		maxTotal = defaultHeavyPreForkMaxTotalBytes
+	}
+	slowThresh = st.slowThreshold
+	if slowThresh <= 0 {
+		slowThresh = defaultHeavyPreForkSlowThreshold
+	}
+	joinWait = st.idleJoinWait
+	if joinWait <= 0 {
+		joinWait = defaultHeavyPreForkIdleJoinWait
+	}
+	maxConv = st.maxConvCheckpoints
+	if maxConv <= 0 {
+		maxConv = contracts.DefaultHeavyPreForkRollbackCheckpoints
+	}
+	return maxDB, maxTotal, slowThresh, joinWait, maxConv
+}
+
+// RollbackStrategy 返回绑定到当前 ACP 会话的零损预分叉回退策略实现（状态由 acpSession 持久持有）。
 func (s *acpSession) RollbackStrategy() contracts.RollbackStrategy {
 	return &acpRollbackStrategy{sess: s}
+}
+
+func (s *acpSession) discardStagedPreForkOnClose() {
+	if s == nil {
+		return
+	}
+	strat := &acpRollbackStrategy{sess: s}
+	s.prefork.mu.Lock()
+	s.prefork.closed = true
+	s.prefork.generation++
+	staleID := s.prefork.stagedSnapID
+	s.prefork.stagedSnapID = ""
+	s.prefork.stagedSourceID = ""
+	handler := s.prefork.orphanHandler
+	s.prefork.mu.Unlock()
+
+	if staleID != "" && handler != nil {
+		handler(strat.buildSinglePurgeTarget(staleID))
+	}
 }
 
 // PurgeExternalSession 实现 [contracts.HarnessStoragePurger]，尝试通过当前连接池中同类型存活且支持
@@ -73,8 +164,6 @@ type acpRollbackStrategy struct {
 	sess *acpSession
 }
 
-var _ contracts.RollbackStrategy = (*acpRollbackStrategy)(nil)
-
 func (a *acpRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabilities {
 	if a == nil || a.sess == nil {
 		return contracts.RollbackStrategyCapabilities{}
@@ -84,6 +173,96 @@ func (a *acpRollbackStrategy) Capabilities() contracts.RollbackStrategyCapabilit
 		SupportsConversation:   supported,
 		RequiresPreTurnCapture: true,
 	}
+}
+
+func (a *acpRollbackStrategy) SetOrphanPurgeHandler(fn func(targets []contracts.HarnessStoragePurgeTarget)) {
+	if a == nil || a.sess == nil {
+		return
+	}
+	a.sess.prefork.mu.Lock()
+	a.sess.prefork.orphanHandler = fn
+	a.sess.prefork.mu.Unlock()
+}
+
+func (a *acpRollbackStrategy) SetMaxPreForkCheckpoints(limit int) {
+	if a == nil || a.sess == nil {
+		return
+	}
+	a.sess.prefork.mu.Lock()
+	a.sess.prefork.maxConvCheckpoints = limit
+	a.sess.prefork.mu.Unlock()
+}
+
+// OnTurnSettled 在上一轮结算后的空闲期异步预分叉下一轮所需快照（BUG 0197），
+// 绝不阻塞调用方；若主库体积/估算总量/连续慢操作命中软熔断则自动跳过预分叉。
+func (a *acpRollbackStrategy) OnTurnSettled(_ context.Context, _ string) {
+	if a == nil || a.sess == nil || !a.Capabilities().SupportsConversation {
+		return
+	}
+	curID, conn, err := a.sess.snapshotActiveConn()
+	if err != nil || strings.TrimSpace(curID) == "" || conn == nil {
+		return
+	}
+	if a.shouldSkipPreFork(curID) {
+		return
+	}
+
+	var (
+		staleID string
+		handler func([]contracts.HarnessStoragePurgeTarget)
+		flight  *acpInFlightFork
+	)
+	st := &a.sess.prefork
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return
+	}
+	if st.stagedSnapID != "" && st.stagedSourceID == curID {
+		st.mu.Unlock()
+		return
+	}
+	if st.inFlight != nil && st.inFlight.sourceID == curID && st.inFlight.gen == st.generation {
+		st.mu.Unlock()
+		return
+	}
+	if st.stagedSnapID != "" {
+		staleID = st.stagedSnapID
+		st.stagedSnapID = ""
+		st.stagedSourceID = ""
+	}
+	handler = st.orphanHandler
+	flight = &acpInFlightFork{
+		sourceID: curID,
+		gen:      st.generation,
+		done:     make(chan struct{}),
+	}
+	st.inFlight = flight
+	st.mu.Unlock()
+
+	if staleID != "" && handler != nil {
+		handler(a.buildSinglePurgeTarget(staleID))
+	}
+
+	go a.runForkAsync(conn, curID, flight, defaultHeavyPreForkAsyncTimeout)
+}
+
+// DiscardStagedSnapshot 递增代次并回收尚未被下一轮消费的空闲期预热快照。
+func (a *acpRollbackStrategy) DiscardStagedSnapshot() []contracts.HarnessStoragePurgeTarget {
+	if a == nil || a.sess == nil {
+		return nil
+	}
+	st := &a.sess.prefork
+	st.mu.Lock()
+	st.generation++
+	staleID := st.stagedSnapID
+	st.stagedSnapID = ""
+	st.stagedSourceID = ""
+	st.mu.Unlock()
+	if staleID == "" {
+		return nil
+	}
+	return a.buildSinglePurgeTarget(staleID)
 }
 
 func (a *acpRollbackStrategy) BeforeTurn(ctx context.Context, turnIndex int, turnID string) (*contracts.TurnRollbackAnchor, error) {
@@ -98,34 +277,304 @@ func (a *acpRollbackStrategy) BeforeTurn(ctx context.Context, turnIndex int, tur
 		return nil, err
 	}
 
-	forkResp, err := conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{
+	st := &a.sess.prefork
+	var (
+		staleID string
+		handler func([]contracts.HarnessStoragePurgeTarget)
+		flight  *acpInFlightFork
+		joinDur time.Duration
+	)
+
+	// 1. O(1) 零延迟快路径：直接领用上一轮空闲期已预热好的快照 ID（0 ms）。
+	st.mu.Lock()
+	_, _, _, joinDur, _ = st.limitsLocked()
+	handler = st.orphanHandler
+	if st.stagedSnapID != "" {
+		if st.stagedSourceID == curID {
+			snapID := st.stagedSnapID
+			st.stagedSnapID = ""
+			st.stagedSourceID = ""
+			st.generation++
+			st.mu.Unlock()
+			return &contracts.TurnRollbackAnchor{
+				TurnID:            turnID,
+				PreTurnExternalID: snapID,
+			}, nil
+		}
+		staleID = st.stagedSnapID
+		st.stagedSnapID = ""
+		st.stagedSourceID = ""
+	}
+	if st.inFlight != nil && st.inFlight.sourceID == curID && st.inFlight.gen == st.generation {
+		flight = st.inFlight
+	}
+	st.mu.Unlock()
+
+	if staleID != "" && handler != nil {
+		handler(a.buildSinglePurgeTarget(staleID))
+	}
+
+	// 2. 连发单飞合流路径：若空闲期异步预分叉仍在途，短尾等待（默认 400ms）后领用，绝不双倍克隆。
+	if flight != nil {
+		timer := time.NewTimer(joinDur)
+		defer timer.Stop()
+		select {
+		case <-flight.done:
+			if snapID, ok := a.claimCompletedFlight(flight); ok {
+				return &contracts.TurnRollbackAnchor{
+					TurnID:            turnID,
+					PreTurnExternalID: snapID,
+				}, nil
+			}
+			// 若在途异步 fork 失败，推进代次并跳过本轮预快照（不阻塞主发送）。
+			a.bumpGeneration()
+			return nil, flight.err
+		case <-ctx.Done():
+			a.bumpGeneration()
+			return nil, ctx.Err()
+		case <-timer.C:
+			// 短尾超时不阻塞用户发送；递增代次确保迟到完成的异步 fork 由后台直接回收，绝不漏出孤儿。
+			a.bumpGeneration()
+			return nil, nil
+		}
+	}
+
+	// 3. 冷态/唤醒首轮兜底路径：先查体积/预算/慢连击软熔断；未熔断时以防孤儿异步协程执行同步等待。
+	if a.shouldSkipPreFork(curID) {
+		a.bumpGeneration()
+		return nil, nil
+	}
+
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return nil, nil
+	}
+	st.generation++
+	gen := st.generation
+	syncFlight := &acpInFlightFork{
+		sourceID: curID,
+		gen:      gen,
+		done:     make(chan struct{}),
+	}
+	st.inFlight = syncFlight
+	st.mu.Unlock()
+
+	go a.runForkAsync(conn, curID, syncFlight, defaultHeavyPreForkAsyncTimeout)
+
+	select {
+	case <-syncFlight.done:
+		if snapID, ok := a.claimCompletedFlight(syncFlight); ok {
+			return &contracts.TurnRollbackAnchor{
+				TurnID:            turnID,
+				PreTurnExternalID: snapID,
+			}, nil
+		}
+		a.bumpGeneration()
+		if syncFlight.err != nil {
+			return nil, syncFlight.err
+		}
+		return nil, fmt.Errorf("acp pre-turn session/fork returned empty sessionId")
+	case <-ctx.Done():
+		// 即使调用方 3s 超时放弃，递增代次后后台 runForkAsync 会在 agy 返回时自动 CloseSession 并入队回收！
+		a.bumpGeneration()
+		return nil, ctx.Err()
+	}
+}
+
+func (a *acpRollbackStrategy) claimCompletedFlight(flight *acpInFlightFork) (string, bool) {
+	if a == nil || a.sess == nil || flight == nil {
+		return "", false
+	}
+	st := &a.sess.prefork
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if flight.err != nil || strings.TrimSpace(flight.snapID) == "" {
+		return "", false
+	}
+	// 若 runForkAsync 已将其暂存到 stagedSnapID，一并取走清空，防止后续重复清理。
+	if st.stagedSnapID == flight.snapID {
+		st.stagedSnapID = ""
+		st.stagedSourceID = ""
+	}
+	flight.claimed = true
+	st.generation++
+	return flight.snapID, true
+}
+
+func (a *acpRollbackStrategy) bumpGeneration() {
+	if a == nil || a.sess == nil {
+		return
+	}
+	st := &a.sess.prefork
+	st.mu.Lock()
+	st.generation++
+	st.mu.Unlock()
+}
+
+func (a *acpRollbackStrategy) runForkAsync(
+	conn *acp.ClientSideConnection,
+	curID string,
+	flight *acpInFlightFork,
+	timeout time.Duration,
+) {
+	startedAt := time.Now()
+	forkCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	forkResp, err := conn.UnstableForkSession(forkCtx, acp.UnstableForkSessionRequest{
 		SessionId:             acp.SessionId(curID),
 		Cwd:                   a.sess.effectiveCWD,
 		McpServers:            a.sess.mcpServers,
 		AdditionalDirectories: a.sess.addDirs,
 		SystemPrompt:          a.sess.sysPrompt,
 	})
-	if err != nil {
-		return nil, fmt.Errorf("acp pre-turn session/fork failed: %w", err)
-	}
-	snapID := strings.TrimSpace(string(forkResp.SessionId))
-	if snapID == "" {
-		return nil, fmt.Errorf("acp pre-turn session/fork returned empty sessionId")
+	cancel()
+	elapsed := time.Since(startedAt)
+
+	snapID := ""
+	if err == nil {
+		snapID = strings.TrimSpace(string(forkResp.SessionId))
+		if snapID == "" {
+			err = fmt.Errorf("acp pre-turn session/fork returned empty sessionId")
+		}
+	} else {
+		err = fmt.Errorf("acp pre-turn session/fork failed: %w", err)
 	}
 
 	// 立即关闭克隆出的检查点会话句柄以释放远端活跃内存，仅保留持久化冷快照（如 .db）。
-	if a.sess.supportsClose {
-		closeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	if snapID != "" && a.sess.supportsClose {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, _ = conn.CloseSession(closeCtx, acp.CloseSessionRequest{
 			SessionId: acp.SessionId(snapID),
 		})
-		cancel()
+		closeCancel()
 	}
 
-	return &contracts.TurnRollbackAnchor{
-		TurnID:            turnID,
-		PreTurnExternalID: snapID,
-	}, nil
+	var (
+		disposeID string
+		handler   func([]contracts.HarnessStoragePurgeTarget)
+	)
+	st := &a.sess.prefork
+	st.mu.Lock()
+	_, _, slowThresh, _, _ := st.limitsLocked()
+	if err == nil {
+		if elapsed >= slowThresh {
+			st.slowStreak++
+		} else {
+			st.slowStreak = 0
+		}
+	}
+	flight.snapID = snapID
+	flight.err = err
+	flight.duration = elapsed
+	if st.inFlight == flight {
+		st.inFlight = nil
+	}
+	handler = st.orphanHandler
+	if snapID != "" {
+		// 仅当仍在同一代次、会话未关闭且未被立即领用时才暂存；否则立刻作为迟到孤儿入队销毁！
+		if !st.closed && !flight.claimed && st.generation == flight.gen {
+			if st.stagedSnapID != "" && st.stagedSnapID != snapID {
+				disposeID = st.stagedSnapID
+			}
+			st.stagedSourceID = curID
+			st.stagedSnapID = snapID
+		} else if !flight.claimed {
+			disposeID = snapID
+		}
+	}
+	close(flight.done)
+	st.mu.Unlock()
+
+	if disposeID != "" && handler != nil {
+		handler(a.buildSinglePurgeTarget(disposeID))
+	}
+}
+
+func (a *acpRollbackStrategy) shouldSkipPreFork(curID string) bool {
+	if a == nil || a.sess == nil {
+		return false
+	}
+	st := &a.sess.prefork
+	st.mu.Lock()
+	maxDB, maxTotal, _, _, maxConv := st.limitsLocked()
+	slowStreak := st.slowStreak
+	wasTripped := st.circuitTripped
+	st.mu.Unlock()
+
+	var dbSize int64
+	if geminiDir := a.extractPurgeGeminiDir(); geminiDir != "" {
+		if p := antigravitySnapshotPath(geminiDir, curID); p != "" {
+			if info, err := os.Stat(p); err == nil {
+				dbSize = info.Size()
+				// 若用户通过 /compact 将主库压缩回半阈值以下，自动清零慢连击并恢复预分叉。
+				if dbSize <= maxDB/2 && slowStreak > 0 {
+					st.mu.Lock()
+					st.slowStreak = 0
+					st.mu.Unlock()
+					slowStreak = 0
+				}
+			}
+		}
+	}
+
+	reason := ""
+	switch {
+	case dbSize > maxDB:
+		reason = fmt.Sprintf("db_size=%d exceeds limit=%d", dbSize, maxDB)
+	case dbSize > 0 && maxConv > 0 && dbSize*int64(maxConv) > maxTotal:
+		reason = fmt.Sprintf("estimated_window_bytes=%d exceeds budget=%d", dbSize*int64(maxConv), maxTotal)
+	case slowStreak >= defaultHeavyPreForkSlowStreakLimit:
+		reason = fmt.Sprintf("consecutive_slow_forks=%d", slowStreak)
+	}
+
+	if reason != "" {
+		if !wasTripped {
+			st.mu.Lock()
+			st.circuitTripped = true
+			st.mu.Unlock()
+			slog.Info("heavy pre-turn conversation fork paused by storage/latency guard; git file checkpoints remain active",
+				"session_id", a.sess.sessionID,
+				"provider_id", a.sess.providerID,
+				"reason", reason,
+			)
+		}
+		return true
+	}
+
+	if wasTripped {
+		st.mu.Lock()
+		st.circuitTripped = false
+		st.mu.Unlock()
+	}
+	return false
+}
+
+func (a *acpRollbackStrategy) extractPurgeGeminiDir() string {
+	if a == nil || a.sess == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(a.sess.purgeProfileJSON)
+	if raw == "" || raw == "{}" {
+		return ""
+	}
+	var prof antigravityPurgeProfile
+	if err := json.Unmarshal([]byte(raw), &prof); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(prof.GeminiDir)
+}
+
+func (a *acpRollbackStrategy) buildSinglePurgeTarget(extID string) []contracts.HarnessStoragePurgeTarget {
+	if a == nil || a.sess == nil || strings.TrimSpace(extID) == "" {
+		return nil
+	}
+	return []contracts.HarnessStoragePurgeTarget{{
+		OriginSessionID:   a.sess.sessionID,
+		HarnessKind:       a.sess.kind,
+		ProviderID:        contracts.ResolveEffectiveProviderID(a.sess.providerID, a.sess.kind),
+		ExternalSessionID: strings.TrimSpace(extID),
+		LaunchProfileJSON: a.sess.purgeProfileJSON,
+	}}
 }
 
 func (a *acpRollbackStrategy) Rollback(
@@ -143,6 +592,9 @@ func (a *acpRollbackStrategy) Rollback(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	// 回退切换外部会话前，先废弃当前未消费的空闲期预热快照并归入回收结果。
+	discardedStaged := a.discardStagedAnchors()
 
 	curID, conn, err := a.sess.snapshotActiveConn()
 	if err != nil {
@@ -232,6 +684,7 @@ func (a *acpRollbackStrategy) Rollback(
 			PreviousExternalSessionID: curID,
 			WorkingCopyExternalID:     redoWorkingCopy,
 		},
+		DiscardedAnchors: discardedStaged,
 	}, nil
 }
 
@@ -250,6 +703,8 @@ func (a *acpRollbackStrategy) Redo(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	discardedStaged := a.discardStagedAnchors()
 
 	curID, conn, err := a.sess.snapshotActiveConn()
 	if err != nil {
@@ -276,7 +731,25 @@ func (a *acpRollbackStrategy) Redo(
 
 	return &contracts.RollbackApplyResult{
 		UpdatedExternalSessionID: string(prevID),
+		DiscardedAnchors:         discardedStaged,
 	}, nil
+}
+
+func (a *acpRollbackStrategy) discardStagedAnchors() []contracts.TurnRollbackAnchor {
+	targets := a.DiscardStagedSnapshot()
+	if len(targets) == 0 {
+		return nil
+	}
+	out := make([]contracts.TurnRollbackAnchor, 0, len(targets))
+	for _, t := range targets {
+		if id := strings.TrimSpace(t.ExternalSessionID); id != "" {
+			out = append(out, contracts.TurnRollbackAnchor{
+				SessionID:         a.sess.sessionID,
+				PreTurnExternalID: id,
+			})
+		}
+	}
+	return out
 }
 
 func (a *acpRollbackStrategy) BuildPurgeTargets(anchors []contracts.TurnRollbackAnchor) []contracts.HarnessStoragePurgeTarget {

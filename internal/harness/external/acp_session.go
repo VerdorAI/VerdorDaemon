@@ -124,6 +124,7 @@ type acpSession struct {
 	planTracker            *plan.Tracker                   // 本会话多槽位执行计划归约状态机（design/0075）
 	claudeTasks            *plan.ClaudeTaskTracker         // ACP 工具旁路兜底用的增量任务归约器（design/0075）
 	purgeProfileJSON       string                          // 脱敏隔离环境描述 JSON，供外部快照异步销毁发件箱使用
+	prefork                acpPreForkState                 // 空闲期后台异步预分叉、超时防孤儿与体积/耗时熔断状态（BUG 0197）
 	mcpServers             []acp.McpServer                 // 建会期下发的 MCP Server 列表（回退/重做重绑时原样透传）
 	addDirs                []string                        // 建会期下发的附加目录列表（回退/重做重绑时原样透传）
 	sysPrompt              *acp.SystemPrompt               // 建会期下发的系统提示词配置（回退/重做重绑时原样透传）
@@ -1357,6 +1358,7 @@ func (s *acpSession) Close(ctx context.Context) error {
 
 		s.closeBGTracker()
 		s.closeAgySubagentBridge()
+		s.discardStagedPreForkOnClose()
 		s.releaseManagedTerminals(residualTerminals, verdorSessionID)
 		s.signalClosed()
 		s.cancelAllPendingApprovals()
