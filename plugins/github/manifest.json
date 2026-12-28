@@ -34,6 +34,9 @@
     "stage": "beta",
     "defaultEnabled": false
   },
+  "skillDirs": [
+    "skills"
+  ],
   "abilities": {
     "provides": [
       "ai.tools@v1",

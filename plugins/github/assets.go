@@ -9,7 +9,7 @@ import (
 // 嵌入式只读资产与清单导出
 // ==============================
 
-//go:embed manifest.json README.md locales/*.json
+//go:embed manifest.json README.md locales/*.json skills
 var embeddedFS embed.FS
 
 //go:embed manifest.json
@@ -20,7 +20,7 @@ func ManifestRaw() []byte {
 	return append([]byte(nil), embeddedManifestRaw...)
 }
 
-// AssetsFS 返回内嵌只读资产文件系统（包含 README.md 等说明文档）。
+// AssetsFS 返回内嵌只读资产文件系统（包含 README.md、双语词典与 skills/ 技能目录）。
 func AssetsFS() fs.FS {
 	return embeddedFS
 }
