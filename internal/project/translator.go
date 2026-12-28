@@ -81,6 +81,7 @@ func NormalizePathKey(rawPath string) string {
 
 // TranslateProjectPaths 批量执行虚拟投影路径与真实物理路径之间的双向转义。
 // direction 须为 VIRTUAL_TO_REAL 或 REAL_TO_VIRTUAL；atUnixMs > 0 时按历史时间窗还原。
+// VIRTUAL_TO_REAL 方向自动复用 [Manager.NewVirtualPathResolver] 预加载项目与挂载历史修订表，消除 N+1 查库（BUG 0199）。
 func (m *Manager) TranslateProjectPaths(
 	ctx context.Context,
 	projectID string,
@@ -97,8 +98,23 @@ func (m *Manager) TranslateProjectPaths(
 		return nil, fmt.Errorf("%w: unsupported path translate direction %v", contracts.ErrInvalidArgument, direction)
 	}
 
-	proj, err := m.store.GetProject(ctx, projectID)
-	if err != nil {
+	if direction == corev1.PathTranslateDirection_PATH_TRANSLATE_DIRECTION_VIRTUAL_TO_REAL {
+		resolver, err := m.NewVirtualPathResolver(ctx, projectID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]contracts.PathTranslationResult, 0, len(paths))
+		for _, p := range paths {
+			res, err := resolver(p, atUnixMs)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, res)
+		}
+		return out, nil
+	}
+
+	if _, err := m.store.GetProject(ctx, projectID); err != nil {
 		return nil, err
 	}
 	mounts, err := m.store.ListProjectMounts(ctx, projectID, false)
@@ -108,17 +124,7 @@ func (m *Manager) TranslateProjectPaths(
 
 	out := make([]contracts.PathTranslationResult, 0, len(paths))
 	for _, p := range paths {
-		switch direction {
-		case corev1.PathTranslateDirection_PATH_TRANSLATE_DIRECTION_VIRTUAL_TO_REAL:
-			res, err := m.translateVirtualToRealWithState(ctx, proj, mounts, p, atUnixMs)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, res)
-		case corev1.PathTranslateDirection_PATH_TRANSLATE_DIRECTION_REAL_TO_VIRTUAL:
-			res := translateRealToVirtualWithMounts(mounts, p)
-			out = append(out, res)
-		}
+		out = append(out, translateRealToVirtualWithMounts(mounts, p))
 	}
 	return out, nil
 }
@@ -140,6 +146,105 @@ func (m *Manager) TranslateVirtualToReal(ctx context.Context, projectID, inputPa
 		return contracts.PathTranslationResult{}, err
 	}
 	return m.translateVirtualToRealWithState(ctx, proj, mounts, inputPath, atUnixMs)
+}
+
+// VirtualPathResolver 是为单次快照或批量翻译预加载项目元数据、活跃挂载与历史修订后的纯内存路径还原函数（BUG 0199）。
+type VirtualPathResolver = func(inputPath string, atUnixMs int64) (contracts.PathTranslationResult, error)
+
+// NewVirtualPathResolver 为单次快照/批量响应一次性预加载指定虚拟项目的元数据、活跃挂载与全部历史挂载修订，
+// 返回纯内存路径还原函数，彻底消除批量消息/事件翻译时的 N+1 SQLite 查询风暴（BUG 0199）。
+func (m *Manager) NewVirtualPathResolver(
+	ctx context.Context,
+	projectID string,
+) (VirtualPathResolver, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
+	}
+	proj, err := m.store.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	mounts, err := m.store.ListProjectMounts(ctx, projectID, false)
+	if err != nil {
+		return nil, err
+	}
+	revisions, err := m.store.ListProjectMountRevisions(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	// ListProjectMountRevisions 已按 effective_from_unix_ms DESC, rowid DESC 排序，
+	// 过滤 detach 后按原序分桶即可在内存中与 FindProjectMountRevisionAt 语义 1:1 对齐。
+	revsByAlias := make(map[string][]*contracts.ProjectMountRevisionRecord, len(mounts))
+	for _, rev := range revisions {
+		if rev == nil || rev.Action == "detach" {
+			continue
+		}
+		revsByAlias[rev.MountAlias] = append(revsByAlias[rev.MountAlias], rev)
+	}
+
+	return func(inputPath string, atUnixMs int64) (contracts.PathTranslationResult, error) {
+		unmatched := contracts.PathTranslationResult{
+			InputPath:      inputPath,
+			TranslatedPath: StripWindowsExtendedPrefix(inputPath),
+			Matched:        false,
+		}
+		if strings.TrimSpace(inputPath) == "" {
+			return unmatched, nil
+		}
+		alias, relSegs, ok := extractVirtualAliasAndRel(proj.ProjectionDir, inputPath)
+		if !ok || alias == "" || isReservedProjectionEntry(alias) {
+			return unmatched, nil
+		}
+
+		var (
+			targetBase string
+			mountID    string
+			mountAlias string
+		)
+		if atUnixMs > 0 {
+			var matchedRev *contracts.ProjectMountRevisionRecord
+			for _, rev := range revsByAlias[alias] {
+				if rev.EffectiveFromUnixMs <= atUnixMs && (rev.EffectiveToUnixMs == 0 || rev.EffectiveToUnixMs > atUnixMs) {
+					matchedRev = rev
+					break
+				}
+			}
+			if matchedRev == nil {
+				return unmatched, nil
+			}
+			targetBase = StripWindowsExtendedPrefix(matchedRev.TargetPath)
+			mountID = matchedRev.MountID
+			mountAlias = matchedRev.MountAlias
+		} else {
+			isWin := runtime.GOOS == "windows" || IsWindowsStyleAbsPath(inputPath) || IsWindowsStyleAbsPath(proj.ProjectionDir)
+			var matched *contracts.ProjectMountRecord
+			for _, mount := range mounts {
+				if mount == nil || mount.Status == contracts.MountStatusDetached {
+					continue
+				}
+				if mount.MountAlias == alias || (isWin && strings.EqualFold(mount.MountAlias, alias)) {
+					matched = mount
+					break
+				}
+			}
+			if matched == nil {
+				return unmatched, nil
+			}
+			targetBase = StripWindowsExtendedPrefix(matched.ActiveTargetPath)
+			mountID = matched.MountID
+			mountAlias = matched.MountAlias
+		}
+
+		translated := joinRealTargetPath(targetBase, relSegs)
+		return contracts.PathTranslationResult{
+			InputPath:      inputPath,
+			TranslatedPath: StripWindowsExtendedPrefix(translated),
+			MountID:        mountID,
+			MountAlias:     mountAlias,
+			Matched:        true,
+		}, nil
+	}, nil
 }
 
 // TranslateRealToVirtual 将单条真实物理路径按跨平台规范化比对键匹配至当前虚拟项目的

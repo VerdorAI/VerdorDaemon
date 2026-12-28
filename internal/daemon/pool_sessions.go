@@ -981,8 +981,9 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 
 	pm := p.projectManager()
 	projDetails, projectionDir := p.resolveSessionProjectionContext(ctx, pm, snap.Session)
+	snapTranslator := newSnapshotPathTranslator(ctx, pm, snap.Session.ProjectID, projectionDir)
 
-	msgs := translateStoredMessagesForClient(ctx, pm, snap.Session.ProjectID, projectionDir, snap.Messages)
+	msgs := translateStoredMessagesWithTranslator(snapTranslator, snap.Messages)
 	approvals := make([]*corev1.PendingApproval, 0, len(snap.PendingApprovals))
 	seenApprovalIDs := make(map[string]struct{}, len(snap.PendingApprovals))
 	for _, a := range snap.PendingApprovals {
@@ -990,9 +991,9 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		if pa == nil {
 			continue
 		}
-		if pm != nil && snap.Session.ProjectID != "" {
-			pa.InputJson = translateJSONVirtualPaths(ctx, pm, snap.Session.ProjectID, projectionDir, pa.InputJson, pa.CreatedUnixMs)
-			pa.Reason = translateFreeTextVirtualPaths(ctx, pm, snap.Session.ProjectID, projectionDir, pa.Reason, pa.CreatedUnixMs)
+		if snapTranslator != nil {
+			pa.InputJson = snapTranslator.translateJSON(pa.InputJson, pa.CreatedUnixMs)
+			pa.Reason = snapTranslator.translateFreeText(pa.Reason, pa.CreatedUnixMs)
 		}
 		nativetool.HydratePendingApprovalMeta(pa)
 		seenApprovalIDs[pa.GetApprovalId()] = struct{}{}
@@ -1034,8 +1035,8 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	recent := make([]*corev1.SessionServerFrame, 0, len(snap.RecentEvents))
 	for _, ev := range snap.RecentEvents {
 		if f := storedEventToFrame(ev); f != nil {
-			if pm != nil && snap.Session.ProjectID != "" {
-				f = translateSessionFrameForClient(ctx, pm, snap.Session.ProjectID, projectionDir, f)
+			if snapTranslator != nil {
+				f = snapTranslator.translateSessionFrame(f)
 			}
 			if uu := f.GetUsageUpdated(); uu != nil {
 				clampSnapshotCW(uu.GetContextWindow())
@@ -1102,8 +1103,8 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	}
 
 	plans := snap.Plans
-	if pm != nil && snap.Session.ProjectID != "" && len(plans) > 0 {
-		plans = translateSessionPlansForClient(ctx, pm, snap.Session.ProjectID, projectionDir, plans)
+	if snapTranslator != nil && len(plans) > 0 {
+		plans = snapTranslator.translateSessionPlans(plans)
 	}
 
 	return &corev1.GetSessionSnapshotResponse{
@@ -1196,11 +1197,19 @@ func translateStoredMessagesForClient(
 	projectionDir string,
 	raw []*contracts.StoredMessage,
 ) []*corev1.StoredMessage {
+	snapTranslator := newSnapshotPathTranslator(ctx, pm, projectID, projectionDir)
+	return translateStoredMessagesWithTranslator(snapTranslator, raw)
+}
+
+func translateStoredMessagesWithTranslator(
+	snapTranslator *snapshotPathTranslator,
+	raw []*contracts.StoredMessage,
+) []*corev1.StoredMessage {
 	msgs := make([]*corev1.StoredMessage, 0, len(raw))
 	for _, m := range raw {
 		pmMsg := m.ToProto()
-		if pm != nil && projectID != "" {
-			pmMsg = translateStoredMessageForClient(ctx, pm, projectID, projectionDir, pmMsg)
+		if snapTranslator != nil {
+			pmMsg = snapTranslator.translateStoredMessage(pmMsg)
 		}
 		msgs = append(msgs, pmMsg)
 	}

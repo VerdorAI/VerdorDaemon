@@ -16,6 +16,295 @@ import (
 // 虚拟项目挂载投影与路径还原辅助
 // ==============================
 
+type preloadedVirtualPathResolverFactory interface {
+	NewVirtualPathResolver(ctx context.Context, projectID string) (func(inputPath string, atUnixMs int64) (contracts.PathTranslationResult, error), error)
+}
+
+type pathLookupKey struct {
+	inputPath string
+	atUnixMs  int64
+}
+
+// snapshotPathTranslator 为单次快照、计划列表或消息分页构造预加载的虚拟路径还原器（BUG 0199），
+// 仅在构造阶段查库 1 次并缓存 token 还原结果，消除快照构建期数百至数千次 N+1 SQLite 查询。
+type snapshotPathTranslator struct {
+	ctx           context.Context
+	pm            contracts.ProjectManager
+	projectID     string
+	projectionDir string
+	prefixes      []string
+	resolver      func(inputPath string, atUnixMs int64) (contracts.PathTranslationResult, error)
+	cache         map[pathLookupKey]string
+}
+
+func newSnapshotPathTranslator(
+	ctx context.Context,
+	pm contracts.ProjectManager,
+	projectID string,
+	projectionDir string,
+) *snapshotPathTranslator {
+	if pm == nil || strings.TrimSpace(projectID) == "" {
+		return nil
+	}
+	t := &snapshotPathTranslator{
+		ctx:           ctx,
+		pm:            pm,
+		projectID:     projectID,
+		projectionDir: projectionDir,
+		prefixes:      projectionPathPrefixes(projectionDir),
+		cache:         make(map[pathLookupKey]string, 32),
+	}
+	if factory, ok := pm.(preloadedVirtualPathResolverFactory); ok {
+		if resolver, err := factory.NewVirtualPathResolver(ctx, projectID); err == nil && resolver != nil {
+			t.resolver = resolver
+		}
+	}
+	return t
+}
+
+func (t *snapshotPathTranslator) translateOne(inputPath string, atUnixMs int64) string {
+	if t == nil || strings.TrimSpace(inputPath) == "" {
+		return inputPath
+	}
+	key := pathLookupKey{inputPath: inputPath, atUnixMs: atUnixMs}
+	if cached, ok := t.cache[key]; ok {
+		return cached
+	}
+	var out string
+	if t.resolver != nil {
+		res, err := t.resolver(inputPath, atUnixMs)
+		if err == nil && res.Matched && res.TranslatedPath != "" {
+			out = res.TranslatedPath
+		} else {
+			out = inputPath
+		}
+	} else {
+		out = TranslateVirtualToReal(t.ctx, t.pm, t.projectID, inputPath, atUnixMs)
+	}
+	t.cache[key] = out
+	return out
+}
+
+func (t *snapshotPathTranslator) translateFreeText(text string, atUnixMs int64) string {
+	if t == nil || text == "" || len(t.prefixes) == 0 {
+		return text
+	}
+	result := text
+	for _, prefix := range t.prefixes {
+		if !strings.Contains(result, prefix) {
+			continue
+		}
+		var b strings.Builder
+		b.Grow(len(result))
+		rest := result
+		for {
+			idx := strings.Index(rest, prefix)
+			if idx < 0 {
+				b.WriteString(rest)
+				break
+			}
+			b.WriteString(rest[:idx])
+			tokenEnd := scanPathTokenEnd(rest[idx:])
+			token := rest[idx : idx+tokenEnd]
+			b.WriteString(t.translateOne(token, atUnixMs))
+			rest = rest[idx+tokenEnd:]
+		}
+		result = b.String()
+	}
+	return result
+}
+
+func (t *snapshotPathTranslator) translateJSON(rawJSON string, atUnixMs int64) string {
+	if t == nil || strings.TrimSpace(rawJSON) == "" {
+		return rawJSON
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
+		return t.translateFreeText(rawJSON, atUnixMs)
+	}
+	changed := false
+	translated := t.translateJSONValue("", parsed, atUnixMs, &changed)
+	if !changed {
+		return rawJSON
+	}
+	out, err := json.Marshal(translated)
+	if err != nil {
+		return rawJSON
+	}
+	return string(out)
+}
+
+func (t *snapshotPathTranslator) translateJSONValue(key string, val any, atUnixMs int64, changed *bool) any {
+	switch v := val.(type) {
+	case map[string]any:
+		res := make(map[string]any, len(v))
+		for k, child := range v {
+			res[k] = t.translateJSONValue(k, child, atUnixMs, changed)
+		}
+		return res
+	case []any:
+		res := make([]any, len(v))
+		for i, child := range v {
+			res[i] = t.translateJSONValue(key, child, atUnixMs, changed)
+		}
+		return res
+	case string:
+		next := v
+		if isLikelyPathJSONKey(key) {
+			if tr := t.translateOne(v, atUnixMs); tr != v {
+				next = tr
+			}
+		}
+		if next == v {
+			next = t.translateFreeText(v, atUnixMs)
+		}
+		if next != v {
+			*changed = true
+		}
+		return next
+	default:
+		return val
+	}
+}
+
+func (t *snapshotPathTranslator) translateStoredMessage(msg *corev1.StoredMessage) *corev1.StoredMessage {
+	if msg == nil || t == nil {
+		return msg
+	}
+	cp := proto.Clone(msg).(*corev1.StoredMessage)
+	atMs := cp.GetCreatedUnixMs()
+	for _, blk := range cp.GetBlocks() {
+		if blk == nil {
+			continue
+		}
+		switch b := blk.Block.(type) {
+		case *corev1.ContentBlock_Text:
+			if b.Text != nil {
+				b.Text.Text = t.translateFreeText(b.Text.Text, atMs)
+			}
+		case *corev1.ContentBlock_ToolUse:
+			if b.ToolUse != nil {
+				b.ToolUse.InputJson = t.translateJSON(b.ToolUse.InputJson, atMs)
+			}
+		case *corev1.ContentBlock_ToolResult:
+			if b.ToolResult != nil {
+				b.ToolResult.Output = t.translateFreeText(b.ToolResult.Output, atMs)
+			}
+		}
+	}
+	return cp
+}
+
+func (t *snapshotPathTranslator) translatePlanSnapshotInPlace(plan *corev1.SessionPlanSnapshot, atUnixMs int64) {
+	if plan == nil || t == nil {
+		return
+	}
+	if plan.Title != "" {
+		plan.Title = t.translateFreeText(plan.Title, atUnixMs)
+	}
+	if plan.Explanation != "" {
+		plan.Explanation = t.translateFreeText(plan.Explanation, atUnixMs)
+	}
+	if plan.FilePath != "" {
+		if tr := t.translateOne(plan.FilePath, atUnixMs); tr != plan.FilePath {
+			plan.FilePath = tr
+		} else {
+			plan.FilePath = t.translateFreeText(plan.FilePath, atUnixMs)
+		}
+	}
+	if plan.MarkdownContent != "" {
+		plan.MarkdownContent = t.translateFreeText(plan.MarkdownContent, atUnixMs)
+	}
+	for _, entry := range plan.Entries {
+		if entry == nil {
+			continue
+		}
+		if entry.Content != "" {
+			entry.Content = t.translateFreeText(entry.Content, atUnixMs)
+		}
+		if entry.ActiveLabel != "" {
+			entry.ActiveLabel = t.translateFreeText(entry.ActiveLabel, atUnixMs)
+		}
+		if entry.Description != "" {
+			entry.Description = t.translateFreeText(entry.Description, atUnixMs)
+		}
+	}
+}
+
+func (t *snapshotPathTranslator) translateSessionPlans(plans []*corev1.SessionPlanSnapshot) []*corev1.SessionPlanSnapshot {
+	if len(plans) == 0 {
+		return nil
+	}
+	nowMs := time.Now().UnixMilli()
+	out := make([]*corev1.SessionPlanSnapshot, 0, len(plans))
+	for _, p := range plans {
+		if p == nil {
+			continue
+		}
+		cp := proto.Clone(p).(*corev1.SessionPlanSnapshot)
+		if t != nil {
+			atMs := cp.GetUpdatedUnixMs()
+			if atMs <= 0 {
+				atMs = nowMs
+			}
+			t.translatePlanSnapshotInPlace(cp, atMs)
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func (t *snapshotPathTranslator) translateSessionFrame(frame *corev1.SessionServerFrame) *corev1.SessionServerFrame {
+	if frame == nil || t == nil {
+		return frame
+	}
+	// 非路径类高频事件帧直接跳过 proto.Clone 零拷贝返回；
+	// 所有含路径载荷的帧类型（含 PlanUpdated）必须完整覆盖，严禁漏译泄露内部 p/<hash>/ 路径。
+	switch frame.Event.(type) {
+	case *corev1.SessionServerFrame_ToolCallStarted,
+		*corev1.SessionServerFrame_ToolCallCompleted,
+		*corev1.SessionServerFrame_ApprovalRequested,
+		*corev1.SessionServerFrame_SubagentUpdated,
+		*corev1.SessionServerFrame_PlanUpdated:
+	default:
+		return frame
+	}
+	cp := proto.Clone(frame).(*corev1.SessionServerFrame)
+	atMs := cp.GetTimestampUnixMs()
+	switch ev := cp.Event.(type) {
+	case *corev1.SessionServerFrame_ToolCallStarted:
+		if ev.ToolCallStarted != nil {
+			ev.ToolCallStarted.InputJson = t.translateJSON(ev.ToolCallStarted.InputJson, atMs)
+		}
+	case *corev1.SessionServerFrame_ToolCallCompleted:
+		if ev.ToolCallCompleted != nil {
+			ev.ToolCallCompleted.Output = t.translateFreeText(ev.ToolCallCompleted.Output, atMs)
+		}
+	case *corev1.SessionServerFrame_ApprovalRequested:
+		if ev.ApprovalRequested != nil && ev.ApprovalRequested.Approval != nil {
+			ev.ApprovalRequested.Approval.InputJson = t.translateJSON(ev.ApprovalRequested.Approval.InputJson, atMs)
+			ev.ApprovalRequested.Approval.Reason = t.translateFreeText(ev.ApprovalRequested.Approval.Reason, atMs)
+		}
+	case *corev1.SessionServerFrame_SubagentUpdated:
+		if ev.SubagentUpdated != nil && ev.SubagentUpdated.Subagent != nil && ev.SubagentUpdated.Subagent.Cwd != "" {
+			if t.projectionDir != "" && filepath.Clean(ev.SubagentUpdated.Subagent.Cwd) == filepath.Clean(t.projectionDir) {
+				ev.SubagentUpdated.Subagent.Cwd = ""
+			} else {
+				ev.SubagentUpdated.Subagent.Cwd = t.translateFreeText(ev.SubagentUpdated.Subagent.Cwd, atMs)
+			}
+		}
+	case *corev1.SessionServerFrame_PlanUpdated:
+		if ev.PlanUpdated != nil && ev.PlanUpdated.Plan != nil {
+			planAtMs := ev.PlanUpdated.Plan.GetUpdatedUnixMs()
+			if planAtMs <= 0 {
+				planAtMs = atMs
+			}
+			t.translatePlanSnapshotInPlace(ev.PlanUpdated.Plan, planAtMs)
+		}
+	}
+	return cp
+}
+
 // SanitizeSessionLogText 将会话后台任务日志中可能出现的虚拟项目投影路径还原为逻辑/真实物理路径。
 // 全程容错防 panic 且绝不进入 SessionActor.loop()，供 internal/app 注入为 contracts.LogTextSanitizer（design/0081）。
 func (p *DaemonCorePool) SanitizeSessionLogText(sessionID, raw string) (out string) {
@@ -455,12 +744,6 @@ func translateSessionPlansForClient(
 	if len(plans) == 0 {
 		return nil
 	}
-	out := make([]*corev1.SessionPlanSnapshot, 0, len(plans))
-	for _, p := range plans {
-		if p == nil {
-			continue
-		}
-		out = append(out, translateSessionPlanForClient(ctx, pm, projectID, projectionDir, p))
-	}
-	return out
+	tr := newSnapshotPathTranslator(ctx, pm, projectID, projectionDir)
+	return tr.translateSessionPlans(plans)
 }
