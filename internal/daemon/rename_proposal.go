@@ -188,14 +188,74 @@ func (p *DaemonCorePool) activeRenameMount(ctx context.Context, sessionID, repoI
 	return "", contracts.ErrPreconditionFailed
 }
 
-// repoRenameTool 为进程内 Bamboo 顶层主会话构造私有工具回调，内部统一复用 [DaemonCorePool.ProposeRepoRename]。
+// repoRenameTool 为进程内 Bamboo 顶层主会话构造私有工具回调，内部统一复用 [DaemonCorePool.ProposeRepoRename]
+// 并通过无锁旁路 [DaemonCorePool.DispatchNativeToolEvent] 上报强类型 SessionMetaToolDetail 投影（design/0093）。
 // 外部引擎统一经 `verdor-core` MCP 工具 `verdor_propose_project_rename` 调用同一处理器。
 func (p *DaemonCorePool) repoRenameTool(sessionID, parentID string, kind corev1.HarnessKind) func(context.Context, string, string) error {
 	if kind != corev1.HarnessKind_HARNESS_KIND_BAMBOO || parentID != "" || p.renames.runner == nil || p.store == nil {
 		return nil
 	}
 	return func(ctx context.Context, repoID, candidate string) error {
-		return p.ProposeRepoRename(ctx, sessionID, repoID, candidate)
+		execID := "nt_" + uuid.NewString()
+		rawArgs := marshalCompactJSON(map[string]string{
+			"repo_id":      repoID,
+			"display_name": candidate,
+		})
+		start := time.Now()
+		p.DispatchNativeToolEvent(contracts.NativeToolEvent{
+			Kind:          contracts.NativeToolEventStarted,
+			SessionID:     sessionID,
+			ExecutionID:   execID,
+			CanonicalName: "verdor_propose_project_rename",
+			RawArgsJSON:   rawArgs,
+			Meta: &corev1.ToolInvocationMeta{
+				Origin:            corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+				CanonicalName:     "verdor_propose_project_rename",
+				ServerId:          "verdor",
+				NativeDomain:      corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SESSION_META,
+				NativeAction:      "propose_rename",
+				NativeExecutionId: execID,
+				Phase:             corev1.NativeToolPhase_NATIVE_TOOL_PHASE_RUNNING,
+				Detail: &corev1.ToolInvocationMeta_SessionMeta{
+					SessionMeta: &corev1.SessionMetaToolDetail{
+						Action:       "propose_rename",
+						ProposedName: candidate,
+					},
+				},
+			},
+			TimestampMs: start.UnixMilli(),
+		})
+		err := p.ProposeRepoRename(ctx, sessionID, repoID, candidate)
+		phase := corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED
+		if err != nil {
+			phase = corev1.NativeToolPhase_NATIVE_TOOL_PHASE_FAILED
+		}
+		p.DispatchNativeToolEvent(contracts.NativeToolEvent{
+			Kind:          contracts.NativeToolEventCompleted,
+			SessionID:     sessionID,
+			ExecutionID:   execID,
+			CanonicalName: "verdor_propose_project_rename",
+			RawArgsJSON:   rawArgs,
+			Meta: &corev1.ToolInvocationMeta{
+				Origin:            corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+				CanonicalName:     "verdor_propose_project_rename",
+				ServerId:          "verdor",
+				NativeDomain:      corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SESSION_META,
+				NativeAction:      "propose_rename",
+				NativeExecutionId: execID,
+				Phase:             phase,
+				Detail: &corev1.ToolInvocationMeta_SessionMeta{
+					SessionMeta: &corev1.SessionMetaToolDetail{
+						Action:       "propose_rename",
+						ProposedName: candidate,
+					},
+				},
+			},
+			DurationMs:  time.Since(start).Milliseconds(),
+			IsError:     err != nil,
+			TimestampMs: time.Now().UnixMilli(),
+		})
+		return err
 	}
 }
 

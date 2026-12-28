@@ -9,6 +9,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -1200,6 +1201,32 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		return nil, status.Error(codes.FailedPrecondition, "approval broker unavailable")
 	}
 
+	// 服务端硬安全门禁（design/0093 §工作方式.5.3）：
+	// 对 COMPUTER / SESSION_META(request_archive) / WORKSPACE_MOUNT / AUTOMATION 高危域审批，
+	// 硬拒绝 ALLOW_ALWAYS 与非空 UpdatedInputJson 参数改写，不单依赖前端按钮隐藏。
+	var pendingProto *corev1.PendingApproval
+	if rec := a.approvals.PeekPending(ctx, a.sessionID, cmd.GetApprovalId()); rec != nil {
+		pendingProto = rec.ToPendingProto()
+	} else if a.onListPendingApprovals != nil {
+		for _, cand := range a.onListPendingApprovals(ctx, a.sessionID) {
+			if cand != nil && cand.GetApprovalId() == cmd.GetApprovalId() {
+				pendingProto = cand
+				break
+			}
+		}
+	}
+	if pendingProto != nil {
+		nativetool.HydratePendingApprovalMeta(pendingProto)
+		if nativetool.IsStrictDisallowAlwaysDomain(pendingProto.GetToolMeta()) {
+			if cmd.GetDecision() == corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS {
+				return nil, status.Error(codes.InvalidArgument, "ALLOW_ALWAYS is forbidden for high-risk native tool domain")
+			}
+			if strings.TrimSpace(cmd.GetUpdatedInputJson()) != "" {
+				return nil, status.Error(codes.InvalidArgument, "updated_input_json rewrite is forbidden for high-risk native tool domain")
+			}
+		}
+	}
+
 	decision := contracts.ApprovalDecision{
 		Kind:             cmd.GetDecision(),
 		UpdatedInputJSON: cmd.GetUpdatedInputJson(),
@@ -1246,6 +1273,13 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		toolName = resolvedRec.ToolName
 		if resolvedRec.TurnID != "" {
 			turnID = resolvedRec.TurnID
+		}
+		// 若用户审批改写了入参，动态重索引对应槽位的 L1 哈希，保证后续执行现场事件无损归并。
+		if strings.TrimSpace(cmd.GetUpdatedInputJson()) != "" && toolCallID != "" && a.nativeTools != nil {
+			slotKey := contracts.ToolCallSlotKey(resolvedRec.SubagentID, toolCallID)
+			if meta, bound := a.nativeTools.OnApprovalUpdatedInput(slotKey, cmd.GetUpdatedInputJson()); bound && meta != nil && resolvedRec.SubagentID == "" {
+				a.syncAccBlockToolMeta(toolCallID, meta)
+			}
 		}
 	}
 

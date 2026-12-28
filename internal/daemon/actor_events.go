@@ -13,6 +13,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/google/uuid"
@@ -204,7 +205,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 
 	case contracts.CanonicalEventToolEditProgress:
 		if slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID); true {
-			if _, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName); isComputer {
+			if _, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName, ev.InputJSON); isComputer {
 				return
 			}
 		}
@@ -240,83 +241,143 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 
 	case contracts.CanonicalEventToolCallStarted:
 		slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
-		canonTool, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName)
-		inputJSON := ev.InputJSON
-		if isComputer {
-			ev.ToolName = canonTool
-			inputJSON = redactComputerToolInput(canonTool, ev.InputJSON)
-		} else if a.projects != nil && a.session.ProjectID != "" {
-			inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
+		// 铁律（design/0093 §工作方式.4）：必须先对未翻译原始 ev.InputJSON 执行统一解包与 L1 归并，
+		// 之后再对展示用 inputJSON 执行虚拟路径翻译，杜绝虚拟路径改写破坏双平面哈希匹配。
+		rawInputJSON := ev.InputJSON
+		unwrapped := nativetool.Unwrap(ev.ToolName, rawInputJSON)
+		canonTool, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName, rawInputJSON)
+		subTitle := ev.SubagentTitle
+		if subTitle == "" && ev.SubagentID != "" {
+			if subSnap := a.externalSubagents[ev.SubagentID]; subSnap != nil {
+				subTitle = subSnap.GetTitle()
+			}
 		}
-		if ev.ToolCallID != "" {
-			if a.acc.finished[slot] {
-				if isComputer {
-					return
-				}
-				// BUG 0130：快速完成的工具可能先收到 tool_result 再收到完整 tool_use 入参；
-				// 若此前仅落盘了占位 {} 或 {"path":"..."}，或后到帧才揭示真实 ask_question 工具名，
-				// 允许原位补全 ToolUse（及匹配 ToolResult）并下发富化帧，不重开 activeToolCalls。
-				changed, upgradedToAsk := a.backfillFinishedToolInput(ev.ToolCallID, ev.ToolName, &inputJSON)
-				if ev.SubagentID != "" || !changed {
-					return
-				}
-				frame := &corev1.SessionServerFrame{
-					SessionId:       a.sessionID,
-					TimestampUnixMs: nowMs,
-					TurnId:          turnID,
-					Event: &corev1.SessionServerFrame_ToolCallStarted{
-						ToolCallStarted: &corev1.ToolCallStartedEvent{
-							ToolCallId:       ev.ToolCallID,
-							ToolName:         ev.ToolName,
-							InputJson:        inputJSON,
-							SubagentId:       ev.SubagentID,
-							ParentToolCallId: ev.ParentToolCallID,
-							LinkedSubagentId: ev.LinkedSubagentID,
-							RecognitionTier:  ev.RecognitionTier,
+		if ev.ToolCallID != "" && a.acc.finished[slot] {
+			correlatorMeta, newlyBound := a.nativeTools.OnHarnessToolStarted(slot, ev.ToolCallID, ev.SubagentID, subTitle, unwrapped, true)
+			if ev.SubagentID == "" && correlatorMeta != nil {
+				a.syncAccBlockToolMeta(ev.ToolCallID, correlatorMeta)
+			}
+			if isComputer {
+				if newlyBound && correlatorMeta != nil {
+					updFrame := &corev1.SessionServerFrame{
+						SessionId:       a.sessionID,
+						TimestampUnixMs: nowMs,
+						TurnId:          turnID,
+						Event: &corev1.SessionServerFrame_NativeToolUpdated{
+							NativeToolUpdated: &corev1.NativeToolUpdatedEvent{
+								ToolCallId:        ev.ToolCallID,
+								NativeExecutionId: correlatorMeta.GetNativeExecutionId(),
+								SubagentId:        ev.SubagentID,
+								ToolMeta:          cloneNativeToolMeta(correlatorMeta),
+							},
 						},
-					},
+					}
+					_, _ = a.persistAndFanout(ctx, "native_tool_updated", updFrame, nil, nil)
 				}
-				seqBackfill, _ := a.persistAndFanout(ctx, "tool_call_started", frame, nil, nil)
-				if upgradedToAsk {
-					_, isPrior := a.priorAskQuestionToolIDs[ev.ToolCallID]
-					if !isPrior {
-						var matchedResult *corev1.ToolResultContentBlock
-						for i := len(a.acc.blocks) - 1; i >= 0; i-- {
-							if tr := a.acc.blocks[i].GetToolResult(); tr != nil && tr.ToolCallId == ev.ToolCallID {
-								matchedResult = tr
-								break
-							}
+				return
+			}
+			inputJSON := rawInputJSON
+			if a.projects != nil && a.session.ProjectID != "" {
+				inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
+			}
+			// BUG 0130：快速完成的工具可能先收到 tool_result 再收到完整 tool_use 入参；
+			// 若此前仅落盘了占位 {} 或 {"path":"..."}，或后到帧才揭示真实 ask_question 工具名，
+			// 或刚完成双平面迟到归并，允许原位补全 ToolUse（及匹配 ToolResult）并下发富化帧，不重开 activeToolCalls。
+			changed, upgradedToAsk := a.backfillFinishedToolInput(ev.ToolCallID, ev.ToolName, &inputJSON)
+			if ev.SubagentID != "" {
+				if newlyBound && correlatorMeta != nil {
+					updFrame := &corev1.SessionServerFrame{
+						SessionId:       a.sessionID,
+						TimestampUnixMs: nowMs,
+						TurnId:          turnID,
+						Event: &corev1.SessionServerFrame_NativeToolUpdated{
+							NativeToolUpdated: &corev1.NativeToolUpdatedEvent{
+								ToolCallId:        ev.ToolCallID,
+								NativeExecutionId: correlatorMeta.GetNativeExecutionId(),
+								SubagentId:        ev.SubagentID,
+								ToolMeta:          cloneNativeToolMeta(correlatorMeta),
+							},
+						},
+					}
+					_, _ = a.persistAndFanout(ctx, "native_tool_updated", updFrame, nil, nil)
+				}
+				return
+			}
+			if !changed && !newlyBound {
+				return
+			}
+			frame := &corev1.SessionServerFrame{
+				SessionId:       a.sessionID,
+				TimestampUnixMs: nowMs,
+				TurnId:          turnID,
+				Event: &corev1.SessionServerFrame_ToolCallStarted{
+					ToolCallStarted: &corev1.ToolCallStartedEvent{
+						ToolCallId:       ev.ToolCallID,
+						ToolName:         ev.ToolName,
+						InputJson:        inputJSON,
+						SubagentId:       ev.SubagentID,
+						ParentToolCallId: ev.ParentToolCallID,
+						LinkedSubagentId: ev.LinkedSubagentID,
+						RecognitionTier:  ev.RecognitionTier,
+						ToolMeta:         cloneNativeToolMeta(correlatorMeta),
+					},
+				},
+			}
+			seqBackfill, _ := a.persistAndFanout(ctx, "tool_call_started", frame, nil, nil)
+			if upgradedToAsk {
+				_, isPrior := a.priorAskQuestionToolIDs[ev.ToolCallID]
+				if !isPrior {
+					var matchedResult *corev1.ToolResultContentBlock
+					for i := len(a.acc.blocks) - 1; i >= 0; i-- {
+						if tr := a.acc.blocks[i].GetToolResult(); tr != nil && tr.ToolCallId == ev.ToolCallID {
+							matchedResult = tr
+							break
 						}
-						if matchedResult != nil && !matchedResult.IsError && !isAskQuestionAnsweredOutput(matchedResult.Output) {
-							if a.activeTurnAskQuestionToolIDs == nil {
-								a.activeTurnAskQuestionToolIDs = make(map[string]struct{})
-							}
-							a.activeTurnAskQuestionToolIDs[ev.ToolCallID] = struct{}{}
-							prevWait := a.waitingForDecision
-							prevWaitTurn := a.waitingDecisionTurnID
-							a.waitingForDecision = true
-							a.waitingDecisionTurnID = turnID
-							if a.recaps != nil {
-								a.recaps.pause(a.sessionID)
-							}
-							if a.waitingForDecision != prevWait || a.waitingDecisionTurnID != prevWaitTurn {
-								a.publishRuntimeStateChanged()
-								if a.waitingForDecision != prevWait && a.noticeBus != nil {
-									a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
-										SessionId:          a.sessionID,
-										Action:             "updated",
-										Title:              a.Title(),
-										TurnStatus:         a.session.TurnStatus,
-										LatestSeq:          seqBackfill,
-										WaitingForDecision: a.waitingForDecision,
-									})
-								}
+					}
+					if matchedResult != nil && !matchedResult.IsError && !isAskQuestionAnsweredOutput(matchedResult.Output) {
+						if a.activeTurnAskQuestionToolIDs == nil {
+							a.activeTurnAskQuestionToolIDs = make(map[string]struct{})
+						}
+						a.activeTurnAskQuestionToolIDs[ev.ToolCallID] = struct{}{}
+						prevWait := a.waitingForDecision
+						prevWaitTurn := a.waitingDecisionTurnID
+						a.waitingForDecision = true
+						a.waitingDecisionTurnID = turnID
+						if a.recaps != nil {
+							a.recaps.pause(a.sessionID)
+						}
+						if a.waitingForDecision != prevWait || a.waitingDecisionTurnID != prevWaitTurn {
+							a.publishRuntimeStateChanged()
+							if a.waitingForDecision != prevWait && a.noticeBus != nil {
+								a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+									SessionId:          a.sessionID,
+									Action:             "updated",
+									Title:              a.Title(),
+									TurnStatus:         a.session.TurnStatus,
+									LatestSeq:          seqBackfill,
+									WaitingForDecision: a.waitingForDecision,
+								})
 							}
 						}
 					}
 				}
-				return
 			}
+			return
+		}
+
+		toolMeta, _ := a.nativeTools.OnHarnessToolStarted(slot, ev.ToolCallID, ev.SubagentID, subTitle, unwrapped, false)
+		inputJSON := rawInputJSON
+		if isComputer {
+			origToolName := ev.ToolName
+			if strings.TrimSpace(origToolName) == "" {
+				origToolName = canonTool
+			}
+			ev.ToolName = canonTool
+			inputJSON = redactComputerToolInput(origToolName, rawInputJSON)
+		} else if a.projects != nil && a.session.ProjectID != "" {
+			inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
+		}
+		if ev.ToolCallID != "" {
 			a.activeToolCalls[slot] = struct{}{}
 			if a.toolStartUnixMs == nil {
 				a.toolStartUnixMs = make(map[string]int64)
@@ -342,6 +403,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 							inputJSON = harness.PreserveToolPath(tu.InputJson, inputJSON)
 						}
 						tu.InputJson = inputJSON
+						if canApplyMonotonicMeta(tu.ToolMeta, toolMeta) {
+							tu.ToolMeta = cloneNativeToolMeta(toolMeta)
+						}
 						updatedExistingToolUse = true
 						break
 					}
@@ -354,6 +418,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 							ToolCallId: ev.ToolCallID,
 							ToolName:   ev.ToolName,
 							InputJson:  inputJSON,
+							ToolMeta:   cloneNativeToolMeta(toolMeta),
 						},
 					},
 				})
@@ -408,6 +473,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					ParentToolCallId: ev.ParentToolCallID,
 					LinkedSubagentId: ev.LinkedSubagentID,
 					RecognitionTier:  ev.RecognitionTier,
+					ToolMeta:         cloneNativeToolMeta(toolMeta),
 				},
 			},
 		}
@@ -425,7 +491,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 
 	case contracts.CanonicalEventToolCallDelta:
 		slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
-		canonTool, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName)
+		canonTool, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName, ev.InputJSON)
 		outputDelta := ev.OutputDelta
 		if isComputer {
 			ev.ToolName = canonTool
@@ -451,11 +517,13 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 
 	case contracts.CanonicalEventToolCallCompleted:
 		slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
-		canonTool, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName)
+		unwrapped := nativetool.Unwrap(ev.ToolName, ev.InputJSON)
+		canonTool, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName, ev.InputJSON)
 		if ev.ToolCallID != "" && a.isToolCallUserStopped(ev.ToolCallID) {
 			// 用户在前端手动直停关联后台任务后，紧随而来的工具收尾不应被持久化或呈现为失败。
 			ev.IsError = false
 		}
+		toolMeta := a.nativeTools.OnHarnessToolCompleted(slot, unwrapped, ev.IsError)
 		durationMs := ev.DurationMs
 		if ev.ToolCallID != "" {
 			if startMs, ok := a.toolStartUnixMs[slot]; ok && startMs > 0 && nowMs >= startMs {
@@ -476,14 +544,17 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		if ev.SubagentID == "" {
 			a.acc.flushProse()
 			a.acc.noteEventTime(nowMs)
-			if ev.ToolCallID != "" && isAskQuestionToolName(ev.ToolName) {
+			if ev.ToolCallID != "" {
 				for i := len(a.acc.blocks) - 1; i >= 0; i-- {
 					tu := a.acc.blocks[i].GetToolUse()
 					if tu != nil && tu.ToolCallId == ev.ToolCallID {
-						if !isAskQuestionToolName(tu.ToolName) {
+						if isAskQuestionToolName(ev.ToolName) && !isAskQuestionToolName(tu.ToolName) {
 							tu.ToolName = ev.ToolName
 							upgradedAskInput = tu.InputJson
 							upgradedAskName = true
+						}
+						if canApplyMonotonicMeta(tu.ToolMeta, toolMeta) {
+							tu.ToolMeta = cloneNativeToolMeta(toolMeta)
 						}
 						break
 					}
@@ -496,6 +567,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 						ToolName:   ev.ToolName,
 						Output:     output,
 						IsError:    ev.IsError,
+						ToolMeta:   cloneNativeToolMeta(toolMeta),
 					},
 				},
 			})
@@ -514,6 +586,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 						InputJson:        upgradedAskInput,
 						SubagentId:       ev.SubagentID,
 						LinkedSubagentId: ev.LinkedSubagentID,
+						ToolMeta:         cloneNativeToolMeta(toolMeta),
 					},
 				},
 			}
@@ -532,6 +605,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					DurationMs:       durationMs,
 					SubagentId:       ev.SubagentID,
 					LinkedSubagentId: ev.LinkedSubagentID,
+					ToolMeta:         cloneNativeToolMeta(toolMeta),
 				},
 			},
 		}
@@ -753,6 +827,10 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			statusUpd.ExternalSessionID = &extID
 		}
 
+		// 回合终态漏报兜底：仅对强产出未认领写操作（且无活跃外部子代理运行同名未归因工具）
+		// 发射 synthetic=true 的 NativeToolUpdatedEvent，绝不污染父主线 a.acc.blocks（design/0093 §工作方式.4）。
+		a.emitSyntheticNativeToolFallbacks(ctx, turnID, nowMs)
+
 		assistantMsg := a.acc.finalize(a.sessionID, a.session.LatestSeq+1, nowMs)
 		settledReason, settledMeta := classifyTurnSettledError(finalStatus, ev.ErrorReason, ev.ErrorMetadata, ev.ErrorMessage)
 		frame := &corev1.SessionServerFrame{
@@ -872,6 +950,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.toolStartUnixMs = make(map[string]int64)
 		a.boundApprovalToolCallIDs = make(map[string]string)
 		a.harnessApprovalIDs = make(map[string]struct{})
+		if a.nativeTools != nil {
+			a.nativeTools.Reset()
+		}
 		if len(a.activeTurnAskQuestionToolIDs) > 0 {
 			if a.priorAskQuestionToolIDs == nil {
 				a.priorAskQuestionToolIDs = make(map[string]struct{}, len(a.activeTurnAskQuestionToolIDs))
@@ -1493,6 +1574,10 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 		}
 	}
 	pendingProto := rec.ToPendingProto()
+	nativetool.HydratePendingApprovalMeta(pendingProto)
+	if pendingProto != nil && pendingProto.ToolMeta != nil && pendingProto.ToolMeta.NativeExecutionId == "" && rec.NativeExecutionID != "" {
+		pendingProto.ToolMeta.NativeExecutionId = rec.NativeExecutionID
+	}
 	frame := &corev1.SessionServerFrame{
 		SessionId:       a.sessionID,
 		TimestampUnixMs: rec.CreatedUnixMs,

@@ -20,6 +20,7 @@ var (
 	_ contracts.MCPBridge              = (*Server)(nil)
 	_ contracts.MCPBridgeTokenObserver = (*Server)(nil)
 	_ contracts.MCPTurnTokenIssuer     = (*Server)(nil)
+	_ contracts.MCPTokenAuthenticator  = (*Server)(nil)
 )
 
 // ==============================

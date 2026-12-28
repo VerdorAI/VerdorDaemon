@@ -762,6 +762,9 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 	if len(a.activeToolCalls) > 0 || a.hasPendingApprovalsInLoop() {
 		return false
 	}
+	if a.nativeTools != nil && a.nativeTools.HasInFlight() {
+		return false
+	}
 	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil || a.continuationOp != nil {
 		return false
 	}
@@ -782,6 +785,9 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 	oldToken := a.activeMCPToken
 	a.harnessGen++
 	a.activeMCPToken = ""
+	if a.nativeTools != nil {
+		a.nativeTools.Reset()
+	}
 	a.pauseDeliveries()
 	a.scheduleReconcileHarnessClosed("harness_closed", true)
 
@@ -857,6 +863,9 @@ func (a *SessionActor) handleTryMarkEvicting(req evictActorReq) bool {
 		return false
 	}
 	if len(a.activeToolCalls) > 0 || a.hasPendingApprovalsInLoop() {
+		return false
+	}
+	if a.nativeTools != nil && a.nativeTools.HasInFlight() {
 		return false
 	}
 	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil || a.continuationOp != nil {

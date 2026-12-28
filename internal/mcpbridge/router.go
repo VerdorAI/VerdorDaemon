@@ -2,17 +2,26 @@ package mcpbridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 )
 
 // 编译期接口一致性断言。
-var _ contracts.MCPToolRouter = (*Router)(nil)
+var (
+	_ contracts.MCPToolRouter         = (*Router)(nil)
+	_ contracts.BuiltinToolEnumerator = (*Router)(nil)
+)
 
 // ==============================
 // 路由器处理器与审批钩子类型
@@ -38,12 +47,13 @@ type ToolProviderEntry struct {
 // ==============================
 
 // Router 实现 [contracts.MCPToolRouter]，负责聚合内置工具、插件工具与托管外部 MCP 工具，
-// 并提供命名防碰撞、按精确名/前缀路由与统一审批钩子。
+// 并提供命名防碰撞、按精确名/前缀路由、统一审批钩子与第一方内建工具无锁旁路观测（design/0093）。
 type Router struct {
-	mu           sync.RWMutex
-	staticTools  map[string]staticToolEntry
-	providers    []ToolProviderEntry
-	approvalHook ToolApprovalHook
+	mu             sync.RWMutex
+	staticTools    map[string]staticToolEntry
+	providers      []ToolProviderEntry
+	approvalHook   ToolApprovalHook
+	nativeObserver contracts.NativeToolObserver
 }
 
 type staticToolEntry struct {
@@ -63,6 +73,58 @@ func (r *Router) SetApprovalHook(hook ToolApprovalHook) {
 	r.mu.Lock()
 	r.approvalHook = hook
 	r.mu.Unlock()
+}
+
+// SetNativeToolObserver 线程安全地注册或替换第一方/托管工具执行现场的单向异步观测器（nil 表示禁用旁路观测）。
+// 观测回调必须在无锁上下文中调用且遵循 Fire-and-Forget 契约（design/0093 §工作方式.1.1）。
+func (r *Router) SetNativeToolObserver(obs contracts.NativeToolObserver) {
+	r.mu.Lock()
+	r.nativeObserver = obs
+	r.mu.Unlock()
+}
+
+// AllBuiltinToolDefinitions 静态汇总路由器中所有静态内置工具及实现 [contracts.BuiltinToolEnumerator] 的
+// 提供者暴露的全部第一方内置工具定义（无视动态开关与会话裁剪，供 CI 63 工具全量覆盖门禁校验）。
+func (r *Router) AllBuiltinToolDefinitions() []contracts.MCPToolDefinition {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	staticCopy := make([]contracts.MCPToolDefinition, 0, len(r.staticTools))
+	for _, entry := range r.staticTools {
+		if strings.TrimSpace(entry.def.Source) == "" || entry.def.Source == "builtin" {
+			staticCopy = append(staticCopy, entry.def)
+		}
+	}
+	providersCopy := append([]ToolProviderEntry(nil), r.providers...)
+	r.mu.RUnlock()
+
+	seen := make(map[string]struct{}, len(staticCopy)+64)
+	out := make([]contracts.MCPToolDefinition, 0, len(staticCopy)+64)
+	for _, def := range staticCopy {
+		if _, dup := seen[def.Name]; dup {
+			continue
+		}
+		seen[def.Name] = struct{}{}
+		out = append(out, def)
+	}
+	for _, p := range providersCopy {
+		enum, ok := p.Provider.(contracts.BuiltinToolEnumerator)
+		if !ok {
+			continue
+		}
+		for _, def := range enum.AllBuiltinToolDefinitions() {
+			if _, dup := seen[def.Name]; dup {
+				continue
+			}
+			seen[def.Name] = struct{}{}
+			out = append(out, def)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Name < out[j].Name
+	})
+	return out
 }
 
 // RegisterTool 按精确工具名注册一个静态工具，若名称非法或已存在同名工具则返回错误。
@@ -225,6 +287,58 @@ func (r *Router) ListTools(ctx context.Context, sessionID string) ([]contracts.M
 	return out, nil
 }
 
+// ListToolsForProvider 仅枚举指定已注册动态提供者的工具定义，避免作用域受限视图触发外部 MCP 连接或无关提供者扫描。
+func (r *Router) ListToolsForProvider(ctx context.Context, sessionID, providerName string) ([]contracts.MCPToolDefinition, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	target := strings.TrimSpace(providerName)
+	if target == "" {
+		return r.ListTools(ctx, sessionID)
+	}
+
+	r.mu.RLock()
+	var matched *ToolProviderEntry
+	for i := range r.providers {
+		if r.providers[i].Name == target {
+			cp := r.providers[i]
+			matched = &cp
+			break
+		}
+	}
+	r.mu.RUnlock()
+
+	if matched == nil {
+		return nil, nil
+	}
+	defs, err := matched.Provider.ListTools(ctx, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("list tools from provider %q: %w", matched.Name, err)
+	}
+	seen := make(map[string]struct{}, len(defs))
+	out := make([]contracts.MCPToolDefinition, 0, len(defs))
+	for _, def := range defs {
+		if err := ValidateToolName(def.Name); err != nil {
+			continue
+		}
+		if matched.Prefix != "" && !strings.HasPrefix(def.Name, matched.Prefix) {
+			continue
+		}
+		if _, exists := seen[def.Name]; exists {
+			continue
+		}
+		if strings.TrimSpace(def.InputSchemaJSON) == "" {
+			def.InputSchemaJSON = defaultEmptyObjectSchema
+		}
+		seen[def.Name] = struct{}{}
+		out = append(out, def)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
 // ResolveTool 按精确名与前缀优先级仅查找单个目标工具的定义，不触发无关动态提供者的全量 ListTools 扫描。
 func (r *Router) ResolveTool(ctx context.Context, sessionID, toolName string) (contracts.MCPToolDefinition, bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -281,6 +395,9 @@ func (r *Router) ResolveTool(ctx context.Context, sessionID, toolName string) (c
 }
 
 // CallTool 按精确名与前缀优先级路由工具调用，并在工具声明 RequiresApproval 时经审批钩子放行。
+// 对所有第一方内置工具、开放插件工具与托管外部 MCP 工具，本方法统一分配执行现场 ID、
+// 注入 [contracts.NativeToolExecutionHandle]、并在调用前后通过无锁 [contracts.NativeToolObserver]
+// 推送经 [nativetool.SanitizeAndBoundMeta] 清洗限长的强类型生命周期事件（design/0093）。
 func (r *Router) CallTool(ctx context.Context, req contracts.MCPToolCallRequest) (contracts.MCPToolCallResult, error) {
 	if err := ctx.Err(); err != nil {
 		return contracts.MCPToolCallResult{}, err
@@ -291,57 +408,355 @@ func (r *Router) CallTool(ctx context.Context, req contracts.MCPToolCallRequest)
 	if err := ValidateToolName(req.ToolName); err != nil {
 		return contracts.MCPToolCallResult{}, err
 	}
+	if req.Auth != nil {
+		ctx = contracts.WithMCPCallAuth(ctx, *req.Auth)
+	}
 
 	r.mu.RLock()
 	staticEntry, isStatic := r.staticTools[req.ToolName]
 	providersCopy := append([]ToolProviderEntry(nil), r.providers...)
 	hook := r.approvalHook
+	obs := r.nativeObserver
 	r.mu.RUnlock()
 
+	var (
+		def      contracts.MCPToolDefinition
+		executor func(context.Context, contracts.MCPToolCallRequest) (contracts.MCPToolCallResult, error)
+		found    bool
+	)
+
 	if isStatic {
-		if denied, res, err := checkToolApproval(ctx, hook, req, staticEntry.def); err != nil || denied {
-			return res, err
+		def = staticEntry.def
+		executor = staticEntry.handler
+		found = true
+	} else {
+		type providerToolResolver interface {
+			ResolveTool(ctx context.Context, sessionID, toolName string) (contracts.MCPToolDefinition, bool, error)
 		}
-		return staticEntry.handler(ctx, req)
-	}
 
-	type providerToolResolver interface {
-		ResolveTool(ctx context.Context, sessionID, toolName string) (contracts.MCPToolDefinition, bool, error)
-	}
-
-	// 按注册顺序查找声明了该工具的动态提供者（如配置了 Prefix 则优先剪枝不匹配前缀的提供者）。
-	for _, p := range providersCopy {
-		if p.Prefix != "" && !strings.HasPrefix(req.ToolName, p.Prefix) {
-			continue
-		}
-		if res, ok := p.Provider.(providerToolResolver); ok {
-			def, found, err := res.ResolveTool(ctx, req.SessionID, req.ToolName)
+		// 按注册顺序查找声明了该工具的动态提供者（如配置了 Prefix 则优先剪枝不匹配前缀的提供者）。
+		for _, p := range providersCopy {
+			if p.Prefix != "" && !strings.HasPrefix(req.ToolName, p.Prefix) {
+				continue
+			}
+			if res, ok := p.Provider.(providerToolResolver); ok {
+				resolvedDef, okFound, err := res.ResolveTool(ctx, req.SessionID, req.ToolName)
+				if err != nil {
+					return contracts.MCPToolCallResult{}, fmt.Errorf("resolve tool %q in provider %q: %w", req.ToolName, p.Name, err)
+				}
+				if okFound {
+					def = resolvedDef
+					executor = p.Executor.CallTool
+					found = true
+					break
+				}
+				continue
+			}
+			defs, err := p.Provider.ListTools(ctx, req.SessionID)
 			if err != nil {
 				return contracts.MCPToolCallResult{}, fmt.Errorf("resolve tool %q in provider %q: %w", req.ToolName, p.Name, err)
 			}
-			if found {
-				if denied, callRes, err := checkToolApproval(ctx, hook, req, def); err != nil || denied {
-					return callRes, err
+			for _, candidate := range defs {
+				if candidate.Name == req.ToolName {
+					def = candidate
+					executor = p.Executor.CallTool
+					found = true
+					break
 				}
-				return p.Executor.CallTool(ctx, req)
 			}
-			continue
-		}
-		defs, err := p.Provider.ListTools(ctx, req.SessionID)
-		if err != nil {
-			return contracts.MCPToolCallResult{}, fmt.Errorf("resolve tool %q in provider %q: %w", req.ToolName, p.Name, err)
-		}
-		for _, def := range defs {
-			if def.Name == req.ToolName {
-				if denied, res, err := checkToolApproval(ctx, hook, req, def); err != nil || denied {
-					return res, err
-				}
-				return p.Executor.CallTool(ctx, req)
+			if found {
+				break
 			}
 		}
 	}
 
-	return contracts.MCPToolCallResult{}, fmt.Errorf("%w: tool %q not found", contracts.ErrNotFound, req.ToolName)
+	if !found {
+		return contracts.MCPToolCallResult{}, fmt.Errorf("%w: tool %q not found", contracts.ErrNotFound, req.ToolName)
+	}
+
+	return r.executeWithObservation(ctx, req, def, hook, obs, executor)
+}
+
+func (r *Router) executeWithObservation(
+	ctx context.Context,
+	req contracts.MCPToolCallRequest,
+	def contracts.MCPToolDefinition,
+	hook ToolApprovalHook,
+	obs contracts.NativeToolObserver,
+	executor func(context.Context, contracts.MCPToolCallRequest) (contracts.MCPToolCallResult, error),
+) (contracts.MCPToolCallResult, error) {
+	unwrapped := nativetool.Unwrap(req.ToolName, req.ArgumentsJSON)
+	observable := unwrapped.Origin != corev1.ToolOrigin_TOOL_ORIGIN_UNSPECIFIED &&
+		unwrapped.Origin != corev1.ToolOrigin_TOOL_ORIGIN_HARNESS_BUILTIN
+
+	var (
+		executionID string
+		handle      *routerExecutionHandle
+		turnID      string
+	)
+	if req.Auth != nil {
+		turnID = strings.TrimSpace(req.Auth.TurnID)
+	}
+	if observable {
+		executionID = "nt_" + uuid.NewString()
+		preMeta := nativetool.BuildPreProjection(unwrapped, corev1.NativeToolPhase_NATIVE_TOOL_PHASE_RUNNING, executionID)
+		if preMeta != nil && preMeta.GetPlugin() != nil {
+			preMeta.GetPlugin().RequiresApproval = def.RequiresApproval
+		}
+		handle = newRouterExecutionHandle(
+			executionID,
+			strings.TrimSpace(req.SessionID),
+			turnID,
+			strings.TrimSpace(req.ToolCallID),
+			unwrapped,
+			req.ArgumentsJSON,
+			def,
+			preMeta,
+			obs,
+		)
+		ctx = contracts.WithNativeToolExecutionHandle(ctx, handle)
+		if obs != nil && preMeta != nil {
+			obs.OnNativeToolEvent(contracts.NativeToolEvent{
+				Kind:          contracts.NativeToolEventStarted,
+				SessionID:     strings.TrimSpace(req.SessionID),
+				TurnID:        turnID,
+				ExecutionID:   executionID,
+				ToolCallID:    strings.TrimSpace(req.ToolCallID),
+				CanonicalName: unwrapped.CanonicalName,
+				RawArgsJSON:   req.ArgumentsJSON,
+				Meta:          cloneToolMeta(preMeta),
+				TimestampMs:   time.Now().UnixMilli(),
+			})
+		}
+	}
+
+	start := time.Now()
+	if def.RequiresApproval && hook != nil && handle != nil {
+		handle.UpdatePhase(corev1.NativeToolPhase_NATIVE_TOOL_PHASE_WAITING_APPROVAL, nil)
+	}
+	denied, res, err := checkToolApproval(ctx, hook, req, def)
+	if !denied && err == nil {
+		if def.RequiresApproval && hook != nil && handle != nil {
+			handle.UpdatePhase(corev1.NativeToolPhase_NATIVE_TOOL_PHASE_RUNNING, nil)
+		}
+		res, err = executor(ctx, req)
+	}
+
+	if observable && handle != nil {
+		finalMeta := finalizeNativeProjection(
+			res.NativeProjection,
+			handle.snapshotMeta(),
+			unwrapped,
+			executionID,
+			def,
+			denied,
+			res.IsError,
+			err,
+			ctx.Err(),
+		)
+		res.NativeProjection = finalMeta
+		if obs != nil {
+			obs.OnNativeToolEvent(contracts.NativeToolEvent{
+				Kind:          contracts.NativeToolEventCompleted,
+				SessionID:     strings.TrimSpace(req.SessionID),
+				TurnID:        turnID,
+				ExecutionID:   executionID,
+				ToolCallID:    strings.TrimSpace(req.ToolCallID),
+				CanonicalName: unwrapped.CanonicalName,
+				RawArgsJSON:   req.ArgumentsJSON,
+				Meta:          cloneToolMeta(finalMeta),
+				DurationMs:    time.Since(start).Milliseconds(),
+				IsError:       err != nil || res.IsError || denied,
+				TimestampMs:   time.Now().UnixMilli(),
+			})
+		}
+	}
+
+	return res, err
+}
+
+// routerExecutionHandle 为单次受观测工具执行提供并发安全的阶段跃迁上报句柄。
+type routerExecutionHandle struct {
+	executionID string
+	sessionID   string
+	turnID      string
+	toolCallID  string
+	unwrapped   nativetool.UnwrappedTool
+	rawArgsJSON string
+	def         contracts.MCPToolDefinition
+	obs         contracts.NativeToolObserver
+
+	mu        sync.Mutex
+	lastMeta  *corev1.ToolInvocationMeta
+	lastPhase corev1.NativeToolPhase
+}
+
+func newRouterExecutionHandle(
+	executionID string,
+	sessionID string,
+	turnID string,
+	toolCallID string,
+	unwrapped nativetool.UnwrappedTool,
+	rawArgsJSON string,
+	def contracts.MCPToolDefinition,
+	initial *corev1.ToolInvocationMeta,
+	obs contracts.NativeToolObserver,
+) *routerExecutionHandle {
+	phase := corev1.NativeToolPhase_NATIVE_TOOL_PHASE_RUNNING
+	if initial != nil && initial.GetPhase() != corev1.NativeToolPhase_NATIVE_TOOL_PHASE_UNSPECIFIED {
+		phase = initial.GetPhase()
+	}
+	return &routerExecutionHandle{
+		executionID: executionID,
+		sessionID:   sessionID,
+		turnID:      turnID,
+		toolCallID:  toolCallID,
+		unwrapped:   unwrapped,
+		rawArgsJSON: rawArgsJSON,
+		def:         def,
+		obs:         obs,
+		lastMeta:    cloneToolMeta(initial),
+		lastPhase:   phase,
+	}
+}
+
+func (h *routerExecutionHandle) ExecutionID() string {
+	if h == nil {
+		return ""
+	}
+	return h.executionID
+}
+
+func (h *routerExecutionHandle) UpdatePhase(phase corev1.NativeToolPhase, meta *corev1.ToolInvocationMeta) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if meta == nil && phase == h.lastPhase && h.lastMeta != nil {
+		h.mu.Unlock()
+		return
+	}
+	var next *corev1.ToolInvocationMeta
+	if meta != nil {
+		next = cloneToolMeta(meta)
+	} else if h.lastMeta != nil {
+		next = cloneToolMeta(h.lastMeta)
+	} else {
+		next = nativetool.BuildPreProjection(h.unwrapped, phase, h.executionID)
+	}
+	if next != nil {
+		fillMetaEnvelope(next, h.unwrapped, h.executionID, h.def)
+		if phase != corev1.NativeToolPhase_NATIVE_TOOL_PHASE_UNSPECIFIED {
+			next.Phase = phase
+		}
+		next = nativetool.SanitizeAndBoundMeta(next)
+		h.lastMeta = cloneToolMeta(next)
+		h.lastPhase = next.GetPhase()
+	}
+	obs := h.obs
+	h.mu.Unlock()
+
+	if obs != nil && next != nil {
+		obs.OnNativeToolEvent(contracts.NativeToolEvent{
+			Kind:          contracts.NativeToolEventUpdated,
+			SessionID:     h.sessionID,
+			TurnID:        h.turnID,
+			ExecutionID:   h.executionID,
+			ToolCallID:    h.toolCallID,
+			CanonicalName: h.unwrapped.CanonicalName,
+			RawArgsJSON:   h.rawArgsJSON,
+			Meta:          next,
+			TimestampMs:   time.Now().UnixMilli(),
+		})
+	}
+}
+
+func (h *routerExecutionHandle) snapshotMeta() *corev1.ToolInvocationMeta {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return cloneToolMeta(h.lastMeta)
+}
+
+func finalizeNativeProjection(
+	providerMeta *corev1.ToolInvocationMeta,
+	fallbackMeta *corev1.ToolInvocationMeta,
+	unwrapped nativetool.UnwrappedTool,
+	executionID string,
+	def contracts.MCPToolDefinition,
+	denied bool,
+	isError bool,
+	execErr error,
+	ctxErr error,
+) *corev1.ToolInvocationMeta {
+	var meta *corev1.ToolInvocationMeta
+	switch {
+	case providerMeta != nil:
+		meta = cloneToolMeta(providerMeta)
+	case fallbackMeta != nil:
+		meta = cloneToolMeta(fallbackMeta)
+	default:
+		meta = nativetool.BuildPreProjection(unwrapped, corev1.NativeToolPhase_NATIVE_TOOL_PHASE_RUNNING, executionID)
+	}
+	if meta == nil {
+		meta = &corev1.ToolInvocationMeta{}
+	}
+	fillMetaEnvelope(meta, unwrapped, executionID, def)
+
+	// 终态阶段判定：若提供者已显式设置不可逆终态（如 DENIED/CANCELLED）则尊重，否则按执行结果归一化。
+	if !nativetool.IsTerminalPhase(meta.GetPhase()) {
+		switch {
+		case denied || errors.Is(execErr, contracts.ErrPermissionDenied) || errors.Is(execErr, contracts.ErrComputerDenied):
+			meta.Phase = corev1.NativeToolPhase_NATIVE_TOOL_PHASE_DENIED
+		case ctxErr != nil || errors.Is(execErr, context.Canceled) || errors.Is(execErr, context.DeadlineExceeded):
+			meta.Phase = corev1.NativeToolPhase_NATIVE_TOOL_PHASE_CANCELLED
+		case execErr != nil || isError:
+			meta.Phase = corev1.NativeToolPhase_NATIVE_TOOL_PHASE_FAILED
+		default:
+			meta.Phase = corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED
+		}
+	}
+	return nativetool.SanitizeAndBoundMeta(meta)
+}
+
+func fillMetaEnvelope(
+	meta *corev1.ToolInvocationMeta,
+	unwrapped nativetool.UnwrappedTool,
+	executionID string,
+	def contracts.MCPToolDefinition,
+) {
+	if meta == nil {
+		return
+	}
+	if meta.Origin == corev1.ToolOrigin_TOOL_ORIGIN_UNSPECIFIED {
+		meta.Origin = unwrapped.Origin
+	}
+	if strings.TrimSpace(meta.CanonicalName) == "" {
+		meta.CanonicalName = unwrapped.CanonicalName
+	}
+	if strings.TrimSpace(meta.ServerId) == "" {
+		meta.ServerId = unwrapped.ServerID
+	}
+	if meta.NativeDomain == corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_UNSPECIFIED {
+		meta.NativeDomain = unwrapped.Domain
+	}
+	if strings.TrimSpace(meta.NativeAction) == "" {
+		meta.NativeAction = unwrapped.Action
+	}
+	meta.NativeExecutionId = executionID
+	if p := meta.GetPlugin(); p != nil && def.RequiresApproval {
+		p.RequiresApproval = true
+	}
+}
+
+func cloneToolMeta(meta *corev1.ToolInvocationMeta) *corev1.ToolInvocationMeta {
+	if meta == nil {
+		return nil
+	}
+	cp, _ := proto.Clone(meta).(*corev1.ToolInvocationMeta)
+	return cp
 }
 
 // ==============================

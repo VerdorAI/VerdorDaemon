@@ -12,6 +12,7 @@ import (
 // proposeRepoRenameTool 只能提出名称；确认凭证通过客户端通知单独送达，不进入模型上下文。
 type proposeRepoRenameTool struct {
 	propose func(ctx context.Context, repoID, candidate string) error
+	tracker *toolTrackingBambooClient
 }
 
 func (*proposeRepoRenameTool) IsConcurrencySafe() bool { return false }
@@ -31,6 +32,7 @@ func (*proposeRepoRenameTool) Info() bambootool.ToolInfo {
 }
 
 func (t *proposeRepoRenameTool) Execute(ctx context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
+	_ = t.tracker.PopToolCallID("propose_project_rename", string(input))
 	var args struct {
 		RepoID      string `json:"repo_id"`
 		DisplayName string `json:"display_name"`

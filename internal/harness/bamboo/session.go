@@ -16,6 +16,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	bambooagent "github.com/bamboo-services/bamboo-agent/agent"
@@ -414,17 +415,27 @@ func (s *BambooSession) runTurnLoop(
 	if toolOpts.ProposeRepoRename != nil && !s.resolvePlatformRunner().IsFeatureEnabled(turnCtx, platformai.FeatureProjectRename) {
 		toolOpts.ProposeRepoRename = nil
 	}
-	tools := buildSessionToolsWithPlan(toolOpts, func(snap plan.Snapshot) {
+	tracker := newToolTrackingBambooClient(client, func(toolCallID, toolName, fullInputJSON string) {
+		s.emitEvent(contracts.CanonicalEvent{
+			Kind:            contracts.CanonicalEventToolCallStarted,
+			TurnID:          turnID,
+			ToolCallID:      toolCallID,
+			ToolName:        toolName,
+			InputJSON:       fullInputJSON,
+			TimestampUnixMs: time.Now().UnixMilli(),
+		})
+	})
+	tools := buildSessionToolsWithTracker(toolOpts, tracker, func(snap plan.Snapshot) {
 		s.applyPlanUpdate(turnID, snap)
 	})
-	if cuTools := buildComputerTurnTools(computerAuth); len(cuTools) > 0 {
+	if cuTools := buildComputerTurnTools(toolOpts, computerAuth, tracker); len(cuTools) > 0 {
 		tools = append(tools, cuTools...)
 	}
 	if len(tools) > 0 {
 		agentOpts = append(agentOpts, bambooagent.WithTools(tools...))
 	}
 
-	ag := bambooagent.NewAgentWithOptions(client, agentOpts...)
+	ag := bambooagent.NewAgentWithOptions(tracker, agentOpts...)
 	// 首轮允许没有历史，其他恢复错误不能静默退化成无上下文的新任务。
 	if err := ag.ResumeSession(turnCtx, s.storeKey); err != nil && !errors.Is(err, bambooagent.ErrSessionNotFound) {
 		settle(corev1.TurnStatus_TURN_STATUS_FAILED, err.Error())
@@ -475,12 +486,16 @@ func (s *BambooSession) runTurnLoop(
 			}
 		case bambooagent.AgentEventToolCall:
 			if ev.ToolCall != nil {
+				inputJSON := string(ev.ToolCall.Input)
+				if strings.TrimSpace(inputJSON) == "" && tracker.ConsumeEnrichedDuplicate(ev.ToolCall.ID) {
+					continue
+				}
 				s.emitEvent(contracts.CanonicalEvent{
 					Kind:            contracts.CanonicalEventToolCallStarted,
 					TurnID:          turnID,
 					ToolCallID:      ev.ToolCall.ID,
 					ToolName:        ev.ToolCall.Name,
-					InputJSON:       string(ev.ToolCall.Input),
+					InputJSON:       inputJSON,
 					TimestampUnixMs: nowMs,
 				})
 			}
@@ -552,14 +567,21 @@ func (s *BambooSession) makePermissionHandler(turnID, permMode string) bambooage
 		if toolName == updateStepsToolName {
 			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "builtin plan progress tool"}, nil
 		}
-		if strings.HasPrefix(toolName, computerToolPrefix) {
-			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "computer use confirmed locally on desktop"}, nil
-		}
-		if strings.HasPrefix(toolName, artifactToolPrefix) || strings.HasPrefix(toolName, commentToolPrefix) {
-			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "artifact and comment tools are isolated from workspace repository writes"}, nil
-		}
-		if strings.HasPrefix(toolName, browserToolPrefix) {
-			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "browser use permission is enforced by BrowserToolProvider"}, nil
+		unwrapped := nativetool.Unwrap(toolName, string(input))
+		if normalizePermMode(permMode) == "plan" {
+			if unwrapped.Origin == corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE {
+				if nativetool.IsReadOnlyBuiltin(unwrapped.CanonicalName) {
+					return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "read-only builtin tool allowed in plan mode"}, nil
+				}
+				return bambooagent.PermissionResult{Behavior: bambooagent.PermissionDeny, Reason: "write builtin tool blocked in plan mode"}, nil
+			}
+			if unwrapped.ViaVerdorCoreMCP {
+				return bambooagent.PermissionResult{Behavior: bambooagent.PermissionDeny, Reason: "managed tool blocked in plan mode"}, nil
+			}
+		} else if unwrapped.ViaVerdorCoreMCP {
+			// 单点权威审批原则（design/0093 §5.1）：非 plan 模式下对 verdor-core 托管工具单次放行，
+			// 由执行现场领域专卡统一承担人工审批，消除双重弹窗。
+			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "single-point approval delegated to verdor-core"}, nil
 		}
 		if permMode == "yolo" {
 			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "yolo mode"}, nil
@@ -777,9 +799,221 @@ func (s *BambooSession) applyPlanUpdate(turnID string, snap plan.Snapshot) {
 	})
 }
 
+// ==============================
+// 私有流装饰器：捕获完整工具入参与真 L0 ToolCallID（design/0093 §工作方式.7）
+// ==============================
+
+type trackedPendingToolCall struct {
+	id        string
+	deltaHash string
+	fullHash  string
+}
+
+type activeToolUseAcc struct {
+	id           string
+	name         string
+	initialInput string
+	deltaBuf     strings.Builder
+}
+
+// toolTrackingBambooClient 轻量装饰底层 [bamboo.BambooClient]，在不改动第三方 `bamboo-agent` 源码的前提下：
+//   - 在 `EventContentBlockStart` / `DeltaInputJSON` / `EventContentBlockStop` 捕获完整 `(ID, Name, fullInputJSON)`；
+//   - 压入按 `(canonicalName, CanonicalArgsHash)` 索引的并发安全 FIFO 队列，供 `nativeBridgeTool` / `computerBridgeTool` 原子弹出真 L0 `ToolCallID`；
+//   - 于 `EventContentBlockStop` 补发携带完整 `InputJSON` 的富化 `CanonicalEventToolCallStarted` 事件。
+type toolTrackingBambooClient struct {
+	inner           bamboo.BambooClient
+	onEnrichedStart func(toolCallID, toolName, fullInputJSON string)
+
+	mu            sync.Mutex
+	pendingByName map[string][]trackedPendingToolCall
+	enrichedIDs   map[string]struct{}
+}
+
+func newToolTrackingBambooClient(
+	inner bamboo.BambooClient,
+	onEnrichedStart func(toolCallID, toolName, fullInputJSON string),
+) *toolTrackingBambooClient {
+	return &toolTrackingBambooClient{
+		inner:           inner,
+		onEnrichedStart: onEnrichedStart,
+		pendingByName:   make(map[string][]trackedPendingToolCall),
+		enrichedIDs:     make(map[string]struct{}),
+	}
+}
+
+func (c *toolTrackingBambooClient) Chat(
+	ctx context.Context,
+	messages []bamboo.BambooMessage,
+	system string,
+	cfg *bamboo.RequestConfig,
+) (<-chan bamboo.StreamEvent, error) {
+	rawCh, err := c.inner.Chat(ctx, messages, system, cfg)
+	if err != nil {
+		return nil, err
+	}
+	out := make(chan bamboo.StreamEvent, 16)
+	go func() {
+		defer close(out)
+		var current *activeToolUseAcc
+		for ev := range rawCh {
+			switch ev.Type {
+			case bamboo.EventContentBlockStart:
+				if id, name, initInput, ok := extractToolUseStart(ev.ContentBlock); ok {
+					current = &activeToolUseAcc{
+						id:           id,
+						name:         name,
+						initialInput: initInput,
+					}
+				}
+			case bamboo.EventContentBlockDelta:
+				if current != nil {
+					if partial, ok := extractInputJSONDelta(ev.Delta); ok {
+						current.deltaBuf.WriteString(partial)
+					}
+				}
+			case bamboo.EventContentBlockStop:
+				if current != nil {
+					deltaInput := strings.TrimSpace(current.deltaBuf.String())
+					displayInput := deltaInput
+					if displayInput == "" {
+						displayInput = current.initialInput
+					}
+					if displayInput == "" {
+						displayInput = "{}"
+					}
+					c.recordCompletedBlock(current.id, current.name, deltaInput, displayInput)
+					current = nil
+				}
+			}
+			select {
+			case out <- ev:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
+}
+
+func (c *toolTrackingBambooClient) Complete(
+	ctx context.Context,
+	messages []bamboo.BambooMessage,
+	system string,
+	cfg *bamboo.RequestConfig,
+) (*bamboo.Response, error) {
+	return c.inner.Complete(ctx, messages, system, cfg)
+}
+
+func (c *toolTrackingBambooClient) recordCompletedBlock(id, name, deltaInput, displayInput string) {
+	id = strings.TrimSpace(id)
+	name = strings.TrimSpace(name)
+	if id == "" || name == "" {
+		return
+	}
+	canonical := canonicalBambooToolName(name, displayInput)
+	entry := trackedPendingToolCall{
+		id:        id,
+		deltaHash: nativetool.CanonicalArgsHash(deltaInput),
+		fullHash:  nativetool.CanonicalArgsHash(displayInput),
+	}
+	c.mu.Lock()
+	c.pendingByName[canonical] = append(c.pendingByName[canonical], entry)
+	if c.onEnrichedStart != nil {
+		c.enrichedIDs[id] = struct{}{}
+	}
+	cb := c.onEnrichedStart
+	c.mu.Unlock()
+
+	if cb != nil {
+		cb(id, name, displayInput)
+	}
+}
+
+// PopToolCallID 按规范工具名与参数规范化哈希从 FIFO 队列原子弹出对应的真 L0 ToolCallID。
+func (c *toolTrackingBambooClient) PopToolCallID(toolName, rawArgsJSON string) string {
+	if c == nil {
+		return ""
+	}
+	canonical := canonicalBambooToolName(toolName, rawArgsJSON)
+	wantHash := nativetool.CanonicalArgsHash(rawArgsJSON)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	queue := c.pendingByName[canonical]
+	if len(queue) == 0 {
+		return ""
+	}
+	for i, item := range queue {
+		if item.deltaHash == wantHash || item.fullHash == wantHash {
+			c.pendingByName[canonical] = append(queue[:i], queue[i+1:]...)
+			return item.id
+		}
+	}
+	// 仅当同名工具当前仅剩 1 条在途记录时允许弱回退弹出，避免并发批次错绑。
+	if len(queue) == 1 {
+		id := queue[0].id
+		delete(c.pendingByName, canonical)
+		return id
+	}
+	return ""
+}
+
+// ConsumeEnrichedDuplicate 判断该 toolCallID 是否已通过 BlockStop 发送过完整参数富化帧，
+// 用于屏蔽滞后抵达的空参 AgentEventToolCall 重复下发。
+func (c *toolTrackingBambooClient) ConsumeEnrichedDuplicate(toolCallID string) bool {
+	if c == nil || strings.TrimSpace(toolCallID) == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.enrichedIDs[toolCallID]; ok {
+		delete(c.enrichedIDs, toolCallID)
+		return true
+	}
+	return false
+}
+
+func canonicalBambooToolName(toolName, rawArgsJSON string) string {
+	u := nativetool.Unwrap(toolName, rawArgsJSON)
+	if strings.TrimSpace(u.CanonicalName) != "" {
+		return strings.ToLower(strings.TrimSpace(u.CanonicalName))
+	}
+	return strings.ToLower(strings.TrimSpace(toolName))
+}
+
+func extractToolUseStart(cb bamboo.ContentBlock) (id, name, initialInput string, ok bool) {
+	switch b := cb.(type) {
+	case *bamboo.ToolUseBlock:
+		if b == nil {
+			return "", "", "", false
+		}
+		return b.ID, b.Name, strings.TrimSpace(string(b.Input)), true
+	case bamboo.ToolUseBlock:
+		return b.ID, b.Name, strings.TrimSpace(string(b.Input)), true
+	default:
+		return "", "", "", false
+	}
+}
+
+func extractInputJSONDelta(delta any) (string, bool) {
+	switch d := delta.(type) {
+	case *bamboo.StreamDelta:
+		if d != nil && d.Type == bamboo.DeltaInputJSON {
+			return d.PartialJSON, true
+		}
+	case bamboo.StreamDelta:
+		if d.Type == bamboo.DeltaInputJSON {
+			return d.PartialJSON, true
+		}
+	}
+	return "", false
+}
+
 var (
 	_ contracts.HarnessSession       = (*BambooSession)(nil)
 	_ contracts.ConfigOptionsSession = (*BambooSession)(nil)
 	_ contracts.CompactableSession   = (*BambooSession)(nil)
 	_ contracts.PlanSyncableSession  = (*BambooSession)(nil)
+	_ bamboo.BambooClient            = (*toolTrackingBambooClient)(nil)
 )

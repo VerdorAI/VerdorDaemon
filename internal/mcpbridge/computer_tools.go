@@ -9,7 +9,9 @@ import (
 	"math"
 	"strings"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 )
 
 // ==============================
@@ -39,8 +41,11 @@ type ComputerToolProvider struct {
 	allowSessionScopeAccess func(ctx context.Context, sessionID string) bool
 }
 
-var _ contracts.MCPToolProvider = (*ComputerToolProvider)(nil)
-var _ contracts.MCPToolExecutor = (*ComputerToolProvider)(nil)
+var (
+	_ contracts.MCPToolProvider       = (*ComputerToolProvider)(nil)
+	_ contracts.MCPToolExecutor       = (*ComputerToolProvider)(nil)
+	_ contracts.BuiltinToolEnumerator = (*ComputerToolProvider)(nil)
+)
 
 // NewComputerToolProvider 构造 [ComputerToolProvider] 实例。
 func NewComputerToolProvider(opts ComputerToolProviderOptions) (*ComputerToolProvider, error) {
@@ -52,6 +57,11 @@ func NewComputerToolProvider(opts ComputerToolProviderOptions) (*ComputerToolPro
 		cfgMgr:                  opts.ConfigManager,
 		allowSessionScopeAccess: opts.AllowSessionScopeAccess,
 	}, nil
+}
+
+// AllBuiltinToolDefinitions 返回全部 7 项第一方 Computer Use 内置工具静态全集（无视总开关与逐轮令牌）。
+func (p *ComputerToolProvider) AllBuiltinToolDefinitions() []contracts.MCPToolDefinition {
+	return append([]contracts.MCPToolDefinition(nil), computerToolDefs...)
 }
 
 // ListTools 在宿主机总开关开启时，对持有效逐轮凭据的通道以及已放行的顶层外部引擎会话暴露 4 个受控工具。
@@ -119,7 +129,10 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 		if err != nil {
 			return computerErrResult(err.Error()), err
 		}
-		return contracts.MCPToolCallResult{Content: out.ResultJSON}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out.ResultJSON,
+			NativeProjection: buildComputerProjection("verdor_computer_status", "", out),
+		}, nil
 
 	case "verdor_computer_list_windows":
 		if err := decodeStrictEmptyObject(req.ArgumentsJSON); err != nil {
@@ -133,7 +146,10 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 		if err != nil {
 			return computerErrResult(err.Error()), err
 		}
-		return contracts.MCPToolCallResult{Content: out.ResultJSON}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out.ResultJSON,
+			NativeProjection: buildComputerProjection("verdor_computer_list_windows", "", out),
+		}, nil
 
 	case "verdor_computer_select_window":
 		canonicalArgs, err := decodeSelectWindowArgs(req.ArgumentsJSON)
@@ -148,7 +164,10 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 		if err != nil {
 			return computerErrResult(err.Error()), err
 		}
-		return contracts.MCPToolCallResult{Content: out.ResultJSON}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out.ResultJSON,
+			NativeProjection: buildComputerProjection("verdor_computer_select_window", "", out),
+		}, nil
 
 	case "verdor_computer_open_app":
 		canonicalArgs, err := decodeOpenAppArgs(req.ArgumentsJSON)
@@ -163,7 +182,10 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 		if err != nil {
 			return computerErrResult(err.Error()), err
 		}
-		return contracts.MCPToolCallResult{Content: out.ResultJSON}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out.ResultJSON,
+			NativeProjection: buildComputerProjection("verdor_computer_open_app", "", out),
+		}, nil
 
 	case "verdor_computer_release":
 		if err := decodeStrictEmptyObject(req.ArgumentsJSON); err != nil {
@@ -177,7 +199,10 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 		if err != nil {
 			return computerErrResult(err.Error()), err
 		}
-		return contracts.MCPToolCallResult{Content: out.ResultJSON}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out.ResultJSON,
+			NativeProjection: buildComputerProjection("verdor_computer_release", "", out),
+		}, nil
 
 	case "verdor_computer_observe":
 		includeImage, err := decodeObserveArgs(req.ArgumentsJSON)
@@ -204,13 +229,14 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 		if text == "" {
 			text = "{}"
 		}
+		proj := buildComputerProjection("verdor_computer_observe", "", out)
 		blocks := []contracts.MCPContentBlock{{Type: "text", Text: text}}
 		if includeImage && !imagesAllowed {
 			blocks = append(blocks, contracts.MCPContentBlock{
 				Type: "text",
 				Text: "image omitted: computer_use_images_enabled is disabled",
 			})
-			return contracts.MCPToolCallResult{Content: blocks[0].Text + "\n" + blocks[1].Text, Contents: blocks}, nil
+			return contracts.MCPToolCallResult{Content: blocks[0].Text + "\n" + blocks[1].Text, Contents: blocks, NativeProjection: proj}, nil
 		}
 		if requestImage && len(out.ImagePNG) > 0 {
 			if !p.areImagesEnabled(ctx) {
@@ -218,14 +244,14 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 					Type: "text",
 					Text: "image omitted: computer_use_images_enabled is disabled",
 				})
-				return contracts.MCPToolCallResult{Content: blocks[0].Text + "\n" + blocks[1].Text, Contents: blocks}, nil
+				return contracts.MCPToolCallResult{Content: blocks[0].Text + "\n" + blocks[1].Text, Contents: blocks, NativeProjection: proj}, nil
 			}
 			if len(out.ImagePNG) > maxComputerRawImageBytes {
 				blocks = append(blocks, contracts.MCPContentBlock{
 					Type: "text",
 					Text: fmt.Sprintf("image omitted: image size %d bytes exceeds %d bytes limit", len(out.ImagePNG), maxComputerRawImageBytes),
 				})
-				return contracts.MCPToolCallResult{Content: blocks[0].Text + "\n" + blocks[1].Text, Contents: blocks}, nil
+				return contracts.MCPToolCallResult{Content: blocks[0].Text + "\n" + blocks[1].Text, Contents: blocks, NativeProjection: proj}, nil
 			}
 			mimeType := strings.ToLower(strings.TrimSpace(out.ImageMimeType))
 			if mimeType == "" {
@@ -236,7 +262,7 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 					Type: "text",
 					Text: fmt.Sprintf("image omitted: unsupported image mime_type %q", out.ImageMimeType),
 				})
-				return contracts.MCPToolCallResult{Content: blocks[0].Text + "\n" + blocks[1].Text, Contents: blocks}, nil
+				return contracts.MCPToolCallResult{Content: blocks[0].Text + "\n" + blocks[1].Text, Contents: blocks, NativeProjection: proj}, nil
 			}
 			blocks = append(blocks, contracts.MCPContentBlock{
 				Type:     "image",
@@ -248,9 +274,9 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 				Type: "text",
 				Text: "image omitted: desktop did not attach an approved window screenshot",
 			})
-			return contracts.MCPToolCallResult{Content: blocks[0].Text + "\n" + blocks[1].Text, Contents: blocks}, nil
+			return contracts.MCPToolCallResult{Content: blocks[0].Text + "\n" + blocks[1].Text, Contents: blocks, NativeProjection: proj}, nil
 		}
-		return contracts.MCPToolCallResult{Content: text, Contents: blocks}, nil
+		return contracts.MCPToolCallResult{Content: text, Contents: blocks, NativeProjection: proj}, nil
 
 	case "verdor_computer_act":
 		canonicalArgs, err := decodeActArgs(req.ArgumentsJSON)
@@ -265,7 +291,10 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 		if err != nil {
 			return computerErrResult(err.Error()), err
 		}
-		return contracts.MCPToolCallResult{Content: out.ResultJSON}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out.ResultJSON,
+			NativeProjection: buildComputerProjection("verdor_computer_act", extractAllowlistedActCategory(canonicalArgs), out),
+		}, nil
 
 	default:
 		return computerErrResult("unknown computer tool"), contracts.ErrNotFound
@@ -329,6 +358,88 @@ func resolveCallAuth(ctx context.Context, req contracts.MCPToolCallRequest) (con
 
 func computerErrResult(msg string) contracts.MCPToolCallResult {
 	return contracts.MCPToolCallResult{Content: msg, IsError: true}
+}
+
+// buildComputerProjection 严守 design/0062 C5 隐私红线构造强类型投影：
+// 绝不记录 window_title、屏幕文本、按键、坐标或图片；app_display_name 仅取自 OS/桌面确认的 app_name（<= 64 字符）。
+func buildComputerProjection(toolName, actCategory string, out contracts.ComputerToolCallOutcome) *corev1.ToolInvocationMeta {
+	spec, _ := nativetool.Lookup(toolName)
+	delivery := ""
+	switch out.Delivery {
+	case contracts.ComputerDeliveryNotDispatched,
+		contracts.ComputerDeliveryDispatched,
+		contracts.ComputerDeliveryUnknown:
+		delivery = string(out.Delivery)
+	}
+	return &corev1.ToolInvocationMeta{
+		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+		CanonicalName: spec.CanonicalName,
+		ServerId:      "verdor",
+		NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_COMPUTER,
+		NativeAction:  spec.Action,
+		Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+		Detail: &corev1.ToolInvocationMeta_Computer{
+			Computer: &corev1.ComputerToolDetail{
+				Action:         spec.ComputerAction,
+				ActCategory:    actCategory,
+				AppDisplayName: extractOSConfirmedAppName(out.ResultJSON),
+				Delivery:       delivery,
+				Redacted:       true,
+			},
+		},
+	}
+}
+
+func extractAllowlistedActCategory(canonicalArgs string) string {
+	var parsed struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal([]byte(canonicalArgs), &parsed) != nil {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(parsed.Action)) {
+	case "press", "set_value", "click", "type", "key", "scroll":
+		return strings.ToLower(strings.TrimSpace(parsed.Action))
+	default:
+		return ""
+	}
+}
+
+// extractOSConfirmedAppName 严格仅从桌面/OS 回执 JSON 的 app_name 字段提取应用显示名，
+// 严禁回退 window_title 或用户输入参数，并按 C5 截断至 <= 64 字符。
+func extractOSConfirmedAppName(resultJSON string) string {
+	trimmed := strings.TrimSpace(resultJSON)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(trimmed), &m) != nil || m == nil {
+		return ""
+	}
+	pick := func(obj map[string]any) string {
+		if obj == nil {
+			return ""
+		}
+		if s, ok := obj["app_name"].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+		return ""
+	}
+	name := pick(m)
+	if name == "" {
+		for _, nestedKey := range []string{"target", "selected", "window", "active_window", "bound_window"} {
+			if nested, ok := m[nestedKey].(map[string]any); ok {
+				if name = pick(nested); name != "" {
+					break
+				}
+			}
+		}
+	}
+	runes := []rune(name)
+	if len(runes) > 64 {
+		return string(runes[:64])
+	}
+	return name
 }
 
 // ==============================

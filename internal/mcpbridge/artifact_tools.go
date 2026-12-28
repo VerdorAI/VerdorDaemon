@@ -84,9 +84,10 @@ type ArtifactToolProvider struct {
 }
 
 var (
-	_ contracts.MCPToolProvider = (*ArtifactToolProvider)(nil)
-	_ contracts.MCPToolExecutor = (*ArtifactToolProvider)(nil)
-	_ contracts.MCPToolRouter   = (*ArtifactToolProvider)(nil)
+	_ contracts.MCPToolProvider       = (*ArtifactToolProvider)(nil)
+	_ contracts.MCPToolExecutor       = (*ArtifactToolProvider)(nil)
+	_ contracts.MCPToolRouter         = (*ArtifactToolProvider)(nil)
+	_ contracts.BuiltinToolEnumerator = (*ArtifactToolProvider)(nil)
 )
 
 // NewArtifactToolProvider 构造绑定产物领域服务与会话上下文解析器的 13 工具提供者。
@@ -133,6 +134,16 @@ func IsArtifactReadOnlyTool(name string) bool {
 	default:
 		return false
 	}
+}
+
+// AllBuiltinToolDefinitions 返回全部 13 项产物与统一评论第一方内置工具静态全集。
+func (p *ArtifactToolProvider) AllBuiltinToolDefinitions() []contracts.MCPToolDefinition {
+	if p == nil {
+		return artifactToolDefinitions()
+	}
+	out := make([]contracts.MCPToolDefinition, len(p.defs))
+	copy(out, p.defs)
+	return out
 }
 
 // ListTools 返回全部 13 项产物与统一评论内建工具定义。
@@ -728,7 +739,13 @@ func (p *ArtifactToolProvider) handleList(
 			NextCursor: resp.GetNextCursor(),
 		}
 	}
-	return artifactProtoJSONResult(resp)
+	res, mErr := artifactProtoJSONResult(resp)
+	res.NativeProjection = buildArtifactProjection(ToolNameArtifactList, "list", &corev1.ArtifactToolDetail{
+		Action:    corev1.ArtifactToolAction_ARTIFACT_TOOL_ACTION_LIST,
+		TypeName:  strings.TrimSpace(args.TypeName),
+		FileCount: uint32(len(resp.GetArtifacts())),
+	})
+	return res, mErr
 }
 
 func (p *ArtifactToolProvider) handleRead(
@@ -862,7 +879,19 @@ func (p *ArtifactToolProvider) handleRead(
 		}
 	}
 
-	return jsonObjectResult(out)
+	res, mErr := jsonObjectResult(out)
+	art := artResp.GetArtifact()
+	res.NativeProjection = buildArtifactProjection(ToolNameArtifactRead, "read", &corev1.ArtifactToolDetail{
+		Action:             corev1.ArtifactToolAction_ARTIFACT_TOOL_ACTION_READ,
+		ArtifactId:         art.GetArtifactId(),
+		Title:              art.GetTitle(),
+		TypeName:           art.GetTypeName(),
+		Version:            targetVer,
+		FileCount:          uint32(len(files)),
+		LinkedMountId:      art.GetLinkedMountId(),
+		LinkedRelativePath: art.GetLinkedRelativePath(),
+	})
+	return res, mErr
 }
 
 func (p *ArtifactToolProvider) handleCreate(
@@ -955,7 +984,30 @@ func (p *ArtifactToolProvider) handleCreate(
 		endWrite()
 	}
 
-	return artifactProtoJSONResult(resp)
+	res, mErr := artifactProtoJSONResult(resp)
+	art := resp.GetArtifact()
+	ver := resp.GetVersionMeta().GetVersion()
+	if ver == 0 {
+		ver = art.GetHeadVersion()
+	}
+	fileCount := resp.GetVersionMeta().GetFileCount()
+	if fileCount == 0 {
+		fileCount = uint32(len(resp.GetFiles()))
+	}
+	res.NativeProjection = buildArtifactProjection(ToolNameArtifactCreate, "create", &corev1.ArtifactToolDetail{
+		Action:             corev1.ArtifactToolAction_ARTIFACT_TOOL_ACTION_CREATE,
+		ArtifactId:         art.GetArtifactId(),
+		Title:              art.GetTitle(),
+		TypeName:           art.GetTypeName(),
+		Version:            ver,
+		FileCount:          fileCount,
+		ChangedPathsCount:  uint32(len(pieces)),
+		Note:               strings.TrimSpace(args.Note),
+		LinkedMountId:      art.GetLinkedMountId(),
+		LinkedRelativePath: art.GetLinkedRelativePath(),
+		IsNewArtifact:      true,
+	})
+	return res, mErr
 }
 
 func (p *ArtifactToolProvider) handleUpdate(
@@ -1036,7 +1088,8 @@ func (p *ArtifactToolProvider) handleUpdate(
 		return toolErrorResult("at least one of files, edits, delete_paths, or title must be provided"), nil
 	}
 
-	if _, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false, true); err != nil {
+	existingResp, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false, true)
+	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 
@@ -1067,8 +1120,38 @@ func (p *ArtifactToolProvider) handleUpdate(
 	if mErr != nil {
 		return res, mErr
 	}
+	art := resp.GetArtifact()
+	if art == nil && existingResp != nil {
+		art = existingResp.GetArtifact()
+	}
+	ver := resp.GetVersionMeta().GetVersion()
+	if ver == 0 && art != nil {
+		ver = art.GetHeadVersion()
+	}
+	fileCount := resp.GetVersionMeta().GetFileCount()
+	if fileCount == 0 {
+		fileCount = uint32(len(resp.GetFiles()))
+	}
+	detail := &corev1.ArtifactToolDetail{
+		Action:             corev1.ArtifactToolAction_ARTIFACT_TOOL_ACTION_UPDATE,
+		ArtifactId:         artID,
+		Title:              art.GetTitle(),
+		TypeName:           art.GetTypeName(),
+		Version:            ver,
+		BaseVersion:        args.BaseVersion,
+		FileCount:          fileCount,
+		ChangedPathsCount:  uint32(len(resp.GetChangedPaths())),
+		Conflict:           resp.GetConflict(),
+		LatestVersion:      resp.GetLatestVersion(),
+		Note:               strings.TrimSpace(args.Note),
+		LinkedMountId:      art.GetLinkedMountId(),
+		LinkedRelativePath: art.GetLinkedRelativePath(),
+	}
 	if resp.GetConflict() {
 		res.IsError = true
+		res.NativeProjection = buildArtifactProjectionWithPhase(ToolNameArtifactUpdate, "update", corev1.NativeToolPhase_NATIVE_TOOL_PHASE_FAILED, detail)
+	} else {
+		res.NativeProjection = buildArtifactProjection(ToolNameArtifactUpdate, "update", detail)
 	}
 	return res, nil
 }
@@ -1089,7 +1172,9 @@ func (p *ArtifactToolProvider) handleDelete(
 	if artID == "" {
 		return toolErrorResult("artifact_id is required"), nil
 	}
-	if _, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false, true); err != nil {
+	// 删前保留 requireSessionArtifactAccess 返回的产物元数据，使删除卡片仍能展示标题与类型（design/0093）。
+	existingResp, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false, true)
+	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 
@@ -1102,7 +1187,19 @@ func (p *ArtifactToolProvider) handleDelete(
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return artifactProtoJSONResult(resp)
+	res, mErr := artifactProtoJSONResult(resp)
+	preArt := existingResp.GetArtifact()
+	res.NativeProjection = buildArtifactProjection(ToolNameArtifactDelete, "delete", &corev1.ArtifactToolDetail{
+		Action:             corev1.ArtifactToolAction_ARTIFACT_TOOL_ACTION_DELETE,
+		ArtifactId:         artID,
+		Title:              preArt.GetTitle(),
+		TypeName:           preArt.GetTypeName(),
+		Version:            preArt.GetHeadVersion(),
+		LinkedMountId:      preArt.GetLinkedMountId(),
+		LinkedRelativePath: preArt.GetLinkedRelativePath(),
+		Deleted:            true,
+	})
+	return res, mErr
 }
 
 func (p *ArtifactToolProvider) handleVersions(
@@ -1122,7 +1219,8 @@ func (p *ArtifactToolProvider) handleVersions(
 	if artID == "" {
 		return toolErrorResult("artifact_id is required"), nil
 	}
-	if _, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, true); err != nil {
+	existingResp, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, true)
+	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 
@@ -1134,7 +1232,17 @@ func (p *ArtifactToolProvider) handleVersions(
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return artifactProtoJSONResult(resp)
+	res, mErr := artifactProtoJSONResult(resp)
+	art := existingResp.GetArtifact()
+	res.NativeProjection = buildArtifactProjection(ToolNameArtifactVersions, "versions", &corev1.ArtifactToolDetail{
+		Action:     corev1.ArtifactToolAction_ARTIFACT_TOOL_ACTION_VERSIONS,
+		ArtifactId: artID,
+		Title:      art.GetTitle(),
+		TypeName:   art.GetTypeName(),
+		Version:    art.GetHeadVersion(),
+		FileCount:  uint32(len(resp.GetVersions())),
+	})
+	return res, mErr
 }
 
 func (p *ArtifactToolProvider) handleRestore(
@@ -1156,7 +1264,8 @@ func (p *ArtifactToolProvider) handleRestore(
 	if artID == "" || args.TargetVersion == 0 {
 		return toolErrorResult("artifact_id and target_version are required"), nil
 	}
-	if _, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false, true); err != nil {
+	existingResp, err := p.requireSessionArtifactAccess(ctx, sessCtx, artID, false, true)
+	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 
@@ -1173,7 +1282,29 @@ func (p *ArtifactToolProvider) handleRestore(
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return artifactProtoJSONResult(resp)
+	res, mErr := artifactProtoJSONResult(resp)
+	art := resp.GetArtifact()
+	if art == nil && existingResp != nil {
+		art = existingResp.GetArtifact()
+	}
+	ver := resp.GetVersionMeta().GetVersion()
+	if ver == 0 && art != nil {
+		ver = art.GetHeadVersion()
+	}
+	res.NativeProjection = buildArtifactProjection(ToolNameArtifactRestore, "restore", &corev1.ArtifactToolDetail{
+		Action:              corev1.ArtifactToolAction_ARTIFACT_TOOL_ACTION_RESTORE,
+		ArtifactId:          artID,
+		Title:               art.GetTitle(),
+		TypeName:            art.GetTypeName(),
+		Version:             ver,
+		BaseVersion:         args.BaseVersion,
+		RestoredFromVersion: args.TargetVersion,
+		FileCount:           resp.GetVersionMeta().GetFileCount(),
+		Note:                strings.TrimSpace(args.Note),
+		LinkedMountId:       art.GetLinkedMountId(),
+		LinkedRelativePath:  art.GetLinkedRelativePath(),
+	})
+	return res, mErr
 }
 
 func (p *ArtifactToolProvider) handleListTypes(
@@ -1190,7 +1321,12 @@ func (p *ArtifactToolProvider) handleListTypes(
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return artifactProtoJSONResult(resp)
+	res, mErr := artifactProtoJSONResult(resp)
+	res.NativeProjection = buildArtifactProjection(ToolNameArtifactListTypes, "list_types", &corev1.ArtifactToolDetail{
+		Action:    corev1.ArtifactToolAction_ARTIFACT_TOOL_ACTION_LIST_TYPES,
+		FileCount: uint32(len(resp.GetTypes())),
+	})
+	return res, mErr
 }
 
 func (p *ArtifactToolProvider) handleReadType(
@@ -1221,7 +1357,12 @@ func (p *ArtifactToolProvider) handleReadType(
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return artifactProtoJSONResult(resp)
+	res, mErr := artifactProtoJSONResult(resp)
+	res.NativeProjection = buildArtifactProjection(ToolNameArtifactReadType, "read_type", &corev1.ArtifactToolDetail{
+		Action:   corev1.ArtifactToolAction_ARTIFACT_TOOL_ACTION_READ_TYPE,
+		TypeName: typeName,
+	})
+	return res, mErr
 }
 
 func (p *ArtifactToolProvider) handleCommentRead(
@@ -1294,9 +1435,17 @@ func (p *ArtifactToolProvider) handleCommentRead(
 		}
 		sanitized := sanitizeCommentThreadForSession(matched, sessCtx)
 		if args.OnlyUnsent && !threadHasVisibleUnsentEntry(sanitized) {
-			return artifactProtoJSONResult(&corev1.ListCommentThreadsResponse{})
+			res, mErr := artifactProtoJSONResult(&corev1.ListCommentThreadsResponse{})
+			res.NativeProjection = buildCommentProjection(ToolNameCommentRead, "read", commentDetailFromThread(
+				corev1.CommentToolAction_COMMENT_TOOL_ACTION_READ, sanitized, targetKind, targetID, artifactID, threadID, 0,
+			))
+			return res, mErr
 		}
-		return artifactProtoJSONResult(&corev1.ListCommentThreadsResponse{Threads: []*corev1.CommentThread{sanitized}})
+		res, mErr := artifactProtoJSONResult(&corev1.ListCommentThreadsResponse{Threads: []*corev1.CommentThread{sanitized}})
+		res.NativeProjection = buildCommentProjection(ToolNameCommentRead, "read", commentDetailFromThread(
+			corev1.CommentToolAction_COMMENT_TOOL_ACTION_READ, sanitized, targetKind, targetID, artifactID, threadID, uint32(len(sanitized.GetEntries())),
+		))
+		return res, mErr
 	}
 
 	resp, err := p.svc.ListCommentThreads(ctx, &corev1.ListCommentThreadsRequest{
@@ -1335,7 +1484,19 @@ func (p *ArtifactToolProvider) handleCommentRead(
 		return toolErrorResult(scopeErr.Error()), nil
 	}
 
-	return artifactProtoJSONResult(&corev1.ListCommentThreadsResponse{Threads: filtered})
+	res, mErr := artifactProtoJSONResult(&corev1.ListCommentThreadsResponse{Threads: filtered})
+	var firstThread *corev1.CommentThread
+	var totalComments uint32
+	for _, th := range filtered {
+		if firstThread == nil {
+			firstThread = th
+		}
+		totalComments += uint32(len(th.GetEntries()))
+	}
+	res.NativeProjection = buildCommentProjection(ToolNameCommentRead, "read", commentDetailFromThread(
+		corev1.CommentToolAction_COMMENT_TOOL_ACTION_READ, firstThread, targetKind, targetID, artifactID, threadID, totalComments,
+	))
+	return res, mErr
 }
 
 func (p *ArtifactToolProvider) handleCommentReply(
@@ -1374,7 +1535,15 @@ func (p *ArtifactToolProvider) handleCommentReply(
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return artifactProtoJSONResult(resp)
+	res, mErr := artifactProtoJSONResult(resp)
+	updatedThread := resp.GetThread()
+	if updatedThread == nil {
+		updatedThread = th
+	}
+	res.NativeProjection = buildCommentProjection(ToolNameCommentReply, "reply", commentDetailFromThread(
+		corev1.CommentToolAction_COMMENT_TOOL_ACTION_REPLY, updatedThread, updatedThread.GetTargetKind(), updatedThread.GetTargetId(), "", threadID, uint32(len(updatedThread.GetEntries())),
+	))
+	return res, mErr
 }
 
 func (p *ArtifactToolProvider) handleCommentResolve(
@@ -1413,7 +1582,17 @@ func (p *ArtifactToolProvider) handleCommentResolve(
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return artifactProtoJSONResult(resp)
+	res, mErr := artifactProtoJSONResult(resp)
+	updatedThread := resp.GetThread()
+	if updatedThread == nil {
+		updatedThread = th
+	}
+	detail := commentDetailFromThread(
+		corev1.CommentToolAction_COMMENT_TOOL_ACTION_RESOLVE, updatedThread, updatedThread.GetTargetKind(), updatedThread.GetTargetId(), "", threadID, uint32(len(updatedThread.GetEntries())),
+	)
+	detail.Resolved = resolved
+	res.NativeProjection = buildCommentProjection(ToolNameCommentResolve, "resolve", detail)
+	return res, mErr
 }
 
 func (p *ArtifactToolProvider) handleImport(
@@ -1495,8 +1674,35 @@ func (p *ArtifactToolProvider) handleImport(
 		if mErr != nil {
 			return res, mErr
 		}
+		art := updResp.GetArtifact()
+		if art == nil && existingArt != nil {
+			art = existingArt.GetArtifact()
+		}
+		ver := updResp.GetVersionMeta().GetVersion()
+		if ver == 0 && art != nil {
+			ver = art.GetHeadVersion()
+		}
+		detail := &corev1.ArtifactToolDetail{
+			Action:             corev1.ArtifactToolAction_ARTIFACT_TOOL_ACTION_IMPORT,
+			ArtifactId:         artID,
+			Title:              art.GetTitle(),
+			TypeName:           art.GetTypeName(),
+			Version:            ver,
+			BaseVersion:        args.BaseVersion,
+			FileCount:          updResp.GetVersionMeta().GetFileCount(),
+			ChangedPathsCount:  uint32(len(updResp.GetChangedPaths())),
+			Conflict:           updResp.GetConflict(),
+			LatestVersion:      updResp.GetLatestVersion(),
+			Note:               strings.TrimSpace(args.Note),
+			LinkedMountId:      art.GetLinkedMountId(),
+			LinkedRelativePath: art.GetLinkedRelativePath(),
+			IsNewArtifact:      false,
+		}
 		if updResp.GetConflict() {
 			res.IsError = true
+			res.NativeProjection = buildArtifactProjectionWithPhase(ToolNameArtifactImport, "import", corev1.NativeToolPhase_NATIVE_TOOL_PHASE_FAILED, detail)
+		} else {
+			res.NativeProjection = buildArtifactProjection(ToolNameArtifactImport, "import", detail)
 		}
 		return res, nil
 	}
@@ -1551,19 +1757,43 @@ func (p *ArtifactToolProvider) handleImport(
 	}
 
 	// 附带导入 blob 元信息方便调用方核对与复用。
+	createdArt := createResp.GetArtifact()
+	ver := createResp.GetVersionMeta().GetVersion()
+	if ver == 0 {
+		ver = createdArt.GetHeadVersion()
+	}
+	fileCount := createResp.GetVersionMeta().GetFileCount()
+	if fileCount == 0 {
+		fileCount = uint32(len(createResp.GetFiles()))
+	}
+	importProj := buildArtifactProjection(ToolNameArtifactImport, "import", &corev1.ArtifactToolDetail{
+		Action:             corev1.ArtifactToolAction_ARTIFACT_TOOL_ACTION_IMPORT,
+		ArtifactId:         createdArt.GetArtifactId(),
+		Title:              createdArt.GetTitle(),
+		TypeName:           createdArt.GetTypeName(),
+		Version:            ver,
+		FileCount:          fileCount,
+		ChangedPathsCount:  1,
+		Note:               strings.TrimSpace(args.Note),
+		LinkedMountId:      createdArt.GetLinkedMountId(),
+		LinkedRelativePath: createdArt.GetLinkedRelativePath(),
+		IsNewArtifact:      true,
+	})
 	encoded, err := artifactProtoJSONOpts.Marshal(createResp)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(encoded, &payload); err != nil {
-		return contracts.MCPToolCallResult{Content: string(encoded)}, nil
+		return contracts.MCPToolCallResult{Content: string(encoded), NativeProjection: importProj}, nil
 	}
 	payload["importedBlobSha256"] = shaHex
 	payload["importedSizeBytes"] = sizeBytes
 	payload["importedMimeType"] = mimeType
 	payload["targetPath"] = targetPath
-	return jsonObjectResult(payload)
+	res, mErr := jsonObjectResult(payload)
+	res.NativeProjection = importProj
+	return res, mErr
 }
 
 // ==============================
@@ -1740,6 +1970,105 @@ func jsonObjectResult(v any) (contracts.MCPToolCallResult, error) {
 	return contracts.MCPToolCallResult{
 		Content: string(raw),
 	}, nil
+}
+
+func buildArtifactProjection(canonicalName, action string, detail *corev1.ArtifactToolDetail) *corev1.ToolInvocationMeta {
+	return buildArtifactProjectionWithPhase(canonicalName, action, corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED, detail)
+}
+
+func buildArtifactProjectionWithPhase(
+	canonicalName, action string,
+	phase corev1.NativeToolPhase,
+	detail *corev1.ArtifactToolDetail,
+) *corev1.ToolInvocationMeta {
+	return &corev1.ToolInvocationMeta{
+		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+		CanonicalName: canonicalName,
+		ServerId:      "verdor",
+		NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_ARTIFACT,
+		NativeAction:  action,
+		Phase:         phase,
+		Detail:        &corev1.ToolInvocationMeta_Artifact{Artifact: detail},
+	}
+}
+
+func buildCommentProjection(canonicalName, action string, detail *corev1.CommentToolDetail) *corev1.ToolInvocationMeta {
+	return &corev1.ToolInvocationMeta{
+		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+		CanonicalName: canonicalName,
+		ServerId:      "verdor",
+		NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_COMMENT,
+		NativeAction:  action,
+		Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+		Detail:        &corev1.ToolInvocationMeta_Comment{Comment: detail},
+	}
+}
+
+func commentDetailFromThread(
+	action corev1.CommentToolAction,
+	th *corev1.CommentThread,
+	fallbackKind corev1.CommentTargetKind,
+	fallbackTargetID string,
+	fallbackArtifactID string,
+	fallbackThreadID string,
+	commentCount uint32,
+) *corev1.CommentToolDetail {
+	kind := fallbackKind
+	targetID := fallbackTargetID
+	threadID := fallbackThreadID
+	artID := fallbackArtifactID
+	var filePath string
+	var lineNum uint32
+	resolved := false
+
+	if th != nil {
+		if th.GetTargetKind() != corev1.CommentTargetKind_COMMENT_TARGET_KIND_UNSPECIFIED {
+			kind = th.GetTargetKind()
+		}
+		if strings.TrimSpace(th.GetTargetId()) != "" {
+			targetID = strings.TrimSpace(th.GetTargetId())
+		}
+		if strings.TrimSpace(th.GetThreadId()) != "" {
+			threadID = strings.TrimSpace(th.GetThreadId())
+		}
+		resolved = th.GetStatus() == corev1.CommentThreadStatus_COMMENT_THREAD_STATUS_RESOLVED
+		if anc := th.GetAnchor(); anc != nil {
+			if artID == "" {
+				artID = strings.TrimSpace(anc.GetArtifactId())
+			}
+			if strings.TrimSpace(anc.GetRelativePath()) != "" {
+				filePath = strings.TrimSpace(anc.GetRelativePath())
+			} else if strings.TrimSpace(anc.GetPath()) != "" {
+				filePath = strings.TrimSpace(anc.GetPath())
+			}
+			if anc.GetStartLine() > 0 {
+				lineNum = anc.GetStartLine()
+			}
+		}
+	}
+
+	kindStr := ""
+	switch kind {
+	case corev1.CommentTargetKind_COMMENT_TARGET_KIND_ARTIFACT:
+		kindStr = "artifact"
+		if artID == "" && targetID != "" {
+			artID = targetID
+		}
+	case corev1.CommentTargetKind_COMMENT_TARGET_KIND_WORKSPACE_FILE:
+		kindStr = "workspace_file"
+	}
+
+	return &corev1.CommentToolDetail{
+		Action:       action,
+		ArtifactId:   artID,
+		FilePath:     filePath,
+		ThreadId:     threadID,
+		Resolved:     resolved,
+		CommentCount: commentCount,
+		TargetKind:   kindStr,
+		TargetId:     targetID,
+		LineNumber:   lineNum,
+	}
 }
 
 func artifactToolDefinitions() []contracts.MCPToolDefinition {

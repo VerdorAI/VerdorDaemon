@@ -153,6 +153,8 @@ type DaemonCorePool struct {
 	automationRepo          contracts.AutomationRepository          // 可选自动化仓储（受 mu 保护，用于识别自动化起源会话）
 	artifactTools           contracts.MCPToolRouter                 // 产物与统一评论 13 工具路由器，供内生 Bamboo 注入（受 mu 保护）
 	browserTools            contracts.MCPToolRouter                 // 内置 Browser Use 工具路由器，供内生 Bamboo 注入（受 mu 保护）
+	computerTools           contracts.MCPToolRouter                 // 受控 Computer Use 进程内受观测工具路由器，供内生 Bamboo 直通（受 mu 保护）
+	computerTokenAuth       contracts.MCPTokenAuthenticator         // 逐轮 Computer Use C2 令牌内存实时校验器（受 mu 保护）
 	artifactTurnLockObs     contracts.ArtifactTurnLockObserver      // 产物 Turn 级局部占用锁释放观测器（受 mu 保护）
 	background              *background.BackgroundManager        // 后台 PTY 进程管理器
 	bgSink                  contracts.SessionBackgroundSink      // 后台异步任务与只读日志观测接收器（受 mu 保护）
@@ -628,6 +630,59 @@ func (p *DaemonCorePool) browserToolRouterForSession(ctx context.Context, sessio
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.browserTools
+}
+
+// SetComputerTools 注入受控 Computer Use 进程内受观测工具路由器，供内生 Bamboo 内存直通执行（design/0093 §工作方式.7）。
+func (p *DaemonCorePool) SetComputerTools(router contracts.MCPToolRouter) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.computerTools = router
+	p.mu.Unlock()
+}
+
+func (p *DaemonCorePool) computerToolRouter() contracts.MCPToolRouter {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.computerTools
+}
+
+// SetComputerTokenAuth 注入逐轮 Computer Use C2 令牌内存实时核验器，供内生 Bamboo 每次执行前验证令牌尚未被吊销。
+func (p *DaemonCorePool) SetComputerTokenAuth(auth contracts.MCPTokenAuthenticator) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.computerTokenAuth = auth
+	p.mu.Unlock()
+}
+
+func (p *DaemonCorePool) computerTokenAuthenticator() contracts.MCPTokenAuthenticator {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.computerTokenAuth
+}
+
+// DispatchNativeToolEvent 实现无锁旁路投递：仅在短 RLock 内取出目标活跃 [SessionActor] 指针后立即放锁，
+// 再调用 [SessionActor.EnqueueNativeToolEvent]；会话冷态不存在时静默丢弃，严禁回调 getOrRestoreActor 以防反向锁死锁（design/0093 §工作方式.1.1）。
+func (p *DaemonCorePool) DispatchNativeToolEvent(ev contracts.NativeToolEvent) {
+	if p == nil || strings.TrimSpace(ev.SessionID) == "" {
+		return
+	}
+	p.mu.RLock()
+	actor := p.actors[strings.TrimSpace(ev.SessionID)]
+	p.mu.RUnlock()
+	if actor == nil {
+		return
+	}
+	actor.EnqueueNativeToolEvent(ev)
 }
 
 // ResumeSessionAfterBrowserTempRelease 在对话回合已结束且用户在内置浏览器点击临时释放「完成并继续」时，
@@ -1989,6 +2044,8 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		MCPBridge:              mcpSpec,
 		ArtifactTools:          p.artifactToolRouter(),
 		BrowserTools:           p.browserToolRouterForSession(ctx, rec.SessionID),
+		ComputerTools:          p.computerToolRouter(),
+		ComputerTokenAuth:      p.computerTokenAuthenticator(),
 		InitialPlans:           initialPlans,
 	})
 	if err != nil {

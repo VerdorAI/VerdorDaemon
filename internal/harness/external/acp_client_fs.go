@@ -17,6 +17,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -89,10 +90,31 @@ func handleACPRequestPermission(ctx context.Context, sess *acpSession, sub *acpS
 		}
 	}
 	autoApprove := sess.autoApprovePermissions
+	currentMode := sess.currentMode
 	if autoApprove {
 		sess.mu.Unlock()
 		return acp.RequestPermissionResponse{
 			Outcome: mapApprovalDecisionToACP(corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS, req.Options),
+		}, nil
+	}
+	// 单点权威审批原则（design/0093 §工作方式.5.1）：
+	// 非 plan 模式下对 verdor-core 托管工具单次放行（ALLOW，不记 ALLOW_ALWAYS），审批收口至执行现场领域专卡；
+	// plan 模式下仅放行只读第一方内置工具，硬拦截写操作。
+	unwrapped := nativetool.Unwrap(toolName, inputJSON)
+	if unwrapped.ViaVerdorCoreMCP {
+		sess.mu.Unlock()
+		if strings.Contains(strings.ToLower(strings.TrimSpace(currentMode)), "plan") {
+			if unwrapped.Origin == corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE && nativetool.IsReadOnlyBuiltin(unwrapped.CanonicalName) {
+				return acp.RequestPermissionResponse{
+					Outcome: mapApprovalDecisionToACP(corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW, req.Options),
+				}, nil
+			}
+			return acp.RequestPermissionResponse{
+				Outcome: mapApprovalDecisionToACP(corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_DENY, req.Options),
+			}, nil
+		}
+		return acp.RequestPermissionResponse{
+			Outcome: mapApprovalDecisionToACP(corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW, req.Options),
 		}, nil
 	}
 	sess.pendingApprovals[approvalID] = pending

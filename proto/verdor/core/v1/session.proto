@@ -4,6 +4,7 @@ package verdor.core.v1;
 
 import "verdor/core/v1/background.proto";
 import "verdor/core/v1/common.proto";
+import "verdor/core/v1/native_tool.proto";
 import "verdor/core/v1/project.proto";
 
 option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
@@ -83,6 +84,7 @@ message ToolUseContentBlock {
   string tool_call_id = 1;
   string tool_name = 2;
   string input_json = 3;
+  ToolInvocationMeta tool_meta = 4;
 }
 
 message ToolResultContentBlock {
@@ -90,6 +92,7 @@ message ToolResultContentBlock {
   string tool_name = 2;
   string output = 3;
   bool is_error = 4;
+  ToolInvocationMeta tool_meta = 5;
 }
 
 enum AttachmentKind {
@@ -174,6 +177,7 @@ message PendingApproval {
   string origin_model_id = 22;
   string origin_title = 23;
   string decision_context = 24;
+  ToolInvocationMeta tool_meta = 25;
 }
 
 message SessionSummary {
@@ -496,6 +500,7 @@ message SessionServerFrame {
     RuntimeStateChangedEvent runtime_state_changed = 40;
     PlanUpdatedEvent plan_updated = 41;
     BackgroundTaskSummary background_task_updated = 42;
+    NativeToolUpdatedEvent native_tool_updated = 43;
   }
 }
 
@@ -675,6 +680,7 @@ message ToolCallStartedEvent {
   string parent_tool_call_id = 5;
   string linked_subagent_id = 6;
   string recognition_tier = 7;
+  ToolInvocationMeta tool_meta = 8;
 }
 
 message ToolCallDeltaEvent {
@@ -693,6 +699,7 @@ message ToolCallCompletedEvent {
   int64 duration_ms = 5;
   string subagent_id = 6;
   string linked_subagent_id = 7;
+  ToolInvocationMeta tool_meta = 8;
 }
 
 message ApprovalRequestedEvent {

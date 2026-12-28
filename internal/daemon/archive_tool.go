@@ -180,6 +180,7 @@ func (p *DaemonCorePool) ExecuteSessionArchiveTool(
 		Status:          "pending",
 		CreatedUnixMs:   nowMs,
 	}
+	execHandle := attachNativeExecutionToApproval(ctx, rec)
 
 	pending := &pendingSessionArchiveApproval{
 		approvalID:     approvalID,
@@ -212,17 +213,20 @@ func (p *DaemonCorePool) ExecuteSessionArchiveTool(
 	)
 
 	if regErr := actor.RegisterExternalApproval(ctx, rec); regErr != nil {
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		p.externalApprovals.Remove(approvalID)
 		return "", mapDomainError(regErr)
 	}
 
 	select {
 	case res := <-pending.resultCh:
+		notifyNativeExecutionApprovalOutcome(execHandle, res.approved)
 		if res.err != nil {
 			return res.output, res.err
 		}
 		return res.output, nil
 	case <-ctx.Done():
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(sessionID, approvalID, "request_session_archive canceled")
 		}

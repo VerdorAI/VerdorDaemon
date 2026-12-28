@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"strings"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 )
 
 // ==============================
@@ -92,21 +94,12 @@ func (a *SessionActor) releaseArtifactTurnLocks(turnID, reason string) {
 
 const computerToolPrefix = "verdor_computer_"
 
-// canonicalComputerToolName 识别裸名（verdor_computer_*）及带外部 MCP 服务前缀
-// （如 mcp__verdor-core__verdor_computer_observe、verdor-core/verdor_computer_act）的桌面控制工具名，
-// 并归约返回规范名称与是否匹配。
+// canonicalComputerToolName 通过单一真源 [nativetool.Unwrap] 识别裸名（verdor_computer_*）、
+// 带外部 MCP 服务前缀及代理壳内的桌面控制工具名，归约返回规范名称与是否匹配。
 func canonicalComputerToolName(name string) (string, bool) {
-	trimmed := strings.TrimSpace(name)
-	if trimmed == "" {
-		return "", false
-	}
-	if strings.HasPrefix(trimmed, computerToolPrefix) {
-		return trimmed, true
-	}
-	for _, sep := range []string{"__" + computerToolPrefix, "/" + computerToolPrefix, ":" + computerToolPrefix, "." + computerToolPrefix} {
-		if idx := strings.LastIndex(trimmed, sep); idx >= 0 {
-			return trimmed[idx+len(sep)-len(computerToolPrefix):], true
-		}
+	u := nativetool.Unwrap(name, "")
+	if u.Origin == corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE && u.Domain == corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_COMPUTER {
+		return u.CanonicalName, true
 	}
 	return "", false
 }
@@ -131,21 +124,48 @@ func classifyComputerToolOperation(toolName string) string {
 	}
 }
 
-// resolveComputerToolCall 检查当前事件是否属于 Computer Use 调用，并按槽位追踪未带工具名的流式碎片。
-func (a *SessionActor) resolveComputerToolCall(turnID, slot, toolName string) (canonicalTool string, isComputer bool) {
+// resolveComputerToolCall 检查当前事件是否属于 Computer Use 调用，经 [nativetool.Unwrap] 穿透
+// Antigravity `call_mcp_tool` / `use_mcp_tool` / `mcp_call` 包装，并在受控轮次遇到空参/未完整代理调用时
+// 按 C5 Fail-Closed 原则强制触发脱敏（design/0093 §工作方式.5.4）。
+func (a *SessionActor) resolveComputerToolCall(turnID, slot, toolName, rawInputJSON string) (canonicalTool string, isComputer bool) {
 	trimmed := strings.TrimSpace(toolName)
-	if canon, ok := canonicalComputerToolName(trimmed); ok {
+	unwrapped := nativetool.Unwrap(trimmed, rawInputJSON)
+	if unwrapped.Origin == corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE &&
+		unwrapped.Domain == corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_COMPUTER {
 		if slot != "" {
 			if a.computerToolCalls == nil {
 				a.computerToolCalls = make(map[string]string)
 			}
-			a.computerToolCalls[slot] = canon
+			a.computerToolCalls[slot] = unwrapped.CanonicalName
+			delete(a.nonComputerToolCalls, slot)
 		}
-		return canon, true
+		return unwrapped.CanonicalName, true
 	}
 	if slot != "" && a.computerToolCalls != nil {
 		if prev, ok := a.computerToolCalls[slot]; ok {
 			return prev, true
+		}
+	}
+	if slot != "" && a.nativeTools != nil {
+		if meta := a.nativeTools.MetaForSlot(slot); meta != nil &&
+			meta.GetNativeDomain() == corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_COMPUTER {
+			canon := strings.TrimSpace(meta.GetCanonicalName())
+			if canon == "" {
+				canon = "verdor_computer_desktop"
+			}
+			if a.computerToolCalls == nil {
+				a.computerToolCalls = make(map[string]string)
+			}
+			a.computerToolCalls[slot] = canon
+			delete(a.nonComputerToolCalls, slot)
+			return canon, true
+		}
+	}
+	// 受控 Computer Use 轮次中遇到未展开/空参代理工具（如 Antigravity 乱序/流式空参 call_mcp_tool），
+	// 严禁写入 nonComputerToolCalls，直接按 Fail-Closed C5 触发脱敏。
+	if turnID != "" && turnID == a.activeComputerTurnID {
+		if unwrapped.ProxyIncomplete || (nativetool.IsMCPProxyToolName(trimmed) && nativetool.IsEmptyArgsJSON(rawInputJSON)) {
+			return "verdor_computer_desktop", true
 		}
 	}
 	if trimmed != "" {
@@ -173,20 +193,30 @@ func (a *SessionActor) resolveComputerToolCall(turnID, slot, toolName string) (c
 }
 
 // redactComputerToolInput 严格剥离桌面用户输入文本、控件 ref、snapshot、窗口标题、坐标与图像数据，
-// 仅保留脱敏后的工具名与白名单操作分类标识。
+// 仅保留脱敏后的工具名与白名单操作分类标识（兼容穿透 call_mcp_tool 代理壳入参）。
 func redactComputerToolInput(toolName, rawInputJSON string) string {
+	unwrapped := nativetool.Unwrap(toolName, rawInputJSON)
 	canonName := strings.TrimSpace(toolName)
+	if unwrapped.Origin == corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE &&
+		unwrapped.Domain == corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_COMPUTER &&
+		unwrapped.CanonicalName != "" {
+		canonName = unwrapped.CanonicalName
+	}
 	if canonName == "" {
 		canonName = "verdor_computer_desktop"
 	}
 	op := classifyComputerToolOperation(canonName)
 	action := op
 
-	if op == "act" && strings.TrimSpace(rawInputJSON) != "" {
+	effectiveArgs := strings.TrimSpace(unwrapped.UnwrappedArgs)
+	if effectiveArgs == "" {
+		effectiveArgs = strings.TrimSpace(rawInputJSON)
+	}
+	if op == "act" && effectiveArgs != "" {
 		var parsed struct {
 			Action string `json:"action"`
 		}
-		if json.Unmarshal([]byte(rawInputJSON), &parsed) == nil {
+		if json.Unmarshal([]byte(effectiveArgs), &parsed) == nil {
 			switch strings.TrimSpace(parsed.Action) {
 			case "press", "set_value", "click", "type", "key", "scroll":
 				action = strings.TrimSpace(parsed.Action)

@@ -7,14 +7,16 @@ import (
 	"fmt"
 	"strings"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // 编译期接口一致性断言。
 var (
-	_ contracts.MCPToolProvider = (*TagToolProvider)(nil)
-	_ contracts.MCPToolExecutor = (*TagToolProvider)(nil)
+	_ contracts.MCPToolProvider       = (*TagToolProvider)(nil)
+	_ contracts.MCPToolExecutor       = (*TagToolProvider)(nil)
+	_ contracts.BuiltinToolEnumerator = (*TagToolProvider)(nil)
 )
 
 // ==============================
@@ -74,6 +76,11 @@ func ManageSessionTagsToolDef() contracts.MCPToolDefinition {
 		RequiresApproval: false,
 		Source:           "builtin",
 	}
+}
+
+// AllBuiltinToolDefinitions 返回第一方会话标签内置工具静态全集。
+func (p *TagToolProvider) AllBuiltinToolDefinitions() []contracts.MCPToolDefinition {
+	return []contracts.MCPToolDefinition{ManageSessionTagsToolDef()}
 }
 
 // ListTools 返回 `verdor_manage_session_tags` 内置工具定义。
@@ -188,7 +195,16 @@ func (p *TagToolProvider) handleList(ctx context.Context, sessionID string) (con
 	if err != nil {
 		return contracts.MCPToolCallResult{}, fmt.Errorf("marshal list tags result: %w", err)
 	}
-	return contracts.MCPToolCallResult{Content: string(raw)}, nil
+	boundNames := make([]string, 0, len(sessionTags))
+	for _, b := range sessionTags {
+		if b != nil && strings.TrimSpace(b.Name) != "" {
+			boundNames = append(boundNames, b.Name)
+		}
+	}
+	return contracts.MCPToolCallResult{
+		Content:          string(raw),
+		NativeProjection: buildTagMetaProjection("list", boundNames),
+	}, nil
 }
 
 func (p *TagToolProvider) handleAdd(ctx context.Context, sessionID string, rawTags []string, reason string) (contracts.MCPToolCallResult, error) {
@@ -306,7 +322,10 @@ func (p *TagToolProvider) handleAdd(ctx context.Context, sessionID string, rawTa
 	if err != nil {
 		return contracts.MCPToolCallResult{}, fmt.Errorf("marshal add tags result: %w", err)
 	}
-	return contracts.MCPToolCallResult{Content: string(raw)}, nil
+	return contracts.MCPToolCallResult{
+		Content:          string(raw),
+		NativeProjection: buildTagMetaProjection("add", addedNames),
+	}, nil
 }
 
 // resolveExistingTag 严格只读查询全局标签定义（优先按 tagId，再按名称大小写不敏感匹配），绝不创建任何新标签。
@@ -396,7 +415,10 @@ func (p *TagToolProvider) handleRemove(ctx context.Context, sessionID string, ra
 	if err != nil {
 		return contracts.MCPToolCallResult{}, fmt.Errorf("marshal remove tags result: %w", err)
 	}
-	return contracts.MCPToolCallResult{Content: string(raw)}, nil
+	return contracts.MCPToolCallResult{
+		Content:          string(raw),
+		NativeProjection: buildTagMetaProjection("remove", removedNames),
+	}, nil
 }
 
 func (p *TagToolProvider) resolveModelID(ctx context.Context, sessionID string) string {
@@ -444,4 +466,22 @@ func toSessionTagPayloads(bindings []*contracts.SessionTagBindingRecord) []sessi
 		})
 	}
 	return out
+}
+
+func buildTagMetaProjection(subAction string, tagNames []string) *corev1.ToolInvocationMeta {
+	return &corev1.ToolInvocationMeta{
+		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+		CanonicalName: ToolNameManageSessionTags,
+		ServerId:      "verdor",
+		NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SESSION_META,
+		NativeAction:  "manage_tags",
+		Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+		Detail: &corev1.ToolInvocationMeta_SessionMeta{
+			SessionMeta: &corev1.SessionMetaToolDetail{
+				Action:    "manage_tags",
+				SubAction: subAction,
+				TagNames:  append([]string(nil), tagNames...),
+			},
+		},
+	}
 }

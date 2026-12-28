@@ -1123,6 +1123,7 @@ func (p *DaemonCorePool) ExecuteCreateNewSessionTool(
 		Status:             "pending",
 		CreatedUnixMs:      nowMs,
 	}
+	execHandle := attachNativeExecutionToApproval(ctx, rec)
 
 	pending := &pendingCreateNewSessionApproval{
 		approvalID:      approvalID,
@@ -1177,6 +1178,7 @@ func (p *DaemonCorePool) ExecuteCreateNewSessionTool(
 		OriginSessionId: callerRec.SessionID,
 		ParentSessionId: callerRec.SessionID,
 	}); regErr != nil {
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		p.externalApprovals.Remove(approvalID)
 		rollbackQuota()
 		return "", mapDomainError(regErr)
@@ -1184,8 +1186,10 @@ func (p *DaemonCorePool) ExecuteCreateNewSessionTool(
 
 	select {
 	case res := <-pending.resultCh:
+		notifyNativeExecutionApprovalOutcome(execHandle, res.err == nil)
 		return res.output, res.err
 	case <-ctx.Done():
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(callerRec.SessionID, approvalID, "create_new_session approval canceled")
 		}

@@ -145,6 +145,7 @@ type Runtime struct {
 	projects        contracts.ProjectManager      // 虚拟项目空间与项目库白名单管理器
 	skills          contracts.SkillRegistry       // 多源动态 Skill 注册表
 	mcpBridge       contracts.MCPBridge           // 会话作用域 verdor-mcp-bridge 聚合网关
+	mcpRouter       *mcpbridge.Router             // 统一第一方与受管工具路由器（供观测接线与静态全集验收）
 	externalMCPPool *mcpbridge.ExternalMCPPool    // 守护进程级外部 MCP 单例复用池
 	mcpToolAdapter  *daemon.DaemonMCPToolAdapter  // 面向 MCPBridge 暴露 request_project_mount 与插件工具的适配器
 	corePool        *daemon.DaemonCorePool        // 多会话 Actor 池核心调度器
@@ -1503,6 +1504,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if issuer, ok := r.mcpBridge.(contracts.MCPTurnTokenIssuer); ok && issuer != nil && computerHub != nil {
 		computerHub.SetTokenIssuer(issuer)
 	}
+	if tokenAuth, ok := r.mcpBridge.(contracts.MCPTokenAuthenticator); ok && tokenAuth != nil && r.corePool != nil {
+		r.corePool.SetComputerTokenAuth(tokenAuth)
+	}
 
 	// 将实时 MCP 连接池、插件托管 MCP 来源及热重载钩子统一注入 ConfigServiceHandler。
 	if mcpSetter, ok := cfgServer.(interface {
@@ -1714,6 +1718,10 @@ func (r *Runtime) probeInstallInfo() daemon.InstallInfo {
 
 func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.ExternalMCPPool, error) {
 	router := mcpbridge.NewRouter()
+	r.mcpRouter = router
+	if r.corePool != nil {
+		router.SetNativeToolObserver(nativeToolObserverFunc(r.corePool.DispatchNativeToolEvent))
+	}
 
 	if r.skills != nil {
 		skillProv, err := mcpbridge.NewSkillToolProvider(r.skills, func(c context.Context, sessionID string) (mcpbridge.SessionSkillContext, error) {
@@ -1823,9 +1831,6 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 		if bErr != nil {
 			return nil, nil, bErr
 		}
-		if r.corePool != nil {
-			r.corePool.SetBrowserTools(browserProv)
-		}
 		if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
 			Name:     "browser",
 			Prefix:   mcpbridge.BrowserToolPrefix,
@@ -1833,6 +1838,20 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 			Executor: browserProv,
 		}); err != nil {
 			return nil, nil, err
+		}
+		if r.corePool != nil {
+			scopedBrowser, sbErr := mcpbridge.NewScopedNativeRouter(mcpbridge.ScopedNativeRouterOptions{
+				Router:          router,
+				ProviderName:    "browser",
+				AllowedPrefixes: []string{mcpbridge.BrowserToolPrefix},
+				SessionAllow: func(c context.Context, sessionID string) bool {
+					return !r.corePool.IsAutomationOriginatedSession(c, sessionID)
+				},
+			})
+			if sbErr != nil {
+				return nil, nil, sbErr
+			}
+			r.corePool.SetBrowserTools(scopedBrowser)
 		}
 	}
 
@@ -1858,6 +1877,17 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 		}); err != nil {
 			return nil, nil, err
 		}
+		if r.corePool != nil {
+			scopedComputer, scErr := mcpbridge.NewScopedNativeRouter(mcpbridge.ScopedNativeRouterOptions{
+				Router:          router,
+				ProviderName:    "computer",
+				AllowedPrefixes: []string{mcpbridge.ComputerToolPrefix},
+			})
+			if scErr != nil {
+				return nil, nil, scErr
+			}
+			r.corePool.SetComputerTools(scopedComputer)
+		}
 	}
 
 	if r.artifactTools != nil {
@@ -1867,6 +1897,17 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 			Executor: r.artifactTools,
 		}); err != nil {
 			return nil, nil, err
+		}
+		if r.corePool != nil {
+			scopedArtifact, saErr := mcpbridge.NewScopedNativeRouter(mcpbridge.ScopedNativeRouterOptions{
+				Router:          router,
+				ProviderName:    "artifacts",
+				AllowedPrefixes: []string{mcpbridge.ArtifactToolPrefix, mcpbridge.CommentToolPrefix},
+			})
+			if saErr != nil {
+				return nil, nil, saErr
+			}
+			r.corePool.SetArtifactTools(scopedArtifact)
 		}
 	}
 
@@ -1945,7 +1986,18 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 		_ = extPool.Close(context.Background())
 		return nil, nil, err
 	}
+	if r.corePool != nil {
+		r.corePool.SetComputerTokenAuth(srv)
+	}
 	return srv, extPool, nil
+}
+
+type nativeToolObserverFunc func(contracts.NativeToolEvent)
+
+func (f nativeToolObserverFunc) OnNativeToolEvent(ev contracts.NativeToolEvent) {
+	if f != nil {
+		f(ev)
+	}
 }
 
 type appComputerTurnStarter struct {

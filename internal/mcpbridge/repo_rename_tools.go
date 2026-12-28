@@ -7,14 +7,16 @@ import (
 	"fmt"
 	"strings"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // 编译期接口一致性断言。
 var (
-	_ contracts.MCPToolProvider = (*RepoRenameToolProvider)(nil)
-	_ contracts.MCPToolExecutor = (*RepoRenameToolProvider)(nil)
-	_ contracts.MCPToolRouter   = (*RepoRenameToolProvider)(nil)
+	_ contracts.MCPToolProvider       = (*RepoRenameToolProvider)(nil)
+	_ contracts.MCPToolExecutor       = (*RepoRenameToolProvider)(nil)
+	_ contracts.MCPToolRouter         = (*RepoRenameToolProvider)(nil)
+	_ contracts.BuiltinToolEnumerator = (*RepoRenameToolProvider)(nil)
 )
 
 // ==============================
@@ -71,6 +73,11 @@ func ProposeProjectRenameToolDef() contracts.MCPToolDefinition {
 		RequiresApproval: false,
 		Source:           "builtin",
 	}
+}
+
+// AllBuiltinToolDefinitions 返回第一方项目改名提案工具静态全集（无视会话开关与挂载状态）。
+func (p *RepoRenameToolProvider) AllBuiltinToolDefinitions() []contracts.MCPToolDefinition {
+	return []contracts.MCPToolDefinition{ProposeProjectRenameToolDef()}
 }
 
 // ListTools 仅当已鉴权 sessionID 具备可用条件（`project_rename` 开启、顶层主会话且有活跃挂载）时，
@@ -154,6 +161,20 @@ func (p *RepoRenameToolProvider) CallTool(ctx context.Context, req contracts.MCP
 
 	return contracts.MCPToolCallResult{
 		Content: "已向用户界面提交项目改名确认卡，等待用户确认后生效（未直接修改）。",
+		NativeProjection: &corev1.ToolInvocationMeta{
+			Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+			CanonicalName: ToolNameProposeProjectRename,
+			ServerId:      "verdor",
+			NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SESSION_META,
+			NativeAction:  "propose_rename",
+			Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+			Detail: &corev1.ToolInvocationMeta_SessionMeta{
+				SessionMeta: &corev1.SessionMetaToolDetail{
+					Action:       "propose_rename",
+					ProposedName: suggestedName,
+				},
+			},
+		},
 	}, nil
 }
 

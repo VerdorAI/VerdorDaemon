@@ -11,6 +11,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -520,6 +521,7 @@ func (p *DaemonCorePool) registerProjectMountApproval(
 	if actor != nil {
 		rec.TurnID = actor.ActiveTurnID()
 	}
+	execHandle := attachNativeExecutionToApproval(ctx, rec)
 
 	pending := &pendingProjectMountApproval{
 		approvalID:             approvalID,
@@ -577,6 +579,8 @@ func (p *DaemonCorePool) registerProjectMountApproval(
 						Title:           sessionRec.Title,
 					})
 				}
+				pa := rec.ToPendingProto()
+				nativetool.HydratePendingApprovalMeta(pa)
 				p.pushLiveFrameToParent(parentSessionID, &corev1.SessionServerFrame{
 					SessionId:       parentSessionID,
 					Seq:             0,
@@ -584,7 +588,7 @@ func (p *DaemonCorePool) registerProjectMountApproval(
 					TurnId:          rec.TurnID,
 					Event: &corev1.SessionServerFrame_ApprovalRequested{
 						ApprovalRequested: &corev1.ApprovalRequestedEvent{
-							Approval: rec.ToPendingProto(),
+							Approval: pa,
 						},
 					},
 				})
@@ -604,6 +608,7 @@ func (p *DaemonCorePool) registerProjectMountApproval(
 		}
 	}
 	if regErr != nil {
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		p.externalApprovals.Remove(approvalID)
 		return nil, nil, mapDomainError(regErr)
 	}
@@ -780,13 +785,16 @@ func (p *DaemonCorePool) waitProjectMountApprovalResult(
 	approvalID string,
 	resCh <-chan ProjectMountToolResult,
 ) (string, error) {
+	execHandle := contracts.NativeToolExecutionHandleFromContext(ctx)
 	select {
 	case res := <-resCh:
+		notifyNativeExecutionApprovalOutcome(execHandle, res.Approved)
 		if res.Err != nil {
 			return res.Output, res.Err
 		}
 		return res.Output, nil
 	case <-ctx.Done():
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(sessionID, approvalID, "request_project_mount canceled")
 			if isSubSession && parentSessionID != "" {

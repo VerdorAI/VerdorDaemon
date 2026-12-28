@@ -1,0 +1,248 @@
+syntax = "proto3";
+
+package verdor.core.v1;
+
+import "verdor/core/v1/browser.proto";
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
+
+// ToolOrigin classifies the authoritative ownership boundary of a tool call.
+enum ToolOrigin {
+  TOOL_ORIGIN_UNSPECIFIED = 0;
+  // Built-in tool owned by the underlying execution harness (e.g. read_file, bash, edit).
+  TOOL_ORIGIN_HARNESS_BUILTIN = 1;
+  // First-party Verdor native capability executed inside VerdorDaemon.
+  TOOL_ORIGIN_VERDOR_NATIVE = 2;
+  // Authorized Verdor open plugin AI tool (plugin__<plugin_id>__<tool>).
+  TOOL_ORIGIN_VERDOR_PLUGIN = 3;
+  // Managed or harness-attached external third-party MCP server tool.
+  TOOL_ORIGIN_EXTERNAL_MCP = 4;
+}
+
+// NativeToolDomain enumerates first-party Verdor built-in capability domains.
+enum NativeToolDomain {
+  NATIVE_TOOL_DOMAIN_UNSPECIFIED = 0;
+  NATIVE_TOOL_DOMAIN_BROWSER = 1;
+  NATIVE_TOOL_DOMAIN_ARTIFACT = 2;
+  NATIVE_TOOL_DOMAIN_COMMENT = 3;
+  NATIVE_TOOL_DOMAIN_COMPUTER = 4;
+  NATIVE_TOOL_DOMAIN_SUBSESSION = 5;
+  NATIVE_TOOL_DOMAIN_WORKSPACE_MOUNT = 6;
+  NATIVE_TOOL_DOMAIN_AUTOMATION = 7;
+  NATIVE_TOOL_DOMAIN_SKILL = 8;
+  NATIVE_TOOL_DOMAIN_SESSION_META = 9;
+}
+
+// NativeToolPhase tracks authoritative execution lifecycle emitted by Daemon.
+enum NativeToolPhase {
+  NATIVE_TOOL_PHASE_UNSPECIFIED = 0;
+  NATIVE_TOOL_PHASE_PREPARING = 1;
+  NATIVE_TOOL_PHASE_RUNNING = 2;
+  NATIVE_TOOL_PHASE_WAITING_APPROVAL = 3;
+  NATIVE_TOOL_PHASE_WAITING_HUMAN = 4;
+  NATIVE_TOOL_PHASE_SUCCEEDED = 5;
+  NATIVE_TOOL_PHASE_FAILED = 6;
+  NATIVE_TOOL_PHASE_DENIED = 7;
+  NATIVE_TOOL_PHASE_CANCELLED = 8;
+}
+
+enum BrowserToolAction {
+  BROWSER_TOOL_ACTION_UNSPECIFIED = 0;
+  BROWSER_TOOL_ACTION_LIST_TABS = 1;
+  BROWSER_TOOL_ACTION_OPEN = 2;
+  BROWSER_TOOL_ACTION_NAVIGATE = 3;
+  BROWSER_TOOL_ACTION_SNAPSHOT = 4;
+  BROWSER_TOOL_ACTION_CLICK = 5;
+  BROWSER_TOOL_ACTION_HOVER = 6;
+  BROWSER_TOOL_ACTION_DRAG = 7;
+  BROWSER_TOOL_ACTION_FILL = 8;
+  BROWSER_TOOL_ACTION_SELECT = 9;
+  BROWSER_TOOL_ACTION_UPLOAD_FILE = 10;
+  BROWSER_TOOL_ACTION_PRESS = 11;
+  BROWSER_TOOL_ACTION_SCROLL = 12;
+  BROWSER_TOOL_ACTION_HANDLE_DIALOG = 13;
+  BROWSER_TOOL_ACTION_TEMPORARY_RELEASE = 14;
+  BROWSER_TOOL_ACTION_WAIT = 15;
+  BROWSER_TOOL_ACTION_SCREENSHOT = 16;
+  BROWSER_TOOL_ACTION_CONSOLE = 17;
+  BROWSER_TOOL_ACTION_NETWORK = 18;
+  BROWSER_TOOL_ACTION_CLOSE_TAB = 19;
+  BROWSER_TOOL_ACTION_EVALUATE = 20;
+  BROWSER_TOOL_ACTION_CDP_COMMAND = 21;
+}
+
+message BrowserToolDetail {
+  BrowserToolAction action = 1;
+  string tab_id = 2;
+  string display_host = 3;
+  string page_title = 4;
+  string url_summary = 5;
+  string target_label = 6;
+  BrowserControlState control_state = 7;
+  string release_reason = 8;
+  string error_code = 9;
+  bool has_screenshot = 10;
+  uint32 tab_count = 11;
+  uint64 control_epoch = 12;
+  string sub_action = 13;
+  bool preview_only = 14;
+}
+
+enum ArtifactToolAction {
+  ARTIFACT_TOOL_ACTION_UNSPECIFIED = 0;
+  ARTIFACT_TOOL_ACTION_CREATE = 1;
+  ARTIFACT_TOOL_ACTION_UPDATE = 2;
+  ARTIFACT_TOOL_ACTION_IMPORT = 3;
+  ARTIFACT_TOOL_ACTION_READ = 4;
+  ARTIFACT_TOOL_ACTION_LIST = 5;
+  ARTIFACT_TOOL_ACTION_DELETE = 6;
+  ARTIFACT_TOOL_ACTION_VERSIONS = 7;
+  ARTIFACT_TOOL_ACTION_RESTORE = 8;
+  ARTIFACT_TOOL_ACTION_LIST_TYPES = 9;
+  ARTIFACT_TOOL_ACTION_READ_TYPE = 10;
+}
+
+message ArtifactToolDetail {
+  ArtifactToolAction action = 1;
+  string artifact_id = 2;
+  string title = 3;
+  string type_name = 4;
+  uint64 version = 5;
+  uint64 base_version = 6;
+  uint32 file_count = 7;
+  uint32 changed_paths_count = 8;
+  bool conflict = 9;
+  uint64 latest_version = 10;
+  string note = 11;
+  string linked_mount_id = 12;
+  string linked_relative_path = 13;
+  uint64 restored_from_version = 14;
+  bool deleted = 15;
+  bool is_new_artifact = 16;
+}
+
+enum CommentToolAction {
+  COMMENT_TOOL_ACTION_UNSPECIFIED = 0;
+  COMMENT_TOOL_ACTION_READ = 1;
+  COMMENT_TOOL_ACTION_REPLY = 2;
+  COMMENT_TOOL_ACTION_RESOLVE = 3;
+}
+
+message CommentToolDetail {
+  CommentToolAction action = 1;
+  string artifact_id = 2;
+  string file_path = 3;
+  string thread_id = 4;
+  bool resolved = 5;
+  uint32 comment_count = 6;
+  string target_kind = 7;
+  string target_id = 8;
+  uint32 line_number = 9;
+}
+
+enum ComputerToolAction {
+  COMPUTER_TOOL_ACTION_UNSPECIFIED = 0;
+  COMPUTER_TOOL_ACTION_STATUS = 1;
+  COMPUTER_TOOL_ACTION_LIST_WINDOWS = 2;
+  COMPUTER_TOOL_ACTION_SELECT_WINDOW = 3;
+  COMPUTER_TOOL_ACTION_OPEN_APP = 4;
+  COMPUTER_TOOL_ACTION_OBSERVE = 5;
+  COMPUTER_TOOL_ACTION_ACT = 6;
+  COMPUTER_TOOL_ACTION_RELEASE = 7;
+}
+
+// ComputerToolDetail strictly enforces design/0062 C5 redaction:
+// zero screen text, zero keystrokes/input values, zero coordinates, zero images,
+// and app_display_name MUST come strictly from OS/Desktop confirmed app_name (never raw window_title).
+message ComputerToolDetail {
+  ComputerToolAction action = 1;
+  string act_category = 2;
+  string app_display_name = 3;
+  string delivery = 4;
+  bool redacted = 5;
+}
+
+message SubsessionToolDetail {
+  string action = 1;
+  string target_session_id = 2;
+  string title = 3;
+  string provider_id = 4;
+  string model_id = 5;
+  bool isolated_worktree = 6;
+  string subsession_state = 7;
+  bool handover_to_user = 8;
+  uint32 item_count = 9;
+}
+
+message WorkspaceMountToolDetail {
+  string action = 1;
+  string workspace_name = 2;
+  repeated string repo_display_names = 3;
+  uint32 total_item_count = 4;
+  string branch_summary = 5;
+}
+
+message AutomationToolDetail {
+  string action = 1;
+  string schedule_id = 2;
+  string title = 3;
+  string run_id = 4;
+  string status = 5;
+  string trigger_kind = 6;
+}
+
+message SkillToolDetail {
+  string action = 1;
+  string skill_name = 2;
+  uint32 skill_count = 3;
+}
+
+message SessionMetaToolDetail {
+  string action = 1;
+  repeated string tag_names = 2;
+  string proposed_name = 3;
+  string worktree_action = 4;
+  string sub_action = 5;
+}
+
+message PluginToolDetail {
+  string plugin_id = 1;
+  string plugin_display_name = 2;
+  string tool_name = 3;
+  bool requires_approval = 4;
+}
+
+// ToolInvocationMeta is the single authoritative typed projection attached to tool events,
+// persisted content blocks, and pending approvals. Max serialized size <= 16 KiB.
+message ToolInvocationMeta {
+  ToolOrigin origin = 1;
+  string canonical_name = 2;
+  string server_id = 3;
+  NativeToolDomain native_domain = 4;
+  string native_action = 5;
+  string native_execution_id = 6;
+  NativeToolPhase phase = 7;
+  bool synthetic = 8;
+
+  oneof detail {
+    BrowserToolDetail browser = 20;
+    ArtifactToolDetail artifact = 21;
+    CommentToolDetail comment = 22;
+    ComputerToolDetail computer = 23;
+    SubsessionToolDetail subsession = 24;
+    WorkspaceMountToolDetail workspace_mount = 25;
+    AutomationToolDetail automation = 26;
+    SkillToolDetail skill = 27;
+    SessionMetaToolDetail session_meta = 28;
+    PluginToolDetail plugin = 29;
+  }
+}
+
+// NativeToolUpdatedEvent streams discrete mid-execution phase transitions and authoritative
+// typed projections before the external harness emits ToolCallCompleted.
+message NativeToolUpdatedEvent {
+  string tool_call_id = 1;
+  string native_execution_id = 2;
+  string subagent_id = 3;
+  ToolInvocationMeta tool_meta = 4;
+}

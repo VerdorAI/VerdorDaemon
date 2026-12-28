@@ -177,7 +177,34 @@ func isSyntheticExternalToolCallID(id string) bool {
 		strings.HasPrefix(trimmed, "tc_plg_") ||
 		strings.HasPrefix(trimmed, "tc_pm_") ||
 		strings.HasPrefix(trimmed, "tc_spawn_") ||
+		strings.HasPrefix(trimmed, "tc_newsess_") ||
 		strings.HasPrefix(trimmed, "tc_ext_")
+}
+
+// attachNativeExecutionToApproval 从 ctx 提取当前工具执行的 [contracts.NativeToolExecutionHandle]，
+// 将执行现场 ID 写入 ApprovalRecord 并立即报告 WAITING_APPROVAL 阶段跃迁（design/0093 §工作方式.5.2）。
+func attachNativeExecutionToApproval(ctx context.Context, rec *contracts.ApprovalRecord) contracts.NativeToolExecutionHandle {
+	h := contracts.NativeToolExecutionHandleFromContext(ctx)
+	if h == nil {
+		return nil
+	}
+	if rec != nil && strings.TrimSpace(rec.NativeExecutionID) == "" {
+		rec.NativeExecutionID = h.ExecutionID()
+	}
+	h.UpdatePhase(corev1.NativeToolPhase_NATIVE_TOOL_PHASE_WAITING_APPROVAL, nil)
+	return h
+}
+
+// notifyNativeExecutionApprovalOutcome 在内部审批裁决返回后将执行现场阶段更新为 RUNNING（批准）或 DENIED（拒绝）。
+func notifyNativeExecutionApprovalOutcome(h contracts.NativeToolExecutionHandle, approved bool) {
+	if h == nil {
+		return
+	}
+	if approved {
+		h.UpdatePhase(corev1.NativeToolPhase_NATIVE_TOOL_PHASE_RUNNING, nil)
+	} else {
+		h.UpdatePhase(corev1.NativeToolPhase_NATIVE_TOOL_PHASE_DENIED, nil)
+	}
 }
 
 // reconcileExternalApprovalToolCallID 在 Actor 单协程内将缺失或合成占位 ToolCallID 回溯为
@@ -185,6 +212,24 @@ func isSyntheticExternalToolCallID(id string) bool {
 func (a *SessionActor) reconcileExternalApprovalToolCallID(rec *contracts.ApprovalRecord) {
 	if a == nil || rec == nil {
 		return
+	}
+	// 优先级 0（O(1) 精确回溯）：优先依据执行现场 NativeExecutionID 命中双平面归并池，
+	// 免疫 displayInputJSON 参数改写与并发同名冲突，并精确恢复子代理归属（design/0093 §工作方式.5.2）。
+	if strings.TrimSpace(rec.NativeExecutionID) != "" && a.nativeTools != nil {
+		if tcID, subID, subTitle, ok := a.nativeTools.ToolCallSlotForExec(rec.NativeExecutionID); ok && tcID != "" {
+			rec.ToolCallID = tcID
+			if rec.SubagentID == "" && subID != "" {
+				rec.SubagentID = subID
+			}
+			if rec.SubagentTitle == "" && subTitle != "" {
+				rec.SubagentTitle = subTitle
+			}
+			if a.boundApprovalToolCallIDs == nil {
+				a.boundApprovalToolCallIDs = make(map[string]string)
+			}
+			a.boundApprovalToolCallIDs[rec.ApprovalID] = tcID
+			return
+		}
 	}
 	if !isSyntheticExternalToolCallID(rec.ToolCallID) {
 		return

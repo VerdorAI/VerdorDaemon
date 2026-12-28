@@ -253,6 +253,8 @@ type SessionActor struct {
 	wakeDispatchCh         chan wakeTurnDispatchResult      // 乐观落库回合的后台异步唤醒完成回投通道
 	extApprovalCh          chan externalApprovalRequest     // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
 	extApprovalResolvedCh  chan externalApprovalResolvedReq // 外部工具审批断线取消后向 Actor 写回结束帧的通道
+	nativeToolCh           chan contracts.NativeToolEvent   // mcpbridge.Router 执行现场无锁异步旁路事件通道（容量 256，design/0093）
+	nativeTools            *nativeToolCorrelator            // 单回合有界的父主线与外部子代理统一双平面归并池（仅由 Actor 主循环读写）
 	turnEndArchiveCh       chan scheduleTurnEndArchiveReq   // 串行登记回合结束自动归档预约的通道（design/0042 §6）
 	sysNoticeCh           chan systemNoticeReq             // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
 	subStateCh            chan subSessionStateSyncReq      // 串行同步更新子会话私有状态与镜像的通道
@@ -480,6 +482,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		wakeDispatchCh:                make(chan wakeTurnDispatchResult, 4),
 		extApprovalCh:                 make(chan externalApprovalRequest, 32),
 		extApprovalResolvedCh:         make(chan externalApprovalResolvedReq, 32),
+		nativeToolCh:                  make(chan contracts.NativeToolEvent, nativeToolChannelCapacity),
+		nativeTools:                   newNativeToolCorrelator(),
 		turnEndArchiveCh:              make(chan scheduleTurnEndArchiveReq, 8),
 		sysNoticeCh:                   make(chan systemNoticeReq, 32),
 		subStateCh:                    make(chan subSessionStateSyncReq, 32),
@@ -1960,6 +1964,9 @@ func (a *SessionActor) loop() {
 		a.endComputerTurn(context.Background(), a.activeComputerTurnID, "actor_closed")
 		a.standbyBrowserTurn(context.Background(), "actor_closed")
 		a.releaseArtifactTurnLocks("", "actor_closed")
+		if a.nativeTools != nil {
+			a.nativeTools.Reset()
+		}
 		a.stopWorkspaceSyncTimer()
 		a.finishReopenWaiter()
 		a.shutdownBgQueueInLoop()
@@ -2008,9 +2015,14 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 		case req := <-a.cmdResultCh:
 			resp, err := a.handleGetCommandResult(req.ctx, req.cmdID)
 			req.respCh <- cmdResultQueryResp{resp: resp, err: err}
+		case ev := <-a.nativeToolCh:
+			a.handleNativeToolEvent(ev)
 		case req := <-a.extApprovalCh:
+			// 因果排空屏障：先排空 nativeToolCh 再登记审批，确保 NativeToolStarted 恒先于关联审批消费（design/0093 §工作方式.1.1）。
+			a.drainNativeToolChannel()
 			req.respCh <- a.handleExternalApproval(req.ctx, req.rec)
 		case req := <-a.extApprovalResolvedCh:
+			a.drainNativeToolChannel()
 			req.respCh <- a.handleExternalApprovalResolved(req)
 		case req := <-a.turnEndArchiveCh:
 			req.respCh <- a.handleScheduleTurnEndArchive(req)
@@ -2029,6 +2041,7 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 			}
 			a.fanoutLiveFrame(frame)
 		case env := <-a.harnessEvents:
+			a.drainNativeToolChannel()
 			if env.segmentID == a.activeSegmentID && env.gen == a.harnessGen {
 				if env.closed {
 					a.handleHarnessStreamClosed(env.gen)
@@ -2039,8 +2052,10 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 		case req := <-a.attachHarnessCh:
 			a.handleAttachHarness(req)
 		case req := <-a.hibernateCh:
+			a.drainNativeToolChannel()
 			req.respCh <- a.handleHibernateIfIdle(req)
 		case req := <-a.evictActorCh:
+			a.drainNativeToolChannel()
 			req.respCh <- a.handleTryMarkEvicting(req)
 		case req := <-a.sessionSnapshotCh:
 			a.handleSessionSnapshot(req)

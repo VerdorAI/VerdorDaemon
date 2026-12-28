@@ -190,11 +190,20 @@ func TestBambooSessionComputerTurnIsolationAndImageStrip(t *testing.T) {
 	}
 
 	llm := &scriptComputerClient{}
+	scopedComputer, err := mcpbridge.NewScopedNativeRouter(mcpbridge.ScopedNativeRouterOptions{
+		Router:          router,
+		AllowedPrefixes: []string{mcpbridge.ComputerToolPrefix},
+	})
+	if err != nil {
+		t.Fatalf("NewScopedNativeRouter: %v", err)
+	}
 	// 特意使用 "default" 权限模式，确保不会因缺 yolo 而向 Daemon 抛出 ApprovalRequested 阻塞或泄漏入参。
 	sess := newBambooSession(mgr, func(platformai.ResolvedModelTarget) (bamboo.BambooClient, error) {
 		return llm, nil
 	}, contracts.OpenSessionOptions{
-		SessionID: binding.SessionID,
+		SessionID:         binding.SessionID,
+		ComputerTools:     scopedComputer,
+		ComputerTokenAuth: srv,
 	}, "openai", "gpt-4.1", "", "default")
 	defer func() { _ = sess.Close(context.Background()) }()
 

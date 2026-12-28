@@ -6,13 +6,15 @@ import (
 	"fmt"
 	"strings"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // 编译期接口一致性断言。
 var (
-	_ contracts.MCPToolProvider = (*SkillToolProvider)(nil)
-	_ contracts.MCPToolExecutor = (*SkillToolProvider)(nil)
+	_ contracts.MCPToolProvider       = (*SkillToolProvider)(nil)
+	_ contracts.MCPToolExecutor       = (*SkillToolProvider)(nil)
+	_ contracts.BuiltinToolEnumerator = (*SkillToolProvider)(nil)
 )
 
 // ==============================
@@ -61,6 +63,12 @@ func NewSkillToolProvider(registry contracts.SkillRegistry, resolver SessionCont
 		registry: registry,
 		resolver: resolver,
 	}, nil
+}
+
+// AllBuiltinToolDefinitions 返回全部 2 项第一方 Skill 内置工具静态全集。
+func (p *SkillToolProvider) AllBuiltinToolDefinitions() []contracts.MCPToolDefinition {
+	defs, _ := p.ListTools(context.Background(), "")
+	return defs
 }
 
 // ListTools 返回 `verdor_list_skills` 与 `verdor_read_skill` 两个内置工具定义。
@@ -164,6 +172,20 @@ func (p *SkillToolProvider) handleListSkills(ctx context.Context, sessionID stri
 	return contracts.MCPToolCallResult{
 		Content: string(raw),
 		IsError: false,
+		NativeProjection: &corev1.ToolInvocationMeta{
+			Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+			CanonicalName: ToolNameListSkills,
+			ServerId:      "verdor",
+			NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SKILL,
+			NativeAction:  "list",
+			Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+			Detail: &corev1.ToolInvocationMeta_Skill{
+				Skill: &corev1.SkillToolDetail{
+					Action:     "list",
+					SkillCount: uint32(len(items)),
+				},
+			},
+		},
 	}, nil
 }
 
@@ -207,5 +229,19 @@ func (p *SkillToolProvider) handleReadSkill(ctx context.Context, sessionID, argu
 	return contracts.MCPToolCallResult{
 		Content: string(raw),
 		IsError: false,
+		NativeProjection: &corev1.ToolInvocationMeta{
+			Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+			CanonicalName: ToolNameReadSkill,
+			ServerId:      "verdor",
+			NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SKILL,
+			NativeAction:  "read",
+			Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+			Detail: &corev1.ToolInvocationMeta_Skill{
+				Skill: &corev1.SkillToolDetail{
+					Action:    "read",
+					SkillName: res.Name,
+				},
+			},
+		},
 	}, nil
 }

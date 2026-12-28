@@ -49,9 +49,10 @@ type AutomationToolProvider struct {
 }
 
 var (
-	_ contracts.MCPToolProvider = (*AutomationToolProvider)(nil)
-	_ contracts.MCPToolExecutor = (*AutomationToolProvider)(nil)
-	_ contracts.MCPToolRouter   = (*AutomationToolProvider)(nil)
+	_ contracts.MCPToolProvider       = (*AutomationToolProvider)(nil)
+	_ contracts.MCPToolExecutor       = (*AutomationToolProvider)(nil)
+	_ contracts.MCPToolRouter         = (*AutomationToolProvider)(nil)
+	_ contracts.BuiltinToolEnumerator = (*AutomationToolProvider)(nil)
 )
 
 // NewAutomationToolProvider 构造自动化聊天管理工具提供者。
@@ -65,6 +66,16 @@ func NewAutomationToolProvider(opts AutomationToolProviderOptions) (*AutomationT
 		resolveScope: opts.ResolveScope,
 		authorizer:   opts.Authorizer,
 	}, nil
+}
+
+// AllBuiltinToolDefinitions 返回全部 7 项第一方自动化管理内置工具静态全集（无视子会话/自动化起源裁剪）。
+func (p *AutomationToolProvider) AllBuiltinToolDefinitions() []contracts.MCPToolDefinition {
+	readDefs := automationReadToolDefs()
+	writeDefs := automationWriteToolDefs()
+	out := make([]contracts.MCPToolDefinition, 0, len(readDefs)+len(writeDefs))
+	out = append(out, readDefs...)
+	out = append(out, writeDefs...)
+	return out
 }
 
 // ListTools 按调用会话的层级与起源动态返回允许的自动化工具集合；
@@ -175,7 +186,15 @@ func (p *AutomationToolProvider) ensureMutationAllowedAndApproved(
 		if strings.TrimSpace(reason) == "" {
 			reason = "用户未批准该自动化操作"
 		}
-		return false, toolErrorResult(reason), nil
+		denied := toolErrorResult(reason)
+		denied.NativeProjection = &corev1.ToolInvocationMeta{
+			Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+			CanonicalName: toolName,
+			ServerId:      "verdor",
+			NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_AUTOMATION,
+			Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_DENIED,
+		}
+		return false, denied, nil
 	}
 	return true, contracts.MCPToolCallResult{}, nil
 }
@@ -225,7 +244,12 @@ func (p *AutomationToolProvider) handleListAutomations(ctx context.Context, sess
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return protoJSONResult(resp)
+	res, mErr := protoJSONResult(resp)
+	res.NativeProjection = buildAutomationProjection(ToolNameListAutomations, "list", &corev1.AutomationToolDetail{
+		Action:      "list",
+		TriggerKind: strings.ToLower(strings.TrimSpace(args.TriggerKind)),
+	})
+	return res, mErr
 }
 
 func (p *AutomationToolProvider) handleGetAutomation(ctx context.Context, sessionID, argsJSON string) (contracts.MCPToolCallResult, error) {
@@ -242,7 +266,16 @@ func (p *AutomationToolProvider) handleGetAutomation(ctx context.Context, sessio
 	if scopeErr := p.checkScheduleInScope(ctx, sessionID, resp.GetSchedule()); scopeErr != nil {
 		return toolErrorResult(scopeErr.Error()), nil
 	}
-	return protoJSONResult(resp)
+	res, mErr := protoJSONResult(resp)
+	sc := resp.GetSchedule()
+	res.NativeProjection = buildAutomationProjection(ToolNameGetAutomation, "get", &corev1.AutomationToolDetail{
+		Action:      "get",
+		ScheduleId:  sc.GetScheduleId(),
+		Title:       sc.GetTitle(),
+		TriggerKind: formatTriggerKindShort(sc.GetTriggerKind()),
+		Status:      automationScheduleStatus(sc),
+	})
+	return res, mErr
 }
 
 func (p *AutomationToolProvider) handleListAutomationRuns(ctx context.Context, sessionID, argsJSON string) (contracts.MCPToolCallResult, error) {
@@ -254,11 +287,14 @@ func (p *AutomationToolProvider) handleListAutomationRuns(ctx context.Context, s
 	if err := unmarshalOptionalJSON(argsJSON, &args); err != nil {
 		return toolErrorResult("参数解析失败: " + err.Error()), nil
 	}
+	var schedTitle, trigKind string
 	if sid := strings.TrimSpace(args.ScheduleID); sid != "" {
 		if g, gErr := p.svc.GetAutomation(ctx, &corev1.GetAutomationRequest{ScheduleId: sid}); gErr == nil {
 			if scopeErr := p.checkScheduleInScope(ctx, sessionID, g.GetSchedule()); scopeErr != nil {
 				return toolErrorResult(scopeErr.Error()), nil
 			}
+			schedTitle = g.GetSchedule().GetTitle()
+			trigKind = formatTriggerKindShort(g.GetSchedule().GetTriggerKind())
 		}
 	}
 	resp, err := p.svc.ListAutomationRuns(ctx, &corev1.ListAutomationRunsRequest{
@@ -269,7 +305,14 @@ func (p *AutomationToolProvider) handleListAutomationRuns(ctx context.Context, s
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return protoJSONResult(resp)
+	res, mErr := protoJSONResult(resp)
+	res.NativeProjection = buildAutomationProjection(ToolNameListAutomationRuns, "list_runs", &corev1.AutomationToolDetail{
+		Action:      "list_runs",
+		ScheduleId:  strings.TrimSpace(args.ScheduleID),
+		Title:       schedTitle,
+		TriggerKind: trigKind,
+	})
+	return res, mErr
 }
 
 func (p *AutomationToolProvider) handleCreateAutomation(ctx context.Context, sessionID, argsJSON string) (contracts.MCPToolCallResult, error) {
@@ -312,7 +355,16 @@ func (p *AutomationToolProvider) handleCreateAutomation(ctx context.Context, ses
 	sanitized := &corev1.CreateAutomationResponse{
 		Schedule: resp.GetSchedule(),
 	}
-	return protoJSONResult(sanitized)
+	res, mErr := protoJSONResult(sanitized)
+	sc := resp.GetSchedule()
+	res.NativeProjection = buildAutomationProjection(ToolNameCreateAutomation, "create", &corev1.AutomationToolDetail{
+		Action:      "create",
+		ScheduleId:  sc.GetScheduleId(),
+		Title:       sc.GetTitle(),
+		TriggerKind: formatTriggerKindShort(sc.GetTriggerKind()),
+		Status:      automationScheduleStatus(sc),
+	})
+	return res, mErr
 }
 
 func (p *AutomationToolProvider) handleUpdateAutomation(ctx context.Context, sessionID, argsJSON string) (contracts.MCPToolCallResult, error) {
@@ -353,7 +405,16 @@ func (p *AutomationToolProvider) handleUpdateAutomation(ctx context.Context, ses
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return protoJSONResult(resp)
+	res, mErr := protoJSONResult(resp)
+	sc := resp.GetSchedule()
+	res.NativeProjection = buildAutomationProjection(ToolNameUpdateAutomation, "update", &corev1.AutomationToolDetail{
+		Action:      "update",
+		ScheduleId:  sc.GetScheduleId(),
+		Title:       sc.GetTitle(),
+		TriggerKind: formatTriggerKindShort(sc.GetTriggerKind()),
+		Status:      automationScheduleStatus(sc),
+	})
+	return res, mErr
 }
 
 func (p *AutomationToolProvider) handleDeleteAutomation(ctx context.Context, sessionID, argsJSON string) (contracts.MCPToolCallResult, error) {
@@ -364,30 +425,41 @@ func (p *AutomationToolProvider) handleDeleteAutomation(ctx context.Context, ses
 	if err := unmarshalOptionalJSON(argsJSON, &args); err != nil {
 		return toolErrorResult("参数解析失败: " + err.Error()), nil
 	}
-	title := strings.TrimSpace(args.ScheduleID)
-	if g, gErr := p.svc.GetAutomation(ctx, &corev1.GetAutomationRequest{ScheduleId: title}); gErr == nil {
+	schedID := strings.TrimSpace(args.ScheduleID)
+	title := schedID
+	trigKind := ""
+	if g, gErr := p.svc.GetAutomation(ctx, &corev1.GetAutomationRequest{ScheduleId: schedID}); gErr == nil {
 		if scopeErr := p.checkScheduleInScope(ctx, sessionID, g.GetSchedule()); scopeErr != nil {
 			return toolErrorResult(scopeErr.Error()), nil
 		}
 		if g.GetSchedule().GetTitle() != "" {
 			title = g.GetSchedule().GetTitle()
 		}
+		trigKind = formatTriggerKindShort(g.GetSchedule().GetTriggerKind())
 	}
 
-	summary := fmt.Sprintf("删除自动化计划「%s」(%s)", title, strings.TrimSpace(args.ScheduleID))
+	summary := fmt.Sprintf("删除自动化计划「%s」(%s)", title, schedID)
 	ok, denied, authErr := p.ensureMutationAllowedAndApproved(ctx, sessionID, ToolNameDeleteAutomation, summary, argsJSON, args.ExpectedRevision)
 	if authErr != nil || !ok {
 		return denied, authErr
 	}
 
 	resp, err := p.svc.DeleteAutomation(ctx, &corev1.DeleteAutomationRequest{
-		ScheduleId:       strings.TrimSpace(args.ScheduleID),
+		ScheduleId:       schedID,
 		ExpectedRevision: args.ExpectedRevision,
 	})
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return protoJSONResult(resp)
+	res, mErr := protoJSONResult(resp)
+	res.NativeProjection = buildAutomationProjection(ToolNameDeleteAutomation, "delete", &corev1.AutomationToolDetail{
+		Action:      "delete",
+		ScheduleId:  schedID,
+		Title:       title,
+		TriggerKind: trigKind,
+		Status:      "deleted",
+	})
+	return res, mErr
 }
 
 func (p *AutomationToolProvider) handleRunAutomation(ctx context.Context, sessionID, argsJSON string) (contracts.MCPToolCallResult, error) {
@@ -401,6 +473,7 @@ func (p *AutomationToolProvider) handleRunAutomation(ctx context.Context, sessio
 	}
 	schedID := strings.TrimSpace(args.ScheduleID)
 	title := schedID
+	trigKind := ""
 	if g, gErr := p.svc.GetAutomation(ctx, &corev1.GetAutomationRequest{ScheduleId: schedID}); gErr == nil {
 		if scopeErr := p.checkScheduleInScope(ctx, sessionID, g.GetSchedule()); scopeErr != nil {
 			return toolErrorResult(scopeErr.Error()), nil
@@ -408,6 +481,7 @@ func (p *AutomationToolProvider) handleRunAutomation(ctx context.Context, sessio
 		if g.GetSchedule().GetTitle() != "" {
 			title = g.GetSchedule().GetTitle()
 		}
+		trigKind = formatTriggerKindShort(g.GetSchedule().GetTriggerKind())
 	}
 
 	summary := fmt.Sprintf("立即测试运行自动化计划「%s」(%s)（将发起一次真实模型回合调用）", title, schedID)
@@ -424,7 +498,22 @@ func (p *AutomationToolProvider) handleRunAutomation(ctx context.Context, sessio
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	return protoJSONResult(resp)
+	res, mErr := protoJSONResult(resp)
+	runStatus := ""
+	runID := ""
+	if run := resp.GetRun(); run != nil {
+		runID = run.GetRunId()
+		runStatus = strings.ToLower(strings.TrimPrefix(run.GetState().String(), "AUTOMATION_RUN_STATE_"))
+	}
+	res.NativeProjection = buildAutomationProjection(ToolNameRunAutomation, "run", &corev1.AutomationToolDetail{
+		Action:      "run",
+		ScheduleId:  schedID,
+		Title:       title,
+		RunId:       runID,
+		Status:      runStatus,
+		TriggerKind: trigKind,
+	})
+	return res, mErr
 }
 
 // ==============================
@@ -569,6 +658,43 @@ func fallbackLabel(val, fallback string) string {
 		return strings.TrimSpace(val)
 	}
 	return fallback
+}
+
+func buildAutomationProjection(canonicalName, action string, detail *corev1.AutomationToolDetail) *corev1.ToolInvocationMeta {
+	return &corev1.ToolInvocationMeta{
+		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+		CanonicalName: canonicalName,
+		ServerId:      "verdor",
+		NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_AUTOMATION,
+		NativeAction:  action,
+		Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+		Detail:        &corev1.ToolInvocationMeta_Automation{Automation: detail},
+	}
+}
+
+func formatTriggerKindShort(k corev1.AutomationTriggerKind) string {
+	switch k {
+	case corev1.AutomationTriggerKind_AUTOMATION_TRIGGER_KIND_TIME:
+		return "time"
+	case corev1.AutomationTriggerKind_AUTOMATION_TRIGGER_KIND_MANUAL:
+		return "manual"
+	case corev1.AutomationTriggerKind_AUTOMATION_TRIGGER_KIND_GIT:
+		return "git"
+	case corev1.AutomationTriggerKind_AUTOMATION_TRIGGER_KIND_WEBHOOK:
+		return "webhook"
+	default:
+		return ""
+	}
+}
+
+func automationScheduleStatus(sc *corev1.AutomationSchedule) string {
+	if sc == nil {
+		return ""
+	}
+	if sc.GetEnabled() {
+		return "enabled"
+	}
+	return "paused"
 }
 
 func automationReadToolDefs() []contracts.MCPToolDefinition {

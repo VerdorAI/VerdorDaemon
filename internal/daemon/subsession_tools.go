@@ -1077,6 +1077,7 @@ func (p *DaemonCorePool) executeSpawnSubSessionWithApproval(
 	if parentActor != nil {
 		rec.TurnID = parentActor.ActiveTurnID()
 	}
+	execHandle := attachNativeExecutionToApproval(ctx, rec)
 
 	pending := &pendingSpawnSubSessionApproval{
 		approvalID:      approvalID,
@@ -1114,14 +1115,17 @@ func (p *DaemonCorePool) executeSpawnSubSessionWithApproval(
 		ExpandsParentScope: true,
 	})
 	if regErr != nil {
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		p.externalApprovals.Remove(approvalID)
 		return "", mapDomainError(regErr)
 	}
 
 	select {
 	case res := <-pending.resultCh:
+		notifyNativeExecutionApprovalOutcome(execHandle, res.err == nil)
 		return res.output, res.err
 	case <-ctx.Done():
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(parentRec.SessionID, approvalID, "spawn_subsession approval canceled")
 		}

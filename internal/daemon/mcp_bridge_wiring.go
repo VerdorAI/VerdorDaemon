@@ -11,6 +11,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -34,9 +35,40 @@ type DaemonMCPToolAdapter struct {
 	repoRenameTools contracts.MCPToolRouter // 可选内建项目改名提案工具路由器（由装配层注入，跨层零反向依赖）
 }
 
-var _ contracts.MCPToolProvider = (*DaemonMCPToolAdapter)(nil)
-var _ contracts.MCPToolExecutor = (*DaemonMCPToolAdapter)(nil)
-var _ contracts.MCPToolRouter = (*DaemonMCPToolAdapter)(nil)
+var (
+	_ contracts.MCPToolProvider       = (*DaemonMCPToolAdapter)(nil)
+	_ contracts.MCPToolExecutor       = (*DaemonMCPToolAdapter)(nil)
+	_ contracts.MCPToolRouter         = (*DaemonMCPToolAdapter)(nil)
+	_ contracts.BuiltinToolEnumerator = (*DaemonMCPToolAdapter)(nil)
+)
+
+// AllBuiltinToolDefinitions 静态枚举 DaemonMCPToolAdapter 托管的全部 11 项第一方内置工具定义
+// （WorkspaceMount 2 项 + SubSession 8 项 + SessionArchive 1 项），无视会话项目/层级/自动化裁剪（design/0093）。
+func (a *DaemonMCPToolAdapter) AllBuiltinToolDefinitions() []contracts.MCPToolDefinition {
+	listReposSpec := BuiltinListRegisteredReposToolSpec()
+	mountSpec := BuiltinProjectMountToolSpec()
+	subDefs := BuiltinSubSessionMCPToolDefs()
+	out := make([]contracts.MCPToolDefinition, 0, 3+len(subDefs))
+	out = append(out,
+		contracts.MCPToolDefinition{
+			Name:             ToolNameListRegisteredRepos,
+			Description:      listReposSpec.Description,
+			InputSchemaJSON:  listReposSpec.InputSchemaJSON,
+			RequiresApproval: false,
+			Source:           "builtin",
+		},
+		contracts.MCPToolDefinition{
+			Name:             ToolNameRequestProjectMount,
+			Description:      mountSpec.Description,
+			InputSchemaJSON:  mountSpec.InputSchemaJSON,
+			RequiresApproval: true,
+			Source:           "builtin",
+		},
+	)
+	out = append(out, subDefs...)
+	out = append(out, BuiltinSessionArchiveMCPToolDef())
+	return out
+}
 
 // NewDaemonMCPToolAdapter 创建绑定 pool 的 [DaemonMCPToolAdapter] 实例。
 func NewDaemonMCPToolAdapter(pool *DaemonCorePool) *DaemonMCPToolAdapter {
@@ -166,7 +198,10 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 			}
 			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildWorkspaceMountProjection(ToolNameListRegisteredRepos, req.ArgumentsJSON, out),
+		}, nil
 	}
 
 	if toolName == ToolNameRequestProjectMount {
@@ -178,7 +213,10 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 			}
 			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildWorkspaceMountProjection(ToolNameRequestProjectMount, req.ArgumentsJSON, out),
+		}, nil
 	}
 
 	if toolName == MCPToolRequestSessionArchive {
@@ -190,7 +228,10 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 			}
 			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildSessionArchiveProjection(req.ArgumentsJSON, out),
+		}, nil
 	}
 
 	switch toolName {
@@ -199,7 +240,10 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 		if err != nil {
 			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildSubsessionProjection(toolName, "list_providers", req.ArgumentsJSON, out),
+		}, nil
 	case ToolNameSpawnSubSession:
 		out, err := a.pool.ExecuteSpawnSubSessionTool(ctx, sessionID, req.ArgumentsJSON)
 		if err != nil {
@@ -209,7 +253,10 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 			}
 			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildSubsessionProjection(toolName, "spawn", req.ArgumentsJSON, out),
+		}, nil
 	case ToolNameCreateNewSession:
 		out, err := a.pool.ExecuteCreateNewSessionTool(ctx, sessionID, req.ArgumentsJSON)
 		if err != nil {
@@ -219,37 +266,55 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 			}
 			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildSubsessionProjection(toolName, "create_session", req.ArgumentsJSON, out),
+		}, nil
 	case ToolNameListSubSessions:
 		out, err := a.pool.ExecuteListSubSessionsTool(ctx, sessionID)
 		if err != nil {
 			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildSubsessionProjection(toolName, "list", req.ArgumentsJSON, out),
+		}, nil
 	case ToolNameReadSubSession:
 		out, err := a.pool.ExecuteReadSubSessionTool(ctx, sessionID, req.ArgumentsJSON)
 		if err != nil {
 			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildSubsessionProjection(toolName, "read", req.ArgumentsJSON, out),
+		}, nil
 	case ToolNameWaitSubSessions:
 		out, err := a.pool.ExecuteWaitSubSessionsTool(ctx, sessionID, req.ArgumentsJSON)
 		if err != nil {
 			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildSubsessionProjection(toolName, "wait", req.ArgumentsJSON, out),
+		}, nil
 	case ToolNameMessageSubSession:
 		out, err := a.pool.ExecuteMessageSubSessionTool(ctx, sessionID, req.ArgumentsJSON)
 		if err != nil {
 			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildSubsessionProjection(toolName, "message", req.ArgumentsJSON, out),
+		}, nil
 	case ToolNameCancelSubSession:
 		out, err := a.pool.ExecuteCancelSubSessionTool(ctx, sessionID, req.ArgumentsJSON)
 		if err != nil {
 			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildSubsessionProjection(toolName, "cancel", req.ArgumentsJSON, out),
+		}, nil
 	case "verdor_manage_session_tags":
 		if a.tagTools != nil {
 			return a.tagTools.CallTool(ctx, req)
@@ -306,7 +371,10 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 			}
 			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
 		}
-		return contracts.MCPToolCallResult{Content: out}, nil
+		return contracts.MCPToolCallResult{
+			Content:          out,
+			NativeProjection: buildPluginToolProjection(toolName, *matched),
+		}, nil
 	}
 
 	err := fmt.Errorf("%w: tool %q not handled by daemon adapter", contracts.ErrNotFound, toolName)
@@ -378,6 +446,7 @@ func (p *DaemonCorePool) AuthorizeExternalMCPTool(
 	if actor != nil {
 		rec.TurnID = actor.ActiveTurnID()
 	}
+	execHandle := attachNativeExecutionToApproval(ctx, rec)
 
 	pending := &pendingExternalMCPApproval{
 		approvalID: approvalID,
@@ -430,14 +499,17 @@ func (p *DaemonCorePool) AuthorizeExternalMCPTool(
 		Summary:    summary,
 	})
 	if regErr != nil {
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		p.externalApprovals.Remove(approvalID)
 		return false, fmt.Sprintf("register approval failed: %v", regErr), mapDomainError(regErr)
 	}
 
 	select {
 	case res := <-pending.resultCh:
+		notifyNativeExecutionApprovalOutcome(execHandle, res.allowed)
 		return res.allowed, res.reason, res.err
 	case <-ctx.Done():
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(sessionID, approvalID, "external mcp tool request canceled")
 		}
@@ -502,6 +574,7 @@ func (p *DaemonCorePool) AuthorizeBrowserTool(
 	if actor != nil {
 		rec.TurnID = actor.ActiveTurnID()
 	}
+	execHandle := attachNativeExecutionToApproval(ctx, rec)
 
 	pending := &pendingExternalMCPApproval{
 		approvalID: approvalID,
@@ -547,14 +620,17 @@ func (p *DaemonCorePool) AuthorizeBrowserTool(
 		ToolName:   toolName,
 		Summary:    summary,
 	}); regErr != nil {
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		p.externalApprovals.Remove(approvalID)
 		return false, fmt.Sprintf("register browser approval failed: %v", regErr), mapDomainError(regErr)
 	}
 
 	select {
 	case res := <-pending.resultCh:
+		notifyNativeExecutionApprovalOutcome(execHandle, res.allowed)
 		return res.allowed, res.reason, res.err
 	case <-ctx.Done():
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(sessionID, approvalID, "browser tool request canceled")
 		}
@@ -677,6 +753,7 @@ func (p *DaemonCorePool) executePluginToolWithApproval(
 	if actor != nil {
 		rec.TurnID = actor.ActiveTurnID()
 	}
+	execHandle := attachNativeExecutionToApproval(ctx, rec)
 
 	pending := &pendingPluginToolApproval{
 		approvalID:    approvalID,
@@ -714,14 +791,17 @@ func (p *DaemonCorePool) executePluginToolWithApproval(
 		Summary:    summary,
 	})
 	if regErr != nil {
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		p.externalApprovals.Remove(approvalID)
 		return "", mapDomainError(regErr)
 	}
 
 	select {
 	case res := <-pending.resultCh:
+		notifyNativeExecutionApprovalOutcome(execHandle, res.err == nil)
 		return res.output, res.err
 	case <-ctx.Done():
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(sessionID, approvalID, "plugin tool request canceled")
 		}
@@ -851,4 +931,196 @@ func normalizePluginToolQualifiedName(spec contracts.PluginToolSpec) string {
 		return ""
 	}
 	return "plugin__" + pid + "__" + tname
+}
+
+func parseJSONObjectMap(raw string) map[string]any {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(trimmed), &m) != nil {
+		return nil
+	}
+	return m
+}
+
+func readMapStr(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
+}
+
+func buildWorkspaceMountProjection(canonicalName, argsJSON, outputJSON string) *corev1.ToolInvocationMeta {
+	args := parseJSONObjectMap(argsJSON)
+	out := parseJSONObjectMap(outputJSON)
+	action := readMapStr(args, "action")
+	if canonicalName == ToolNameListRegisteredRepos {
+		action = "list_repos"
+	} else if action == "" {
+		action = "request_mount"
+	}
+	var names []string
+	var total uint32
+	if repos, ok := out["repos"].([]any); ok {
+		total = uint32(len(repos))
+		for _, r := range repos {
+			if rm, ok := r.(map[string]any); ok {
+				if dn := readMapStr(rm, "display_name", "name"); dn != "" {
+					names = append(names, dn)
+				}
+			}
+			if len(names) >= 16 {
+				break
+			}
+		}
+	}
+	if len(names) == 0 {
+		if items, ok := args["items"].([]any); ok {
+			total = uint32(len(items))
+			for _, it := range items {
+				if im, ok := it.(map[string]any); ok {
+					if dn := readMapStr(im, "display_name", "mount_alias", "repo_id"); dn != "" {
+						names = append(names, dn)
+					}
+				}
+				if len(names) >= 16 {
+					break
+				}
+			}
+		}
+	}
+	if len(names) == 0 {
+		if dn := readMapStr(out, "display_name", "mount_alias"); dn != "" {
+			names = append(names, dn)
+		} else if dn := readMapStr(args, "display_name", "mount_alias"); dn != "" {
+			names = append(names, dn)
+		}
+	}
+	if total == 0 && len(names) > 0 {
+		total = uint32(len(names))
+	}
+	return nativetool.SanitizeAndBoundMeta(&corev1.ToolInvocationMeta{
+		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+		CanonicalName: canonicalName,
+		ServerId:      "verdor",
+		NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_WORKSPACE_MOUNT,
+		NativeAction:  action,
+		Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+		Detail: &corev1.ToolInvocationMeta_WorkspaceMount{
+			WorkspaceMount: &corev1.WorkspaceMountToolDetail{
+				Action:           action,
+				WorkspaceName:    readMapStr(out, "workspace_name", "workspaceName"),
+				RepoDisplayNames: names,
+				TotalItemCount:   total,
+				BranchSummary:    readMapStr(args, "create_branch", "createBranch"),
+			},
+		},
+	})
+}
+
+func buildSessionArchiveProjection(argsJSON, outputJSON string) *corev1.ToolInvocationMeta {
+	args := parseJSONObjectMap(argsJSON)
+	out := parseJSONObjectMap(outputJSON)
+	worktreeAction := readMapStr(out, "worktree_action", "worktreeAction")
+	if worktreeAction == "" {
+		worktreeAction = readMapStr(args, "worktree_action", "worktreeAction")
+	}
+	return nativetool.SanitizeAndBoundMeta(&corev1.ToolInvocationMeta{
+		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+		CanonicalName: MCPToolRequestSessionArchive,
+		ServerId:      "verdor",
+		NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SESSION_META,
+		NativeAction:  "request_archive",
+		Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+		Detail: &corev1.ToolInvocationMeta_SessionMeta{
+			SessionMeta: &corev1.SessionMetaToolDetail{
+				Action:         "request_archive",
+				WorktreeAction: worktreeAction,
+			},
+		},
+	})
+}
+
+func buildSubsessionProjection(canonicalName, action, argsJSON, outputJSON string) *corev1.ToolInvocationMeta {
+	args := parseJSONObjectMap(argsJSON)
+	out := parseJSONObjectMap(outputJSON)
+	targetID := readMapStr(out, "session_id", "subsession_id", "sub_session_id")
+	if targetID == "" {
+		targetID = readMapStr(args, "session_id", "subsession_id", "sub_session_id")
+	}
+	title := readMapStr(out, "title")
+	if title == "" {
+		title = readMapStr(args, "title", "role", "spawn_purpose")
+	}
+	providerID := readMapStr(out, "provider_id")
+	if providerID == "" {
+		providerID = readMapStr(args, "provider_id", "provider")
+	}
+	modelID := readMapStr(out, "model_id")
+	if modelID == "" {
+		modelID = readMapStr(args, "model_id", "model")
+	}
+	iso, _ := args["isolated_worktree"].(bool)
+	var itemCount uint32
+	for _, k := range []string{"subsessions", "sessions", "providers", "results"} {
+		if arr, ok := out[k].([]any); ok {
+			itemCount = uint32(len(arr))
+			break
+		}
+	}
+	return nativetool.SanitizeAndBoundMeta(&corev1.ToolInvocationMeta{
+		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+		CanonicalName: canonicalName,
+		ServerId:      "verdor",
+		NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SUBSESSION,
+		NativeAction:  action,
+		Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+		Detail: &corev1.ToolInvocationMeta_Subsession{
+			Subsession: &corev1.SubsessionToolDetail{
+				Action:           action,
+				TargetSessionId:  targetID,
+				Title:            title,
+				ProviderId:       providerID,
+				ModelId:          modelID,
+				IsolatedWorktree: iso,
+				SubsessionState:  readMapStr(out, "state", "subsession_state"),
+				HandoverToUser:   action == "create_session",
+				ItemCount:        itemCount,
+			},
+		},
+	})
+}
+
+func buildPluginToolProjection(qualifiedName string, spec contracts.PluginToolSpec) *corev1.ToolInvocationMeta {
+	pid := strings.TrimSpace(spec.PluginID)
+	tname := strings.TrimSpace(spec.ToolName)
+	if pid == "" || tname == "" {
+		u := nativetool.Unwrap(qualifiedName, "")
+		if pid == "" {
+			pid = u.PluginID
+		}
+		if tname == "" {
+			tname = u.PluginToolName
+		}
+	}
+	return nativetool.SanitizeAndBoundMeta(&corev1.ToolInvocationMeta{
+		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_PLUGIN,
+		CanonicalName: qualifiedName,
+		ServerId:      pid,
+		NativeAction:  tname,
+		Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+		Detail: &corev1.ToolInvocationMeta_Plugin{
+			Plugin: &corev1.PluginToolDetail{
+				PluginId:         pid,
+				ToolName:         tname,
+				RequiresApproval: spec.RequiresApproval,
+			},
+		},
+	})
 }

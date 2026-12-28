@@ -22,6 +22,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
@@ -1734,10 +1735,58 @@ func (s *claudeSession) handleControlRequest(frame claudeInboundFrame) {
 		if rawInput == "" {
 			rawInput = "{}"
 		}
-		approvalID := "appr_" + uuid.NewString()
 
 		s.stateMu.Lock()
 		turnCancel := s.turnCancelCh
+		currentMode := s.currentMode
+		s.stateMu.Unlock()
+
+		// 单点权威审批原则（design/0093 §工作方式.5.1）：
+		// 非 plan 模式下对 verdor-core 托管工具单次自动放行（不写 updatedPermissions），审批收口至执行现场领域专卡；
+		// plan 模式下按 NativeToolCatalog.ReadOnly 精确放行只读内置工具、拦截写操作。
+		unwrapped := nativetool.Unwrap(frame.Request.ToolName, rawInput)
+		if unwrapped.ViaVerdorCoreMCP {
+			var respBody map[string]any
+			if strings.EqualFold(strings.TrimSpace(currentMode), "plan") {
+				if unwrapped.Origin == corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE && nativetool.IsReadOnlyBuiltin(unwrapped.CanonicalName) {
+					updatedInput, _ := parseClaudeApprovalInputObject("", rawInput)
+					if updatedInput == nil {
+						updatedInput = map[string]any{}
+					}
+					respBody = map[string]any{
+						"behavior":     "allow",
+						"updatedInput": updatedInput,
+					}
+				} else {
+					respBody = map[string]any{
+						"behavior": "deny",
+						"message":  "write or managed tool is blocked in plan mode",
+					}
+				}
+			} else {
+				updatedInput, _ := parseClaudeApprovalInputObject("", rawInput)
+				if updatedInput == nil {
+					updatedInput = map[string]any{}
+				}
+				respBody = map[string]any{
+					"behavior":     "allow",
+					"updatedInput": updatedInput,
+				}
+			}
+			_ = s.writeFrame(claudeOutboundControlResponse{
+				Type: "control_response",
+				Response: claudeOutboundControlRespInner{
+					Subtype:   "success",
+					RequestID: frame.RequestID,
+					Response:  respBody,
+				},
+			})
+			return
+		}
+
+		approvalID := "appr_" + uuid.NewString()
+
+		s.stateMu.Lock()
 		s.pendingApprovals[approvalID] = claudePendingApproval{
 			ApprovalID:   approvalID,
 			ControlReqID: frame.RequestID,

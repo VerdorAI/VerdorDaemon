@@ -21,11 +21,61 @@ const READ_ONLY_BUILTIN_TOOLS = new Set([
   "list_mcp_resource_templates",
   "read_mcp_resource",
 ]);
+// 与 internal/nativetool/catalog.go 保持同步的全部 25 项只读第一方内置工具白名单（design/0093 §工作方式.5.1）。
 const READ_ONLY_VERDOR_MCP_TOOLS = new Set([
+  // Browser (6)
+  "verdor_browser_list_tabs",
+  "verdor_browser_snapshot",
+  "verdor_browser_wait",
+  "verdor_browser_screenshot",
+  "verdor_browser_console",
+  "verdor_browser_network",
+  // Artifact (5)
+  "verdor_artifact_read",
+  "verdor_artifact_list",
+  "verdor_artifact_versions",
+  "verdor_artifact_list_types",
+  "verdor_artifact_read_type",
+  // Comment (1)
+  "verdor_comment_read",
+  // Computer (3)
+  "verdor_computer_status",
+  "verdor_computer_list_windows",
+  "verdor_computer_observe",
+  // SubSession (4)
+  "list_subsessions",
+  "read_subsession",
+  "wait_subsessions",
+  "list_available_providers",
+  // Workspace Mount (1)
+  "verdor_list_registered_repos",
+  // Automation (3)
+  "list_automations",
+  "get_automation",
+  "list_automation_runs",
+  // Skill (2)
   "verdor_list_skills",
   "verdor_read_skill",
-  "verdor_list_registered_repos",
+]);
+const VERDOR_CORE_LEGACY_BUILTIN_TOOLS = new Set([
+  "spawn_subsession",
+  "create_new_session",
   "list_subsessions",
+  "read_subsession",
+  "wait_subsessions",
+  "message_subsession",
+  "cancel_subsession",
+  "list_available_providers",
+  "request_project_mount",
+  "list_automations",
+  "get_automation",
+  "create_automation",
+  "update_automation",
+  "delete_automation",
+  "run_automation",
+  "list_automation_runs",
+  "request_session_archive",
+  "propose_project_rename",
 ]);
 const FILE_EDIT_TOOLS = new Set(["edit", "write"]);
 
@@ -85,10 +135,47 @@ export default function verdorBridge(pi) {
     }
   }
 
+  function peelVerdorCoreToolName(toolName) {
+    const name = String(toolName || "").trim();
+    if (!name) return { managed: false, shortName: "" };
+    const lower = name.toLowerCase();
+    const prefixes = [
+      `mcp__${serverName.toLowerCase()}__`,
+      "mcp__verdor-core__",
+      `${serverName.toLowerCase()}/`,
+      "verdor-core/",
+      `${serverName.toLowerCase()}:`,
+      "verdor-core:",
+    ];
+    for (const pfx of prefixes) {
+      if (lower.startsWith(pfx)) {
+        return { managed: true, shortName: lower.slice(pfx.length) };
+      }
+    }
+    if (lower.startsWith("mcp__verdor-core_")) {
+      const idx = lower.indexOf("__", 5);
+      if (idx > 0 && idx + 2 < lower.length) {
+        return { managed: true, shortName: lower.slice(idx + 2) };
+      }
+    }
+    if (
+      lower.startsWith("verdor_") ||
+      lower.startsWith("plugin__") ||
+      VERDOR_CORE_LEGACY_BUILTIN_TOOLS.has(lower)
+    ) {
+      return { managed: true, shortName: lower };
+    }
+    return { managed: false, shortName: lower };
+  }
+
   function isReadOnlyTool(toolName) {
     const name = String(toolName || "").trim();
     if (!name) return false;
     if (READ_ONLY_BUILTIN_TOOLS.has(name)) {
+      return true;
+    }
+    const peeled = peelVerdorCoreToolName(name);
+    if (peeled.managed && READ_ONLY_VERDOR_MCP_TOOLS.has(peeled.shortName)) {
       return true;
     }
     if (name.startsWith("mcp__")) {
@@ -374,6 +461,12 @@ export default function verdorBridge(pi) {
         block: true,
         reason: "当前处于只读计划模式（plan），禁止修改文件或执行命令",
       };
+    }
+
+    // 单点权威审批原则（design/0093 §工作方式.5.1）：非 plan 模式下对 verdor-core 托管工具单次放行，
+    // 由 Daemon 执行现场领域专卡承担人工审批，彻底消除双重弹窗。
+    if (peelVerdorCoreToolName(toolName).managed) {
+      return;
     }
 
     if (currentMode === "yolo") {

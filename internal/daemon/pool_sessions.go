@@ -20,6 +20,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelid"
 	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
@@ -480,6 +481,8 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			MCPBridge:              mcpSpec,
 			ArtifactTools:          p.artifactToolRouter(),
 			BrowserTools:           p.browserToolRouterForSession(ctx, sessionID),
+			ComputerTools:          p.computerToolRouter(),
+			ComputerTokenAuth:      p.computerTokenAuthenticator(),
 		})
 		if err != nil {
 			cCtx, cancel := newCleanupCtx()
@@ -982,6 +985,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 			pa.InputJson = translateJSONVirtualPaths(ctx, pm, snap.Session.ProjectID, projectionDir, pa.InputJson, pa.CreatedUnixMs)
 			pa.Reason = translateFreeTextVirtualPaths(ctx, pm, snap.Session.ProjectID, projectionDir, pa.Reason, pa.CreatedUnixMs)
 		}
+		nativetool.HydratePendingApprovalMeta(pa)
 		seenApprovalIDs[pa.GetApprovalId()] = struct{}{}
 		approvals = append(approvals, pa)
 	}
@@ -3482,6 +3486,7 @@ func (p *DaemonCorePool) listAggregatedPendingApprovalsForSession(ctx context.Co
 			pa.InputJson = translateJSONVirtualPaths(ctx, pm, sessionRec.ProjectID, projectionDir, pa.InputJson, pa.CreatedUnixMs)
 			pa.Reason = translateFreeTextVirtualPaths(ctx, pm, sessionRec.ProjectID, projectionDir, pa.Reason, pa.CreatedUnixMs)
 		}
+		nativetool.HydratePendingApprovalMeta(pa)
 		seen[pa.GetApprovalId()] = struct{}{}
 		approvals = append(approvals, pa)
 	}
@@ -3559,6 +3564,7 @@ func (p *DaemonCorePool) appendDirectChildPendingApprovals(
 					pa.DecisionContext = translateFreeTextVirtualPaths(ctx, pm, child.ProjectID, childProjDir, pa.DecisionContext, pa.CreatedUnixMs)
 				}
 			}
+			nativetool.HydratePendingApprovalMeta(pa)
 			seenApprovalIDs[pa.GetApprovalId()] = struct{}{}
 			approvals = append(approvals, pa)
 		}

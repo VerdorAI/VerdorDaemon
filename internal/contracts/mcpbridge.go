@@ -3,6 +3,8 @@ package contracts
 import (
 	"context"
 	"strings"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
 // ==============================
@@ -126,6 +128,7 @@ type MCPToolCallRequest struct {
 	ToolName      string              // 目标工具限定名
 	ArgumentsJSON string              // 模型传入的 JSON 对象参数字符串
 	Auth          *MCPCallAuthContext // 可选：经网关查表填充的调用归属详情（nil 时回退 session 级）
+	ToolCallID    string              // 可选：可信进程内直通方（如 Bamboo）透传的 L0 精确 tool_call_id，绝不取自模型入参
 }
 
 // MCPContentBlock 表示单条结构化 MCP 工具返回内容块（文本或图像，design/0061）。
@@ -138,9 +141,10 @@ type MCPContentBlock struct {
 
 // MCPToolCallResult 表示路由器执行单次 MCP 工具调用后返回的标准文本或多模态载荷。
 type MCPToolCallResult struct {
-	Content  string            // 工具返回文本或 JSON 序列化结果（向后兼容全部纯文本工具）
-	Contents []MCPContentBlock // 非空时由网关序列化为多模态 MCP content 数组（支持 text + image）
-	IsError  bool              // 工具执行失败或被拒绝时为 true
+	Content          string                     // 工具返回文本或 JSON 序列化结果（向后兼容全部纯文本工具）
+	Contents         []MCPContentBlock          // 非空时由网关序列化为多模态 MCP content 数组（支持 text + image）
+	IsError          bool                       // 工具执行失败或被拒绝时为 true
+	NativeProjection *corev1.ToolInvocationMeta `json:"-"` // 可选：面向北向专用通道的权威强类型投影，不序列化进 MCP content[] 给模型看
 }
 
 // MCPToolFilterFunc 为会话级动态工具过滤钩子（依据 design/0020 按 SubSession 派生深度裁剪工具清单）。

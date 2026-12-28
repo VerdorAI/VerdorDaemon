@@ -9,7 +9,9 @@ import (
 	"net/url"
 	"strings"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 )
 
 // ==============================
@@ -75,8 +77,11 @@ type BrowserToolProvider struct {
 	isAutomationSession func(ctx context.Context, sessionID string) bool
 }
 
-var _ contracts.MCPToolProvider = (*BrowserToolProvider)(nil)
-var _ contracts.MCPToolExecutor = (*BrowserToolProvider)(nil)
+var (
+	_ contracts.MCPToolProvider       = (*BrowserToolProvider)(nil)
+	_ contracts.MCPToolExecutor       = (*BrowserToolProvider)(nil)
+	_ contracts.BuiltinToolEnumerator = (*BrowserToolProvider)(nil)
+)
 
 // NewBrowserToolProvider 构造 [BrowserToolProvider] 实例。
 func NewBrowserToolProvider(opts BrowserToolProviderOptions) (*BrowserToolProvider, error) {
@@ -92,6 +97,14 @@ func NewBrowserToolProvider(opts BrowserToolProviderOptions) (*BrowserToolProvid
 		isYOLOSession:       opts.IsYOLOSession,
 		isAutomationSession: opts.IsAutomationSession,
 	}, nil
+}
+
+// AllBuiltinToolDefinitions 返回全部 21 项第一方 Browser Use 内置工具静态全集（无视宿主开关与会话裁剪）。
+func (p *BrowserToolProvider) AllBuiltinToolDefinitions() []contracts.MCPToolDefinition {
+	defs := make([]contracts.MCPToolDefinition, 0, len(baseBrowserToolDefs)+1)
+	defs = append(defs, baseBrowserToolDefs...)
+	defs = append(defs, advancedCDPToolDef)
+	return defs
 }
 
 // ListTools 按当前宿主配置返回当前会话可见的 Browser Use MCP 工具集合。
@@ -187,7 +200,15 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 			"browser_use_enabled":      st.BrowserUseEnabled,
 			"tabs":                     liveTabs,
 		})
-		return contracts.MCPToolCallResult{Content: untrustedWebNoticeHeader + string(b)}, nil
+		tabCount := countBrowserTabs(liveTabs, len(st.SessionTabs))
+		return contracts.MCPToolCallResult{
+			Content: untrustedWebNoticeHeader + string(b),
+			NativeProjection: buildBrowserProjection(
+				toolName, action, "", 0, args, nil, nil,
+				tabCount, false, corev1.BrowserControlState_BROWSER_CONTROL_STATE_UNSPECIFIED,
+				corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+			),
+		}, nil
 	}
 
 	isYOLO := p.isYOLOSession != nil && p.isYOLOSession(ctx, sessionID)
@@ -285,7 +306,16 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 			if strings.TrimSpace(reason) == "" {
 				reason = "denied by user"
 			}
-			return errToolResult(reason), contracts.ErrPermissionDenied
+			res := errToolResult(reason)
+			res.NativeProjection = buildBrowserProjection(
+				toolName, action, tabID, expectedEpoch, args, nil, contracts.ErrPermissionDenied,
+				0, false, corev1.BrowserControlState_BROWSER_CONTROL_STATE_UNSPECIFIED,
+				corev1.NativeToolPhase_NATIVE_TOOL_PHASE_DENIED,
+			)
+			if res.NativeProjection.GetBrowser() != nil && res.NativeProjection.GetBrowser().DisplayHost == "" && preApprovalHost != "" {
+				res.NativeProjection.GetBrowser().DisplayHost = preApprovalHost
+			}
+			return res, contracts.ErrPermissionDenied
 		}
 		// 审批通过后二次复核总开关、L3 开关与受控绑定代次/主机。
 		if !p.isBrowserUseEnabled(ctx) {
@@ -316,6 +346,41 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 		payloadJSON = string(b)
 	}
 
+	// temporary_release 解锁给人工的瞬间经 NativeToolExecutionHandle 报告 WAITING_HUMAN，
+	// 待用户恢复控制权后再跃迁回 RUNNING（design/0093 §工作方式.3）。
+	execHandle := contracts.NativeToolExecutionHandleFromContext(ctx)
+	if action == "temporary_release" && execHandle != nil {
+		waitTabID, waitEpoch, waitHost, waitTitle := tabID, expectedEpoch, preApprovalHost, ""
+		if p.resolveBinding != nil {
+			if snap, sErr := p.resolveBinding(sessionID, tabID); sErr == nil {
+				if waitTabID == "" {
+					waitTabID = snap.TabID
+				}
+				if waitEpoch == 0 {
+					waitEpoch = snap.ControlEpoch
+				}
+				if waitHost == "" {
+					waitHost = snap.DisplayHost
+				}
+				waitTitle = snap.Title
+			}
+		}
+		waitMeta := buildBrowserProjection(
+			toolName, action, waitTabID, waitEpoch, args, nil, nil,
+			0, false, corev1.BrowserControlState_BROWSER_CONTROL_STATE_PAUSED_BY_HUMAN,
+			corev1.NativeToolPhase_NATIVE_TOOL_PHASE_WAITING_HUMAN,
+		)
+		if b := waitMeta.GetBrowser(); b != nil {
+			if b.DisplayHost == "" {
+				b.DisplayHost = waitHost
+			}
+			if b.PageTitle == "" {
+				b.PageTitle = waitTitle
+			}
+		}
+		execHandle.UpdatePhase(corev1.NativeToolPhase_NATIVE_TOOL_PHASE_WAITING_HUMAN, waitMeta)
+	}
+
 	resp, execErr := p.backend.ExecuteCommand(ctx, contracts.BrowserCommandRequest{
 		SessionID:            sessionID,
 		TabID:                tabID,
@@ -324,7 +389,24 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 		ExpectedControlEpoch: expectedEpoch,
 	})
 	if execErr != nil {
-		return errToolResult(formatBrowserErrorForModel(execErr)), execErr
+		res := errToolResult(formatBrowserErrorForModel(execErr))
+		res.NativeProjection = buildBrowserProjection(
+			toolName, action, tabID, expectedEpoch, args, &resp, execErr,
+			0, false, corev1.BrowserControlState_BROWSER_CONTROL_STATE_UNSPECIFIED,
+			corev1.NativeToolPhase_NATIVE_TOOL_PHASE_UNSPECIFIED,
+		)
+		if b := res.NativeProjection.GetBrowser(); b != nil && b.DisplayHost == "" && preApprovalHost != "" {
+			b.DisplayHost = preApprovalHost
+		}
+		return res, execErr
+	}
+	if action == "temporary_release" && execHandle != nil {
+		resumeMeta := buildBrowserProjection(
+			toolName, action, tabID, expectedEpoch, args, &resp, nil,
+			0, false, corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_CONTROLLED,
+			corev1.NativeToolPhase_NATIVE_TOOL_PHASE_RUNNING,
+		)
+		execHandle.UpdatePhase(corev1.NativeToolPhase_NATIVE_TOOL_PHASE_RUNNING, resumeMeta)
 	}
 
 	// 截图结果走标准多模态 MCP Image Content 块（双校验原始字节与 Base64 字节上限，P0-07）。
@@ -340,12 +422,18 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 		if metaText == "" {
 			metaText = "当前受控浏览器视口截图"
 		}
+		proj := buildBrowserProjection(
+			toolName, action, tabID, expectedEpoch, args, &resp, nil,
+			0, true, corev1.BrowserControlState_BROWSER_CONTROL_STATE_UNSPECIFIED,
+			corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+		)
 		return contracts.MCPToolCallResult{
 			Content: metaText,
 			Contents: []contracts.MCPContentBlock{
 				{Type: "text", Text: untrustedWebNoticeHeader + metaText},
 				{Type: "image", MimeType: detectBrowserImageMIME(resp.ImagePNG), Data: encoded},
 			},
+			NativeProjection: proj,
 		}, nil
 	}
 
@@ -360,7 +448,15 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 	if action == "open" || action == "navigate" || action == "snapshot" || action == "console" || action == "network" || action == "evaluate" || action == "cdp_command" || action == "handle_dialog" || action == "temporary_release" {
 		body = untrustedWebNoticeHeader + body
 	}
-	return contracts.MCPToolCallResult{Content: body}, nil
+	proj := buildBrowserProjection(
+		toolName, action, tabID, expectedEpoch, args, &resp, nil,
+		0, false, corev1.BrowserControlState_BROWSER_CONTROL_STATE_UNSPECIFIED,
+		corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+	)
+	if b := proj.GetBrowser(); b != nil && b.DisplayHost == "" && preApprovalHost != "" {
+		b.DisplayHost = preApprovalHost
+	}
+	return contracts.MCPToolCallResult{Content: body, NativeProjection: proj}, nil
 }
 
 func (p *BrowserToolProvider) isBrowserUseEnabled(ctx context.Context) bool {
@@ -465,6 +561,256 @@ func formatBrowserErrorForModel(err error) string {
 	default:
 		return err.Error()
 	}
+}
+
+func buildBrowserProjection(
+	toolName string,
+	action string,
+	tabID string,
+	epoch uint64,
+	args map[string]any,
+	resp *contracts.BrowserCommandResponse,
+	execErr error,
+	tabCount uint32,
+	hasScreenshot bool,
+	controlState corev1.BrowserControlState,
+	phase corev1.NativeToolPhase,
+) *corev1.ToolInvocationMeta {
+	spec, _ := nativetool.Lookup(toolName)
+	var resMap map[string]any
+	if resp != nil && strings.TrimSpace(resp.ResultJSON) != "" {
+		var parsed map[string]any
+		if json.Unmarshal([]byte(resp.ResultJSON), &parsed) == nil {
+			resMap = parsed
+		}
+	}
+
+	resolvedTabID := readAnyString(resMap, "tab_id", "tabId")
+	if resolvedTabID == "" {
+		resolvedTabID = tabID
+	}
+	resolvedEpoch := readAnyUint64(resMap, "control_epoch", "controlEpoch")
+	if resolvedEpoch == 0 {
+		resolvedEpoch = epoch
+	}
+
+	urlCandidate := readAnyString(resMap, "url", "current_url", "final_url")
+	if urlCandidate == "" {
+		urlCandidate = readAnyString(args, "url")
+	}
+	displayHost, urlSummary := nativetool.SanitizeURLSummary(urlCandidate)
+	if displayHost == "" {
+		displayHost = readAnyString(resMap, "display_host", "displayHost", "host")
+	}
+	pageTitle := readAnyString(resMap, "title", "page_title", "pageTitle")
+
+	if controlState == corev1.BrowserControlState_BROWSER_CONTROL_STATE_UNSPECIFIED {
+		controlState = parseBrowserControlStateProto(readAnyString(resMap, "control_state", "controlState"))
+	}
+
+	subAction := ""
+	switch action {
+	case "navigate":
+		subAction = readAnyString(args, "action")
+	case "scroll":
+		subAction = readAnyString(args, "to", "direction")
+	case "cdp_command":
+		subAction = readAnyString(args, "method")
+	case "handle_dialog":
+		if acc, ok := args["accept"].(bool); ok {
+			if acc {
+				subAction = "accept"
+			} else {
+				subAction = "dismiss"
+			}
+		}
+	case "close_tab":
+		if keep, ok := args["keep_open"].(bool); ok && keep {
+			subAction = "keep_open"
+		}
+	case "console":
+		subAction = readAnyString(args, "level")
+	case "network":
+		if fo, ok := args["failed_only"].(bool); ok && fo {
+			subAction = "failed_only"
+		}
+	}
+
+	// 安全红线：fill 与 handle_dialog 严禁将输入值或 prompt_text 写入 target_label。
+	targetLabel := ""
+	switch action {
+	case "fill":
+		targetLabel = readAnyString(args, "ref")
+	case "handle_dialog":
+		targetLabel = ""
+	case "upload_file":
+		if paths, ok := args["paths"].([]any); ok && len(paths) > 0 {
+			targetLabel = fmt.Sprintf("%d", len(paths))
+		}
+	case "console":
+		if cnt := countSliceField(resMap, "messages", "entries", "logs"); cnt > 0 {
+			targetLabel = fmt.Sprintf("%d", cnt)
+		}
+	case "network":
+		if cnt := countSliceField(resMap, "requests", "entries", "items"); cnt > 0 {
+			targetLabel = fmt.Sprintf("%d", cnt)
+		}
+	default:
+		targetLabel = readAnyString(args, "key", "selector", "ref", "text", "from_ref", "from_selector")
+	}
+
+	previewOnly := false
+	if action == "open" {
+		if ctrl, ok := args["control"].(bool); ok && !ctrl {
+			previewOnly = true
+		} else if po, ok := resMap["preview_only"].(bool); ok && po {
+			previewOnly = true
+		}
+	}
+
+	errCode := ""
+	if resp != nil && strings.TrimSpace(resp.ErrorCode) != "" {
+		errCode = strings.TrimSpace(resp.ErrorCode)
+	} else if execErr != nil {
+		errCode = browserErrorCodeFromErr(execErr)
+	}
+
+	detail := &corev1.BrowserToolDetail{
+		Action:        spec.BrowserAction,
+		TabId:         resolvedTabID,
+		DisplayHost:   displayHost,
+		PageTitle:     pageTitle,
+		UrlSummary:    urlSummary,
+		TargetLabel:   targetLabel,
+		ControlState:  controlState,
+		ReleaseReason: readAnyString(args, "reason"),
+		ErrorCode:     errCode,
+		HasScreenshot: hasScreenshot,
+		TabCount:      tabCount,
+		ControlEpoch:  resolvedEpoch,
+		SubAction:     subAction,
+		PreviewOnly:   previewOnly,
+	}
+
+	return &corev1.ToolInvocationMeta{
+		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+		CanonicalName: spec.CanonicalName,
+		ServerId:      "verdor",
+		NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_BROWSER,
+		NativeAction:  spec.Action,
+		Phase:         phase,
+		Detail:        &corev1.ToolInvocationMeta_Browser{Browser: detail},
+	}
+}
+
+func parseBrowserControlStateProto(raw string) corev1.BrowserControlState {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "idle", "browser_control_state_idle":
+		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_IDLE
+	case "agent_controlled", "browser_control_state_agent_controlled":
+		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_CONTROLLED
+	case "paused_by_human", "browser_control_state_paused_by_human":
+		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_PAUSED_BY_HUMAN
+	case "paused_by_devtools", "browser_control_state_paused_by_devtools":
+		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_PAUSED_BY_DEVTOOLS
+	case "agent_standby", "browser_control_state_agent_standby":
+		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_STANDBY
+	default:
+		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_UNSPECIFIED
+	}
+}
+
+func browserErrorCodeFromErr(err error) string {
+	switch {
+	case errors.Is(err, contracts.ErrBrowserUseDisabled):
+		return "BROWSER_USE_DISABLED"
+	case errors.Is(err, contracts.ErrBrowserClientUnavailable):
+		return "BROWSER_CLIENT_UNAVAILABLE"
+	case errors.Is(err, contracts.ErrBrowserAmbiguousClient):
+		return "AMBIGUOUS_BROWSER_CLIENT"
+	case errors.Is(err, contracts.ErrBrowserTabNotFound):
+		return "TAB_NOT_FOUND"
+	case errors.Is(err, contracts.ErrBrowserPausedByHuman):
+		return "PAUSED_BY_HUMAN"
+	case errors.Is(err, contracts.ErrBrowserDevToolsAttached):
+		return "DEVTOOLS_ATTACHED"
+	case errors.Is(err, contracts.ErrBrowserStaleRef):
+		return "STALE_REF"
+	case errors.Is(err, contracts.ErrBrowserDialogOpen):
+		return "DIALOG_OPEN"
+	case errors.Is(err, contracts.ErrPermissionDenied):
+		return "PERMISSION_DENIED"
+	default:
+		return ""
+	}
+}
+
+func countBrowserTabs(liveTabs any, fallback int) uint32 {
+	switch v := liveTabs.(type) {
+	case []any:
+		return uint32(len(v))
+	case []contracts.BrowserTabBinding:
+		return uint32(len(v))
+	default:
+		if fallback > 0 {
+			return uint32(fallback)
+		}
+		return 0
+	}
+}
+
+func countSliceField(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		if raw, ok := m[k]; ok {
+			if s, ok := raw.([]any); ok {
+				return len(s)
+			}
+		}
+	}
+	return 0
+}
+
+func readAnyString(m map[string]any, keys ...string) string {
+	if len(m) == 0 {
+		return ""
+	}
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
+}
+
+func readAnyUint64(m map[string]any, keys ...string) uint64 {
+	if len(m) == 0 {
+		return 0
+	}
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch tv := v.(type) {
+		case float64:
+			if tv > 0 {
+				return uint64(tv)
+			}
+		case json.Number:
+			if n, err := tv.Int64(); err == nil && n > 0 {
+				return uint64(n)
+			}
+		case int64:
+			if tv > 0 {
+				return uint64(tv)
+			}
+		case uint64:
+			return tv
+		}
+	}
+	return 0
 }
 
 // ==============================

@@ -1,12 +1,9 @@
 package bamboo
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,6 +12,7 @@ import (
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	bambootool "github.com/bamboo-services/bamboo-agent/tool"
 )
@@ -30,10 +28,14 @@ const (
 )
 
 func buildSessionTools(opts contracts.OpenSessionOptions) []bambootool.Tool {
-	return buildSessionToolsWithPlan(opts, nil)
+	return buildSessionToolsWithTracker(opts, nil, nil)
 }
 
 func buildSessionToolsWithPlan(opts contracts.OpenSessionOptions, onUpdateSteps func(plan.Snapshot)) []bambootool.Tool {
+	return buildSessionToolsWithTracker(opts, nil, onUpdateSteps)
+}
+
+func buildSessionToolsWithTracker(opts contracts.OpenSessionOptions, tracker *toolTrackingBambooClient, onUpdateSteps func(plan.Snapshot)) []bambootool.Tool {
 	tools := []bambootool.Tool{
 		&updateStepsTool{onUpdate: onUpdateSteps},
 	}
@@ -52,17 +54,21 @@ func buildSessionToolsWithPlan(opts contracts.OpenSessionOptions, onUpdateSteps 
 	}
 
 	if opts.ProposeRepoRename != nil {
-		tools = append(tools, &proposeRepoRenameTool{propose: opts.ProposeRepoRename})
+		tools = append(tools, &proposeRepoRenameTool{
+			propose: opts.ProposeRepoRename,
+			tracker: tracker,
+		})
 	}
 
 	if opts.ArtifactTools != nil {
 		if defs, err := opts.ArtifactTools.ListTools(context.Background(), opts.SessionID); err == nil {
 			for _, def := range defs {
-				tools = append(tools, &artifactBridgeTool{
+				tools = append(tools, &nativeBridgeTool{
 					def:       def,
 					router:    opts.ArtifactTools,
 					sessionID: opts.SessionID,
-					readOnly:  isReadOnlyArtifactTool(def.Name),
+					readOnly:  nativetool.IsReadOnlyBuiltin(def.Name),
+					tracker:   tracker,
 				})
 			}
 		}
@@ -71,11 +77,12 @@ func buildSessionToolsWithPlan(opts contracts.OpenSessionOptions, onUpdateSteps 
 	if opts.BrowserTools != nil {
 		if defs, err := opts.BrowserTools.ListTools(context.Background(), opts.SessionID); err == nil {
 			for _, def := range defs {
-				tools = append(tools, &artifactBridgeTool{
+				tools = append(tools, &nativeBridgeTool{
 					def:       def,
 					router:    opts.BrowserTools,
 					sessionID: opts.SessionID,
-					readOnly:  isReadOnlyBrowserTool(def.Name),
+					readOnly:  nativetool.IsReadOnlyBuiltin(def.Name),
+					tracker:   tracker,
 				})
 			}
 		}
@@ -88,6 +95,7 @@ func buildSessionToolsWithPlan(opts contracts.OpenSessionOptions, onUpdateSteps 
 				runtime:       opts.PluginRuntime,
 				sessionID:     opts.SessionID,
 				workspaceRoot: rootDir,
+				tracker:       tracker,
 			})
 		}
 	}
@@ -96,7 +104,7 @@ func buildSessionToolsWithPlan(opts contracts.OpenSessionOptions, onUpdateSteps 
 }
 
 // ==============================
-// 逐轮受限 Computer Use Loopback 工具桥接（C2/C5）
+// 逐轮受限 Computer Use 进程内直通桥接（C2 内存实时验票 / C5 禁图，design/0093 §工作方式.7）
 // ==============================
 
 const computerToolPrefix = "verdor_computer_"
@@ -106,49 +114,58 @@ type computerBridgeTool struct {
 	description string
 	schema      bambootool.InputSchema
 	concurrency bool
-	endpointURL string
+	sessionID   string
 	token       string
-	httpClient  *http.Client
+	tokenAuth   contracts.MCPTokenAuthenticator
+	router      contracts.MCPToolRouter
+	tracker     *toolTrackingBambooClient
 }
 
-func buildComputerTurnTools(auth *contracts.ComputerTurnCredential) []bambootool.Tool {
-	if auth == nil || strings.TrimSpace(auth.Token) == "" || strings.TrimSpace(auth.EndpointURL) == "" {
+var (
+	_ bambootool.Tool                = (*computerBridgeTool)(nil)
+	_ bambootool.ConcurrencySafeTool = (*computerBridgeTool)(nil)
+)
+
+func buildComputerTurnTools(opts contracts.OpenSessionOptions, auth *contracts.ComputerTurnCredential, tracker *toolTrackingBambooClient) []bambootool.Tool {
+	if auth == nil || strings.TrimSpace(auth.Token) == "" {
 		return nil
 	}
-	// 显式锁定 Proxy: nil 确保本机回环 Computer Use 工具通信永久免疫宿主机代理环境变量（design/0089 §4.1）。
-	client := &http.Client{
-		Transport: &http.Transport{Proxy: nil},
-	}
-	endpoint := strings.TrimSpace(auth.EndpointURL)
 	token := auth.Token
+	sessionID := strings.TrimSpace(opts.SessionID)
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(auth.Binding.SessionID)
+	}
+	makeTool := func(name, desc string, schema bambootool.InputSchema, concurrency bool) *computerBridgeTool {
+		return &computerBridgeTool{
+			name:        name,
+			description: desc,
+			schema:      schema,
+			concurrency: concurrency,
+			sessionID:   sessionID,
+			token:       token,
+			tokenAuth:   opts.ComputerTokenAuth,
+			router:      opts.ComputerTools,
+			tracker:     tracker,
+		}
+	}
 
 	return []bambootool.Tool{
-		&computerBridgeTool{
-			name:        "verdor_computer_status",
-			description: "查询本机桌面控制可用性、已授权软件及当前绑定窗口状态",
-			schema: bambootool.InputSchema{
-				Type: "object",
-			},
-			concurrency: true,
-			endpointURL: endpoint,
-			token:       token,
-			httpClient:  client,
-		},
-		&computerBridgeTool{
-			name:        "verdor_computer_list_windows",
-			description: "列举当前本机可操作的已打开应用窗口列表（含 target_id、app_id、app_name、window_title 及是否已首次授权）",
-			schema: bambootool.InputSchema{
-				Type: "object",
-			},
-			concurrency: true,
-			endpointURL: endpoint,
-			token:       token,
-			httpClient:  client,
-		},
-		&computerBridgeTool{
-			name:        "verdor_computer_select_window",
-			description: "按 target_id 或 app_id/app_name 选择并绑定一个已打开的桌面窗口；某软件首次被选中时会自动向用户请求一次授权，后续免询问",
-			schema: bambootool.InputSchema{
+		makeTool(
+			"verdor_computer_status",
+			"查询本机桌面控制可用性、已授权软件及当前绑定窗口状态",
+			bambootool.InputSchema{Type: "object"},
+			true,
+		),
+		makeTool(
+			"verdor_computer_list_windows",
+			"列举当前本机可操作的已打开应用窗口列表（含 target_id、app_id、app_name、window_title 及是否已首次授权）",
+			bambootool.InputSchema{Type: "object"},
+			true,
+		),
+		makeTool(
+			"verdor_computer_select_window",
+			"按 target_id 或 app_id/app_name 选择并绑定一个已打开的桌面窗口；某软件首次被选中时会自动向用户请求一次授权，后续免询问",
+			bambootool.InputSchema{
 				Type: "object",
 				Properties: map[string]bambootool.PropertyDef{
 					"target_id":    {Type: "string", Description: "verdor_computer_list_windows 返回的窗口 target_id"},
@@ -158,30 +175,24 @@ func buildComputerTurnTools(auth *contracts.ComputerTurnCredential) []bambootool
 					"window_title": {Type: "string", Description: "可选窗口标题关键字"},
 				},
 			},
-			concurrency: false,
-			endpointURL: endpoint,
-			token:       token,
-			httpClient:  client,
-		},
-		&computerBridgeTool{
-			name:        "verdor_computer_open_app",
-			description: "按应用名或 app_id 启动本机已安装的桌面软件（若已打开则直接绑定）；首次启动/操作该软件时会向用户请求一次授权，后续免询问",
-			schema: bambootool.InputSchema{
+			false,
+		),
+		makeTool(
+			"verdor_computer_open_app",
+			"按应用名或 app_id 启动本机已安装的桌面软件（若已打开则直接绑定）；首次启动/操作该软件时会向用户请求一次授权，后续免询问",
+			bambootool.InputSchema{
 				Type: "object",
 				Properties: map[string]bambootool.PropertyDef{
 					"app_name": {Type: "string", Description: "应用显示名称（如 Obsidian、Notes、Calculator）"},
 					"app_id":   {Type: "string", Description: "可选应用标识（如 md.obsidian）"},
 				},
 			},
-			concurrency: false,
-			endpointURL: endpoint,
-			token:       token,
-			httpClient:  client,
-		},
-		&computerBridgeTool{
-			name:        "verdor_computer_observe",
-			description: "读取当前已绑定桌面窗口的语义无障碍树快照（Bamboo 文本模式固定禁用截图传输）",
-			schema: bambootool.InputSchema{
+			false,
+		),
+		makeTool(
+			"verdor_computer_observe",
+			"读取当前已绑定桌面窗口的语义无障碍树快照（Bamboo 文本模式固定禁用截图传输）",
+			bambootool.InputSchema{
 				Type: "object",
 				Properties: map[string]bambootool.PropertyDef{
 					"image": {
@@ -190,15 +201,12 @@ func buildComputerTurnTools(auth *contracts.ComputerTurnCredential) []bambootool
 					},
 				},
 			},
-			concurrency: false,
-			endpointURL: endpoint,
-			token:       token,
-			httpClient:  client,
-		},
-		&computerBridgeTool{
-			name:        "verdor_computer_act",
-			description: "基于最新一次 observe 快照对授权单窗执行单个动作（语义 press/set_value，或通用单窗 click/type/key/scroll）",
-			schema: bambootool.InputSchema{
+			false,
+		),
+		makeTool(
+			"verdor_computer_act",
+			"基于最新一次 observe 快照对授权单窗执行单个动作（语义 press/set_value，或通用单窗 click/type/key/scroll）",
+			bambootool.InputSchema{
 				Type: "object",
 				Properties: map[string]bambootool.PropertyDef{
 					"snapshot": {Type: "string", Description: "最近一次 observe 返回的快照标识"},
@@ -215,26 +223,18 @@ func buildComputerTurnTools(auth *contracts.ComputerTurnCredential) []bambootool
 				},
 				Required: []string{"snapshot", "action"},
 			},
-			concurrency: false,
-			endpointURL: endpoint,
-			token:       token,
-			httpClient:  client,
-		},
-		&computerBridgeTool{
-			name:        "verdor_computer_release",
-			description: "主动释放本轮单窗口桌面控制租约",
-			schema: bambootool.InputSchema{
-				Type: "object",
-			},
-			concurrency: false,
-			endpointURL: endpoint,
-			token:       token,
-			httpClient:  client,
-		},
+			false,
+		),
+		makeTool(
+			"verdor_computer_release",
+			"主动释放本轮单窗口桌面控制租约",
+			bambootool.InputSchema{Type: "object"},
+			false,
+		),
 	}
 }
 
-func (t *computerBridgeTool) IsConcurrencySafe() bool { return t.concurrency }
+func (t *computerBridgeTool) IsConcurrencySafe(_ json.RawMessage) bool { return t.concurrency }
 
 func (t *computerBridgeTool) Info() bambootool.ToolInfo {
 	return bambootool.ToolInfo{
@@ -246,110 +246,81 @@ func (t *computerBridgeTool) Info() bambootool.ToolInfo {
 }
 
 func (t *computerBridgeTool) Execute(ctx context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
-	if strings.TrimSpace(t.endpointURL) == "" || t.token == "" || t.httpClient == nil {
-		return &bambootool.ToolResult{Content: "computer turn credentials unavailable", IsError: true}, nil
+	// C2 硬门禁（fail-closed）：未注入逐轮令牌校验器或路由器时直接拒绝，绝不绕过吊销屏障。
+	if strings.TrimSpace(t.token) == "" || t.tokenAuth == nil || t.router == nil {
+		return &bambootool.ToolResult{Content: "computer turn credentials or authenticator unavailable", IsError: true}, nil
+	}
+	authCtx, ok := t.tokenAuth.AuthenticateContext(t.token)
+	if !ok || authCtx.Scope != contracts.MCPTokenScopeComputerTurn || strings.TrimSpace(authCtx.SessionID) == "" {
+		return &bambootool.ToolResult{
+			Content: fmt.Sprintf("computer tool %s unauthorized or revoked", t.name),
+			IsError: true,
+		}, nil
+	}
+	if t.sessionID != "" && authCtx.SessionID != t.sessionID {
+		return &bambootool.ToolResult{
+			Content: fmt.Sprintf("computer tool %s session mismatch", t.name),
+			IsError: true,
+		}, nil
 	}
 
 	rawArgs := strings.TrimSpace(string(input))
 	if rawArgs == "" || rawArgs == "null" {
 		rawArgs = "{}"
 	}
+	toolCallID := t.tracker.PopToolCallID(t.name, rawArgs)
+
 	// C5 硬门禁：bamboo-agent v0.0.2 ToolResult 仅为纯文本，无法隔离原始图片字节，
-	// 因此调用 verdor_computer_observe 时必须强制降级 image=false，绝不将图片拉入 Bamboo 文本历史。
+	// 因此调用 verdor_computer_observe 时必须强制覆写 image=false，绝不将图片拉入 Bamboo 文本历史。
 	if t.name == "verdor_computer_observe" {
 		var obj map[string]any
 		if json.Unmarshal([]byte(rawArgs), &obj) == nil && obj != nil {
-			if _, hasImage := obj["image"]; hasImage {
-				obj["image"] = false
-				if b, err := json.Marshal(obj); err == nil {
-					rawArgs = string(b)
-				}
+			obj["image"] = false
+			if b, err := json.Marshal(obj); err == nil {
+				rawArgs = string(b)
 			}
+		} else {
+			rawArgs = `{"image":false}`
 		}
 	}
 
-	var argsRaw json.RawMessage = json.RawMessage("{}")
-	if json.Valid([]byte(rawArgs)) {
-		argsRaw = json.RawMessage(rawArgs)
-	}
-
-	reqBody, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      t.name,
-			"arguments": argsRaw,
-		},
+	callCtx := contracts.WithMCPCallAuth(ctx, authCtx)
+	res, err := t.router.CallTool(callCtx, contracts.MCPToolCallRequest{
+		SessionID:     authCtx.SessionID,
+		ToolName:      t.name,
+		ArgumentsJSON: rawArgs,
+		Auth:          &authCtx,
+		ToolCallID:    toolCallID,
 	})
 	if err != nil {
-		return &bambootool.ToolResult{Content: sanitizeComputerToolError(err.Error(), t.token), IsError: true}, nil
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpointURL, bytes.NewReader(reqBody))
-	if err != nil {
-		return &bambootool.ToolResult{Content: sanitizeComputerToolError(err.Error(), t.token), IsError: true}, nil
-	}
-	req.Header.Set("Authorization", "Bearer "+t.token)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := t.httpClient.Do(req)
-	if err != nil {
-		return &bambootool.ToolResult{Content: sanitizeComputerToolError(err.Error(), t.token), IsError: true}, nil
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(res.Content)
+		if msg == "" {
+			msg = err.Error()
+		}
 		return &bambootool.ToolResult{
-			Content: fmt.Sprintf("computer tool %s unauthorized or rejected (http %d)", t.name, resp.StatusCode),
+			Content: sanitizeComputerToolError(msg, t.token),
 			IsError: true,
 		}, nil
 	}
 
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		return &bambootool.ToolResult{Content: sanitizeComputerToolError(err.Error(), t.token), IsError: true}, nil
-	}
-
-	var rpcResp struct {
-		Result *struct {
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-			IsError bool `json:"isError"`
-		} `json:"result"`
-		Error *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(bodyBytes, &rpcResp); err != nil {
-		return &bambootool.ToolResult{Content: "invalid computer mcp bridge response", IsError: true}, nil
-	}
-	if rpcResp.Error != nil {
-		return &bambootool.ToolResult{
-			Content: sanitizeComputerToolError(rpcResp.Error.Message, t.token),
-			IsError: true,
-		}, nil
-	}
-	if rpcResp.Result == nil {
-		return &bambootool.ToolResult{Content: "empty computer mcp bridge result", IsError: true}, nil
-	}
-
-	var texts []string
-	for _, blk := range rpcResp.Result.Content {
-		if blk.Type == "text" && blk.Text != "" {
-			texts = append(texts, blk.Text)
+	outText := strings.TrimSpace(res.Content)
+	if len(res.Contents) > 0 {
+		var texts []string
+		for _, blk := range res.Contents {
+			if blk.Type == "text" && blk.Text != "" {
+				texts = append(texts, blk.Text)
+			}
+		}
+		if len(texts) > 0 {
+			outText = strings.Join(texts, "\n")
 		}
 	}
-	outText := strings.Join(texts, "\n")
 	if outText == "" {
 		outText = "{}"
 	}
 	return &bambootool.ToolResult{
 		Content: sanitizeComputerToolError(outText, t.token),
-		IsError: rpcResp.Result.IsError,
+		IsError: res.IsError,
 	}, nil
 }
 
@@ -496,6 +467,7 @@ type pluginBridgeTool struct {
 	runtime       contracts.PluginToolRuntime
 	sessionID     string
 	workspaceRoot string
+	tracker       *toolTrackingBambooClient
 }
 
 func (t *pluginBridgeTool) Info() bambootool.ToolInfo {
@@ -525,6 +497,7 @@ func (t *pluginBridgeTool) Execute(ctx context.Context, input json.RawMessage) (
 	if qualified == "" {
 		qualified = t.spec.ToolName
 	}
+	_ = t.tracker.PopToolCallID(qualified, string(input))
 	output, err := t.runtime.ExecuteAITool(ctx, t.workspaceRoot, t.sessionID, qualified, string(input))
 	if err != nil {
 		return &bambootool.ToolResult{Content: err.Error(), IsError: true}, nil
@@ -536,59 +509,29 @@ func (t *pluginBridgeTool) Execute(ctx context.Context, input json.RawMessage) (
 }
 
 // ==============================
-// 产物与统一评论 13 工具进程内桥接（design/0071 §3.3）
+// 第一方内建工具（Artifact / Comment / Browser）统一受观测进程内桥接（design/0093 §工作方式.7）
 // ==============================
 
-const (
-	artifactToolPrefix = "verdor_artifact_"
-	commentToolPrefix  = "verdor_comment_"
-	browserToolPrefix  = "verdor_browser_"
-)
-
-// artifactBridgeTool 将 [contracts.MCPToolRouter] 暴露的 13 项产物与评论工具直接桥接为
-// 内生 Bamboo [bambootool.Tool]，只读工具声明并发安全，写工具按序串行执行。
-type artifactBridgeTool struct {
+// nativeBridgeTool 将经 ScopedNativeRouter 包装的统一 [contracts.MCPToolRouter] 暴露工具桥接为
+// 内生 Bamboo [bambootool.Tool]，并在调用前原子弹出真 L0 ToolCallID 透传至 Router 观测旁路。
+type nativeBridgeTool struct {
 	def       contracts.MCPToolDefinition
 	router    contracts.MCPToolRouter
 	sessionID string
 	readOnly  bool
+	tracker   *toolTrackingBambooClient
 }
 
 var (
-	_ bambootool.Tool                = (*artifactBridgeTool)(nil)
-	_ bambootool.ConcurrencySafeTool = (*artifactBridgeTool)(nil)
+	_ bambootool.Tool                = (*nativeBridgeTool)(nil)
+	_ bambootool.ConcurrencySafeTool = (*nativeBridgeTool)(nil)
 )
 
-func isReadOnlyArtifactTool(name string) bool {
-	switch strings.TrimSpace(name) {
-	case "verdor_artifact_list",
-		"verdor_artifact_read",
-		"verdor_artifact_versions",
-		"verdor_artifact_list_types",
-		"verdor_artifact_read_type",
-		"verdor_comment_read":
-		return true
-	default:
-		return false
-	}
-}
-
-func isReadOnlyBrowserTool(name string) bool {
-	switch strings.TrimSpace(name) {
-	case "verdor_browser_list_tabs",
-		"verdor_browser_console",
-		"verdor_browser_network":
-		return true
-	default:
-		return false
-	}
-}
-
-func (t *artifactBridgeTool) IsConcurrencySafe(_ json.RawMessage) bool {
+func (t *nativeBridgeTool) IsConcurrencySafe(_ json.RawMessage) bool {
 	return t.readOnly
 }
 
-func (t *artifactBridgeTool) Info() bambootool.ToolInfo {
+func (t *nativeBridgeTool) Info() bambootool.ToolInfo {
 	schema := bambootool.InputSchema{Type: "object"}
 	if strings.TrimSpace(t.def.InputSchemaJSON) != "" {
 		_ = json.Unmarshal([]byte(t.def.InputSchemaJSON), &schema)
@@ -604,18 +547,20 @@ func (t *artifactBridgeTool) Info() bambootool.ToolInfo {
 	}
 }
 
-func (t *artifactBridgeTool) Execute(ctx context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
+func (t *nativeBridgeTool) Execute(ctx context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
 	if t.router == nil {
-		return &bambootool.ToolResult{Content: "artifact tool router unavailable", IsError: true}, nil
+		return &bambootool.ToolResult{Content: "native tool router unavailable", IsError: true}, nil
 	}
 	argsJSON := strings.TrimSpace(string(input))
 	if argsJSON == "" || argsJSON == "null" {
 		argsJSON = "{}"
 	}
+	toolCallID := t.tracker.PopToolCallID(t.def.Name, argsJSON)
 	res, err := t.router.CallTool(ctx, contracts.MCPToolCallRequest{
 		SessionID:     t.sessionID,
 		ToolName:      t.def.Name,
 		ArgumentsJSON: argsJSON,
+		ToolCallID:    toolCallID,
 	})
 	if err != nil {
 		msg := strings.TrimSpace(res.Content)

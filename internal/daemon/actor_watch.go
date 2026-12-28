@@ -7,6 +7,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -237,7 +238,9 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 	} else if a.approvals != nil {
 		if list, err := a.approvals.PendingForSession(req.ctx, a.sessionID); err == nil {
 			for _, p := range list {
-				pending = append(pending, p.ToPendingProto())
+				pa := p.ToPendingProto()
+				nativetool.HydratePendingApprovalMeta(pa)
+				pending = append(pending, pa)
 			}
 		}
 	}

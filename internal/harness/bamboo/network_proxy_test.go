@@ -11,6 +11,31 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 )
 
+type stubProxyTestComputerAuth struct {
+	token string
+	auth  contracts.MCPCallAuthContext
+}
+
+func (s stubProxyTestComputerAuth) AuthenticateContext(token string) (contracts.MCPCallAuthContext, bool) {
+	if token == s.token {
+		return s.auth, true
+	}
+	return contracts.MCPCallAuthContext{}, false
+}
+
+type stubProxyTestComputerRouter struct {
+	hits *atomic.Int32
+}
+
+func (r stubProxyTestComputerRouter) ListTools(context.Context, string) ([]contracts.MCPToolDefinition, error) {
+	return nil, nil
+}
+
+func (r stubProxyTestComputerRouter) CallTool(context.Context, contracts.MCPToolCallRequest) (contracts.MCPToolCallResult, error) {
+	r.hits.Add(1)
+	return contracts.MCPToolCallResult{Content: `{"ok":true}`}, nil
+}
+
 func TestBuildComputerTurnTools_ImmuneToProxyEnv(t *testing.T) {
 	var proxyHits atomic.Int32
 	evilProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -20,22 +45,24 @@ func TestBuildComputerTurnTools_ImmuneToProxyEnv(t *testing.T) {
 	defer evilProxy.Close()
 
 	var localHits atomic.Int32
-	computerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		localHits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"ok\":true}"}]}}`))
-	}))
-	defer computerSrv.Close()
 
 	t.Setenv("HTTP_PROXY", evilProxy.URL)
 	t.Setenv("http_proxy", evilProxy.URL)
 	t.Setenv("NO_PROXY", "")
 	t.Setenv("no_proxy", "")
 
-	tools := buildComputerTurnTools(&contracts.ComputerTurnCredential{
-		EndpointURL: computerSrv.URL,
-		Token:       "turn-tok",
-	})
+	authCtx := contracts.MCPCallAuthContext{
+		SessionID: "sess-proxy-cu",
+		Scope:     contracts.MCPTokenScopeComputerTurn,
+		TurnID:    "turn-proxy-cu",
+	}
+	tools := buildComputerTurnTools(contracts.OpenSessionOptions{
+		SessionID:         authCtx.SessionID,
+		ComputerTools:     stubProxyTestComputerRouter{hits: &localHits},
+		ComputerTokenAuth: stubProxyTestComputerAuth{token: "turn-tok", auth: authCtx},
+	}, &contracts.ComputerTurnCredential{
+		Token: "turn-tok",
+	}, nil)
 	if len(tools) == 0 {
 		t.Fatal("expected computer turn tools")
 	}
@@ -43,17 +70,13 @@ func TestBuildComputerTurnTools_ImmuneToProxyEnv(t *testing.T) {
 	if !ok {
 		t.Fatalf("unexpected tool type %T", tools[0])
 	}
-	tr, ok := bt.httpClient.Transport.(*http.Transport)
-	if !ok || tr.Proxy != nil {
-		t.Fatalf("expected computer turn tool Transport.Proxy == nil, got %T", bt.httpClient.Transport)
-	}
 
 	res, err := bt.Execute(context.Background(), nil)
 	if err != nil || res.IsError {
-		t.Fatalf("expected loopback computer tool call to succeed without proxy, res=%+v err=%v", res, err)
+		t.Fatalf("expected in-process computer tool call to succeed without proxy, res=%+v err=%v", res, err)
 	}
 	if localHits.Load() != 1 || proxyHits.Load() != 0 {
-		t.Fatalf("expected 1 local hit and 0 proxy hits, got local=%d proxy=%d", localHits.Load(), proxyHits.Load())
+		t.Fatalf("expected 1 in-process hit and 0 proxy hits, got local=%d proxy=%d", localHits.Load(), proxyHits.Load())
 	}
 }
 

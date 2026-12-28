@@ -218,6 +218,39 @@ func (b *ApprovalBroker) PendingForSession(ctx context.Context, sessionID string
 	return out, nil
 }
 
+// PeekPending 只读查询指定 approvalID 对应的待决审批记录副本（优先查内存缓存，未命中时回查当前会话持久化待审表），
+// 供 ResolveApprovalCommand 入口在落库裁决前执行高危域硬安全校验（design/0093 §工作方式.5.3）。
+func (b *ApprovalBroker) PeekPending(ctx context.Context, sessionID, approvalID string) *contracts.ApprovalRecord {
+	if b == nil || strings.TrimSpace(approvalID) == "" {
+		return nil
+	}
+	b.mu.RLock()
+	if rec, ok := b.pending[approvalID]; ok && rec != nil {
+		cp := *rec
+		b.mu.RUnlock()
+		return &cp
+	}
+	b.mu.RUnlock()
+
+	if b.store == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	list, err := b.store.ListPendingApprovals(ctx, sessionID)
+	if err != nil {
+		return nil
+	}
+	for _, rec := range list {
+		if rec != nil && rec.ApprovalID == approvalID {
+			cp := *rec
+			return &cp
+		}
+	}
+	return nil
+}
+
 // ClearSession 清理指定已删除会话在内存中的待审批缓存条目。
 func (b *ApprovalBroker) ClearSession(sessionID string) {
 	b.mu.Lock()

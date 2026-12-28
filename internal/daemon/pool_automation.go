@@ -294,6 +294,7 @@ func (p *DaemonCorePool) AuthorizeAutomationTool(
 	if actor != nil {
 		rec.TurnID = actor.ActiveTurnID()
 	}
+	execHandle := attachNativeExecutionToApproval(ctx, rec)
 
 	pending := &pendingExternalMCPApproval{
 		approvalID: approvalID,
@@ -339,14 +340,17 @@ func (p *DaemonCorePool) AuthorizeAutomationTool(
 		ToolName:   toolName,
 		Summary:    summary,
 	}); regErr != nil {
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		p.externalApprovals.Remove(approvalID)
 		return false, fmt.Sprintf("register automation approval failed: %v", regErr), mapDomainError(regErr)
 	}
 
 	select {
 	case res := <-pending.resultCh:
+		notifyNativeExecutionApprovalOutcome(execHandle, res.allowed)
 		return res.allowed, res.reason, res.err
 	case <-ctx.Done():
+		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(sessionID, approvalID, "automation tool request canceled")
 		}

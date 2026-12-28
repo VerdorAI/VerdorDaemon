@@ -356,6 +356,7 @@ type ApprovalRecord struct {
 	OriginModelID          string                      // 跨会话审批发起源会话的模型标识
 	OriginTitle            string                      // 跨会话审批发起源会话的任务标题
 	DecisionContext        string                      // 跨会话审批触发前提取的自包含前置进展摘要（<= 200 字符）
+	NativeExecutionID      string                      // 可选纯内存字段：关联的 mcpbridge 执行现场 ID（供 Actor O(1) 回溯真实 ToolCallID，不写 SQLite）
 	Status                 string                      // 审批生命周期状态，取值为 "pending" 或 "resolved"
 	Decision               corev1.ApprovalDecisionKind // 裁决结果枚举（允许、拒绝等）
 	UpdatedInputJSON       string                      // 批准且改写后生效的新工具参数 JSON

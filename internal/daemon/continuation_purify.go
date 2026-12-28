@@ -355,7 +355,10 @@ func formatPurifiedToolResult(tr *corev1.ToolResultContentBlock) (string, uint32
 }
 
 func formatPurifiedToolResultWithLocale(locale string, tr *corev1.ToolResultContentBlock) (string, uint32) {
-	toolName := strings.TrimSpace(tr.GetToolName())
+	toolName := strings.TrimSpace(tr.GetToolMeta().GetCanonicalName())
+	if toolName == "" {
+		toolName = strings.TrimSpace(tr.GetToolName())
+	}
 	if toolName == "" {
 		toolName = continuationText(locale, "tool_default_name")
 	}
