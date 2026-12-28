@@ -307,7 +307,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 			s.mu.Unlock()
 			return
 		}
-		interrupted := turn.interrupted
+		interrupted := turn.isInterrupted()
 		s.boundary.result(turn.id, !interrupted && !failed && sub == "success")
 		if s.boundary.attempted && !aborted && sub != "success" {
 			failed = true

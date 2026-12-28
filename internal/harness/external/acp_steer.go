@@ -70,7 +70,7 @@ func (s *acpSession) steerReentrantPrompt(ctx context.Context, turnID, text stri
 		return fmt.Errorf("%w: ACP peer has no verified in-place steering adapter", contracts.ErrUnsupported)
 	}
 	turn, group := s.activeTurn, s.promptGroup
-	if turn == nil || turn.id != turnID || turn.interrupted || group == nil || !group.ready || group.sealed || s.closing || s.closed || s.exited || strings.TrimSpace(text) == "" {
+	if turn == nil || turn.id != turnID || turn.isInterrupted() || group == nil || !group.ready || group.sealed || s.closing || s.closed || s.exited || strings.TrimSpace(text) == "" {
 		s.mu.Unlock()
 		return fmt.Errorf("%w: ACP target turn is not accepting steering", contracts.ErrPreconditionFailed)
 	}

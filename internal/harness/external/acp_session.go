@@ -153,6 +153,8 @@ type acpSession struct {
 	boundaryPassedID        string                                      // 仅记录未请求停止且自然结束的目标轮，保留到下一轮开始。
 	promptGroup             *acpPromptGroup                             // 仅已核验的同轮插入代理使用
 	activeTurn              *activeTurnState                            // 当前正在执行的活跃回合状态；空闲时为 nil
+	bufferedFlush           []contracts.CanonicalEvent                  // 热交接屏障解锁后待按严格 FIFO 顺序排空的主线事件缓冲
+	flushingBuffered        bool                                        // 标记是否存在正在顺序排空 bufferedFlush 的协程，确保新事件严禁插队
 	lastContextWindow       *contracts.ContextWindowSnapshot            // 最近一次由代理上报的真实上下文窗口占用快照
 	pendingSystemPrompt     string                                      // 代理不支持 SessionCapabilities.SystemPrompt 时，留待首轮前导注入的系统指令
 	configOptions           []*corev1.SessionConfigOption               // 会话握手及运行中最新水合的动态配置项列表
@@ -620,11 +622,40 @@ func (s *acpSession) runTurn(
 		SessionId: sessionID,
 		Prompt:    blocks,
 	})
+	s.finishTurnAfterPrompt(turnCtx, turn, sessionID, blocks, imageFallbackBlocks, resp, err)
+}
 
+func (s *acpSession) continueHandedOffTurn(ho *agyTurnHandoff) {
+	if ho == nil || ho.nextTurn == nil {
+		return
+	}
+	defer close(ho.nextTurn.done)
+	defer ho.nextTurn.cancel()
+	res := <-ho.result
+	s.finishTurnAfterPrompt(
+		ho.nextCtx,
+		ho.nextTurn,
+		ho.sessionID,
+		ho.blocks,
+		ho.imageFallbackBlocks,
+		res.resp,
+		res.err,
+	)
+}
+
+func (s *acpSession) finishTurnAfterPrompt(
+	turnCtx context.Context,
+	turn *activeTurnState,
+	sessionID acp.SessionId,
+	blocks []acp.ContentBlock,
+	imageFallbackBlocks []acp.ContentBlock,
+	resp acp.PromptResponse,
+	err error,
+) {
 	// 反应式图像降级重试（plan/0092 P0-4）：当连接级 initialize 曾允许图片，但当前切换到的模型不支持视觉输入
 	// 且对端在尚未产出任何输出前即以 -32602 拒单时，若存在本地文件路径则自动降级为 ResourceLinkBlock 透明重试一次；
 	// 纯内存图无本地路径时转化为清晰的 ErrUnsupported。
-	if err != nil && !turn.interrupted && hasACPImageBlocks(blocks) && isACPImageUnsupportedError(err) {
+	if err != nil && !turn.isInterrupted() && hasACPImageBlocks(blocks) && isACPImageUnsupportedError(err) {
 		s.mu.Lock()
 		sawOutput := turn.sawVisibleOutput
 		s.mu.Unlock()
@@ -646,13 +677,13 @@ func (s *acpSession) runTurn(
 	)
 	// BUG 0159：当上游（如 agy ACP）在 ask_question 等待态以 -32602 拒收含媒体块的 Prompt 时，
 	// 自动拆分为「纯文本解封提问 -> 紧随送达原始媒体块」，在单回合内将文字与图片可靠送达上游模型。
-	if err != nil && !turn.interrupted && hasNonTextACPBlocks(blocks) && isACPPendingQuestionMediaError(err) {
+	if err != nil && !turn.isInterrupted() && hasNonTextACPBlocks(blocks) && isACPPendingQuestionMediaError(err) {
 		resp, err, preStageUsage, preStageSteps = s.deliverPendingQuestionWithMedia(turnCtx, turn, sessionID, blocks)
 	}
 
 	// 若处于预检窗口且上游在产出任何事件之前即明确拒收，直接清理活跃槽位并同步返回错误，
 	// 不发射 TurnSettled，由 SessionActor 跳过落库并保留用户草稿与 waitingForDecision。
-	if err != nil && !turn.interrupted && turn.failPreflight(err) {
+	if err != nil && !turn.isInterrupted() && turn.failPreflight(err) {
 		s.mu.Lock()
 		if s.activeTurn == turn {
 			s.activeTurn = nil
@@ -681,13 +712,77 @@ func (s *acpSession) runTurn(
 			s.mu.Unlock()
 			return
 		}
+		// 前景异步等待态热交接（WAITING_ASYNC 直接乐观发送）：
+		// 旧 Prompt 正常以 end_turn 返回时，不停止后台子代理/定时任务，原子切入全新逻辑回合并由独立协程接管新 Prompt 生命周期。
+		if ho := group.agy.turnHandoff; ho != nil {
+			group.agy.turnHandoff = nil
+			group.sealed = true
+			ho.release(group.agy.gate)
+			if preStageUsage != nil {
+				resp.Usage = addACPUsage(preStageUsage, resp.Usage)
+				preStageUsage = nil
+			}
+			buffered := ho.bufferedEvents
+			ho.bufferedEvents = nil
+			if err == nil && resp.StopReason == acp.StopReasonEndTurn && !turn.isInterrupted() && !s.closing && !s.closed && !s.exited {
+				sawRealtimeCW := turn.sawContextWindowUpdate
+				toolSteps := turn.toolCallCount
+				lastCW := s.lastContextWindow.Clone()
+				if resp.Usage != nil {
+					usage = acpUsageToTotals(resp.Usage)
+					ctxWin = deriveACPContextWindow(usage, lastCW, sawRealtimeCW, toolSteps+handoffSteps)
+					if ctxWin != nil {
+						s.lastContextWindow = ctxWin.Clone()
+					}
+				} else if lastCW != nil {
+					ctxWin = lastCW
+				}
+				if s.agySubagents != nil {
+					s.agySubagents.markActiveInheritedLocked()
+				}
+				s.activeTurn = ho.nextTurn
+				s.promptGroup = ho.nextGroup
+				s.promptReturned = false
+				s.boundaryPassedID = ""
+				shouldDrain := s.enqueueBufferedFlushLocked(ho.nextTurn.id, buffered, ho.nextGroup)
+				s.mu.Unlock()
+
+				pt, _ := s.ensurePlanTrackers()
+				pt.BeginTurn(ho.nextTurn.id)
+				if shouldDrain {
+					go s.drainBufferedEvents()
+				}
+				go s.continueHandedOffTurn(ho)
+				ho.sendAck(agyTurnHandoffAck{
+					prevUsage:     usage,
+					prevCtxWindow: ctxWin,
+				})
+				return
+			}
+			// 旧回合未能正常交接（如恰好被中断或连接异常）：按旧 turn.id 保序刷出交接窗口缓存帧，
+			// 通知调用方失败、清理候选新回合后按常规路径结算旧回合。
+			shouldDrain := s.enqueueBufferedFlushLocked(turn.id, buffered, nil)
+			s.mu.Unlock()
+			if shouldDrain {
+				s.drainBufferedEvents()
+			}
+			ho.nextTurn.cancel()
+			close(ho.nextTurn.done)
+			ho.sendAck(agyTurnHandoffAck{err: fmt.Errorf("antigravity: async wait turn handoff not confirmed")})
+			s.mu.Lock()
+			if s.activeTurn != turn {
+				s.mu.Unlock()
+				return
+			}
+		}
 	}
 	if preStageUsage != nil {
 		resp.Usage = addACPUsage(preStageUsage, resp.Usage)
+		preStageUsage = nil
 	}
 	s.promptReturned = true
 	boundary := s.boundary
-	if boundary == nil && err == nil && resp.StopReason == acp.StopReasonEndTurn && !turn.interrupted {
+	if boundary == nil && err == nil && resp.StopReason == acp.StopReasonEndTurn && !turn.isInterrupted() {
 		s.boundaryPassedID = turn.id
 	}
 	if boundary != nil {
@@ -730,7 +825,7 @@ func (s *acpSession) runTurn(
 	}
 
 	s.mu.Lock()
-	interrupted := turn.interrupted
+	interrupted := turn.isInterrupted()
 	exited := s.exited
 	exitErr := s.exitErr
 	s.mu.Unlock()
@@ -802,12 +897,20 @@ func (s *acpSession) settleTurnWithOptions(
 	}
 	turn.markPreflightAccepted()
 	turn.settledOnce.Do(func() {
-		// 先于回合结算与终态 SubagentUpdated 同步排空全部活跃 Antigravity 子代理 transcript，
-		// 使最后一批思考/工具/汇报事件继承 turn.id 且严格先于终态送达。
-		s.drainAndDeactivateActiveAgySubagents()
+		// 先于回合结算与终态 SubagentUpdated 同步排空活跃 Antigravity 子代理 transcript：
+		// 正常完成时保留经热交接继承且仍处于活跃态的后台子代理继续受监控，绝不无证据伪造终态（BUG 0195 Q-05）。
+		s.drainAgySubagentsForTurnSettle(status)
 		// 宿主收到结算即可立即启动下一轮，不能等 runTurn 的 defer 再释放。
 		s.mu.Lock()
+		var orphanedHandoff *agyTurnHandoff
+		var orphanedGate chan struct{}
 		if s.activeTurn == turn {
+			if s.promptGroup != nil && s.promptGroup.agy != nil && s.promptGroup.agy.turnHandoff != nil {
+				orphanedHandoff = s.promptGroup.agy.turnHandoff
+				orphanedGate = s.promptGroup.agy.gate
+				s.promptGroup.agy.turnHandoff = nil
+				orphanedHandoff.bufferedEvents = nil
+			}
 			if stop := s.boundary; stop != nil {
 				stop.timer.Stop()
 				select {
@@ -863,6 +966,12 @@ func (s *acpSession) settleTurnWithOptions(
 			clear(s.activeMetaSubagents)
 		}
 		s.mu.Unlock()
+		if orphanedHandoff != nil {
+			orphanedHandoff.release(orphanedGate)
+			orphanedHandoff.nextTurn.cancel()
+			close(orphanedHandoff.nextTurn.done)
+			orphanedHandoff.sendAck(agyTurnHandoffAck{err: fmt.Errorf("antigravity: turn settled before async wait handoff")})
+		}
 		for _, subEv := range agySubSettleEvents {
 			subEv.TurnID = turn.id
 			s.emit(subEv)
@@ -911,8 +1020,7 @@ func (s *acpSession) Interrupt(ctx context.Context, turnID string, _ string) err
 		s.mu.Unlock()
 		return nil
 	}
-	if !turn.interrupted {
-		turn.interrupted = true
+	if turn.markInterrupted() {
 		close(turn.cancelCh)
 	}
 	boundaryPending := s.boundary != nil
@@ -1355,12 +1463,25 @@ func (s *acpSession) Close(ctx context.Context) error {
 		s.subagentMessageRoutes = nil
 		extID := s.externalSessionID
 		turn := s.activeTurn
-		if turn != nil && !turn.interrupted {
-			turn.interrupted = true
+		if turn != nil && turn.markInterrupted() {
 			close(turn.cancelCh)
+		}
+		var closingHandoff *agyTurnHandoff
+		var closingGate chan struct{}
+		if s.promptGroup != nil && s.promptGroup.agy != nil && s.promptGroup.agy.turnHandoff != nil {
+			closingHandoff = s.promptGroup.agy.turnHandoff
+			closingGate = s.promptGroup.agy.gate
+			s.promptGroup.agy.turnHandoff = nil
+			closingHandoff.bufferedEvents = nil
 		}
 		residualTerminals, verdorSessionID := s.drainManagedTerminalsLocked()
 		s.mu.Unlock()
+		if closingHandoff != nil {
+			closingHandoff.release(closingGate)
+			closingHandoff.nextTurn.cancel()
+			close(closingHandoff.nextTurn.done)
+			closingHandoff.sendAck(agyTurnHandoffAck{err: fmt.Errorf("antigravity: session closed before async wait handoff")})
+		}
 
 		s.closeBGTracker()
 		s.closeAgySubagentBridge()
@@ -1488,7 +1609,7 @@ func (s *acpSession) handleSharedProcessExit(waitErr error, stderrTail string, p
 	s.exitErr = waitErr
 	sessClosing := s.closing
 	turn := s.activeTurn
-	turnInterrupted := turn != nil && turn.interrupted
+	turnInterrupted := turn.isInterrupted()
 	residualTerminals, verdorSessionID := s.drainManagedTerminalsLocked()
 	s.mu.Unlock()
 
@@ -1546,7 +1667,7 @@ func (s *acpSession) watchProcess() {
 	s.exitErr = waitErr
 	closing := s.closing
 	turn := s.activeTurn
-	turnInterrupted := turn != nil && turn.interrupted
+	turnInterrupted := turn.isInterrupted()
 	residualTerminals, verdorSessionID := s.drainManagedTerminalsLocked()
 	s.mu.Unlock()
 	close(s.procWaitDone)
@@ -1647,6 +1768,22 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 		s.activeTurn.sawVisibleOutput = true
 		s.activeTurn.markPreflightAccepted()
 	}
+	if ev.ExternalSessionID == "" {
+		ev.ExternalSessionID = s.externalSessionID
+	}
+	if ev.TimestampUnixMs == 0 {
+		ev.TimestampUnixMs = time.Now().UnixMilli()
+	}
+	// Q-03 首帧归属屏障：热交接窗口期间（Prompt 2 已发出、Prompt 1 尚未完成 end_turn 切换），
+	// 主线通知暂存于 turnHandoff.bufferedEvents，避免被错标成旧 turn.id 后被 Actor 丢弃。
+	if ev.TurnID == "" && ev.SubagentID == "" && ev.Kind != contracts.CanonicalEventTurnSettled &&
+		s.promptGroup != nil && s.promptGroup.agy != nil && s.promptGroup.agy.turnHandoff != nil {
+		if !s.closing {
+			s.promptGroup.agy.turnHandoff.bufferedEvents = append(s.promptGroup.agy.turnHandoff.bufferedEvents, ev)
+		}
+		s.mu.Unlock()
+		return
+	}
 	if ev.TurnID == "" && s.activeTurn != nil {
 		ev.TurnID = s.activeTurn.id
 		if s.promptGroup != nil && ev.SubagentID == "" {
@@ -1660,7 +1797,7 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 					}
 					// 当 Antigravity ACP 完成同轮交接且新段产出首个有效模型/工具事件时，
 					// 立即在其之前发射 CanonicalEventSteerConsumed，使时间线按因果顺序落位且队列即时清空。
-					if !s.activeTurn.interrupted && len(s.promptGroup.agy.pendingConsume) > 0 {
+					if !s.activeTurn.isInterrupted() && len(s.promptGroup.agy.pendingConsume) > 0 {
 						consumedIDs = append(consumedIDs, s.promptGroup.agy.pendingConsume...)
 						s.promptGroup.agy.pendingConsume = nil
 					}
@@ -1673,13 +1810,25 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 		s.mu.Unlock()
 		return
 	}
+	// 严格 FIFO 排空保护：若热交接屏障刚解锁、正在顺序排空 bufferedFlush，后续事件严禁插队。
+	if s.flushingBuffered {
+		for _, id := range consumedIDs {
+			if id == "" {
+				continue
+			}
+			s.bufferedFlush = append(s.bufferedFlush, contracts.CanonicalEvent{
+				Kind:              contracts.CanonicalEventSteerConsumed,
+				TurnID:            ev.TurnID,
+				ItemID:            id,
+				ExternalSessionID: ev.ExternalSessionID,
+				TimestampUnixMs:   ev.TimestampUnixMs,
+			})
+		}
+		s.bufferedFlush = append(s.bufferedFlush, ev)
+		s.mu.Unlock()
+		return
+	}
 	explicitCloseCh := s.explicitCloseChanLocked()
-	if ev.ExternalSessionID == "" {
-		ev.ExternalSessionID = s.externalSessionID
-	}
-	if ev.TimestampUnixMs == 0 {
-		ev.TimestampUnixMs = time.Now().UnixMilli()
-	}
 	s.mu.Unlock()
 
 	s.emitMu.RLock()
@@ -1717,6 +1866,80 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 	case s.events <- ev:
 	case <-s.eventsClosed:
 	case <-explicitCloseCh:
+	}
+}
+
+// enqueueBufferedFlushLocked 在持有 s.mu 的前提下将热交接窗口期间缓存的主线事件标定目标 turnID 并推入 FIFO 排空队列。
+// 返回 true 表示当前调用方获得了排空权，解锁后必须调用 drainBufferedEvents()。
+func (s *acpSession) enqueueBufferedFlushLocked(turnID string, events []contracts.CanonicalEvent, markReadyGroup *acpPromptGroup) bool {
+	if len(events) == 0 || s.closing || s.closed {
+		return false
+	}
+	for i := range events {
+		if events[i].TurnID == "" {
+			events[i].TurnID = turnID
+		}
+		if markReadyGroup != nil && events[i].SubagentID == "" {
+			switch events[i].Kind {
+			case contracts.CanonicalEventTextDelta, contracts.CanonicalEventThinkingDelta,
+				contracts.CanonicalEventToolCallStarted, contracts.CanonicalEventApprovalRequested,
+				contracts.CanonicalEventUsageUpdated:
+				if markReadyGroup.agy != nil && !markReadyGroup.ready {
+					close(markReadyGroup.agy.ready)
+				}
+				markReadyGroup.ready = true
+			}
+		}
+	}
+	s.bufferedFlush = append(s.bufferedFlush, events...)
+	if s.flushingBuffered {
+		return false
+	}
+	s.flushingBuffered = true
+	return true
+}
+
+// drainBufferedEvents 按严格 FIFO 顺序将 bufferedFlush 逐条写入 s.events，直至清空后解除排队屏障。
+func (s *acpSession) drainBufferedEvents() {
+	for {
+		s.mu.Lock()
+		if s.closing || s.closed || len(s.bufferedFlush) == 0 {
+			s.bufferedFlush = nil
+			s.flushingBuffered = false
+			s.mu.Unlock()
+			return
+		}
+		ev := s.bufferedFlush[0]
+		s.bufferedFlush = s.bufferedFlush[1:]
+		explicitCloseCh := s.explicitCloseChanLocked()
+		s.mu.Unlock()
+
+		s.emitMu.RLock()
+		closed := false
+		if s.eventsClosed != nil {
+			select {
+			case <-s.eventsClosed:
+				closed = true
+			default:
+			}
+		}
+		if !closed && s.events != nil {
+			select {
+			case s.events <- ev:
+			case <-s.eventsClosed:
+				closed = true
+			case <-explicitCloseCh:
+				closed = true
+			}
+		}
+		s.emitMu.RUnlock()
+		if closed {
+			s.mu.Lock()
+			s.bufferedFlush = nil
+			s.flushingBuffered = false
+			s.mu.Unlock()
+			return
+		}
 	}
 }
 
@@ -2097,19 +2320,32 @@ func (s *acpSession) observeAgySubagentNotificationText(text string) {
 	}
 }
 
-func (s *acpSession) drainAndDeactivateActiveAgySubagents() {
+func (s *acpSession) drainAgySubagentsForTurnSettle(status corev1.TurnStatus) {
 	if !s.isAntigravitySession() {
 		return
 	}
 	s.mu.Lock()
 	bridge := s.agySubagentBridge
-	var knownIDs []string
+	var deactivateIDs []string
 	if s.agySubagents != nil {
-		knownIDs = s.agySubagents.allKnownIDsLocked()
+		deactivateIDs = s.agySubagents.settleDeactivateIDsLocked(status)
 	}
 	s.mu.Unlock()
-	if bridge != nil && len(knownIDs) > 0 {
-		bridge.DrainAndDeactivate(knownIDs)
+	if bridge == nil {
+		return
+	}
+	// 正常完成时先全量排空一次，使已完成的继承子代理通过真实 transcript 证据自然转 idle；
+	// 随后仅对非继承或已静默条目停用轮询，让仍在运行的继承子代理持续受监控（BUG 0195 Q-05）。
+	if status == corev1.TurnStatus_TURN_STATUS_COMPLETED {
+		bridge.DrainAll()
+		s.mu.Lock()
+		if s.agySubagents != nil {
+			deactivateIDs = s.agySubagents.settleDeactivateIDsLocked(status)
+		}
+		s.mu.Unlock()
+	}
+	if len(deactivateIDs) > 0 {
+		bridge.DrainAndDeactivate(deactivateIDs)
 	}
 }
 

@@ -43,6 +43,7 @@ type agySubagentEntry struct {
 	Async            bool
 	WorkerName       string
 	ConversationID   string
+	Inherited        bool // 标记该异步子代理通过 WAITING_ASYNC 热交接自上一逻辑回合继承（BUG 0195 Q-05）
 }
 
 // agySubagentTracker 追踪 Google Antigravity（`agy` ACP 与 `stream-json` 双轨）
@@ -90,6 +91,41 @@ func (t *agySubagentTracker) activeIDsLocked() []string {
 	out := make([]string, 0, len(t.order))
 	for _, subID := range t.order {
 		if t.active[subID] != nil {
+			out = append(out, subID)
+		}
+	}
+	return out
+}
+
+// markActiveInheritedLocked 在 WAITING_ASYNC 热交接切入新回合时，将当前仍在后台运行的异步子代理标记为继承态，
+// 防止新回合正常完成（TURN_STATUS_COMPLETED）时在无真实完成证据下被误判为 idle/end_turn（BUG 0195 Q-05）。
+func (t *agySubagentTracker) markActiveInheritedLocked() {
+	if t == nil {
+		return
+	}
+	for _, entry := range t.active {
+		if entry != nil && entry.Async {
+			entry.Inherited = true
+		}
+	}
+}
+
+// settleDeactivateIDsLocked 返回本次回合结算应执行停表去活的子代理 ID 列表：
+// 正常完成时保留仍处于运行态的继承异步子代理继续受 transcript 桥监控，仅停用其余条目；
+// 异常中止或失败时停用全部已知条目。
+func (t *agySubagentTracker) settleDeactivateIDsLocked(status corev1.TurnStatus) []string {
+	if t == nil || len(t.order) == 0 {
+		return nil
+	}
+	if status != corev1.TurnStatus_TURN_STATUS_COMPLETED {
+		return t.allKnownIDsLocked()
+	}
+	out := make([]string, 0, len(t.order))
+	for _, subID := range t.order {
+		if entry := t.active[subID]; entry != nil && entry.Inherited {
+			continue
+		}
+		if t.active[subID] != nil || t.known[subID] != nil {
 			out = append(out, subID)
 		}
 	}
@@ -373,9 +409,47 @@ func (t *agySubagentTracker) dismissForParentToolCallLocked(parentToolCallID str
 	return events
 }
 
-// onTurnSettledLocked 在父回合结算时收敛所有仍处于运行态的异步 Antigravity 子代理，
-// 已提前通过 transcript 静默收敛为 idle 的条目不再被二次覆盖，同时清空本回合元数据表。
+// onTurnSettledLocked 在父回合结算时收敛仍处于运行态的 Antigravity 子代理：
+//   - 正常完成（TURN_STATUS_COMPLETED）时，保留经热交接继承且仍处于 active 的异步子代理继续在后台存活，
+//     绝不无证据伪造 idle/end_turn，仅收敛本轮新派生子代理并清理其余已静默条目（BUG 0195 Q-05）；
+//   - 异常中止/失败（ABORTED / FAILED）时，统一收敛全部活跃子代理并清空追踪表。
 func (t *agySubagentTracker) onTurnSettledLocked(status corev1.TurnStatus, nowMs int64) []contracts.CanonicalEvent {
+	if status == corev1.TurnStatus_TURN_STATUS_COMPLETED {
+		var (
+			events      []contracts.CanonicalEvent
+			keptOrder   []string
+			keptActive  map[string]*agySubagentEntry
+			keptKnown   map[string]*agySubagentEntry
+			keptByTool  map[string][]string
+		)
+		for _, subID := range t.order {
+			entry := t.active[subID]
+			if entry == nil {
+				continue
+			}
+			if entry.Inherited {
+				if keptActive == nil {
+					keptActive = make(map[string]*agySubagentEntry)
+					keptKnown = make(map[string]*agySubagentEntry)
+					keptByTool = make(map[string][]string)
+				}
+				keptActive[subID] = entry
+				keptKnown[subID] = entry
+				keptOrder = append(keptOrder, subID)
+				if entry.ParentToolCallID != "" {
+					keptByTool[entry.ParentToolCallID] = appendUniqueString(keptByTool[entry.ParentToolCallID], subID)
+				}
+				continue
+			}
+			events = append(events, buildAgySubagentEvent(entry, "idle", "end_turn", nowMs))
+		}
+		t.active = keptActive
+		t.known = keptKnown
+		t.byTool = keptByTool
+		t.order = keptOrder
+		return events
+	}
+
 	if len(t.active) == 0 {
 		t.resetLocked()
 		return nil

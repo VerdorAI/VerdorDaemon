@@ -190,7 +190,7 @@ func (s *acpSession) deliverPendingQuestionWithMedia(
 	})
 
 	s.mu.Lock()
-	aborted := s.activeTurn != turn || turn.interrupted || s.closing || s.closed || s.exited
+	aborted := s.activeTurn != turn || turn.isInterrupted() || s.closing || s.closed || s.exited
 	s.mu.Unlock()
 	if aborted || stage1Err != nil || stage1Resp.StopReason != acp.StopReasonEndTurn {
 		return stage1Resp, stage1Err, nil, 0

@@ -279,7 +279,7 @@ func (s *antigravityStreamSession) StopAtBoundary(ctx context.Context, turnID st
 	if turnID != "" && s.boundary.passedID == turnID {
 		return delivery.ErrBoundaryPassed
 	}
-	if turnID == "" || turn == nil || turn.id != turnID || turn.interrupted || s.boundary.attempted || s.boundary.returned ||
+	if turnID == "" || turn == nil || turn.id != turnID || turn.isInterrupted() || s.boundary.attempted || s.boundary.returned ||
 		s.closed || s.closing || s.exited || s.stdinW == nil {
 		return fmt.Errorf("%w: antigravity turn not available for boundary stop", contracts.ErrPreconditionFailed)
 	}
@@ -314,8 +314,7 @@ func (s *antigravityStreamSession) Interrupt(_ context.Context, turnID string, _
 		return nil
 	}
 	boundaryAttempted := s.boundary.attempted
-	if !turn.interrupted {
-		turn.interrupted = true
+	if turn.markInterrupted() {
 		close(turn.cancelCh)
 	}
 	pgid := 0
@@ -361,8 +360,7 @@ func (s *antigravityStreamSession) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.closing = true
-		if s.activeTurn != nil && !s.activeTurn.interrupted {
-			s.activeTurn.interrupted = true
+		if s.activeTurn != nil && s.activeTurn.markInterrupted() {
 			close(s.activeTurn.cancelCh)
 		}
 		s.mu.Unlock()
@@ -446,7 +444,7 @@ func (s *antigravityStreamSession) watchProcess() {
 	s.exitErr = waitErr
 	closing := s.closing
 	turn := s.activeTurn
-	interrupted := turn != nil && turn.interrupted && !s.boundary.attempted
+	interrupted := turn.isInterrupted() && !s.boundary.attempted
 	s.mu.Unlock()
 
 	if !closing && turn != nil {

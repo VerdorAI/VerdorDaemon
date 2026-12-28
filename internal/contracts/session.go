@@ -460,6 +460,30 @@ type CommitTurnParams struct {
 	TimestampUnixMs int64          // 统一写入时间戳（为 0 时使用当前时间）
 }
 
+// CommitHandoffTurnParams 封装前景异步等待态（`WAITING_ASYNC`）无损热交接的单一原子写事务参数：
+// 在一次 SQLite 写事务内同时完成旧回合结算、新回合落盘、运行段登记与指定上下文增量消费，
+// 杜绝跨事务部分提交导致 SQLite、Actor 与底层引擎三方状态撕裂。
+type CommitHandoffTurnParams struct {
+	SessionID               string               // 目标会话 ID
+	SettleEvent             *StoredEvent         // 旧回合 turn_settled 持久化事件
+	SettleMessage           *StoredMessage       // 旧回合收尾助手消息（可选）
+	SettleStatusUpdate      *SessionStatusUpdate // 旧回合结算状态与用量增量（可选）
+	CommitTurn              CommitTurnParams     // 新回合落盘与运行态切换参数
+	TurnSegment             *TurnSegmentRecord   // 可选新回合归属运行段快照（SegmentID > 0 时同事务落库）
+	ConsumedContextDeltaIDs []string             // 仅消费本次拼装 Prompt 实际读取的上下文增量 ID 列表
+}
+
+// CommitHandoffTurnResult 返回热交接原子事务连续分配的两个单调事件序号。
+type CommitHandoffTurnResult struct {
+	SettleSeq uint64 // 旧回合 turn_settled 事件序号
+	CommitSeq uint64 // 新回合 user_turn_committed 事件序号
+}
+
+// HandoffTurnStore 是 [Store] 的可选扩展接口，提供热交接单事务原子持久化能力。
+type HandoffTurnStore interface {
+	CommitHandoffTurnTx(ctx context.Context, params CommitHandoffTurnParams) (CommitHandoffTurnResult, error)
+}
+
 // SessionSnapshotData 聚合在单次只读事务中从持久化存储读取的一致会话状态快照。
 type SessionSnapshotData struct {
 	Recap               *corev1.SessionRecap               // 独立回顾，不计入消息窗口

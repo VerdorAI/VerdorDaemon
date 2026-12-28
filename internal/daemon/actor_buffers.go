@@ -274,6 +274,42 @@ func (a *turnAccumulator) flushProse() {
 	}
 }
 
+// snapshot 在不清空累积器内部状态的前提下组装当前回合的助手收尾消息快照，
+// 供单事务原子热交接在持久化提交前构造载荷，确保事务失败时不丢失已累积正文（BUG 0195 Q-02）。
+func (a *turnAccumulator) snapshot(sessionID string, seq uint64, tsMs int64) *contracts.StoredMessage {
+	if !a.hasPendingContent() {
+		return nil
+	}
+	blocks := make([]*corev1.ContentBlock, 0, len(a.blocks)+2)
+	blocks = append(blocks, a.blocks...)
+	if a.thinking.Len() > 0 {
+		blocks = append(blocks, &corev1.ContentBlock{
+			Block: &corev1.ContentBlock_Thinking{
+				Thinking: &corev1.ThinkingContentBlock{Thinking: a.thinking.String()},
+			},
+		})
+	}
+	if a.text.Len() > 0 {
+		blocks = append(blocks, &corev1.ContentBlock{
+			Block: &corev1.ContentBlock_Text{
+				Text: &corev1.TextContentBlock{Text: a.text.String()},
+			},
+		})
+	}
+	if len(blocks) == 0 {
+		return nil
+	}
+	return &contracts.StoredMessage{
+		MessageID:     "msg_" + uuid.NewString(),
+		SessionID:     sessionID,
+		TurnID:        a.turnID,
+		Role:          corev1.MessageRole_MESSAGE_ROLE_ASSISTANT,
+		Blocks:        blocks,
+		Seq:           seq,
+		CreatedUnixMs: tsMs,
+	}
+}
+
 func (a *turnAccumulator) finalize(sessionID string, seq uint64, tsMs int64) *contracts.StoredMessage {
 	a.flushProse()
 	if len(a.blocks) == 0 {

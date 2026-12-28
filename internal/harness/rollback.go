@@ -357,12 +357,69 @@ func (c *RollbackCoordinator) NeedsHarnessForRedo(ctx context.Context, steps uin
 	return false
 }
 
+var _ contracts.PreCapturedTurnRollbackCoordinator = (*RollbackCoordinator)(nil)
+
+// CapturePreTurnWorkspaceSnapshot 在热交接向底层引擎发出新 Prompt 之前提前采集干净的工作区文件基线快照，
+// 防止新回合先于检查点修改磁盘文件导致文件轨回退基线被污染（BUG 0195 Q-06）。
+func (c *RollbackCoordinator) CapturePreTurnWorkspaceSnapshot(ctx context.Context, turnID string) (*contracts.WorkspaceTurnSnapshot, error) {
+	if c == nil || strings.TrimSpace(turnID) == "" {
+		return nil, nil
+	}
+	c.mu.RLock()
+	ws := c.wsCheckpointer
+	wsScope := c.wsScope
+	wsOK := c.wsEligible
+	maxCP := c.maxCheckpoints
+	timeout := c.beforeTurnDelay
+	c.mu.RUnlock()
+
+	if ws == nil || !wsOK || maxCP <= 0 {
+		return nil, nil
+	}
+	fileTimeout := timeout
+	if fileTimeout < 5*time.Second {
+		fileTimeout = 5 * time.Second
+	}
+	fileCtx, cancel := context.WithTimeout(ctx, fileTimeout)
+	defer cancel()
+	return ws.CaptureTurnStart(fileCtx, wsScope, turnID)
+}
+
+// DiscardPreTurnWorkspaceSnapshot 在热交接被对端提前拒收或失败时无痕清理预采集的工作区临时快照引用。
+func (c *RollbackCoordinator) DiscardPreTurnWorkspaceSnapshot(ctx context.Context, snap *contracts.WorkspaceTurnSnapshot) {
+	if c == nil || snap == nil || len(snap.Mounts) == 0 {
+		return
+	}
+	c.mu.RLock()
+	ws := c.wsCheckpointer
+	c.mu.RUnlock()
+	if ws == nil {
+		return
+	}
+	pruneCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_ = ws.PruneSessionRefs(pruneCtx, c.sessionID, []*contracts.WorkspaceTurnSnapshot{snap}, false)
+}
+
 // PrepareTurn 在新一轮用户回合启动前执行三项薄封装治理动作：
 //  1. 若存在未消费的 `redoStack`（回退后发送新消息覆盖旧分支），清空重做栈并将被覆盖的外部快照入队发件箱；
 //  2. 若需要回合前锚点且非首轮（Turn 1 免备份短路），在独立 3s 超时下调用 `strategy.BeforeTurn`；
 //     预打点偶发失败仅记录告警并跳过该单轮外部快照，绝不阻塞主对话；
 //  3. 持久化本轮检查点，并按 `maxCheckpoints`（0..50）执行滑动窗口裁剪，淘汰最老超窗快照至持久化发件箱。
 func (c *RollbackCoordinator) PrepareTurn(ctx context.Context, turnIndex int, turnID string, turnSeq uint64) error {
+	return c.PrepareTurnWithWorkspaceSnapshot(ctx, turnIndex, turnID, turnSeq, nil, false)
+}
+
+// PrepareTurnWithWorkspaceSnapshot 与 [RollbackCoordinator.PrepareTurn] 语义一致，但允许直接复用热交接前已采集的
+// 工作区文件基线快照，并可在底层会话忙态热交接时显式跳过必败的对话轨预分叉（BUG 0195 Q-06）。
+func (c *RollbackCoordinator) PrepareTurnWithWorkspaceSnapshot(
+	ctx context.Context,
+	turnIndex int,
+	turnID string,
+	turnSeq uint64,
+	preSnap *contracts.WorkspaceTurnSnapshot,
+	skipConvPreFork bool,
+) error {
 	if c == nil || c.store == nil || strings.TrimSpace(turnID) == "" {
 		return nil
 	}
@@ -399,17 +456,17 @@ func (c *RollbackCoordinator) PrepareTurn(ctx context.Context, turnIndex int, tu
 	//    Turn 1 免备份短路：需要预分叉的引擎在首轮直接回退到空起点，无需克隆空库。
 	shouldCaptureConv := caps.SupportsConversation
 	if caps.RequiresPreTurnCapture {
-		shouldCaptureConv = shouldCaptureConv && convMaxCP > 0 && turnIndex > 0
+		shouldCaptureConv = shouldCaptureConv && !skipConvPreFork && convMaxCP > 0 && turnIndex > 0
 	}
 	if shouldCaptureConv {
 		c.syncActivePreForkIDsToStrategy(ctx, strat)
 	}
-	shouldCaptureFiles := ws != nil && wsOK && maxCP > 0
+	shouldCaptureFiles := ws != nil && wsOK && maxCP > 0 && preSnap == nil
 
 	var (
 		captured *contracts.TurnRollbackAnchor
 		capErr   error
-		wsSnap   *contracts.WorkspaceTurnSnapshot
+		wsSnap   = preSnap
 		wsErr    error
 	)
 
@@ -467,7 +524,7 @@ func (c *RollbackCoordinator) PrepareTurn(ctx context.Context, turnIndex int, tu
 		}
 	}
 
-	if shouldCaptureFiles {
+	if shouldCaptureFiles || wsSnap != nil {
 		if wsErr != nil {
 			slog.Warn("pre-turn workspace file checkpoint capture skipped",
 				"session_id", c.sessionID,

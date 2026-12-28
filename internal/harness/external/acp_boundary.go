@@ -43,7 +43,7 @@ func (s *acpSession) StopAtBoundary(ctx context.Context, turnID string) error {
 		s.mu.Unlock()
 		return delivery.ErrBoundaryPassed
 	}
-	if turn == nil || turnID == "" || turn.id != turnID || turn.interrupted || s.promptReturned || s.boundary != nil ||
+	if turn == nil || turnID == "" || turn.id != turnID || turn.isInterrupted() || s.promptReturned || s.boundary != nil ||
 		s.closing || s.closed || s.exited || s.conn == nil || s.externalSessionID == "" || len(s.pendingApprovals) != 0 || len(s.toolCalls) != 0 {
 		s.mu.Unlock()
 		return fmt.Errorf("%w: ACP target turn is not at an available tool boundary", contracts.ErrPreconditionFailed)

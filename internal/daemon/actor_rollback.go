@@ -352,6 +352,82 @@ func (a *SessionActor) prepareRollbackBeforeTurn(ctx context.Context, turnID str
 	_ = a.rollback.PrepareTurn(ctx, turnIndex, turnID, turnSeq)
 }
 
+func (a *SessionActor) capturePreHandoffWorkspaceSnapshot(ctx context.Context, turnID string) *contracts.WorkspaceTurnSnapshot {
+	if a == nil || a.rollback == nil || strings.TrimSpace(turnID) == "" {
+		return nil
+	}
+	preCap, ok := a.rollback.(contracts.PreCapturedTurnRollbackCoordinator)
+	if !ok || preCap == nil {
+		return nil
+	}
+	a.refreshRollbackWorkspaceBinding()
+	a.applyEffectiveRollbackLimits()
+	snap, err := preCap.CapturePreTurnWorkspaceSnapshot(ctx, turnID)
+	if err != nil {
+		slog.Warn("pre-handoff workspace file checkpoint capture skipped",
+			"session_id", a.sessionID,
+			"turn_id", turnID,
+			"error", err,
+		)
+		return nil
+	}
+	return snap
+}
+
+func (a *SessionActor) discardPreHandoffWorkspaceSnapshot(snap *contracts.WorkspaceTurnSnapshot) {
+	if a == nil || a.rollback == nil || snap == nil {
+		return
+	}
+	preCap, ok := a.rollback.(contracts.PreCapturedTurnRollbackCoordinator)
+	if !ok || preCap == nil {
+		return
+	}
+	preCap.DiscardPreTurnWorkspaceSnapshot(context.Background(), snap)
+}
+
+func (a *SessionActor) prepareRollbackForHandoffTurn(
+	ctx context.Context,
+	turnID string,
+	turnSeq uint64,
+	preSnap *contracts.WorkspaceTurnSnapshot,
+) {
+	if a == nil {
+		return
+	}
+	a.session.RedoCount = 0
+	a.session.RedoStackJSON = "[]"
+	if a.rollback == nil || a.store == nil {
+		return
+	}
+	a.refreshRollbackWorkspaceBinding()
+	a.applyEffectiveRollbackLimits()
+
+	turnIndex := 0
+	if counter, ok := a.store.(contracts.ActiveTurnCounter); ok {
+		if cnt, err := counter.CountActiveTurns(ctx, a.sessionID); err == nil && cnt > 0 {
+			turnIndex = cnt - 1
+			a.session.UndoCount = uint32(cnt)
+		}
+	} else if activeMsgs, err := a.store.ListAllActiveMessages(ctx, a.sessionID); err == nil {
+		seen := make(map[string]struct{})
+		for _, m := range activeMsgs {
+			if m != nil && strings.TrimSpace(m.TurnID) != "" {
+				seen[m.TurnID] = struct{}{}
+			}
+		}
+		if len(seen) > 0 {
+			turnIndex = len(seen) - 1
+			a.session.UndoCount = uint32(len(seen))
+		}
+	}
+
+	if preCap, ok := a.rollback.(contracts.PreCapturedTurnRollbackCoordinator); ok && preCap != nil {
+		_ = preCap.PrepareTurnWithWorkspaceSnapshot(ctx, turnIndex, turnID, turnSeq, preSnap, true)
+		return
+	}
+	_ = a.rollback.PrepareTurn(ctx, turnIndex, turnID, turnSeq)
+}
+
 func (a *SessionActor) finalizeRollbackAfterTurn(ctx context.Context, turnID string, allowIdlePreFork bool) {
 	if a == nil || a.rollback == nil || strings.TrimSpace(turnID) == "" {
 		return

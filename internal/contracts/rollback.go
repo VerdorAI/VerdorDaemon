@@ -402,6 +402,15 @@ type SessionRollbackCoordinator interface {
 	GetCheckpointDiff(ctx context.Context, req *corev1.GetTurnCheckpointDiffRequest) (*corev1.GetTurnCheckpointDiffResponse, error)
 }
 
+// PreCapturedTurnRollbackCoordinator 是 [SessionRollbackCoordinator] 的可选扩展接口，
+// 支持在热交接等场景下将工作区文件检查点提前至新 Prompt 发送前采集，
+// 交接成功后直接复用已采集快照落盘，交接前被拒收则无痕清理临时引用。
+type PreCapturedTurnRollbackCoordinator interface {
+	CapturePreTurnWorkspaceSnapshot(ctx context.Context, turnID string) (*WorkspaceTurnSnapshot, error)
+	DiscardPreTurnWorkspaceSnapshot(ctx context.Context, snap *WorkspaceTurnSnapshot)
+	PrepareTurnWithWorkspaceSnapshot(ctx context.Context, turnIndex int, turnID string, turnSeq uint64, preSnap *WorkspaceTurnSnapshot, skipConvPreFork bool) error
+}
+
 // RollbackCoordinatorFactory 由 `internal/harness` 实现并由 `internal/app` 装配进 `DaemonCorePool`，
 // 负责为单个会话创建 [SessionRollbackCoordinator] 以及在删会话前收集全态外部快照销毁目标。
 type RollbackCoordinatorFactory interface {

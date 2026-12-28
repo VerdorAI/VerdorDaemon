@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -291,7 +292,7 @@ type activeTurnState struct {
 	id                     string             // 当前活跃回合 ID
 	cancel                 context.CancelFunc // 取消当前回合 RPC 上下文的回调函数
 	cancelCh               chan struct{}      // 向等待审批协程广播回合已取消的关闭通道
-	interrupted            bool               // 标记该回合是否已收到中断或关闭取消请求
+	interrupted            atomic.Bool        // 标记该回合是否已收到中断或关闭取消请求（原子读写，杜绝并发数据竞争）
 	sawVisibleOutput       bool               // 标记本回合是否已向事件流发射过任何非结算事件（用于零输出前置降级重试判定）
 	sawContextWindowUpdate bool               // 标记本回合是否已收到引擎实时上下文水位更新（如 ACP UsageUpdate）
 	sawCompactionUpdate    bool               // 标记本回合是否已收到结构化 compaction_update（避免旧 Notice 关键词二次触发）
@@ -301,6 +302,14 @@ type activeTurnState struct {
 	preflightOnce          sync.Once          // 确保 preflightCh 仅被接纳或拒收结算一次
 	settledOnce            sync.Once          // 保证单个回合仅发出一份终态结算事件
 	done                   chan struct{}      // 回合异步执行协程完成清理后关闭的信号通道
+}
+
+func (t *activeTurnState) isInterrupted() bool {
+	return t != nil && t.interrupted.Load()
+}
+
+func (t *activeTurnState) markInterrupted() bool {
+	return t != nil && !t.interrupted.Swap(true)
 }
 
 func (t *activeTurnState) markPreflightAccepted() {

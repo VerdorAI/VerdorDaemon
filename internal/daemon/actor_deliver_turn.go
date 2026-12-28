@@ -302,6 +302,16 @@ func (a *SessionActor) handleDeliverTurn(ctx context.Context, req *corev1.SendSe
 		if !isRunning {
 			return a.handleSubmitTurn(ctx, cmdID, client, replyCmd)
 		}
+		if a.canHandoffAsyncWaitTurn() {
+			if a.canHandoffAsyncWaitTurnForCommand(replyCmd) {
+				if handoffer, ok := a.harness.(contracts.AsyncWaitTurnHandoffer); ok && handoffer.CanHandoffAsyncWaitTurn(a.session.ActiveTurnID) {
+					return a.handleAsyncWaitTurnHandoff(ctx, cmdID, client, replyCmd, handoffer)
+				}
+			}
+			if a.canNativeSteerDuringAsyncWait(replyCmd) {
+				return a.acceptAsyncWaitNativeSteer(ctx, cmdID, client, replyCmd)
+			}
+		}
 		return a.acceptDeliveryWithParams(ctx, cmdID, client, deliveryAcceptParams{
 			intent:          delivery.FollowUp,
 			text:            replyCmd.GetPrompt(),
@@ -317,6 +327,20 @@ func (a *SessionActor) handleDeliverTurn(ctx context.Context, req *corev1.SendSe
 	case corev1.DeliveryIntent_DELIVERY_INTENT_AUTO:
 		if !isRunning {
 			return a.handleSubmitTurn(ctx, cmdID, client, content)
+		}
+		// 前景异步等待态（WAITING_ASYNC）下主对话已收束，用户发送的新消息允许直接乐观直发：
+		// 1) 优先通过驱动无损热交接（如 Antigravity ACP 同会话重入 Prompt）立即结算旧轮并开启全新逻辑回合；
+		// 2) 其次对支持原生无中断 Steer 的驱动（如 Codex / Pi，无富载荷阻拦时）立即送达引擎，避免落入排队干等；
+		// 3) 仅不支持热交接且无原生 Steer 的驱动安全回退至持久排队，绝不丢消息或误杀后台任务。
+		if a.canHandoffAsyncWaitTurn() {
+			if a.canHandoffAsyncWaitTurnForCommand(content) {
+				if handoffer, ok := a.harness.(contracts.AsyncWaitTurnHandoffer); ok && handoffer.CanHandoffAsyncWaitTurn(a.session.ActiveTurnID) {
+					return a.handleAsyncWaitTurnHandoff(ctx, cmdID, client, content, handoffer)
+				}
+			}
+			if a.canNativeSteerDuringAsyncWait(content) {
+				return a.acceptAsyncWaitNativeSteer(ctx, cmdID, client, content)
+			}
 		}
 		return a.acceptDeliveryWithParams(ctx, cmdID, client, deliveryAcceptParams{
 			intent:          delivery.FollowUp,

@@ -314,6 +314,9 @@ func (a *SessionActor) computeDesiredForegroundPhaseLocked(nowMs int64) (
 	if !a.turnDispatchedAsyncWaiter {
 		return corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_ACTIVE, nil, 0
 	}
+	if a.lastMainEventKind == mainActivityNone {
+		return corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_ACTIVE, nil, 0
+	}
 	waitSummary := a.collectTurnBlockingAsyncWaiters(nowMs)
 	if waitSummary == nil {
 		return corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_ACTIVE, nil, 0

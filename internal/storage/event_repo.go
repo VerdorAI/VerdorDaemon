@@ -116,6 +116,147 @@ func (s *SQLiteStore) CommitTurnTx(ctx context.Context, params contracts.CommitT
 	return s.appendEventTxLocked(ctx, params.SessionID, ev, params.Message, statusUpdate, bind)
 }
 
+var _ contracts.HandoffTurnStore = (*SQLiteStore)(nil)
+
+// CommitHandoffTurnTx 在单个写事务内原子完成前景异步等待态热交接的全部持久化写入：
+//  1. 分配 settleSeq，落盘旧回合 turn_settled 事件、收尾助手消息与用量/会话状态更新；
+//  2. 分配 commitSeq = settleSeq + 1，落盘新回合 user_turn_committed 事件、用户消息与运行态切换（清零 redo_stack）；
+//  3. 若指定了 TurnSegment，在同一事务内幂等写入 session_turn_segments；
+//  4. 若指定了 ConsumedContextDeltaIDs，在同一事务内精准消费对应上下文增量。
+//
+// 任意步骤失败均完整回滚，绝不产生旧轮已结算但新轮未落盘或缺少运行段归属的分裂状态。
+func (s *SQLiteStore) CommitHandoffTurnTx(ctx context.Context, params contracts.CommitHandoffTurnParams) (contracts.CommitHandoffTurnResult, error) {
+	sid := strings.TrimSpace(params.SessionID)
+	if sid == "" {
+		sid = strings.TrimSpace(params.CommitTurn.SessionID)
+	}
+	newTurnID := strings.TrimSpace(params.CommitTurn.TurnID)
+	if sid == "" || newTurnID == "" {
+		return contracts.CommitHandoffTurnResult{}, fmt.Errorf("%w: session_id and new turn_id are required", contracts.ErrInvalidArgument)
+	}
+
+	ts := params.CommitTurn.TimestampUnixMs
+	if ts == 0 {
+		ts = time.Now().UnixMilli()
+	}
+
+	commitEv := params.CommitTurn.Event
+	if commitEv == nil {
+		var prompt string
+		var requested *corev1.RequestedModel
+		var msgID string
+		if params.CommitTurn.Message != nil {
+			requested = params.CommitTurn.Message.RequestedModel
+			msgID = params.CommitTurn.Message.MessageID
+			for _, b := range params.CommitTurn.Message.Blocks {
+				if tb := b.GetText(); tb != nil {
+					prompt = tb.GetText()
+					break
+				}
+			}
+		}
+		commitEv = &contracts.StoredEvent{
+			SessionID:       sid,
+			TurnID:          newTurnID,
+			EventType:       "user_turn_committed",
+			TimestampUnixMs: ts,
+			Frame: &corev1.SessionServerFrame{
+				SessionId:       sid,
+				TimestampUnixMs: ts,
+				TurnId:          newTurnID,
+				Event: &corev1.SessionServerFrame_UserTurnCommitted{
+					UserTurnCommitted: &corev1.UserTurnCommittedEvent{
+						RequestedModel: requested,
+						MessageId:      msgID,
+						ClientCmdId:    params.CommitTurn.ClientCmdID,
+						ClientId:       params.CommitTurn.ClientID,
+						Prompt:         prompt,
+					},
+				},
+			},
+		}
+	}
+
+	running := corev1.TurnStatus_TURN_STATUS_RUNNING
+	zeroRedo := uint32(0)
+	emptyRedoStack := "[]"
+	commitStatusUpdate := &contracts.SessionStatusUpdate{
+		ActiveTurnID:  &newTurnID,
+		TurnStatus:    &running,
+		RedoCount:     &zeroRedo,
+		RedoStackJSON: &emptyRedoStack,
+		UpdatedUnixMs: ts,
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return contracts.CommitHandoffTurnResult{}, fmt.Errorf("begin commit handoff turn tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	meta, err := loadSessionTxMeta(ctx, tx, sid)
+	if err != nil {
+		return contracts.CommitHandoffTurnResult{}, err
+	}
+
+	settleSeq := meta.latestSeq + 1
+	if err := applyEventInTx(ctx, tx, sid, settleSeq, &meta, params.SettleEvent, params.SettleMessage, params.SettleStatusUpdate, nil); err != nil {
+		return contracts.CommitHandoffTurnResult{}, err
+	}
+
+	commitSeq := settleSeq + 1
+	var bind eventMutation
+	if len(params.CommitTurn.DeliveryIDs) != 0 {
+		bind = transitionDeliveries(ctx, sid, params.CommitTurn.DeliveryIDs, "pending", "started", newTurnID)
+	}
+	if err := applyEventInTx(ctx, tx, sid, commitSeq, &meta, commitEv, params.CommitTurn.Message, commitStatusUpdate, bind); err != nil {
+		return contracts.CommitHandoffTurnResult{}, err
+	}
+
+	if seg := params.TurnSegment; seg != nil && seg.SegmentID > 0 {
+		segCreated := seg.CreatedUnixMs
+		if segCreated == 0 {
+			segCreated = ts
+		}
+		providerID := contracts.ResolveEffectiveProviderID(seg.ProviderID, seg.HarnessKind)
+		accountID := contracts.NormalizeAccountID(seg.AccountID)
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO session_turn_segments (
+	session_id, turn_id, segment_id, provider_id, account_id, harness_kind, model_provider, model_id, created_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(session_id, turn_id) DO NOTHING`,
+			sid,
+			newTurnID,
+			int64(seg.SegmentID),
+			providerID,
+			accountID,
+			int32(seg.HarnessKind),
+			strings.TrimSpace(seg.ModelProvider),
+			strings.TrimSpace(seg.ModelID),
+			segCreated,
+		); err != nil {
+			return contracts.CommitHandoffTurnResult{}, fmt.Errorf("record handoff turn segment (%s/%s -> seg %d): %w", sid, newTurnID, seg.SegmentID, err)
+		}
+	}
+
+	if len(params.ConsumedContextDeltaIDs) > 0 {
+		if err := consumeContextDeltasByIDsTx(ctx, tx, sid, newTurnID, params.ConsumedContextDeltaIDs); err != nil {
+			return contracts.CommitHandoffTurnResult{}, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return contracts.CommitHandoffTurnResult{}, fmt.Errorf("commit handoff turn tx: %w", err)
+	}
+	return contracts.CommitHandoffTurnResult{
+		SettleSeq: settleSeq,
+		CommitSeq: commitSeq,
+	}, nil
+}
+
 // ListEventsAfter 按 seq 升序返回指定会话在 afterSeq 之后的持久化事件切片。
 // 当 limit 大于 0 时限制最大返回条数；当 sessionID 为空时返回 [contracts.ErrInvalidArgument]，
 // 会话不存在时返回 [contracts.ErrNotFound]。
@@ -524,6 +665,46 @@ FROM messages WHERE session_id = ? AND superseded_by_seq = 0`
 // eventMutation 在事件写入前执行与其共享序号和事务的附加写入。
 type eventMutation func(tx *sql.Tx, seq uint64) error
 
+type sessionTxMeta struct {
+	latestSeq           uint64
+	sessionProviderID   string
+	sessionAccountID    string
+	sessionHarnessKind  int32
+	sessionModelProv    string
+	sessionModelID      string
+	sessionProjectID    string
+	sessionActiveTurnID string
+}
+
+func loadSessionTxMeta(ctx context.Context, tx *sql.Tx, sessionID string) (sessionTxMeta, error) {
+	var (
+		latestSeq int64
+		meta      sessionTxMeta
+	)
+	err := tx.QueryRowContext(ctx, `
+SELECT latest_seq, provider_id, account_id, harness_kind, model_provider, model_id, project_id, active_turn_id
+FROM sessions WHERE session_id = ?`, sessionID).Scan(
+		&latestSeq,
+		&meta.sessionProviderID,
+		&meta.sessionAccountID,
+		&meta.sessionHarnessKind,
+		&meta.sessionModelProv,
+		&meta.sessionModelID,
+		&meta.sessionProjectID,
+		&meta.sessionActiveTurnID,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return sessionTxMeta{}, fmt.Errorf("%w: session %q", contracts.ErrNotFound, sessionID)
+		}
+		return sessionTxMeta{}, fmt.Errorf("query session latest_seq: %w", err)
+	}
+	if latestSeq > 0 {
+		meta.latestSeq = uint64(latestSeq)
+	}
+	return meta, nil
+}
+
 // appendEventTxLocked 须在调用方已持有 s.writeMu 的前提下执行。
 func (s *SQLiteStore) appendEventTxLocked(
 	ctx context.Context,
@@ -539,39 +720,34 @@ func (s *SQLiteStore) appendEventTxLocked(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var (
-		latestSeq           int64
-		sessionProviderID   string
-		sessionAccountID    string
-		sessionHarnessKind  int32
-		sessionModelProv    string
-		sessionModelID      string
-		sessionProjectID    string
-		sessionActiveTurnID string
-	)
-	err = tx.QueryRowContext(ctx, `
-SELECT latest_seq, provider_id, account_id, harness_kind, model_provider, model_id, project_id, active_turn_id
-FROM sessions WHERE session_id = ?`, sessionID).Scan(
-		&latestSeq,
-		&sessionProviderID,
-		&sessionAccountID,
-		&sessionHarnessKind,
-		&sessionModelProv,
-		&sessionModelID,
-		&sessionProjectID,
-		&sessionActiveTurnID,
-	)
+	meta, err := loadSessionTxMeta(ctx, tx, sessionID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, fmt.Errorf("%w: session %q", contracts.ErrNotFound, sessionID)
-		}
-		return 0, fmt.Errorf("query session latest_seq: %w", err)
+		return 0, err
 	}
+	nextSeq := meta.latestSeq + 1
+	if err := applyEventInTx(ctx, tx, sessionID, nextSeq, &meta, event, msg, statusUpdate, mutate); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit append event tx: %w", err)
+	}
+	return nextSeq, nil
+}
 
-	nextSeq := uint64(latestSeq) + 1
+func applyEventInTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	sessionID string,
+	nextSeq uint64,
+	meta *sessionTxMeta,
+	event *contracts.StoredEvent,
+	msg *contracts.StoredMessage,
+	statusUpdate *contracts.SessionStatusUpdate,
+	mutate eventMutation,
+) error {
 	if mutate != nil {
 		if err := mutate(tx, nextSeq); err != nil {
-			return 0, err
+			return err
 		}
 	}
 	now := time.Now().UnixMilli()
@@ -585,7 +761,10 @@ FROM sessions WHERE session_id = ?`, sessionID).Scan(
 		event.SessionID = sessionID
 		event.Seq = nextSeq
 
-		var frameBytes []byte
+		var (
+			frameBytes []byte
+			err        error
+		)
 		if event.Frame != nil {
 			event.Frame.SessionId = sessionID
 			event.Frame.Seq = nextSeq
@@ -600,7 +779,7 @@ FROM sessions WHERE session_id = ?`, sessionID).Scan(
 			}
 			frameBytes, err = proto.Marshal(event.Frame)
 			if err != nil {
-				return 0, fmt.Errorf("marshal session server frame: %w", err)
+				return fmt.Errorf("marshal session server frame: %w", err)
 			}
 			event.PayloadBytes = frameBytes
 		} else {
@@ -612,7 +791,7 @@ INSERT INTO events (session_id, seq, turn_id, event_type, timestamp_unix_ms, fra
 VALUES (?, ?, ?, ?, ?, ?)`,
 			sessionID, int64(nextSeq), event.TurnID, event.EventType, ts, frameBytes,
 		); err != nil {
-			return 0, fmt.Errorf("insert event seq=%d: %w", nextSeq, err)
+			return fmt.Errorf("insert event seq=%d: %w", nextSeq, err)
 		}
 	}
 
@@ -624,14 +803,14 @@ VALUES (?, ?, ?, ?, ?, ?)`,
 		}
 		blocksProto, err := proto.Marshal(msg.ToProto())
 		if err != nil {
-			return 0, fmt.Errorf("marshal stored message: %w", err)
+			return fmt.Errorf("marshal stored message: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO messages (message_id, session_id, turn_id, role, blocks_proto, seq, created_unix_ms)
 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			msg.MessageID, sessionID, msg.TurnID, int32(msg.Role), blocksProto, int64(nextSeq), msg.CreatedUnixMs,
 		); err != nil {
-			return 0, fmt.Errorf("insert message %q: %w", msg.MessageID, err)
+			return fmt.Errorf("insert message %q: %w", msg.MessageID, err)
 		}
 	}
 
@@ -694,7 +873,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		if statusUpdate.ConfigOptions != nil {
 			configOptsJSON, err := marshalConfigOptions(*statusUpdate.ConfigOptions)
 			if err != nil {
-				return 0, err
+				return err
 			}
 			configOptsJSONPtr = &configOptsJSON
 			setClauses = append(setClauses, "config_options_json = ?")
@@ -744,7 +923,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 				statusUpdate.ModelID,
 				configOptsJSONPtr,
 			); err != nil {
-				return 0, err
+				return err
 			}
 		}
 	}
@@ -753,31 +932,31 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 
 	updateSQL := fmt.Sprintf("UPDATE sessions SET %s WHERE session_id = ?", strings.Join(setClauses, ", "))
 	if _, err := tx.ExecContext(ctx, updateSQL, args...); err != nil {
-		return 0, fmt.Errorf("update session latest_seq: %w", err)
+		return fmt.Errorf("update session latest_seq: %w", err)
 	}
 
 	// 同事务原子追加/累加本回合本地消耗台账，保证与 sessions.usage_* 严格一致且删会话后不失真。
 	if statusUpdate != nil && statusUpdate.UsageDelta != nil && hasNonZeroUsage(statusUpdate.UsageDelta) {
-		modelProv := sessionModelProv
+		modelProv := meta.sessionModelProv
 		if statusUpdate.ModelProvider != nil {
 			modelProv = *statusUpdate.ModelProvider
 		}
-		modelID := sessionModelID
+		modelID := meta.sessionModelID
 		if statusUpdate.ModelID != nil {
 			modelID = *statusUpdate.ModelID
 		}
-		turnID := resolveUsageLedgerTurnID(event, msg, statusUpdate, sessionActiveTurnID, nextSeq)
+		turnID := resolveUsageLedgerTurnID(event, msg, statusUpdate, meta.sessionActiveTurnID, nextSeq)
 		recordedMs := resolveUsageLedgerRecordedMs(event, statusUpdate, now)
-		usageHarnessKind := corev1.HarnessKind(sessionHarnessKind)
+		usageHarnessKind := corev1.HarnessKind(meta.sessionHarnessKind)
 		if statusUpdate.SegmentHarnessKind != nil && *statusUpdate.SegmentHarnessKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 			usageHarnessKind = *statusUpdate.SegmentHarnessKind
 		}
-		rawUsageProvider := sessionProviderID
+		rawUsageProvider := meta.sessionProviderID
 		if statusUpdate.SegmentProviderID != nil && strings.TrimSpace(*statusUpdate.SegmentProviderID) != "" {
 			rawUsageProvider = strings.TrimSpace(*statusUpdate.SegmentProviderID)
 		}
 		effectiveProvider := contracts.ResolveEffectiveProviderID(rawUsageProvider, usageHarnessKind)
-		rawUsageAccount := sessionAccountID
+		rawUsageAccount := meta.sessionAccountID
 		if statusUpdate.SegmentAccountID != nil && strings.TrimSpace(*statusUpdate.SegmentAccountID) != "" {
 			rawUsageAccount = strings.TrimSpace(*statusUpdate.SegmentAccountID)
 		}
@@ -798,7 +977,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			HarnessKind:      usageHarnessKind,
 			ModelProvider:    modelProv,
 			ModelID:          modelID,
-			ProjectID:        sessionProjectID,
+			ProjectID:        meta.sessionProjectID,
 			InputTokens:      statusUpdate.UsageDelta.InputTokens,
 			OutputTokens:     statusUpdate.UsageDelta.OutputTokens,
 			CacheReadTokens:  statusUpdate.UsageDelta.CacheReadTokens,
@@ -808,14 +987,23 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			CostSource:       costSource,
 			RecordedUnixMs:   recordedMs,
 		}); err != nil {
-			return 0, fmt.Errorf("upsert usage_turn_ledger: %w", err)
+			return fmt.Errorf("upsert usage_turn_ledger: %w", err)
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit append event tx: %w", err)
+	meta.latestSeq = nextSeq
+	if statusUpdate != nil {
+		if statusUpdate.ActiveTurnID != nil {
+			meta.sessionActiveTurnID = *statusUpdate.ActiveTurnID
+		}
+		if statusUpdate.ModelProvider != nil {
+			meta.sessionModelProv = *statusUpdate.ModelProvider
+		}
+		if statusUpdate.ModelID != nil {
+			meta.sessionModelID = *statusUpdate.ModelID
+		}
 	}
-	return nextSeq, nil
+	return nil
 }
 
 func scanStoredMessageWithSize(s rowScanner) (*contracts.StoredMessage, int, error) {

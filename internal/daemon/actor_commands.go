@@ -139,6 +139,18 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 
 	switch cmd := req.Command.(type) {
 	case *corev1.SendSessionCommandRequest_SubmitTurn:
+		if a.canHandoffAsyncWaitTurn() {
+			if a.canHandoffAsyncWaitTurnForCommand(cmd.SubmitTurn) {
+				if handoffer, ok := a.harness.(contracts.AsyncWaitTurnHandoffer); ok && handoffer.CanHandoffAsyncWaitTurn(a.session.ActiveTurnID) {
+					a.recordClientLocale(ctx)
+					return a.handleAsyncWaitTurnHandoff(ctx, cmdID, client, cmd.SubmitTurn, handoffer)
+				}
+			}
+			if a.canNativeSteerDuringAsyncWait(cmd.SubmitTurn) {
+				a.recordClientLocale(ctx)
+				return a.acceptAsyncWaitNativeSteer(ctx, cmdID, client, cmd.SubmitTurn)
+			}
+		}
 		if a.pendingWakeTurn != nil || (a.session.ActiveTurnID != "" && (a.delivery.store != nil || len(a.delivery.steering) > 0)) {
 			return nil, errorWithReason(codes.FailedPrecondition, "SESSION_RUNNING", "turn already running; use steer or follow_up")
 		}

@@ -204,6 +204,79 @@ WHERE session_id = ? AND consumed_turn_id IS NULL`,
 	return nil
 }
 
+// ConsumeContextDeltasByIDs 仅将指定会话中精确匹配 deltaIDs 的未消费上下文变更标记为由 turnID 消费，
+// 防止在异步热交接窗口内新产生的上下文增量被误吞。
+func (s *SQLiteStore) ConsumeContextDeltasByIDs(ctx context.Context, sessionID, turnID string, deltaIDs []string) error {
+	sid := strings.TrimSpace(sessionID)
+	tid := strings.TrimSpace(turnID)
+	if sid == "" || tid == "" {
+		return fmt.Errorf("%w: session_id and turn_id are required", contracts.ErrInvalidArgument)
+	}
+	cleanIDs := normalizeNonEmptyIDs(deltaIDs)
+	if len(cleanIDs) == 0 {
+		return nil
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin consume context deltas by ids tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := consumeContextDeltasByIDsTx(ctx, tx, sid, tid, cleanIDs); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit consume context deltas by ids tx: %w", err)
+	}
+	return nil
+}
+
+func normalizeNonEmptyIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func consumeContextDeltasByIDsTx(ctx context.Context, tx *sql.Tx, sessionID, turnID string, deltaIDs []string) error {
+	cleanIDs := normalizeNonEmptyIDs(deltaIDs)
+	if len(cleanIDs) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(cleanIDs))
+	args := make([]any, 0, 2+len(cleanIDs))
+	args = append(args, turnID, sessionID)
+	for i, id := range cleanIDs {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	query := fmt.Sprintf(`
+UPDATE session_context_deltas
+SET consumed_turn_id = ?
+WHERE session_id = ? AND consumed_turn_id IS NULL AND delta_id IN (%s)`, strings.Join(placeholders, ","))
+	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+		return fmt.Errorf("consume context deltas by ids %q for turn %q: %w", sessionID, turnID, err)
+	}
+	return nil
+}
+
 // CountPendingContextDeltas 统计指定会话当前未消费的上下文变更条目数。
 func (s *SQLiteStore) CountPendingContextDeltas(ctx context.Context, sessionID string) (uint32, error) {
 	sid := strings.TrimSpace(sessionID)

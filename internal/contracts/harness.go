@@ -185,6 +185,62 @@ type TurnHandle struct {
 	ExternalSessionID string // 外部执行引擎关联或新生成的会话 ID
 }
 
+// TurnHandoffResult 记录前景异步等待态（`WAITING_ASYNC`）下，旧回合无损热交接至新回合的回执数据。
+type TurnHandoffResult struct {
+	Handle            TurnHandle             // 新回合的启动句柄
+	PrevTurnID        string                 // 已完成热交接并可立即结算的旧回合 ID
+	PrevTurnUsage     *UsageTotals           // 旧回合在交接前累计的真实 Token 用量（可选）
+	PrevContextWindow *ContextWindowSnapshot // 旧回合交接时的真实上下文水位快照（可选）
+}
+
+// AsyncWaitLateHandoffEvent 承载前景异步等待态热交接超时后，在后台最终收敛的交接回执或终态错误。
+type AsyncWaitLateHandoffEvent struct {
+	Result TurnHandoffResult
+	Err    error
+}
+
+// AsyncWaitHandoffInFlightError 表示新回合 Prompt 已发送至底层引擎、但同步等待窗口已到期。
+//
+// 驱动层绝不取消底层 Prompt（避免误杀同会话运行中的子代理），而是通过 WaitCh 将最终交接回执或失败结果
+// 异步转交 SessionActor 单线程主循环统一收敛，彻底杜绝 Harness 与 Actor/SQLite 状态分裂。
+type AsyncWaitHandoffInFlightError struct {
+	Cause  error
+	WaitCh <-chan AsyncWaitLateHandoffEvent
+}
+
+// Error 返回人类可读的超时与在途交接错误说明。
+func (e *AsyncWaitHandoffInFlightError) Error() string {
+	if e == nil {
+		return "async wait turn handoff still in flight"
+	}
+	if e.Cause != nil {
+		return "async wait turn handoff in flight: " + e.Cause.Error()
+	}
+	return "async wait turn handoff still in flight"
+}
+
+// Unwrap 暴露底层取消或超时原因，便于错误链判定。
+func (e *AsyncWaitHandoffInFlightError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
+
+// AsyncWaitTurnHandoffer 由支持在前景异步等待态（主对话已收束、底层仅因后台 SubAgent / schedule
+// 挂起等待 Reactive Wakeup）直接热交接开启新逻辑回合的 [HarnessSession] 实现。
+//
+// 实现方必须保证：
+//   - 若交接前新请求被对端拒收，旧回合保持完整无损且返回非 nil 错误；
+//   - 若新请求已发往对端且调用方 ctx 先行结束，必须返回 [*AsyncWaitHandoffInFlightError] 交由上层异步收敛；
+//   - 交接成功后，仍在运行的后台子代理与定时任务保持存活，绝不因旧回合结算而被误杀或强置终态。
+type AsyncWaitTurnHandoffer interface {
+	// CanHandoffAsyncWaitTurn 报告当前活跃回合是否允许在异步等待期直接热交接至新回合。
+	CanHandoffAsyncWaitTurn(activeTurnID string) bool
+	// HandoffAsyncWaitTurn 向同会话发起新回合输入并等待旧回合以 end_turn 完成热交接。
+	HandoffAsyncWaitTurn(ctx context.Context, activeTurnID string, nextInput TurnInput) (TurnHandoffResult, error)
+}
+
 // ApprovalDecision 承载用户对待审批工具调用的裁决结果。
 type ApprovalDecision struct {
 	Kind             corev1.ApprovalDecisionKind // 裁决动作枚举（允许、拒绝等）

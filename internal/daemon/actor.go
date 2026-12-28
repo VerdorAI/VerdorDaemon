@@ -196,6 +196,8 @@ type SessionActor struct {
 	earlyCanceledApprovals map[string]earlyApprovalCancel                // 暂存先于 ApprovalRequested 到达的底层取消事件，消除异步竞态导致的永久 pending 僵尸卡
 	externalSubagents           map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
 	externalSubagentOriginTurns map[string]string                           // 外部子代理最近一次进入活跃态的归属回合 ID（区分本轮等待物与跨回合保护源，仅主循环读写）
+	inheritedExternalSubagents  map[string]struct{}                         // 经 WAITING_ASYNC 热交接跨回合继承且仍在后台运行的外部子代理 ID 集合（仅主循环读写，BUG 0195 Q-05）
+	pendingAsyncHandoff         *pendingAsyncTurnHandoff                    // 发送后超时在途的前景异步等待态热交接上下文，等待后台收敛防状态分裂（BUG 0195 Q-01）
 	activePlans            map[string]*corev1.SessionPlanSnapshot      // 当前会话活跃执行计划内存投影（键为 planSlotKey(subagentID, planID)，仅由 Actor 主循环读写，design/0075）
 	cachedCommands         atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
 	pendingModeSwitch      *pendingPermissionModeSwitch                // 待在工具完成安全边界触发的权限模式重启续跑任务
@@ -266,6 +268,7 @@ type SessionActor struct {
 	approvalExecWorkerOnce sync.Once                        // 确保审批副作用受控 Worker 至多启动一次（BUG 0107）
 	reopenResultCh         chan reopenHarnessResult         // 后台异步重建 HarnessSession 结果回投通道（BUG 0108）
 	wakeDispatchCh         chan wakeTurnDispatchResult      // 乐观落库回合的后台异步唤醒完成回投通道
+	asyncHandoffDoneCh     chan asyncHandoffCompletion      // 前景异步等待态热交接超时后后台收敛结果回投通道（BUG 0195 Q-01）
 	extApprovalCh          chan externalApprovalRequest     // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
 	extApprovalResolvedCh  chan externalApprovalResolvedReq // 外部工具审批断线取消后向 Actor 写回结束帧的通道
 	nativeToolCh           chan contracts.NativeToolEvent   // mcpbridge.Router 执行现场无锁异步旁路事件通道（容量 256，design/0093）
@@ -469,6 +472,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		earlyCanceledApprovals:        make(map[string]earlyApprovalCancel),
 		externalSubagents:             make(map[string]*corev1.ExternalSubagentSnapshot),
 		externalSubagentOriginTurns:   make(map[string]string),
+		inheritedExternalSubagents:    make(map[string]struct{}),
 		activePlans:                   make(map[string]*corev1.SessionPlanSnapshot),
 		harnessKindMirror:             rec.HarnessKind,
 		providerIDMirror:              effectiveProviderID,
@@ -499,6 +503,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		approvalExecUpdateCh:          make(chan approvalExecUpdate, approvalExecQueueCapacity),
 		reopenResultCh:                make(chan reopenHarnessResult, 4),
 		wakeDispatchCh:                make(chan wakeTurnDispatchResult, 4),
+		asyncHandoffDoneCh:            make(chan asyncHandoffCompletion, 4),
 		extApprovalCh:                 make(chan externalApprovalRequest, 32),
 		extApprovalResolvedCh:         make(chan externalApprovalResolvedReq, 32),
 		nativeToolCh:                  make(chan contracts.NativeToolEvent, nativeToolChannelCapacity),
@@ -2030,6 +2035,8 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 			a.handleReopenHarnessResult(res)
 		case res := <-a.wakeDispatchCh:
 			a.handleWakeTurnDispatchResult(res)
+		case done := <-a.asyncHandoffDoneCh:
+			a.handleLateAsyncHandoffCompletion(done)
 		case env := <-a.cmdCh:
 			resp, err := a.handleCommand(env.ctx, env.req, env.client)
 			env.respCh <- commandResult{resp: resp, err: err}

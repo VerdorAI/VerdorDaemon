@@ -38,6 +38,7 @@ var (
 	_ delivery.SteerConsumptionReporter   = (*acpSession)(nil)
 	_ delivery.SteerAfterApprovalResolver = (*acpSession)(nil)
 	_ delivery.SteerHandoffAwaiter        = (*acpSession)(nil)
+	_ contracts.AsyncWaitTurnHandoffer    = (*acpSession)(nil)
 )
 
 // supportsACPSteering 按实测协议版本与服务端身份动态判定同轮插入准入（design/0054 §2.3）。
@@ -152,6 +153,7 @@ type agyPromptChain struct {
 	ready          chan struct{}
 	gate           chan struct{}
 	next           *agyHandoff
+	turnHandoff    *agyTurnHandoff
 	pendingConsume []string
 }
 
@@ -193,6 +195,47 @@ type agyPromptResult struct {
 	err  error
 }
 
+type agyTurnHandoffAck struct {
+	prevUsage     *contracts.UsageTotals
+	prevCtxWindow *contracts.ContextWindowSnapshot
+	err           error
+}
+
+// agyTurnHandoff 承载前景异步等待态（WAITING_ASYNC）下从旧逻辑回合热交接至全新逻辑回合的上下文：
+// 旧 Prompt 返回 end_turn 后不中止活跃子代理与定时任务，而是将 s.activeTurn / s.promptGroup 原子切换至新回合，
+// 由新回合承接后续输出与后台异步唤醒；交接窗口内到达的主线通知缓存在 bufferedEvents 中，待切换完成后按严格归属补发。
+type agyTurnHandoff struct {
+	nextTurn            *activeTurnState
+	nextGroup           *acpPromptGroup
+	nextCtx             context.Context
+	sessionID           acp.SessionId
+	blocks              []acp.ContentBlock
+	imageFallbackBlocks []acp.ContentBlock
+	bufferedEvents      []contracts.CanonicalEvent
+	ack                 chan agyTurnHandoffAck
+	ackOnce             sync.Once
+	result              chan agyPromptResult
+	releaseOnce         sync.Once
+}
+
+func (h *agyTurnHandoff) sendAck(ack agyTurnHandoffAck) {
+	if h == nil {
+		return
+	}
+	h.ackOnce.Do(func() {
+		h.ack <- ack
+	})
+}
+
+func (h *agyTurnHandoff) release(gate chan struct{}) {
+	h.releaseOnce.Do(func() {
+		select {
+		case gate <- struct{}{}:
+		default:
+		}
+	})
+}
+
 // ReportsSteerConsumption 表示经准入的 Antigravity ACP 会话区分交接回执与整轮消费确认（BUG 0147）。
 func (s *acpSession) ReportsSteerConsumption() bool {
 	return s.kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY && s.caps.GetSupportsSteer()
@@ -208,6 +251,208 @@ func (s *acpSession) DefersSteerUntilApprovalResolved() bool {
 // 才完成交接回执，宿主不得以 15 秒短 RPC 超时截断而误标为 unknown。
 func (s *acpSession) AwaitsTurnStepForSteerAck() bool {
 	return s.ReportsSteerConsumption()
+}
+
+// CanHandoffAsyncWaitTurn 报告当前 Antigravity ACP 活跃回合是否允许在前景异步等待期
+// （主对话已静默、仅后台 SubAgent / schedule 挂起等待唤醒）直接热交接开启全新逻辑回合。
+func (s *acpSession) CanHandoffAsyncWaitTurn(activeTurnID string) bool {
+	if !s.ReportsSteerConsumption() {
+		return false
+	}
+	if s.sharedConn != nil && s.sharedConn.isDead() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing || s.closed || s.exited || s.boundary != nil {
+		return false
+	}
+	turn, group := s.activeTurn, s.promptGroup
+	if turn == nil || turn.id != activeTurnID || turn.isInterrupted() {
+		return false
+	}
+	if group == nil || group.sealed || group.agy == nil {
+		return false
+	}
+	if group.agy.next != nil || group.agy.turnHandoff != nil || len(group.agy.pendingConsume) > 0 {
+		return false
+	}
+	if len(s.pendingApprovals) > 0 || len(s.pendingElicitations) > 0 {
+		return false
+	}
+	return true
+}
+
+// HandoffAsyncWaitTurn 在前景异步等待态下向同一 Antigravity ACP 会话发起全新 Prompt（完整支持文字、
+// 图片、文件附件与引用），等待旧挂起 Prompt 以 end_turn 完成热交接并原子切至新回合，同时无损保留在途子代理与定时任务。
+//
+// 若新 Prompt 已发往对端且调用方 ctx 提前结束，绝不取消底层 turn2Ctx（避免误杀共享会话里的子代理），
+// 而是返回 [*contracts.AsyncWaitHandoffInFlightError] 交由 SessionActor 异步收敛最终结果（BUG 0195 Q-01）。
+func (s *acpSession) HandoffAsyncWaitTurn(
+	ctx context.Context,
+	activeTurnID string,
+	nextInput contracts.TurnInput,
+) (contracts.TurnHandoffResult, error) {
+	if !s.ReportsSteerConsumption() {
+		return contracts.TurnHandoffResult{}, contracts.ErrUnsupported
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return contracts.TurnHandoffResult{}, ctx.Err()
+	}
+	if s.sharedConn != nil && s.sharedConn.isDead() {
+		return contracts.TurnHandoffResult{}, fmt.Errorf("%w: ACP session is closed", contracts.ErrPreconditionFailed)
+	}
+
+	blocks, blockErr := buildACPPromptBlocksWithCapabilities(nextInput, s.allowsPromptImage())
+	if blockErr != nil {
+		return contracts.TurnHandoffResult{}, blockErr
+	}
+	var imageFallbackBlocks []acp.ContentBlock
+	if hasACPImageBlocks(blocks) {
+		if fb, fbErr := buildACPPromptBlocksWithCapabilities(nextInput, false); fbErr == nil {
+			imageFallbackBlocks = fb
+		}
+	}
+
+	nextTurnID := strings.TrimSpace(nextInput.TurnID)
+	if nextTurnID == "" {
+		nextTurnID = "turn_" + strings.TrimSpace(activeTurnID) + "_next"
+	}
+
+	s.mu.Lock()
+	turn, group := s.activeTurn, s.promptGroup
+	if turn == nil || turn.id != activeTurnID || group == nil || group.agy == nil || group.sealed || turn.isInterrupted() || s.closing || s.closed || s.exited || s.boundary != nil || len(group.agy.pendingConsume) > 0 {
+		s.mu.Unlock()
+		return contracts.TurnHandoffResult{}, contracts.ErrPreconditionFailed
+	}
+	chain := group.agy
+	extID := s.externalSessionID
+	s.mu.Unlock()
+
+	select {
+	case <-chain.ready:
+	case <-chain.ctx.Done():
+		return contracts.TurnHandoffResult{}, contracts.ErrPreconditionFailed
+	case <-ctx.Done():
+		return contracts.TurnHandoffResult{}, ctx.Err()
+	}
+
+	select {
+	case <-chain.gate:
+	case <-chain.ctx.Done():
+		return contracts.TurnHandoffResult{}, contracts.ErrPreconditionFailed
+	case <-ctx.Done():
+		return contracts.TurnHandoffResult{}, ctx.Err()
+	}
+
+	s.mu.Lock()
+	if s.activeTurn != turn || group.sealed || turn.isInterrupted() || s.closing || s.closed || s.exited || s.boundary != nil || chain.next != nil || chain.turnHandoff != nil || len(chain.pendingConsume) > 0 || ctx.Err() != nil {
+		s.mu.Unlock()
+		chain.releaseGate()
+		return contracts.TurnHandoffResult{}, contracts.ErrPreconditionFailed
+	}
+	if len(s.pendingApprovals) > 0 || len(s.pendingElicitations) > 0 {
+		s.mu.Unlock()
+		chain.releaseGate()
+		return contracts.TurnHandoffResult{}, fmt.Errorf("%w: %s", contracts.ErrPreconditionFailed, agyWaitingForAnswerText)
+	}
+
+	turn2Ctx, turn2Cancel := context.WithCancel(context.Background())
+	nextTurn := &activeTurnState{
+		id:       nextTurnID,
+		cancel:   turn2Cancel,
+		cancelCh: make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+	nextGroup := &acpPromptGroup{
+		agy: newAgyPromptChain(turn2Ctx),
+	}
+	ho := &agyTurnHandoff{
+		nextTurn:            nextTurn,
+		nextGroup:           nextGroup,
+		nextCtx:             turn2Ctx,
+		sessionID:           acp.SessionId(extID),
+		blocks:              blocks,
+		imageFallbackBlocks: imageFallbackBlocks,
+		ack:                 make(chan agyTurnHandoffAck, 1),
+		result:              make(chan agyPromptResult, 1),
+	}
+	chain.turnHandoff = ho
+	s.mu.Unlock()
+
+	s.invalidateStagedPreForkForTurnStart()
+
+	go func() {
+		resp, err := s.conn.Prompt(turn2Ctx, acp.PromptRequest{
+			SessionId: ho.sessionID,
+			Prompt:    blocks,
+		})
+		if err != nil {
+			s.mu.Lock()
+			if chain.turnHandoff == ho {
+				chain.turnHandoff = nil
+				buffered := ho.bufferedEvents
+				ho.bufferedEvents = nil
+				shouldDrain := s.enqueueBufferedFlushLocked(turn.id, buffered, nil)
+				s.mu.Unlock()
+				if shouldDrain {
+					s.drainBufferedEvents()
+				}
+				ho.release(chain.gate)
+				nextTurn.cancel()
+				close(nextTurn.done)
+				ackErr := err
+				if isAgyDefinitePreHandoffRejection(err) {
+					ackErr = fmt.Errorf("%w: %v", contracts.ErrPreconditionFailed, err)
+				}
+				ho.sendAck(agyTurnHandoffAck{err: ackErr})
+				ho.result <- agyPromptResult{resp: resp, err: err}
+				return
+			}
+			s.mu.Unlock()
+		}
+		ho.result <- agyPromptResult{resp: resp, err: err}
+	}()
+
+	buildResult := func(ack agyTurnHandoffAck) (contracts.TurnHandoffResult, error) {
+		if ack.err != nil {
+			return contracts.TurnHandoffResult{}, ack.err
+		}
+		return contracts.TurnHandoffResult{
+			Handle: contracts.TurnHandle{
+				TurnID:            nextTurnID,
+				ExternalSessionID: extID,
+			},
+			PrevTurnID:        activeTurnID,
+			PrevTurnUsage:     ack.prevUsage,
+			PrevContextWindow: ack.prevCtxWindow,
+		}, nil
+	}
+
+	select {
+	case ack := <-ho.ack:
+		return buildResult(ack)
+	case <-ctx.Done():
+		// 消除 Go select 同时就绪的伪随机偏向：若交接回执已到达则优先直接返回成功。
+		select {
+		case ack := <-ho.ack:
+			return buildResult(ack)
+		default:
+		}
+		waitCh := make(chan contracts.AsyncWaitLateHandoffEvent, 1)
+		go func() {
+			ack := <-ho.ack
+			res, resErr := buildResult(ack)
+			waitCh <- contracts.AsyncWaitLateHandoffEvent{Result: res, Err: resErr}
+		}()
+		return contracts.TurnHandoffResult{}, &contracts.AsyncWaitHandoffInFlightError{
+			Cause:  ctx.Err(),
+			WaitCh: waitCh,
+		}
+	}
 }
 
 // SteerTurnWithID 在已确认主请求启动后向同一会话串行追加一条接力 Prompt（design/0054 §2.3）。
@@ -282,7 +527,7 @@ func (s *acpSession) steerAgyOnce(
 	}
 
 	s.mu.Lock()
-	if s.activeTurn != turn || group.sealed || turn.interrupted || s.closing || s.closed || s.exited || chain.next != nil || ctx.Err() != nil {
+	if s.activeTurn != turn || group.sealed || turn.isInterrupted() || s.closing || s.closed || s.exited || chain.next != nil || chain.turnHandoff != nil || ctx.Err() != nil {
 		s.mu.Unlock()
 		chain.releaseGate()
 		return contracts.ErrPreconditionFailed
@@ -357,7 +602,7 @@ func (s *acpSession) followAgyPromptsLocked(
 		next := group.agy.next
 		group.agy.next = nil
 		totalUsage = addACPUsage(totalUsage, resp.Usage)
-		if err != nil || resp.StopReason != acp.StopReasonEndTurn || turn.interrupted {
+		if err != nil || resp.StopReason != acp.StopReasonEndTurn || turn.isInterrupted() {
 			group.sealed = true
 			next.release(group.agy.gate)
 			next.ack <- fmt.Errorf("antigravity: prompt handoff not confirmed")
@@ -380,6 +625,14 @@ func (s *acpSession) followAgyPromptsLocked(
 		}
 		resp, err = result.resp, result.err
 	}
+	if group.agy.turnHandoff != nil {
+		// 热交接至新逻辑回合时暂不封死 group，交由 finishTurnAfterPrompt 按 turnHandoff 分支原子切换 s.activeTurn。
+		totalUsage = addACPUsage(totalUsage, resp.Usage)
+		if totalUsage != nil {
+			resp.Usage = totalUsage
+		}
+		return resp, err, handoffs
+	}
 	group.sealed = true
 	finalHasUsage := resp.Usage != nil
 	totalUsage = addACPUsage(totalUsage, resp.Usage)
@@ -389,7 +642,7 @@ func (s *acpSession) followAgyPromptsLocked(
 	remaining := group.agy.pendingConsume
 	group.agy.pendingConsume = nil
 	if err == nil && resp.StopReason == acp.StopReasonEndTurn && (!s.agyTurnUsage || finalHasUsage) &&
-		!turn.interrupted && !s.closed && !s.exited {
+		!turn.isInterrupted() && !s.closed && !s.exited {
 		for _, id := range remaining {
 			if id != "" {
 				s.mu.Unlock()

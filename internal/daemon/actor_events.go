@@ -156,8 +156,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	if turnID == "" {
 		turnID = a.session.ActiveTurnID
 	}
-	if ev.TurnID != "" && a.session.ActiveTurnID != "" && ev.TurnID != a.session.ActiveTurnID {
-		return // 同一连接上迟到的上一轮事件不能改写下一轮。
+	if ev.TurnID != "" && ev.SubagentID == "" && a.session.ActiveTurnID != "" && ev.TurnID != a.session.ActiveTurnID {
+		return // 同一连接上迟到的上一轮主线事件不能改写下一轮；后台子代理事件豁免跨热交接过滤（BUG 0195 Q-03）。
 	}
 	// BUG 0202: 陈旧回合事件已提前拦截；空闲态（无活跃回合）下收到引擎后台被动推送的元数据事件
 	// （usage / available_commands / config_options / session_info / prompt_suggestion）不得刷新
@@ -994,16 +994,22 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.activeTurnAskQuestionToolIDs = nil
 		a.activeTurnPrevWaitingForDecision = false
 		a.activeTurnPrevWaitingDecisionTurnID = ""
-		// 父回合结算后：仅保留底层 Harness 存活且支持跨回合后台运行的外部子代理（Claude Agent / Codex / 原生 ACP L1）；
-		// 单回合启发式/虚拟子代理或已失联句柄下的孤儿运行态统一收敛为 unknown，并同步只读镜像（BUG 0195）。
+		// 父回合结算后：保留底层 Harness 存活且支持跨回合后台运行的外部子代理（Claude Agent / Codex / 原生 ACP L1），
+		// 以及正常完成时通过 WAITING_ASYNC 热交接继承且仍由底层 transcript 桥活跃监控的子代理（BUG 0195 Q-05）；
+		// 异常中止/失败或失联句柄下的孤儿运行态统一收敛为 unknown，并同步只读镜像。
+		if finalStatus != corev1.TurnStatus_TURN_STATUS_COMPLETED || a.harness == nil {
+			clear(a.inheritedExternalSubagents)
+		}
 		for _, snap := range a.externalSubagents {
 			if snap == nil || !isSubagentActiveState(snap.State) {
 				continue
 			}
-			if a.harness != nil && isCrossTurnCapableSubagent(snap) {
+			if a.harness != nil && (isCrossTurnCapableSubagent(snap) ||
+				(finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.isInheritedExternalSubagent(snap.GetSubagentId()))) {
 				continue
 			}
 			snap.State = "unknown"
+			delete(a.inheritedExternalSubagents, strings.TrimSpace(snap.GetSubagentId()))
 		}
 		a.syncExternalSubagentsMirror()
 		prevForegroundBeforeSettle := a.foregroundPhase
@@ -1220,6 +1226,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 		} else {
 			delete(a.externalSubagentOriginTurns, subID)
+			delete(a.inheritedExternalSubagents, subID)
 		}
 		a.syncExternalSubagentsMirror()
 		frame := &corev1.SessionServerFrame{
