@@ -131,9 +131,9 @@ func (p *Plugin) ResolveLinkCard(ctx context.Context, host *pluginsdk.HostClient
 	repoFull := parsed.Owner + "/" + parsed.Repo
 	switch parsed.Kind {
 	case "pr":
-		return p.buildPRLinkCard(ctx, host, loc, parsed.Owner, parsed.Repo, repoFull, parsed.Number, parsed.CanonicalURL, parsed.OpenViewID), nil
+		return p.buildPRLinkCard(ctx, host, loc, parsed.Host, parsed.Owner, parsed.Repo, repoFull, parsed.Number, parsed.CanonicalURL, parsed.OpenViewID), nil
 	case "issue":
-		return p.buildIssueLinkCard(ctx, host, loc, parsed.Owner, parsed.Repo, repoFull, parsed.Number, parsed.CanonicalURL, parsed.OpenViewID), nil
+		return p.buildIssueLinkCard(ctx, host, loc, parsed.Host, parsed.Owner, parsed.Repo, repoFull, parsed.Number, parsed.CanonicalURL, parsed.OpenViewID), nil
 	case "commit":
 		return p.buildCommitLinkCard(ctx, host, loc, parsed.Owner, parsed.Repo, repoFull, parsed.SHA, parsed.CanonicalURL, parsed.OpenViewID), nil
 	default:
@@ -141,14 +141,14 @@ func (p *Plugin) ResolveLinkCard(ctx context.Context, host *pluginsdk.HostClient
 	}
 }
 
-func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, owner, repo, repoFull string, num int, canonical, openViewID string) *pluginv1.ResolveLinkCardResponse {
+func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, canonicalHost, owner, repo, repoFull string, num int, canonical, openViewID string) *pluginv1.ResolveLinkCardResponse {
 	card := &pluginv1.LinkCard{
 		Template:     "reference",
 		Label:        repoFull,
 		End:          fmt.Sprintf("#%d", num),
 		Title:        fmt.Sprintf("Pull Request #%d", num),
 		Subtitle:     repoFull,
-		Badges:       []*pluginv1.LinkCardBadge{{Text: "PR", Tone: "primary", Icon: "git-pull-request"}},
+		Badges:       []*pluginv1.LinkCardBadge{{Text: "PR", Tone: "muted", Icon: "git-pull-request"}},
 		Fields:       []*pluginv1.LinkCardField{{Label: t(loc, "links.field_repo", nil), Value: repoFull, Mono: true}, {Label: t(loc, "links.field_number", nil), Value: fmt.Sprintf("#%d", num), Mono: true}},
 		FooterText:   "GitHub",
 		CanonicalUrl: canonical,
@@ -157,25 +157,13 @@ func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient
 	}
 
 	if pr, err := p.fetchPullRequest(ctx, host, owner, repo, num); err == nil && pr != nil {
-		if strings.TrimSpace(pr.Title) != "" {
-			card.Title = pr.Title
-		}
-		card.Body = truncateText(pr.Body, 280)
-		stateLabel, stateTone := mapPRStateBadge(pr)
-		card.Badges = []*pluginv1.LinkCardBadge{
-			{Text: stateLabel, Tone: stateTone, Icon: "git-pull-request"},
-		}
-		card.Fields = []*pluginv1.LinkCardField{
-			{Label: t(loc, "links.field_branch", nil), Value: fmt.Sprintf("%s → %s", pr.Head.Ref, pr.Base.Ref), Mono: true},
-			{Label: t(loc, "links.field_author", nil), Value: pr.User.Login},
-		}
-		if pr.Additions > 0 || pr.Deletions > 0 {
-			card.Fields = append(card.Fields, &pluginv1.LinkCardField{
-				Label: t(loc, "links.field_changes", nil),
-				Value: fmt.Sprintf("+%d / -%d", pr.Additions, pr.Deletions),
-				Mono:  true,
-			})
-		}
+		populatePRLinkCard(loc, pr, card)
+	} else if issue, iErr := p.fetchIssue(ctx, host, owner, repo, num); iErr == nil && issue != nil && issue.PullRequest == nil {
+		issueCanonical := fmt.Sprintf("https://%s/%s/issues/%d", firstNonEmpty(canonicalHost, defaultGitHubHost), repoFull, num)
+		issueViewID := fmt.Sprintf("issue-%s#%d", repoFull, num)
+		card.CanonicalUrl = issueCanonical
+		card.OpenViewId = issueViewID
+		populateIssueLinkCard(loc, issue, card)
 	}
 
 	return &pluginv1.ResolveLinkCardResponse{
@@ -185,14 +173,61 @@ func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient
 	}
 }
 
-func (p *Plugin) buildIssueLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, owner, repo, repoFull string, num int, canonical, openViewID string) *pluginv1.ResolveLinkCardResponse {
+func populatePRLinkCard(loc string, pr *ghPullRequest, card *pluginv1.LinkCard) {
+	if pr == nil || card == nil {
+		return
+	}
+	if strings.TrimSpace(pr.Title) != "" {
+		card.Title = pr.Title
+	}
+	card.Body = truncateText(pr.Body, 280)
+	stateLabel, stateTone, stateIcon := mapPRStateBadge(loc, pr)
+	card.Badges = []*pluginv1.LinkCardBadge{
+		{Text: stateLabel, Tone: stateTone, Icon: stateIcon},
+	}
+	if login := strings.TrimSpace(pr.User.Login); login != "" {
+		card.Author = &pluginv1.LinkCardAuthor{Name: "@" + login}
+	}
+	if pr.Additions > 0 || pr.Deletions > 0 {
+		card.DiffStats = &pluginv1.LinkCardDiffStats{
+			Additions: uint32(max(0, pr.Additions)),
+			Deletions: uint32(max(0, pr.Deletions)),
+		}
+	}
+	fields := []*pluginv1.LinkCardField{}
+	if pr.Head.Ref != "" || pr.Base.Ref != "" {
+		fields = append(fields, &pluginv1.LinkCardField{
+			Label: t(loc, "links.field_branch", nil),
+			Value: fmt.Sprintf("%s → %s", pr.Head.Ref, pr.Base.Ref),
+			Mono:  true,
+		})
+	}
+	if pr.ChangedFiles > 0 {
+		fields = append(fields, &pluginv1.LinkCardField{
+			Label: t(loc, "links.field_files", nil),
+			Value: strconv.Itoa(pr.ChangedFiles),
+			Mono:  true,
+		})
+	}
+	if decision := strings.TrimSpace(pr.ReviewDecision); decision != "" {
+		if formatted := formatReviewDecision(loc, decision); formatted != "" {
+			fields = append(fields, &pluginv1.LinkCardField{
+				Label: t(loc, "links.field_review", nil),
+				Value: formatted,
+			})
+		}
+	}
+	card.Fields = fields
+}
+
+func (p *Plugin) buildIssueLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, canonicalHost, owner, repo, repoFull string, num int, canonical, openViewID string) *pluginv1.ResolveLinkCardResponse {
 	card := &pluginv1.LinkCard{
 		Template:     "reference",
 		Label:        repoFull,
 		End:          fmt.Sprintf("#%d", num),
 		Title:        fmt.Sprintf("Issue #%d", num),
 		Subtitle:     repoFull,
-		Badges:       []*pluginv1.LinkCardBadge{{Text: "Issue", Tone: "amber", Icon: "circle-dot"}},
+		Badges:       []*pluginv1.LinkCardBadge{{Text: "Issue", Tone: "muted", Icon: "circle-dot"}},
 		Fields:       []*pluginv1.LinkCardField{{Label: t(loc, "links.field_repo", nil), Value: repoFull, Mono: true}, {Label: t(loc, "links.field_number", nil), Value: fmt.Sprintf("#%d", num), Mono: true}},
 		FooterText:   "GitHub",
 		CanonicalUrl: canonical,
@@ -201,23 +236,14 @@ func (p *Plugin) buildIssueLinkCard(ctx context.Context, host *pluginsdk.HostCli
 	}
 
 	if issue, err := p.fetchIssue(ctx, host, owner, repo, num); err == nil && issue != nil {
-		if strings.TrimSpace(issue.Title) != "" {
-			card.Title = issue.Title
+		// GitHub 中 PR 与 Issue 共用编号体系；若 `/issues/{n}` 实际指向 Pull Request（如行内短代码 `owner/repo#1111`），
+		// 自动升格为完整 PR 卡片（准确 PR 状态图标、红绿 DiffStats、分支流与 `pr-...` Sheet 直开路由）。
+		if issue.PullRequest != nil {
+			prCanonical := fmt.Sprintf("https://%s/%s/pull/%d", firstNonEmpty(canonicalHost, defaultGitHubHost), repoFull, num)
+			prViewID := fmt.Sprintf("pr-%s#%d", repoFull, num)
+			return p.buildPRLinkCard(ctx, host, loc, canonicalHost, owner, repo, repoFull, num, prCanonical, prViewID)
 		}
-		card.Body = truncateText(issue.Body, 280)
-		stateLabel := "Open"
-		stateTone := "primary"
-		if strings.EqualFold(issue.State, "closed") {
-			stateLabel = "Closed"
-			stateTone = "muted"
-		}
-		card.Badges = []*pluginv1.LinkCardBadge{
-			{Text: stateLabel, Tone: stateTone, Icon: "circle-dot"},
-		}
-		card.Fields = []*pluginv1.LinkCardField{
-			{Label: t(loc, "links.field_repo", nil), Value: repoFull, Mono: true},
-			{Label: t(loc, "links.field_author", nil), Value: issue.User.Login},
-		}
+		populateIssueLinkCard(loc, issue, card)
 	}
 
 	return &pluginv1.ResolveLinkCardResponse{
@@ -225,6 +251,102 @@ func (p *Plugin) buildIssueLinkCard(ctx context.Context, host *pluginsdk.HostCli
 		Ok:      true,
 		Card:    card,
 	}
+}
+
+func populateIssueLinkCard(loc string, issue *ghIssue, card *pluginv1.LinkCard) {
+	if issue == nil || card == nil {
+		return
+	}
+	if strings.TrimSpace(issue.Title) != "" {
+		card.Title = issue.Title
+	}
+	card.Body = truncateText(issue.Body, 280)
+	stateLabel, stateTone, stateIcon := mapIssueStateBadge(loc, issue)
+	card.Badges = []*pluginv1.LinkCardBadge{
+		{Text: stateLabel, Tone: stateTone, Icon: stateIcon},
+	}
+	if login := strings.TrimSpace(issue.User.Login); login != "" {
+		card.Author = &pluginv1.LinkCardAuthor{Name: "@" + login}
+	}
+	fields := []*pluginv1.LinkCardField{}
+	if issue.Comments > 0 {
+		fields = append(fields, &pluginv1.LinkCardField{
+			Label: t(loc, "links.field_comments", nil),
+			Value: strconv.Itoa(issue.Comments),
+			Mono:  true,
+		})
+	}
+	if len(issue.Labels) > 0 {
+		labelNames := make([]string, 0, 2)
+		for _, lb := range issue.Labels {
+			if name := strings.TrimSpace(lb.Name); name != "" {
+				labelNames = append(labelNames, name)
+				if len(labelNames) >= 2 {
+					break
+				}
+			}
+		}
+		if len(labelNames) > 0 {
+			fields = append(fields, &pluginv1.LinkCardField{
+				Label: t(loc, "links.field_labels", nil),
+				Value: strings.Join(labelNames, ", "),
+			})
+		}
+	}
+	card.Fields = fields
+}
+
+func linkCardToJSONMap(card *pluginv1.LinkCard) map[string]any {
+	if card == nil {
+		return nil
+	}
+	badges := make([]map[string]any, 0, len(card.GetBadges()))
+	for _, b := range card.GetBadges() {
+		item := map[string]any{
+			"text": b.GetText(),
+			"tone": b.GetTone(),
+		}
+		if b.GetIcon() != "" {
+			item["icon"] = b.GetIcon()
+		}
+		badges = append(badges, item)
+	}
+	fields := make([]map[string]any, 0, len(card.GetFields()))
+	for _, f := range card.GetFields() {
+		fields = append(fields, map[string]any{
+			"label": f.GetLabel(),
+			"value": f.GetValue(),
+			"mono":  f.GetMono(),
+		})
+	}
+	out := map[string]any{
+		"template":     card.GetTemplate(),
+		"label":        card.GetLabel(),
+		"end":          card.GetEnd(),
+		"title":        card.GetTitle(),
+		"subtitle":     card.GetSubtitle(),
+		"body":         card.GetBody(),
+		"badges":       badges,
+		"fields":       fields,
+		"footerText":   card.GetFooterText(),
+		"canonicalUrl": card.GetCanonicalUrl(),
+		"openViewId":   card.GetOpenViewId(),
+		"openSheet":    card.GetOpenSheet(),
+	}
+	if a := card.GetAuthor(); a != nil && (a.GetName() != "" || a.GetAvatarDataUrl() != "") {
+		authorMap := map[string]any{"name": a.GetName()}
+		if a.GetAvatarDataUrl() != "" {
+			authorMap["avatarDataUrl"] = a.GetAvatarDataUrl()
+		}
+		out["author"] = authorMap
+	}
+	if d := card.GetDiffStats(); d != nil && (d.GetAdditions() > 0 || d.GetDeletions() > 0) {
+		out["diffStats"] = map[string]any{
+			"additions": d.GetAdditions(),
+			"deletions": d.GetDeletions(),
+		}
+	}
+	return out
 }
 
 func (p *Plugin) buildCommitLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, owner, repo, repoFull, sha, canonical, openViewID string) *pluginv1.ResolveLinkCardResponse {
@@ -247,19 +369,17 @@ func (p *Plugin) buildCommitLinkCard(ctx context.Context, host *pluginsdk.HostCl
 		if subject := firstLine(c.Commit.Message); subject != "" {
 			card.Title = subject
 		}
-		authorName := c.Author.Login
-		if authorName == "" {
-			authorName = c.Commit.Author.Name
-		}
+		authorName := strings.TrimSpace(c.Author.Login)
 		if authorName != "" {
-			card.Fields = append(card.Fields, &pluginv1.LinkCardField{Label: t(loc, "links.field_author", nil), Value: authorName})
+			card.Author = &pluginv1.LinkCardAuthor{Name: "@" + authorName}
+		} else if commitAuthor := strings.TrimSpace(c.Commit.Author.Name); commitAuthor != "" {
+			card.Author = &pluginv1.LinkCardAuthor{Name: commitAuthor}
 		}
 		if c.Stats.Additions > 0 || c.Stats.Deletions > 0 {
-			card.Fields = append(card.Fields, &pluginv1.LinkCardField{
-				Label: t(loc, "links.field_changes", nil),
-				Value: fmt.Sprintf("+%d / -%d", c.Stats.Additions, c.Stats.Deletions),
-				Mono:  true,
-			})
+			card.DiffStats = &pluginv1.LinkCardDiffStats{
+				Additions: uint32(max(0, c.Stats.Additions)),
+				Deletions: uint32(max(0, c.Stats.Deletions)),
+			}
 		}
 	}
 
@@ -278,16 +398,40 @@ func shortCommitSHA(sha string) string {
 	return s
 }
 
-func mapPRStateBadge(pr *ghPullRequest) (label, tone string) {
+func mapPRStateBadge(loc string, pr *ghPullRequest) (label, tone, icon string) {
 	switch prDisplayState(pr) {
 	case "merged":
-		return "Merged", "default"
+		return prLocalizedStateLabel(loc, pr), "default", "git-merge"
 	case "draft":
-		return "Draft", "muted"
+		return prLocalizedStateLabel(loc, pr), "muted", "git-pull-request-draft"
 	case "closed":
-		return "Closed", "destructive"
+		return prLocalizedStateLabel(loc, pr), "destructive", "git-pull-request-closed"
 	default:
-		return "Open", "primary"
+		return prLocalizedStateLabel(loc, pr), "primary", "git-pull-request"
+	}
+}
+
+func mapIssueStateBadge(loc string, issue *ghIssue) (label, tone, icon string) {
+	if !strings.EqualFold(issue.State, "closed") {
+		return t(loc, "view.state_open", nil), "primary", "circle-dot"
+	}
+	reason := strings.ToLower(strings.TrimSpace(issue.StateReason))
+	if reason == "not_planned" || reason == "duplicate" {
+		return t(loc, "view.state_closed", nil), "muted", "circle-slash"
+	}
+	return t(loc, "view.state_closed", nil), "default", "circle-check"
+}
+
+func prLucideStateIcon(pr *ghPullRequest) string {
+	switch prDisplayState(pr) {
+	case "merged":
+		return "git-merge"
+	case "draft":
+		return "git-pull-request-draft"
+	case "closed":
+		return "git-pull-request-closed"
+	default:
+		return "git-pull-request"
 	}
 }
 

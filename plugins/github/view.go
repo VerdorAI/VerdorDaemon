@@ -618,12 +618,18 @@ func buildIssueCompactItems(loc string, target resolvedRepo, issues []ghIssue) [
 		canonical := firstNonEmpty(it.HTMLURL, fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), slug, it.Number))
 		isClosed := strings.EqualFold(it.State, "closed")
 		icon := "issue-open"
-		tone := "amber"
+		tone := "primary"
 		badge := t(loc, "view.state_open", nil)
 		rawState := "open"
 		if isClosed {
-			icon = "issue-closed"
-			tone = "muted"
+			reason := strings.ToLower(strings.TrimSpace(it.StateReason))
+			if reason == "not_planned" || reason == "duplicate" {
+				icon = "issue-not-planned"
+				tone = "muted"
+			} else {
+				icon = "issue-closed"
+				tone = "default"
+			}
 			badge = t(loc, "view.state_closed", nil)
 			rawState = "closed"
 		}

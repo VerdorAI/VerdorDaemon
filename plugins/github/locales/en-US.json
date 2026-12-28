@@ -131,7 +131,11 @@
     "field_number": "Number",
     "field_branch": "Branch",
     "field_author": "Author",
-    "field_changes": "Changes"
+    "field_changes": "Changes",
+    "field_files": "Files",
+    "field_review": "Review",
+    "field_comments": "Comments",
+    "field_labels": "Labels"
   },
   "board": {
     "unbound_value": "No repository bound",

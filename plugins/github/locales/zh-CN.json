@@ -131,7 +131,11 @@
     "field_number": "编号",
     "field_branch": "分支",
     "field_author": "作者",
-    "field_changes": "变更"
+    "field_changes": "变更",
+    "field_files": "文件",
+    "field_review": "审阅",
+    "field_comments": "评论",
+    "field_labels": "标签"
   },
   "board": {
     "unbound_value": "未绑定仓库",

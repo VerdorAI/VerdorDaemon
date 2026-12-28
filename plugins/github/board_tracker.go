@@ -566,10 +566,11 @@ func (p *Plugin) renderBoardStatusItem(loc string, tr storedBoardTrack) *pluginv
 			label = fmt.Sprintf("#%d %s", tr.Number, label)
 		}
 		if tr.Lifecycle == "completed" {
+			icon = "circle-check"
 			value = t(loc, "view.state_closed", nil)
-			tone = "muted"
+			tone = "default"
 		} else {
-			tone = "amber"
+			tone = "primary"
 		}
 	case "commit":
 		icon = "git-commit-horizontal"
@@ -589,15 +590,19 @@ func (p *Plugin) renderBoardStatusItem(loc string, tr storedBoardTrack) *pluginv
 		}
 		switch tr.State {
 		case "merged":
+			icon = "git-merge"
 			value = t(loc, "view.state_merged", nil)
 			tone = "default"
 		case "closed":
+			icon = "git-pull-request-closed"
 			value = t(loc, "view.state_closed", nil)
-			tone = "muted"
+			tone = "destructive"
 		case "draft":
+			icon = "git-pull-request-draft"
 			value = t(loc, "view.state_draft", nil)
 			tone = "muted"
 		default:
+			icon = "git-pull-request"
 			value = t(loc, "view.state_open", nil)
 			tone = "primary"
 		}

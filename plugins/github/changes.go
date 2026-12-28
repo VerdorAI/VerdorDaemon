@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,6 +112,8 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 		payload, err = p.queryCommitSlice(ctx, host, loc, strings.TrimPrefix(key, "commit:"), repoHint)
 	case strings.HasPrefix(key, "compare:"):
 		payload, err = p.queryCompareSlice(ctx, host, loc, strings.TrimPrefix(key, "compare:"))
+	case key == "ref:lookup":
+		payload, err = p.queryRefLookup(ctx, host, loc, req.GetParamsJson())
 	default:
 		return &pluginv1.QueryDataResponse{
 			ErrorMessage: t(loc, "changes.err_invalid_data_key", map[string]string{"key": key}),
@@ -694,6 +697,268 @@ func (p *Plugin) queryCompareSlice(ctx context.Context, host *pluginsdk.HostClie
 		"commits":        commits,
 		"files":          files,
 	}, nil
+}
+
+const maxRefLookupRepos = 8
+
+type refLookupCandidateItem struct {
+	Repo         string         `json:"repo"`
+	ShortRepo    string         `json:"shortRepo"`
+	MountAlias   string         `json:"mountAlias,omitempty"`
+	Kind         string         `json:"kind"` // "pr" | "issue"
+	State        string         `json:"state"` // "open" | "draft" | "merged" | "closed"
+	Icon         string         `json:"icon"`
+	IconTone     string         `json:"iconTone"`
+	CanonicalURL string         `json:"canonicalUrl"`
+	OpenViewID   string         `json:"openViewId"`
+	Card         map[string]any `json:"card"`
+	repoOrder    int
+}
+
+func refStatePriority(state string) int {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "open":
+		return 0
+	case "draft":
+		return 1
+	case "merged":
+		return 2
+	case "closed":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func extractRefLookupNumber(paramsJSON string) int {
+	trimmed := strings.TrimSpace(paramsJSON)
+	if trimmed == "" {
+		return 0
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return 0
+	}
+	raw, ok := obj["number"]
+	if !ok {
+		return 0
+	}
+	switch v := raw.(type) {
+	case float64:
+		n := int(v)
+		if n > 0 && float64(n) == v {
+			return n
+		}
+	case string:
+		s := strings.TrimPrefix(strings.TrimSpace(v), "#")
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// queryRefLookup 面向行内缺省短代码（如 `#1234`），在当前项目所有已挂载 GitHub 仓库中并发探测匹配编号，
+// 并按 `open` > `draft` > `merged` > `closed`（同状态按默认主仓与挂载顺序）稳定排序，供前端默认展示 Open 候选并在 HoverCard 中自由切换。
+func (p *Plugin) queryRefLookup(ctx context.Context, host *pluginsdk.HostClient, loc, paramsJSON string) (any, error) {
+	num := extractRefLookupNumber(paramsJSON)
+	if num <= 0 {
+		return map[string]any{
+			"number":     0,
+			"candidates": []any{},
+		}, nil
+	}
+
+	target, _ := p.resolveTargetRepo(ctx, host, "", "", "")
+	ghHost := target.WebHost()
+
+	type lookupTarget struct {
+		owner      string
+		repo       string
+		slug       string
+		mountAlias string
+		order      int
+	}
+	var targets []lookupTarget
+	seen := make(map[string]bool)
+	appendTarget := func(slug, mountAlias string) {
+		if len(targets) >= maxRefLookupRepos {
+			return
+		}
+		o, r, ok := splitRepoSlug(slug)
+		if !ok {
+			return
+		}
+		norm := o + "/" + r
+		key := strings.ToLower(norm)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		targets = append(targets, lookupTarget{
+			owner:      o,
+			repo:       r,
+			slug:       norm,
+			mountAlias: strings.TrimSpace(mountAlias),
+			order:      len(targets),
+		})
+	}
+
+	if target.Slug() != "" {
+		appendTarget(target.Slug(), target.MountAlias)
+	}
+	for _, c := range target.Candidates {
+		appendTarget(c.Slug, c.MountAlias)
+	}
+
+	if len(targets) == 0 {
+		return map[string]any{
+			"number":     num,
+			"candidates": []any{},
+		}, nil
+	}
+
+	results := make([]*refLookupCandidateItem, len(targets))
+	var wg sync.WaitGroup
+	for i, tgt := range targets {
+		wg.Add(1)
+		go func(idx int, lt lookupTarget) {
+			defer wg.Done()
+			issue, err := p.fetchIssue(ctx, host, lt.owner, lt.repo, num)
+			if err != nil || issue == nil {
+				return
+			}
+			shortName := lt.repo
+			if issue.PullRequest != nil {
+				canonical := fmt.Sprintf("https://%s/%s/pull/%d", ghHost, lt.slug, num)
+				openViewID := fmt.Sprintf("pr-%s#%d", lt.slug, num)
+				card := &pluginv1.LinkCard{
+					Template:     "reference",
+					Label:        lt.slug,
+					End:          fmt.Sprintf("#%d", num),
+					Title:        firstNonEmpty(issue.Title, fmt.Sprintf("Pull Request #%d", num)),
+					Subtitle:     lt.slug,
+					FooterText:   "GitHub",
+					CanonicalUrl: canonical,
+					OpenViewId:   openViewID,
+					OpenSheet:    true,
+				}
+				state := "open"
+				icon := "git-pull-request"
+				iconTone := "success"
+				if pr, prErr := p.fetchPullRequest(ctx, host, lt.owner, lt.repo, num); prErr == nil && pr != nil {
+					populatePRLinkCard(loc, pr, card)
+					state = prDisplayState(pr)
+					_, tone, badgeIcon := mapPRStateBadge(loc, pr)
+					icon = badgeIcon
+					iconTone = mapBadgeToneToIconTone(tone, badgeIcon)
+				} else {
+					populateIssueLinkCard(loc, issue, card)
+					if strings.EqualFold(issue.State, "closed") {
+						state = "closed"
+						icon = "git-pull-request-closed"
+						iconTone = "danger"
+					}
+					if len(card.Badges) > 0 {
+						card.Badges[0].Icon = icon
+					}
+				}
+				results[idx] = &refLookupCandidateItem{
+					Repo:         lt.slug,
+					ShortRepo:    shortName,
+					MountAlias:   lt.mountAlias,
+					Kind:         "pr",
+					State:        state,
+					Icon:         icon,
+					IconTone:     iconTone,
+					CanonicalURL: canonical,
+					OpenViewID:   openViewID,
+					Card:         linkCardToJSONMap(card),
+					repoOrder:    lt.order,
+				}
+				return
+			}
+
+			canonical := fmt.Sprintf("https://%s/%s/issues/%d", ghHost, lt.slug, num)
+			openViewID := fmt.Sprintf("issue-%s#%d", lt.slug, num)
+			card := &pluginv1.LinkCard{
+				Template:     "reference",
+				Label:        lt.slug,
+				End:          fmt.Sprintf("#%d", num),
+				Title:        firstNonEmpty(issue.Title, fmt.Sprintf("Issue #%d", num)),
+				Subtitle:     lt.slug,
+				FooterText:   "GitHub",
+				CanonicalUrl: canonical,
+				OpenViewId:   openViewID,
+				OpenSheet:    true,
+			}
+			populateIssueLinkCard(loc, issue, card)
+			state := "open"
+			if strings.EqualFold(issue.State, "closed") {
+				state = "closed"
+			}
+			_, tone, icon := mapIssueStateBadge(loc, issue)
+			results[idx] = &refLookupCandidateItem{
+				Repo:         lt.slug,
+				ShortRepo:    shortName,
+				MountAlias:   lt.mountAlias,
+				Kind:         "issue",
+				State:        state,
+				Icon:         icon,
+				IconTone:     mapBadgeToneToIconTone(tone, icon),
+				CanonicalURL: canonical,
+				OpenViewID:   openViewID,
+				Card:         linkCardToJSONMap(card),
+				repoOrder:    lt.order,
+			}
+		}(i, tgt)
+	}
+	wg.Wait()
+
+	candidates := make([]refLookupCandidateItem, 0, len(results))
+	for _, r := range results {
+		if r != nil {
+			candidates = append(candidates, *r)
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		pi := refStatePriority(candidates[i].State)
+		pj := refStatePriority(candidates[j].State)
+		if pi != pj {
+			return pi < pj
+		}
+		return candidates[i].repoOrder < candidates[j].repoOrder
+	})
+
+	return map[string]any{
+		"number":     num,
+		"candidates": candidates,
+	}, nil
+}
+
+func mapBadgeToneToIconTone(badgeTone, icon string) string {
+	switch icon {
+	case "git-merge", "circle-check":
+		return "purple"
+	case "git-pull-request-closed":
+		return "danger"
+	case "git-pull-request-draft", "circle-slash":
+		return "muted"
+	case "git-pull-request", "circle-dot":
+		return "success"
+	}
+	switch badgeTone {
+	case "primary":
+		return "success"
+	case "destructive":
+		return "danger"
+	case "amber":
+		return "amber"
+	case "muted":
+		return "muted"
+	default:
+		return "purple"
+	}
 }
 
 // resolveCommitChanges 优先调用 `host.Git().GetCommitDetail` 进行本地零网络读取，

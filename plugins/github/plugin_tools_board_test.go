@@ -241,3 +241,62 @@ func TestUpsertBoardTrackSameMillisecondMonotonicPinOrder(t *testing.T) {
 		t.Fatalf("expected manual pin order preserved while refreshing state/lifecycle, got %+v", tracks)
 	}
 }
+
+func TestResolveLinkCardSemanticStateIconsAndTones(t *testing.T) {
+	p := NewPlugin()
+	mock := newTestMockHost("ghp_link_state_token")
+	mock.httpHandler = func(req *pluginv1.HttpFetchRequest) *pluginv1.HttpFetchResponse {
+		method, rawURL := req.GetMethod(), req.GetUrl()
+		jsonResp := func(status int32, body string) *pluginv1.HttpFetchResponse {
+			return &pluginv1.HttpFetchResponse{StatusCode: status, Body: []byte(body)}
+		}
+		switch {
+		case method == "GET" && strings.HasSuffix(rawURL, "/pulls/1"):
+			return jsonResp(200, `{"number":1,"title":"Open PR","state":"open","draft":false,"merged":false,"user":{"login":"dev"},"head":{"ref":"feat"},"base":{"ref":"main"}}`)
+		case method == "GET" && strings.HasSuffix(rawURL, "/pulls/2"):
+			return jsonResp(200, `{"number":2,"title":"Merged PR","state":"closed","merged":true,"merged_at":"2026-12-28T00:00:00Z","user":{"login":"dev"},"head":{"ref":"feat"},"base":{"ref":"main"}}`)
+		case method == "GET" && strings.HasSuffix(rawURL, "/pulls/3"):
+			return jsonResp(200, `{"number":3,"title":"Closed PR","state":"closed","merged":false,"user":{"login":"dev"},"head":{"ref":"feat"},"base":{"ref":"main"}}`)
+		case method == "GET" && strings.HasSuffix(rawURL, "/pulls/4"):
+			return jsonResp(200, `{"number":4,"title":"Draft PR","state":"open","draft":true,"user":{"login":"dev"},"head":{"ref":"feat"},"base":{"ref":"main"}}`)
+		case method == "GET" && strings.HasSuffix(rawURL, "/issues/10"):
+			return jsonResp(200, `{"number":10,"title":"Open Issue","state":"open","user":{"login":"dev"}}`)
+		case method == "GET" && strings.HasSuffix(rawURL, "/issues/11"):
+			return jsonResp(200, `{"number":11,"title":"Completed Issue","state":"closed","state_reason":"completed","user":{"login":"dev"}}`)
+		case method == "GET" && strings.HasSuffix(rawURL, "/issues/12"):
+			return jsonResp(200, `{"number":12,"title":"Not Planned Issue","state":"closed","state_reason":"not_planned","user":{"login":"dev"}}`)
+		default:
+			return jsonResp(503, `{"message":"offline"}`)
+		}
+	}
+	hc := pluginsdk.NewHostClient(mock, "")
+	ctx := pluginsdk.WithLocale(pluginsdk.WithCallHostClient(context.Background(), hc), pluginsdk.LocaleZhCN)
+
+	cases := []struct {
+		url      string
+		wantIcon string
+		wantTone string
+	}{
+		{"https://github.com/VerdorAI/VerdorDesktop/pull/1", "git-pull-request", "primary"},
+		{"https://github.com/VerdorAI/VerdorDesktop/pull/2", "git-merge", "default"},
+		{"https://github.com/VerdorAI/VerdorDesktop/pull/3", "git-pull-request-closed", "destructive"},
+		{"https://github.com/VerdorAI/VerdorDesktop/pull/4", "git-pull-request-draft", "muted"},
+		{"https://github.com/VerdorAI/VerdorDesktop/pull/999", "git-pull-request", "muted"},
+		{"https://github.com/VerdorAI/VerdorDesktop/issues/10", "circle-dot", "primary"},
+		{"https://github.com/VerdorAI/VerdorDesktop/issues/11", "circle-check", "default"},
+		{"https://github.com/VerdorAI/VerdorDesktop/issues/12", "circle-slash", "muted"},
+		{"https://github.com/VerdorAI/VerdorDesktop/issues/999", "circle-dot", "muted"},
+		{"https://github.com/VerdorAI/VerdorDesktop/commit/8a96102d1234", "git-commit-horizontal", "muted"},
+	}
+
+	for _, tc := range cases {
+		resp, err := p.Server().ResolveLinkCard(ctx, &pluginv1.ResolveLinkCardRequest{Url: tc.url})
+		if err != nil || !resp.GetMatched() || len(resp.GetCard().GetBadges()) == 0 {
+			t.Fatalf("ResolveLinkCard(%s) unexpected resp=%+v err=%v", tc.url, resp, err)
+		}
+		b := resp.GetCard().GetBadges()[0]
+		if b.GetIcon() != tc.wantIcon || b.GetTone() != tc.wantTone {
+			t.Fatalf("ResolveLinkCard(%s) got icon=%q tone=%q, want icon=%q tone=%q", tc.url, b.GetIcon(), b.GetTone(), tc.wantIcon, tc.wantTone)
+		}
+	}
+}

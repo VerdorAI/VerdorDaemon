@@ -55,12 +55,12 @@ func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostCli
 				"repo":      target.Slug(),
 				"number":    strconv.Itoa(pr.Number),
 				"title":     pr.Title,
-				"state":     prDisplayState(pr),
+				"state":     prLocalizedStateLabel(loc, pr),
 				"head":      pr.Head.Ref,
 				"base":      pr.Base.Ref,
 				"additions": strconv.Itoa(pr.Additions),
 				"deletions": strconv.Itoa(pr.Deletions),
-				"url":       pr.HTMLURL,
+				"url":       firstNonEmpty(pr.HTMLURL, fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), target.Slug(), pr.Number)),
 			})
 			return &pluginv1.InvokeSlashCommandResponse{
 				Ok:             true,
@@ -82,7 +82,8 @@ func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostCli
 			"count": strconv.Itoa(len(prs)),
 		}))
 		for _, pr := range prs {
-			fmt.Fprintf(&sb, "- **#%d** %s (`%s` · @%s)\n", pr.Number, pr.Title, prDisplayState(&pr), pr.User.Login)
+			prURL := firstNonEmpty(pr.HTMLURL, fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), target.Slug(), pr.Number))
+			fmt.Fprintf(&sb, "- [%s #%d](%s) %s · @%s\n", target.Slug(), pr.Number, prURL, pr.Title, pr.User.Login)
 		}
 		return &pluginv1.InvokeSlashCommandResponse{Ok: true, OutputMarkdown: sb.String()}, nil
 
@@ -92,13 +93,17 @@ func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostCli
 			if iErr != nil {
 				return &pluginv1.InvokeSlashCommandResponse{Ok: false, ErrorMessage: iErr.Error()}, nil
 			}
+			issueStateLabel := t(loc, "view.state_open", nil)
+			if strings.EqualFold(issue.State, "closed") {
+				issueStateLabel = t(loc, "view.state_closed", nil)
+			}
 			md := t(loc, "slash.issue_detail_md", map[string]string{
 				"repo":   target.Slug(),
 				"number": strconv.Itoa(issue.Number),
 				"title":  issue.Title,
-				"state":  issue.State,
+				"state":  issueStateLabel,
 				"author": issue.User.Login,
-				"url":    issue.HTMLURL,
+				"url":    firstNonEmpty(issue.HTMLURL, fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), target.Slug(), issue.Number)),
 			})
 			return &pluginv1.InvokeSlashCommandResponse{
 				Ok:             true,
@@ -120,7 +125,8 @@ func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostCli
 			"count": strconv.Itoa(len(issues)),
 		}))
 		for _, it := range issues {
-			fmt.Fprintf(&sb, "- **#%d** %s (@%s)\n", it.Number, it.Title, it.User.Login)
+			issueURL := firstNonEmpty(it.HTMLURL, fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), target.Slug(), it.Number))
+			fmt.Fprintf(&sb, "- [%s #%d](%s) %s · @%s\n", target.Slug(), it.Number, issueURL, it.Title, it.User.Login)
 		}
 		return &pluginv1.InvokeSlashCommandResponse{Ok: true, OutputMarkdown: sb.String()}, nil
 
@@ -163,7 +169,7 @@ func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostCli
 
 // CompletePluginMention 为输入框 `#` 扩展引用浮层提供当前仓库的开放 PR、Issue 与近期 Commit（优先本地 `host.git@v1`）候选。
 func (p *Plugin) CompletePluginMention(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.CompletePluginMentionRequest) (*pluginv1.CompletePluginMentionResponse, error) {
-	ctx, _ = withRequestLocale(ctx, req.GetLocale())
+	ctx, loc := withRequestLocale(ctx, req.GetLocale())
 	target, err := p.resolveTargetRepoOrLocalMount(ctx, host, "", "", "")
 	if err != nil {
 		return &pluginv1.CompletePluginMentionResponse{}, nil
@@ -187,9 +193,9 @@ func (p *Plugin) CompletePluginMention(ctx context.Context, host *pluginsdk.Host
 				prCands = append(prCands, &pluginv1.PluginMentionCandidate{
 					Id:          fmt.Sprintf("pr:%s:%d", slug, pr.Number),
 					Label:       label,
-					Subtitle:    fmt.Sprintf("PR · %s · %s", slug, prDisplayState(&pr)),
+					Subtitle:    fmt.Sprintf("PR · %s · %s", slug, prLocalizedStateLabel(loc, &pr)),
 					InsertToken: fmt.Sprintf("%s#%d", slug, pr.Number),
-					Icon:        "git-pull-request",
+					Icon:        prLucideStateIcon(&pr),
 				})
 			}
 		}
@@ -301,7 +307,7 @@ func (p *Plugin) ResolvePluginMention(ctx context.Context, host *pluginsdk.HostC
 		title := fmt.Sprintf("%s #%d · %s", slug, pr.Number, pr.Title)
 		preview := t(loc, "mention.pr_preview", map[string]string{
 			"title":     title,
-			"state":     prDisplayState(pr),
+			"state":     prLocalizedStateLabel(loc, pr),
 			"head":      pr.Head.Ref,
 			"base":      pr.Base.Ref,
 			"additions": strconv.Itoa(pr.Additions),
@@ -322,10 +328,14 @@ func (p *Plugin) ResolvePluginMention(ctx context.Context, host *pluginsdk.HostC
 		if err != nil {
 			return &pluginv1.ResolvePluginMentionResponse{Ok: false, ErrorMessage: err.Error()}, nil
 		}
+		issueStateLabel := t(loc, "view.state_open", nil)
+		if strings.EqualFold(issue.State, "closed") {
+			issueStateLabel = t(loc, "view.state_closed", nil)
+		}
 		title := fmt.Sprintf("%s #%d · %s", slug, issue.Number, issue.Title)
 		preview := t(loc, "mention.issue_preview", map[string]string{
 			"title":  title,
-			"state":  issue.State,
+			"state":  issueStateLabel,
 			"author": issue.User.Login,
 			"body":   truncateText(issue.Body, 400),
 		})
