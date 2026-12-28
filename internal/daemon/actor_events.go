@@ -291,10 +291,10 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			if a.projects != nil && a.session.ProjectID != "" {
 				inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
 			}
-			// BUG 0130：快速完成的工具可能先收到 tool_result 再收到完整 tool_use 入参；
-			// 若此前仅落盘了占位 {} 或 {"path":"..."}，或后到帧才揭示真实 ask_question 工具名，
-			// 或刚完成双平面迟到归并，允许原位补全 ToolUse（及匹配 ToolResult）并下发富化帧，不重开 activeToolCalls。
-			changed, upgradedToAsk := a.backfillFinishedToolInput(ev.ToolCallID, ev.ToolName, &inputJSON)
+			// BUG 0130 / BUG 0204 (#5a)：快速完成的工具可能先收到 tool_result（甚至先经历 TurnSettled finalize）
+			// 再收到完整 tool_use 入参或真实 ask_question 工具名；允许对内存 blocks 及最近一次已结算消息原位补全并同步更新持久化，
+			// 同时按正确 turnID 下发富化帧且不重开 activeToolCalls。
+			changed, upgradedToAsk, updatedFinalizedMsg, matchedResult := a.backfillFinishedToolInput(ev.ToolCallID, ev.ToolName, &inputJSON)
 			if ev.SubagentID != "" {
 				if newlyBound && correlatorMeta != nil {
 					updFrame := &corev1.SessionServerFrame{
@@ -317,10 +317,26 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			if !changed && !newlyBound {
 				return
 			}
+			backfillTurnID := turnID
+			if backfillTurnID == "" && updatedFinalizedMsg != nil {
+				backfillTurnID = updatedFinalizedMsg.TurnID
+			}
+			if updatedFinalizedMsg != nil && a.store != nil {
+				if updater, ok := a.store.(contracts.MessageBlocksUpdater); ok {
+					if updErr := updater.UpdateMessageBlocks(ctx, a.sessionID, updatedFinalizedMsg); updErr != nil {
+						slog.Warn("update finalized message blocks after late backfill failed",
+							"session_id", a.sessionID,
+							"message_id", updatedFinalizedMsg.MessageID,
+							"tool_call_id", ev.ToolCallID,
+							"error", sanitizeLogError(updErr),
+						)
+					}
+				}
+			}
 			frame := &corev1.SessionServerFrame{
 				SessionId:       a.sessionID,
 				TimestampUnixMs: nowMs,
-				TurnId:          turnID,
+				TurnId:          backfillTurnID,
 				Event: &corev1.SessionServerFrame_ToolCallStarted{
 					ToolCallStarted: &corev1.ToolCallStartedEvent{
 						ToolCallId:       ev.ToolCallID,
@@ -335,25 +351,35 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				},
 			}
 			seqBackfill, _ := a.persistAndFanout(ctx, "tool_call_started", frame, nil, nil)
-			if upgradedToAsk {
+			isSettledCurrentTurnBackfill := updatedFinalizedMsg != nil &&
+				a.session.ActiveTurnID == "" &&
+				backfillTurnID != "" &&
+				backfillTurnID == a.lastSettledTurnID
+			if upgradedToAsk || (isSettledCurrentTurnBackfill && isAskQuestionToolName(ev.ToolName)) {
 				_, isPrior := a.priorAskQuestionToolIDs[ev.ToolCallID]
-				if !isPrior {
-					var matchedResult *corev1.ToolResultContentBlock
-					for i := len(a.acc.blocks) - 1; i >= 0; i-- {
-						if tr := a.acc.blocks[i].GetToolResult(); tr != nil && tr.ToolCallId == ev.ToolCallID {
-							matchedResult = tr
-							break
+				if !isPrior || isSettledCurrentTurnBackfill {
+					if matchedResult == nil {
+						for i := len(a.acc.blocks) - 1; i >= 0; i-- {
+							if tr := a.acc.blocks[i].GetToolResult(); tr != nil && tr.ToolCallId == ev.ToolCallID {
+								matchedResult = tr
+								break
+							}
 						}
 					}
 					if matchedResult != nil && !matchedResult.IsError && !isAskQuestionAnsweredOutput(matchedResult.Output) {
-						if a.activeTurnAskQuestionToolIDs == nil {
-							a.activeTurnAskQuestionToolIDs = make(map[string]struct{})
+						if !isSettledCurrentTurnBackfill {
+							if a.activeTurnAskQuestionToolIDs == nil {
+								a.activeTurnAskQuestionToolIDs = make(map[string]struct{})
+							}
+							a.activeTurnAskQuestionToolIDs[ev.ToolCallID] = struct{}{}
 						}
-						a.activeTurnAskQuestionToolIDs[ev.ToolCallID] = struct{}{}
 						prevWait := a.waitingForDecision
 						prevWaitTurn := a.waitingDecisionTurnID
 						a.waitingForDecision = true
-						a.waitingDecisionTurnID = turnID
+						a.waitingDecisionTurnID = backfillTurnID
+						if order, ok := a.mainToolStartOrder[ev.ToolCallID]; ok && order > 0 {
+							a.waitingDecisionToolStartSeq = order
+						}
 						if a.recaps != nil {
 							a.recaps.pause(a.sessionID)
 						}
@@ -444,6 +470,22 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		var waitingDecisionChanged bool
 		if ev.SubagentID == "" {
+			var toolOrder uint64
+			if ev.ToolCallID != "" {
+				if a.mainToolStartOrder == nil {
+					a.mainToolStartOrder = make(map[string]uint64)
+				}
+				if existingOrder, ok := a.mainToolStartOrder[ev.ToolCallID]; ok && existingOrder > 0 {
+					toolOrder = existingOrder
+				} else {
+					a.toolStartSeq++
+					toolOrder = a.toolStartSeq
+					a.mainToolStartOrder[ev.ToolCallID] = toolOrder
+				}
+			} else {
+				a.toolStartSeq++
+				toolOrder = a.toolStartSeq
+			}
 			prevWait := a.waitingForDecision
 			prevWaitTurn := a.waitingDecisionTurnID
 			if isAskQuestionToolName(ev.ToolName) {
@@ -460,13 +502,16 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					}
 					a.waitingForDecision = true
 					a.waitingDecisionTurnID = turnID
+					a.waitingDecisionToolStartSeq = toolOrder
 					if a.recaps != nil {
 						a.recaps.pause(a.sessionID)
 					}
 				}
-			} else if a.waitingForDecision {
+			} else if a.waitingForDecision && !isNonBlockingPlanToolName(ev.ToolName) {
+				// BUG 0204 (#2b): 伴生计划追踪工具（TodoWrite / update_plan / update_steps 等）不得误清待答态。
 				a.waitingForDecision = false
 				a.waitingDecisionTurnID = ""
+				a.waitingDecisionToolStartSeq = 0
 			}
 			waitingDecisionChanged = a.waitingForDecision != prevWait
 			if waitingDecisionChanged || a.waitingDecisionTurnID != prevWaitTurn {
@@ -666,16 +711,34 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			if ev.IsError || !startedInCurrentTurn || isAskQuestionAnsweredOutput(ev.Output) {
 				a.waitingForDecision = false
 				a.waitingDecisionTurnID = ""
+				a.waitingDecisionToolStartSeq = 0
 			} else {
 				a.waitingForDecision = true
 				a.waitingDecisionTurnID = turnID
+				if order, ok := a.mainToolStartOrder[ev.ToolCallID]; ok && order > 0 {
+					a.waitingDecisionToolStartSeq = order
+				} else if a.waitingDecisionToolStartSeq == 0 {
+					a.toolStartSeq++
+					a.waitingDecisionToolStartSeq = a.toolStartSeq
+				}
 				if a.recaps != nil {
 					a.recaps.pause(a.sessionID)
 				}
 			}
-		} else if ev.SubagentID == "" && a.waitingForDecision && !isAskQuestionToolName(ev.ToolName) {
-			a.waitingForDecision = false
-			a.waitingDecisionTurnID = ""
+		} else if ev.SubagentID == "" && a.waitingForDecision && !isAskQuestionToolName(ev.ToolName) && !isNonBlockingPlanToolName(ev.ToolName) {
+			// BUG 0204 (#2b): 早于当前提问启动、仅晚数毫秒结束的同轮并行工具完成时不得误清 waitingForDecision；
+			// 仅当该非提问工具确实晚于当前提问启动（或当前等待态无本轮启动序基准）时才清零。
+			completedAfterAsk := a.waitingDecisionToolStartSeq == 0
+			if !completedAfterAsk && ev.ToolCallID != "" {
+				if order, ok := a.mainToolStartOrder[ev.ToolCallID]; ok && order > a.waitingDecisionToolStartSeq {
+					completedAfterAsk = true
+				}
+			}
+			if completedAfterAsk {
+				a.waitingForDecision = false
+				a.waitingDecisionTurnID = ""
+				a.waitingDecisionToolStartSeq = 0
+			}
 		}
 		if a.waitingForDecision != prevWaitDone || a.waitingDecisionTurnID != prevWaitTurnDone {
 			a.evaluateForegroundPhaseLocked(nowMs, false)
@@ -894,6 +957,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			// 提问轮自身以 FAILED / 驱动 ABORTED 异常结束（非上一轮拒单恢复）时，同步清零未决决策等待态避免侧栏卡死。
 			a.waitingForDecision = false
 			a.waitingDecisionTurnID = ""
+			a.waitingDecisionToolStartSeq = 0
 			clearedDecisionWaitOnAbnormalSettle = true
 		}
 		waitingDecision := a.isWaitingForDecision()
@@ -978,6 +1042,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.turnUsageEmitted = false
 		a.activeToolCalls = make(map[string]struct{})
 		a.toolStartUnixMs = make(map[string]int64)
+		a.toolStartSeq = 0
+		a.mainToolStartOrder = nil
+		a.waitingDecisionToolStartSeq = 0
 		a.boundApprovalToolCallIDs = make(map[string]string)
 		a.harnessApprovalIDs = make(map[string]struct{})
 		if a.nativeTools != nil {
@@ -2063,50 +2130,71 @@ func storedEventToFrame(ev *contracts.StoredEvent) *corev1.SessionServerFrame {
 	return nil
 }
 
-// backfillFinishedToolInput 在快速完成的工具先收到 tool_result 后才收到完整 tool_use 入参或真实 ask_question 名称时，
-// 原位补全 InputJson 或将占位工具名升级为 ask_question（并同步更新匹配 ToolResult），确保落库与实时流不丢失提问卡片。
-func (a *SessionActor) backfillFinishedToolInput(toolCallID, toolName string, inputJSON *string) (changed bool, upgradedToAskQuestion bool) {
+// backfillFinishedToolInput 在快速完成的工具先收到 tool_result（甚至已随 TurnSettled finalize 落盘）后
+// 才收到完整 tool_use 入参或真实 ask_question 名称时，原位补全 InputJson 或将占位工具名升级为 ask_question
+// （并同步更新匹配 ToolResult），确保落库与实时流不丢失提问卡片（BUG 0130 / BUG 0204 #5a）。
+func (a *SessionActor) backfillFinishedToolInput(
+	toolCallID, toolName string,
+	inputJSON *string,
+) (changed bool, upgradedToAskQuestion bool, updatedFinalizedMsg *contracts.StoredMessage, matchedResult *corev1.ToolResultContentBlock) {
 	if toolCallID == "" || inputJSON == nil {
-		return false, false
+		return false, false, nil, nil
 	}
-	for i := len(a.acc.blocks) - 1; i >= 0; i-- {
-		tu := a.acc.blocks[i].GetToolUse()
-		if tu == nil || tu.ToolCallId != toolCallID {
-			continue
-		}
-		askUpgrade := isAskQuestionToolName(toolName) && !isAskQuestionToolName(tu.ToolName)
-		richerInput := harness.IsRicherToolInput(tu.InputJson, *inputJSON)
-		if !richerInput && !askUpgrade {
-			return false, false
-		}
-		if askUpgrade {
-			tu.ToolName = toolName
-			for j := len(a.acc.blocks) - 1; j >= 0; j-- {
-				if tr := a.acc.blocks[j].GetToolResult(); tr != nil && tr.ToolCallId == toolCallID {
-					tr.ToolName = toolName
+	backfillBlocks := func(blocks []*corev1.ContentBlock) (bool, bool, *corev1.ToolResultContentBlock) {
+		for i := len(blocks) - 1; i >= 0; i-- {
+			tu := blocks[i].GetToolUse()
+			if tu == nil || tu.ToolCallId != toolCallID {
+				continue
+			}
+			var trMatch *corev1.ToolResultContentBlock
+			for j := len(blocks) - 1; j >= 0; j-- {
+				if tr := blocks[j].GetToolResult(); tr != nil && tr.ToolCallId == toolCallID {
+					trMatch = tr
 					break
 				}
 			}
-		} else if toolName != "" && tu.ToolName == "" {
-			tu.ToolName = toolName
-		}
-		if richerInput {
-			merged := harness.PreserveToolPath(tu.InputJson, *inputJSON)
-			if merged != tu.InputJson {
-				tu.InputJson = merged
-				*inputJSON = merged
-				changed = true
+			askUpgrade := isAskQuestionToolName(toolName) && !isAskQuestionToolName(tu.ToolName)
+			richerInput := harness.IsRicherToolInput(tu.InputJson, *inputJSON)
+			if !richerInput && !askUpgrade {
+				return false, false, trMatch
 			}
-		} else {
-			*inputJSON = tu.InputJson
+			localChanged := false
+			if askUpgrade {
+				tu.ToolName = toolName
+				if trMatch != nil {
+					trMatch.ToolName = toolName
+				}
+			} else if toolName != "" && tu.ToolName == "" {
+				tu.ToolName = toolName
+			}
+			if richerInput {
+				merged := harness.PreserveToolPath(tu.InputJson, *inputJSON)
+				if merged != tu.InputJson {
+					tu.InputJson = merged
+					*inputJSON = merged
+					localChanged = true
+				}
+			} else {
+				*inputJSON = tu.InputJson
+			}
+			if askUpgrade {
+				localChanged = true
+			}
+			return localChanged, askUpgrade, trMatch
 		}
-		if askUpgrade {
-			changed = true
-			upgradedToAskQuestion = true
-		}
-		return changed, upgradedToAskQuestion
+		return false, false, nil
 	}
-	return false, false
+	if len(a.acc.blocks) > 0 {
+		if chg, upg, tr := backfillBlocks(a.acc.blocks); chg || upg {
+			return chg, upg, nil, tr
+		}
+	}
+	if a.acc.lastFinalizedMsg != nil && len(a.acc.lastFinalizedMsg.Blocks) > 0 {
+		if chg, upg, tr := backfillBlocks(a.acc.lastFinalizedMsg.Blocks); chg || upg {
+			return chg, upg, a.acc.lastFinalizedMsg, tr
+		}
+	}
+	return false, false, nil, nil
 }
 
 // calibrateContextWindow 按四引擎统一键空间与 design/0069 五级优先级校准运行时上报的上下文窗口上限。

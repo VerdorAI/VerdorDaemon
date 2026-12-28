@@ -766,6 +766,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.acc.reset(turnID)
 	a.turnUsageEmitted = false
 	a.activeToolCalls = make(map[string]struct{})
+	a.toolStartSeq = 0
+	a.mainToolStartOrder = nil
+	a.waitingDecisionToolStartSeq = 0
 	a.boundApprovalToolCallIDs = make(map[string]string)
 	a.harnessApprovalIDs = make(map[string]struct{})
 	a.resetTurnForegroundTracking(nowMs, true)
@@ -1377,6 +1380,7 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 			if a.waitingForDecision && !a.hasPendingApprovalsInLoop() {
 				a.waitingForDecision = false
 				a.waitingDecisionTurnID = ""
+				a.waitingDecisionToolStartSeq = 0
 				a.publishRuntimeStateChanged()
 				if a.noticeBus != nil {
 					a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{

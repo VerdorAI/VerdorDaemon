@@ -263,6 +263,13 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 			LatestSeq:            latestSeq,
 			Reason:               "requested after_seq exceeds latest_seq",
 		}
+	} else if req.afterSeq == 0 && latestSeq > 0 && earliestInRing == 1 {
+		// BUG 0204 (#6a): 新建会话首轮并发建流时，前端可能基于空快照（latestSeq=0）发起 WatchSession(after_seq=0)，
+		// 而服务端已落库 seq=1..k（含极速 ask_question）；当环形缓冲完整保留 seq=1 起首段时直接内存回放，杜绝首轮丢帧。
+		if ringFrames, covered := a.ring.SliceAfter(0); covered && len(ringFrames) > 0 {
+			replay = ringFrames
+			replayFrom = 1
+		}
 	} else if req.afterSeq > 0 && req.afterSeq < latestSeq {
 		if ringFrames, covered := a.ring.SliceAfter(req.afterSeq); covered {
 			replay = ringFrames

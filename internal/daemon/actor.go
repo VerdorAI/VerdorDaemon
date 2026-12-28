@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -13,6 +14,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/plan"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
@@ -175,6 +177,9 @@ type SessionActor struct {
 	harnessPumpSegID                    *atomic.Uint64                              // 当前活跃事件泵绑定的运行段号（仅在首次 0->1 懒回填时原地晋升，换段时创建新实例隔离旧泵）
 	activeToolCalls                     map[string]struct{}                         // 当前轮次在途执行中的工具调用复合键（subagentID + "\x00" + toolCallID）集合（用于安全边界判定）
 	toolStartUnixMs                     map[string]int64                            // 当前轮次各工具调用首次进入流式/执行阶段的毫秒时间戳（用于校准完整端到端耗时）
+	toolStartSeq                        uint64                                      // 当前轮次主线工具启动单调序，用于区分先启晚完的并行工具与提问后新发起的推进工具（BUG 0204）
+	mainToolStartOrder                  map[string]uint64                           // 当前轮次主线工具调用 ID 到启动单调序的映射（仅由 Actor 主循环读写）
+	waitingDecisionToolStartSeq         uint64                                      // 触发当前 waitingForDecision 的提问工具启动单调序（0 表示由冷恢复或跨轮继承建立）
 	boundApprovalToolCallIDs            map[string]string                           // 当前轮次已绑定到上游真实 ToolCallID 的外部审批映射（approvalID -> toolCallID），避免并发同名调用冲突
 	harnessApprovalIDs                  map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
 	pendingExternalApprovalIDs          map[string]struct{}                         // 当前轮次挂起的外部受控工具待审批 ID 集合（零 I/O 判定 WAITING_DECISION）
@@ -693,12 +698,92 @@ func isPendingQuestionRejectionErrorMessage(msg string) bool {
 	return strings.Contains(msg, "当前提问仅支持纯文本回复") || strings.Contains(msg, "当前仍有待确认的提问")
 }
 
+func isAskQuestionPlaceholderAnswerValue(raw string) bool {
+	val := strings.TrimSpace(strings.ToLower(raw))
+	if val == "" {
+		return true
+	}
+	// 仅检查首行/首词，避免把 `"pending"` / `"waiting"` / `"null"` / `"{}"` / `"[]"` 当作真实已作答内容。
+	if nl := strings.IndexByte(val, '\n'); nl >= 0 {
+		val = strings.TrimSpace(val[:nl])
+	}
+	val = strings.Trim(val, `"'`)
+	switch val {
+	case "", "pending", "waiting", "waiting_for_user", "null", "none", "{}", "[]", "nil":
+		return true
+	}
+	if strings.HasPrefix(val, "pending ") || strings.HasPrefix(val, "waiting ") || strings.HasPrefix(val, "waiting_for_user") {
+		return true
+	}
+	return false
+}
+
+func hasNonPlaceholderAnswerPrefix(lower string) bool {
+	for _, prefix := range []string{"answer:", "answers:", "a1:"} {
+		if strings.HasPrefix(lower, prefix) {
+			if !isAskQuestionPlaceholderAnswerValue(lower[len(prefix):]) {
+				return true
+			}
+		}
+	}
+	if idx := strings.Index(lower, "\na1:"); idx >= 0 {
+		if !isAskQuestionPlaceholderAnswerValue(lower[idx+len("\na1:"):]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isMeaningfulAnswerJSONValue(v any) bool {
+	switch val := v.(type) {
+	case string:
+		return !isAskQuestionPlaceholderAnswerValue(val)
+	case []any:
+		for _, item := range val {
+			if isMeaningfulAnswerJSONValue(item) {
+				return true
+			}
+		}
+		return false
+	case map[string]any:
+		for _, item := range val {
+			if isMeaningfulAnswerJSONValue(item) {
+				return true
+			}
+		}
+		return false
+	case float64, bool:
+		return true
+	default:
+		return false
+	}
+}
+
 func isAskQuestionAnsweredOutput(output string) bool {
 	trimmed := strings.TrimSpace(output)
 	if trimmed == "" {
 		return false
 	}
 	lower := strings.ToLower(trimmed)
+	// BUG 0204 (N1): 对结构化 JSON 先按值判非空有效答案（放行 {"answers":{"Q":"A"}} 判已答，
+	// 同时严格拒绝 {"status":"pending","answers":{}}、{"answers":null}、{"selected_value":null} 等占位载荷）。
+	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &obj); err == nil {
+			for _, key := range []string{"answers", "answer", "selected_value", "selectedValue"} {
+				if val, ok := obj[key]; ok && isMeaningfulAnswerJSONValue(val) {
+					return true
+				}
+			}
+			for _, marker := range []string{"user answered", "user has answered", "用户已回答", "已选择"} {
+				if strings.Contains(lower, marker) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	// BUG 0204 (N1): 严禁匹配裸子串「用户回答」（会误杀「请等待用户回答」「等待用户回答中」等正常待答提示）。
 	for _, marker := range []string{
 		"user answered",
 		"user has answered",
@@ -706,18 +791,13 @@ func isAskQuestionAnsweredOutput(output string) bool {
 		"selectedvalue",
 		"用户已回答",
 		"已选择",
-		"用户回答",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
-	// 匹配 agy 等外部引擎将多题答复格式化为 "A1: ..." 或 "Answer: ..." 的输出。
-	if strings.HasPrefix(lower, "answer:") || strings.HasPrefix(lower, "answers:") ||
-		strings.HasPrefix(lower, "a1:") || strings.Contains(lower, "\na1:") {
-		return true
-	}
-	return false
+	// 匹配 agy 等外部引擎将多题答复格式化为 "A1: ..." 或 "Answer: ..." 的真实已作答输出（排除 pending/waiting/null/{} 占位）。
+	return hasNonPlaceholderAnswerPrefix(lower)
 }
 
 func isAskQuestionToolName(name string) bool {
@@ -728,7 +808,7 @@ func isAskQuestionToolName(name string) bool {
 	if idx := strings.LastIndex(norm, "__"); idx >= 0 {
 		norm = norm[idx+2:]
 	}
-	if idx := strings.LastIndex(norm, ":"); idx >= 0 {
+	if idx := strings.LastIndexAny(norm, ":./"); idx >= 0 {
 		norm = norm[idx+1:]
 	}
 	switch norm {
@@ -739,74 +819,124 @@ func isAskQuestionToolName(name string) bool {
 	}
 }
 
+// isNonBlockingPlanToolName 判断工具是否属于不推进对话因果的计划/任务追踪类伴生工具（如 TodoWrite / update_steps / task_update），
+// 用于防止与 ask_question 同轮伴生调用时误清 waitingForDecision（BUG 0204 #2b）。
+func isNonBlockingPlanToolName(name string) bool {
+	if plan.IsPlanToolName(name) {
+		return true
+	}
+	norm := strings.ToLower(strings.TrimSpace(name))
+	if norm == "" {
+		return false
+	}
+	if idx := strings.LastIndex(norm, "__"); idx >= 0 {
+		norm = norm[idx+2:]
+	}
+	if idx := strings.LastIndexAny(norm, ":./"); idx >= 0 {
+		norm = norm[idx+1:]
+	}
+	switch norm {
+	case "taskcreate", "task_create", "taskupdate", "task_update", "tasklist", "task_list", "taskget", "task_get", "todos":
+		return true
+	default:
+		return false
+	}
+}
+
 // deriveAskQuestionStateFromMessages 从按 seq 升序排列的主线活跃消息中提取历史提问工具 ID 及末轮决策等待态，
-// 供冷启动/休眠唤醒水合与回退/重做后精准重建 Actor 决策状态。
+// 供冷启动/休眠唤醒水合、冷快照推导与回退/重做后精准重建 Actor 决策状态（BUG 0204 N2）。
 func deriveAskQuestionStateFromMessages(msgs []*contracts.StoredMessage) (priorToolIDs []string, waitingForDecision bool, waitingTurnID string) {
 	if len(msgs) == 0 {
 		return nil, false, ""
 	}
 	seenPrior := make(map[string]struct{})
-	lastTurnID := ""
+	type turnGroup struct {
+		turnID          string
+		hasAssistant    bool
+		assistantBlocks []*corev1.ContentBlock
+		resultsByID     map[string]*corev1.ToolResultContentBlock
+	}
+	var turns []*turnGroup
+	turnByID := make(map[string]*turnGroup)
+
 	for _, msg := range msgs {
 		if msg == nil {
 			continue
 		}
-		if tid := strings.TrimSpace(msg.TurnID); tid != "" {
-			lastTurnID = tid
+		tid := strings.TrimSpace(msg.TurnID)
+		var tg *turnGroup
+		if tid != "" {
+			tg = turnByID[tid]
+			if tg == nil {
+				tg = &turnGroup{turnID: tid}
+				turnByID[tid] = tg
+				turns = append(turns, tg)
+			}
 		}
 		for _, blk := range msg.Blocks {
 			tu := blk.GetToolUse()
-			if tu == nil || !isAskQuestionToolName(tu.GetToolName()) {
-				continue
-			}
-			if id := strings.TrimSpace(tu.GetToolCallId()); id != "" {
-				if _, exists := seenPrior[id]; !exists {
-					seenPrior[id] = struct{}{}
-					priorToolIDs = append(priorToolIDs, id)
+			if tu != nil && isAskQuestionToolName(tu.GetToolName()) {
+				if id := strings.TrimSpace(tu.GetToolCallId()); id != "" {
+					if _, exists := seenPrior[id]; !exists {
+						seenPrior[id] = struct{}{}
+						priorToolIDs = append(priorToolIDs, id)
+					}
 				}
 			}
 		}
+		if tg != nil && msg.Role == corev1.MessageRole_MESSAGE_ROLE_ASSISTANT && len(msg.Blocks) > 0 {
+			tg.hasAssistant = true
+			if tg.resultsByID == nil {
+				tg.resultsByID = make(map[string]*corev1.ToolResultContentBlock)
+			}
+			for _, blk := range msg.Blocks {
+				if tr := blk.GetToolResult(); tr != nil {
+					if id := strings.TrimSpace(tr.GetToolCallId()); id != "" {
+						tg.resultsByID[id] = tr
+					}
+				}
+				tg.assistantBlocks = append(tg.assistantBlocks, blk)
+			}
+		}
 	}
-	if lastTurnID == "" {
+	if len(turns) == 0 {
 		return priorToolIDs, false, ""
 	}
-	resultsByID := make(map[string]*corev1.ToolResultContentBlock)
-	var lastTurnBlocks []*corev1.ContentBlock
-	for _, msg := range msgs {
-		if msg == nil || strings.TrimSpace(msg.TurnID) != lastTurnID {
-			continue
-		}
-		if msg.Role != corev1.MessageRole_MESSAGE_ROLE_ASSISTANT {
-			continue
-		}
-		for _, blk := range msg.Blocks {
-			if tr := blk.GetToolResult(); tr != nil {
-				if id := strings.TrimSpace(tr.GetToolCallId()); id != "" {
-					resultsByID[id] = tr
-				}
-			}
-			lastTurnBlocks = append(lastTurnBlocks, blk)
+
+	// BUG 0204 (N2): 跳过末尾仅有 MESSAGE_ROLE_USER 而无任何助手响应块的未送达/失败孤儿轮次，
+	// 避免空闲休眠唤醒或冷快照重算时丢掉上一轮仍在等待用户答复的 AskQuestion（对齐在线态 BUG 0159）。
+	var candidate *turnGroup
+	for i := len(turns) - 1; i >= 0; i-- {
+		if turns[i].hasAssistant {
+			candidate = turns[i]
+			break
 		}
 	}
+	if candidate == nil {
+		return priorToolIDs, false, ""
+	}
+
 	sawSubsequentNonQuestionTool := false
-	for i := len(lastTurnBlocks) - 1; i >= 0; i-- {
-		tu := lastTurnBlocks[i].GetToolUse()
+	for i := len(candidate.assistantBlocks) - 1; i >= 0; i-- {
+		tu := candidate.assistantBlocks[i].GetToolUse()
 		if tu == nil {
 			continue
 		}
 		if !isAskQuestionToolName(tu.GetToolName()) {
-			sawSubsequentNonQuestionTool = true
+			if !isNonBlockingPlanToolName(tu.GetToolName()) {
+				sawSubsequentNonQuestionTool = true
+			}
 			continue
 		}
 		if sawSubsequentNonQuestionTool {
 			continue
 		}
-		if tr := resultsByID[strings.TrimSpace(tu.GetToolCallId())]; tr != nil {
+		if tr := candidate.resultsByID[strings.TrimSpace(tu.GetToolCallId())]; tr != nil {
 			if tr.GetIsError() || isAskQuestionAnsweredOutput(tr.GetOutput()) {
 				continue
 			}
 		}
-		return priorToolIDs, true, lastTurnID
+		return priorToolIDs, true, candidate.turnID
 	}
 	return priorToolIDs, false, ""
 }
@@ -816,6 +946,9 @@ func (a *SessionActor) rebuildAskQuestionStateFromStore(ctx context.Context) {
 	a.activeTurnAskQuestionToolIDs = nil
 	a.activeTurnPrevWaitingForDecision = false
 	a.activeTurnPrevWaitingDecisionTurnID = ""
+	a.toolStartSeq = 0
+	a.mainToolStartOrder = nil
+	a.waitingDecisionToolStartSeq = 0
 	if a.store == nil {
 		a.priorAskQuestionToolIDs = nil
 		a.waitingForDecision = false

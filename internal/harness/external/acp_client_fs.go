@@ -92,7 +92,9 @@ func handleACPRequestPermission(ctx context.Context, sess *acpSession, sub *acpS
 	}
 	autoApprove := sess.autoApprovePermissions
 	currentMode := sess.currentMode
-	if autoApprove {
+	// BUG 0204 (N5): YOLO 自动审批模式仅放行常规权限工具，严禁自动跳过交互式 AskQuestion 提问工具，
+	// 确保用户始终收到提问卡片并作出人工选择。
+	if autoApprove && !isACPAskQuestionToolName(toolName) {
 		sess.mu.Unlock()
 		return acp.RequestPermissionResponse{
 			Outcome: mapApprovalDecisionToACP(corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS, req.Options),

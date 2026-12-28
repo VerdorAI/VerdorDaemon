@@ -1591,7 +1591,7 @@ func isACPAskQuestionToolName(name string) bool {
 	if idx := strings.LastIndex(norm, "__"); idx >= 0 {
 		norm = norm[idx+2:]
 	}
-	if idx := strings.LastIndex(norm, ":"); idx >= 0 {
+	if idx := strings.LastIndexAny(norm, ":./"); idx >= 0 {
 		norm = norm[idx+1:]
 	}
 	switch norm {

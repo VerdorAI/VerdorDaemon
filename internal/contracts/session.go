@@ -621,3 +621,10 @@ type ActiveTurnSessionStore interface {
 	// ListSessionsWithActiveTurn 返回当前持久化表内 active_turn_id 非空的全部会话（含顶层与子会话、活跃与已归档）。
 	ListSessionsWithActiveTurn(ctx context.Context) ([]*SessionRecord, error)
 }
+
+// MessageBlocksUpdater 是 [Store] 的可选扩展接口，用于在回合结算后收到迟到的工具入参或工具名富化帧时，
+// 按 (sessionID, messageID) 原位更新已落盘消息的 blocks_proto，避免冷加载丢失 AskQuestion 载荷（BUG 0204）。
+type MessageBlocksUpdater interface {
+	// UpdateMessageBlocks 按 (sessionID, msg.MessageID) 原位覆盖已落盘消息的序列化内容块。
+	UpdateMessageBlocks(ctx context.Context, sessionID string, msg *StoredMessage) error
+}

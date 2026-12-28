@@ -1416,3 +1416,28 @@ ORDER BY seq DESC`, sid)
 	}
 	return nil, nil
 }
+
+// UpdateMessageBlocks 按 (sessionID, msg.MessageID) 原位更新已落盘消息的 blocks_proto，
+// 供回合结算后收到迟到工具入参/工具名富化帧时持久化补齐 AskQuestion 载荷（BUG 0204 #5a）。
+func (s *SQLiteStore) UpdateMessageBlocks(ctx context.Context, sessionID string, msg *contracts.StoredMessage) error {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || msg == nil || strings.TrimSpace(msg.MessageID) == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	blocksProto, err := proto.Marshal(msg.ToProto())
+	if err != nil {
+		return fmt.Errorf("marshal updated message blocks: %w", err)
+	}
+	if _, err := s.sqlDB.ExecContext(ctx, `
+UPDATE messages
+SET blocks_proto = ?
+WHERE session_id = ? AND message_id = ?`,
+		blocksProto, sid, strings.TrimSpace(msg.MessageID),
+	); err != nil {
+		return fmt.Errorf("update message blocks (%s/%s): %w", sid, msg.MessageID, err)
+	}
+	return nil
+}

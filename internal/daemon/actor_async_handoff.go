@@ -681,6 +681,9 @@ func (a *SessionActor) commitAsyncWaitTurnHandoff(
 	a.turnUsageEmitted = false
 	a.activeToolCalls = make(map[string]struct{})
 	a.toolStartUnixMs = make(map[string]int64)
+	a.toolStartSeq = 0
+	a.mainToolStartOrder = nil
+	a.waitingDecisionToolStartSeq = 0
 	a.boundApprovalToolCallIDs = make(map[string]string)
 	a.harnessApprovalIDs = make(map[string]struct{})
 	a.resetTurnForegroundTracking(nowMs, true)

@@ -237,8 +237,9 @@ type turnAccumulator struct {
 	thinking    strings.Builder        // 当前连续思考文本增量缓存
 	text        strings.Builder        // 当前连续正文文本增量缓存
 	blocks      []*corev1.ContentBlock // 已分段固化的内容块列表
-	finished    map[string]bool        // 本轮已完成的工具复合键，拒绝迟到的开始帧
-	lastEventMs int64                  // 当前缓冲段最后一次收到模型输出/工具事件的毫秒时间戳
+	finished         map[string]bool          // 本轮已完成的工具复合键，拒绝迟到的开始帧
+	lastEventMs      int64                    // 当前缓冲段最后一次收到模型输出/工具事件的毫秒时间戳
+	lastFinalizedMsg *contracts.StoredMessage // 最近一次 finalize 产出的助手消息引用，供 TurnSettled 后微秒级迟到的富化帧回填落盘（BUG 0204 #5a）
 }
 
 func (a *turnAccumulator) reset(turnID string) {
@@ -247,6 +248,7 @@ func (a *turnAccumulator) reset(turnID string) {
 	a.text.Reset()
 	a.blocks = nil
 	a.lastEventMs = 0
+	a.lastFinalizedMsg = nil
 	clear(a.finished)
 }
 
@@ -323,7 +325,7 @@ func (a *turnAccumulator) finalize(sessionID string, seq uint64, tsMs int64) *co
 	blocks := a.blocks
 	a.blocks = nil
 	a.lastEventMs = 0
-	return &contracts.StoredMessage{
+	msg := &contracts.StoredMessage{
 		MessageID:     "msg_" + uuid.NewString(),
 		SessionID:     sessionID,
 		TurnID:        a.turnID,
@@ -332,4 +334,6 @@ func (a *turnAccumulator) finalize(sessionID string, seq uint64, tsMs int64) *co
 		Seq:           seq,
 		CreatedUnixMs: tsMs,
 	}
+	a.lastFinalizedMsg = msg
+	return msg
 }

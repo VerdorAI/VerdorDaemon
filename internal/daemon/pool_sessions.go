@@ -1069,17 +1069,31 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		}
 	} else {
 		coldPhase := corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_IDLE
+		coldWaiting := false
+		coldWaitingTurnID := ""
 		if snap.Session.ActiveTurnID != "" && snap.Session.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING {
 			coldPhase = corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_ACTIVE
+		} else if _, waiting, waitTurnID := deriveAskQuestionStateFromMessages(snap.Messages); waiting {
+			// BUG 0204 (N2): 空闲休眠卸载或重启后的冷快照（activeActor == nil）须基于持久化消息推导未决问答态，
+			// 避免硬编码返回 IDLE / WaitingForDecision=false 导致前端失真并误入 LRU 缓存。
+			coldWaiting = true
+			coldWaitingTurnID = waitTurnID
+			coldPhase = corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_WAITING_DECISION
+			if sessionSummary != nil {
+				sessionSummary.WaitingForDecision = true
+				sessionSummary.ForegroundPhase = coldPhase
+			}
 		}
 		runtimeState = &corev1.SessionRuntimeState{
-			Revision:           0,
-			ActiveTurnId:       snap.Session.ActiveTurnID,
-			TurnStatus:         snap.Session.TurnStatus,
-			HarnessState:       corev1.HarnessRuntimeState_HARNESS_RUNTIME_STATE_DORMANT,
-			Queue:              p.deliverySnapshot(snap),
-			ApprovalExecutions: approvalExecs,
-			ForegroundPhase:    coldPhase,
+			Revision:              0,
+			ActiveTurnId:          snap.Session.ActiveTurnID,
+			TurnStatus:            snap.Session.TurnStatus,
+			WaitingForDecision:    coldWaiting,
+			WaitingDecisionTurnId: coldWaitingTurnID,
+			HarnessState:          corev1.HarnessRuntimeState_HARNESS_RUNTIME_STATE_DORMANT,
+			Queue:                 p.deliverySnapshot(snap),
+			ApprovalExecutions:    approvalExecs,
+			ForegroundPhase:       coldPhase,
 		}
 	}
 
