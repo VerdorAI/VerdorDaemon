@@ -876,12 +876,11 @@ func TestACPMuxPoolAuditRegressions(t *testing.T) {
 
 func TestACPMuxPoolFDHealthReclaimAndForceClose(t *testing.T) {
 	ctx := context.Background()
+	ws := t.TempDir()
 	mockBin := createMockWrapperScript(t, "acp")
 	sup := newTestSupervisor(t)
 	drv := external.NewACPDriver()
 	t.Cleanup(func() { _ = drv.ClosePool(context.Background()) })
-
-	ws := t.TempDir()
 	cfg := &contracts.HarnessConfigEntry{
 		Enabled:    true,
 		BinaryPath: mockBin,

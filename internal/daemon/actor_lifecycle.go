@@ -34,10 +34,12 @@ const (
 )
 
 type wakeHarnessCall struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	waiters int
-	err     error
+	done         chan struct{}
+	cancel       context.CancelFunc
+	waiters      int
+	nextWaiterID uint64
+	waiterCtxs   map[uint64]context.Context
+	err          error
 }
 
 type attachHarnessReq struct {
@@ -128,8 +130,15 @@ func (a *SessionActor) EnsureHarness(ctx context.Context) error {
 		return nil
 	}
 	call := a.wakeCall
+	var waiterID uint64
 	if call != nil {
 		call.waiters++
+		call.nextWaiterID++
+		waiterID = call.nextWaiterID
+		if call.waiterCtxs == nil {
+			call.waiterCtxs = make(map[uint64]context.Context)
+		}
+		call.waiterCtxs[waiterID] = ctx
 		a.wakeMu.Unlock()
 	} else {
 		if a.onEnsureHarness == nil {
@@ -137,10 +146,13 @@ func (a *SessionActor) EnsureHarness(ctx context.Context) error {
 			return status.Error(codes.FailedPrecondition, "harness session is not initialized")
 		}
 		wakeCtx, wakeCancel := a.contextWithStopNoTimeout()
+		waiterID = 1
 		call = &wakeHarnessCall{
-			done:    make(chan struct{}),
-			cancel:  wakeCancel,
-			waiters: 1,
+			done:         make(chan struct{}),
+			cancel:       wakeCancel,
+			waiters:      1,
+			nextWaiterID: 1,
+			waiterCtxs:   map[uint64]context.Context{waiterID: ctx},
 		}
 		a.wakeCall = call
 		a.waking.Store(true)
@@ -152,11 +164,13 @@ func (a *SessionActor) EnsureHarness(ctx context.Context) error {
 	select {
 	case <-call.done:
 		a.wakeMu.Lock()
+		delete(call.waiterCtxs, waiterID)
 		call.waiters--
 		a.wakeMu.Unlock()
 		return call.err
 	case <-a.doneCh:
 		a.wakeMu.Lock()
+		delete(call.waiterCtxs, waiterID)
 		call.waiters--
 		if call.waiters == 0 {
 			call.cancel()
@@ -168,6 +182,7 @@ func (a *SessionActor) EnsureHarness(ctx context.Context) error {
 		return status.Error(codes.Unavailable, "session actor closed")
 	case <-ctx.Done():
 		a.wakeMu.Lock()
+		delete(call.waiterCtxs, waiterID)
 		call.waiters--
 		if call.waiters == 0 {
 			call.cancel()
@@ -511,10 +526,38 @@ func (a *SessionActor) runWakeHarness(wakeCtx context.Context, call *wakeHarness
 			}
 		}
 
-		// 4. 若在耗时唤醒期间全部调用方均已取消，立即优雅回收新开句柄并精确吊销其令牌，绝不泄漏。
-		if wakeCtx.Err() != nil {
+		// 4. 若在耗时唤醒期间全部调用方均已取消（含调用方 ctx 已 cancel 但调度器尚未唤醒 EnsureHarness 协程的竞态窗口），
+		// 立即优雅回收新开句柄并精确吊销其令牌，绝不泄漏。
+		wakeCanceledErr := func() error {
+			if err := wakeCtx.Err(); err != nil {
+				return err
+			}
+			a.wakeMu.Lock()
+			defer a.wakeMu.Unlock()
+			if call.waiters <= 0 {
+				call.cancel()
+				return context.Canceled
+			}
+			var lastErr error
+			for _, wCtx := range call.waiterCtxs {
+				if wCtx == nil {
+					return nil
+				}
+				err := wCtx.Err()
+				if err == nil {
+					return nil
+				}
+				lastErr = err
+			}
+			if lastErr != nil {
+				call.cancel()
+				return lastErr
+			}
+			return nil
+		}
+		if cErr := wakeCanceledErr(); cErr != nil {
 			cleanupExcess()
-			call.err = mapDomainError(wakeCtx.Err())
+			call.err = mapDomainError(cErr)
 			return
 		}
 
