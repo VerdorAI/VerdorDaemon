@@ -100,6 +100,7 @@ func (m *Manager) WatchWorkspaceDirsWithSubscription(
 		state.roots[root.Name()] = current
 		state.workers.Go(func() { state.run(root.Name(), current) })
 	}
+	state.ensureReaperLocked()
 	if current.subs == nil {
 		current.subs = make(map[string]watchSubscription)
 	}
@@ -133,51 +134,16 @@ func (m *Manager) WatchWorkspaceDirsWithSubscription(
 			updatedAt:     now,
 		}
 	}
-
-	// 计算该工作区全部活跃订阅的路径与 Git 元数据并集
-	unionPaths, unionMetaSpecs, anyIncludeGit := mergeWatchSubscriptions(current.subs)
-	if len(unionPaths) == 0 && len(unionMetaSpecs) == 0 {
-		var oldMeta []*gitMetaWatcher
-		var closeErr error
-		onUnwatched := state.onRootUnwatched
-		current.healthy = false
-		delete(state.roots, root.Name())
-		oldMeta = current.metaWatchers
-		current.metaWatchers = nil
-		closeErr = current.watcher.Close()
-		state.mu.Unlock()
-		if onUnwatched != nil {
-			onUnwatched(root.Name())
-		}
-		closeErr = errors.Join(closeErr, closeGitMetaWatchers(oldMeta))
-		if closeErr != nil {
-			return nil, closeErr
-		}
-		return &corev1.WatchWorkspaceDirsResponse{WorkspaceRoot: root.Name()}, nil
-	}
-
-	if err := updateWatchPaths(root, current, unionPaths); err != nil {
-		delete(state.roots, root.Name())
-		oldMeta := current.metaWatchers
-		current.metaWatchers = nil
-		state.mu.Unlock()
-		return nil, errors.Join(err, current.watcher.Close(), closeGitMetaWatchers(oldMeta))
-	}
-
-	var oldMeta []*gitMetaWatcher
-	if !equalGitMetaSpecs(current.metaSpecs, unionMetaSpecs) {
-		newMeta := startGitMetaWatchers(unionMetaSpecs, current.metaEvents)
-		oldMeta = current.metaWatchers
-		current.metaWatchers = newMeta
-		current.metaSpecs = unionMetaSpecs
-	}
-	current.dirs = unionPaths
-	current.watchGit = anyIncludeGit && (unionPaths[".git"] || len(current.metaWatchers) > 0)
 	state.mu.Unlock()
 
-	_ = closeGitMetaWatchers(oldMeta)
+	// BUG 0199: 严守 current.opMu -> state.mu 锁序，在单工作区 opMu 内基于最新 current.subs 重算并集并执行系统调用，
+	// 既避免跨仓库阻塞全局 state.mu，又彻底杜绝并发调用下陈旧 unionPaths 反向覆盖最新订阅。
+	watchedCount, _, syncErr := state.syncWorkspaceWatch(root, root.Name(), current)
+	if syncErr != nil {
+		return nil, syncErr
+	}
 	return &corev1.WatchWorkspaceDirsResponse{
-		WatchedCount:  uint32(len(unionPaths)),
+		WatchedCount:  watchedCount,
 		Truncated:     truncated,
 		WorkspaceRoot: root.Name(),
 	}, nil
@@ -189,15 +155,26 @@ func (m *Manager) Close() error {
 	state.closeOnce.Do(func() {
 		state.mu.Lock()
 		state.closed = true
+		if state.reaperStop != nil {
+			close(state.reaperStop)
+			state.reaperStop = nil
+		}
+		var allWatchers []directoryWatcher
 		var allMeta []*gitMetaWatcher
 		for _, current := range state.roots {
-			state.closeErr = errors.Join(state.closeErr, current.watcher.Close())
+			if current == nil {
+				continue
+			}
+			allWatchers = append(allWatchers, current.watcher)
 			allMeta = append(allMeta, current.metaWatchers...)
 			current.metaWatchers = nil
 		}
 		state.roots = nil
 		state.mu.Unlock()
 
+		for _, w := range allWatchers {
+			state.closeErr = errors.Join(state.closeErr, w.Close())
+		}
 		state.closeErr = errors.Join(state.closeErr, closeGitMetaWatchers(allMeta))
 		state.workers.Wait()
 		m.diffCallbacks.close()
@@ -233,6 +210,7 @@ const (
 )
 
 // watchState 的 mu 保护注册表、回调与各工作区的 dirs。关闭后不再增加 workers。
+// 锁序红线：workspaceWatch.opMu -> watchState.mu（严禁反向加锁）。
 type watchState struct {
 	mu              sync.Mutex
 	roots           map[string]*workspaceWatch
@@ -240,13 +218,193 @@ type watchState struct {
 	onGitChanged    func(root string, gitMetaChanged bool)
 	onDiffChanged   func(ev WorkspaceDiffChangeEvent)
 	onRootUnwatched func(root string)
+	reaperStop      chan struct{}
+	reaperStarted   bool
 	workers         sync.WaitGroup
 	closed          bool
 	closeOnce       sync.Once
 	closeErr        error
 }
 
-const watchSubscriptionTTL = 10 * time.Minute
+const (
+	watchSubscriptionTTL = 10 * time.Minute
+	watchReaperInterval  = 60 * time.Second
+)
+
+// ensureReaperLocked 在首次注册目录监听时按需启动单实例后台定时收割协程（BUG 0202）。
+// 调用方必须持有 s.mu。
+func (s *watchState) ensureReaperLocked() {
+	if s.closed || s.reaperStarted {
+		return
+	}
+	stopCh := make(chan struct{})
+	s.reaperStop = stopCh
+	s.reaperStarted = true
+	s.workers.Go(func() {
+		ticker := time.NewTicker(watchReaperInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case now := <-ticker.C:
+				s.pruneExpiredSubscriptions(now, watchSubscriptionTTL)
+			}
+		}
+	})
+}
+
+// syncWorkspaceWatch 严守 current.opMu -> s.mu 锁序，在单工作区粒度串行重算最新订阅并集、
+// 执行目录与 Git 元数据监听系统调用并原子提交状态（BUG 0199 / BUG 0202）。
+// 当 root 为 nil 时按需打开 os.OpenRoot(rootName)（供后台收割缩容使用）；返回最新监听目录数与是否触发整根卸载。
+func (s *watchState) syncWorkspaceWatch(root *os.Root, rootName string, current *workspaceWatch) (uint32, bool, error) {
+	if current == nil {
+		return 0, false, nil
+	}
+
+	current.opMu.Lock()
+
+	s.mu.Lock()
+	if s.closed || s.roots[rootName] != current {
+		s.mu.Unlock()
+		current.opMu.Unlock()
+		return 0, false, nil
+	}
+	unionPaths, unionMetaSpecs, anyIncludeGit := mergeWatchSubscriptions(current.subs)
+	if len(unionPaths) == 0 && len(unionMetaSpecs) == 0 {
+		current.healthy = false
+		delete(s.roots, rootName)
+		oldMeta := current.metaWatchers
+		current.metaWatchers = nil
+		current.metaSpecs = nil
+		current.dirs = nil
+		current.watchGit = false
+		onUnwatched := s.onRootUnwatched
+		s.mu.Unlock()
+		current.opMu.Unlock()
+
+		closeErr := errors.Join(current.watcher.Close(), closeGitMetaWatchers(oldMeta))
+		if onUnwatched != nil {
+			onUnwatched(rootName)
+		}
+		return 0, true, closeErr
+	}
+	needMetaSwap := !equalGitMetaSpecs(current.metaSpecs, unionMetaSpecs)
+	s.mu.Unlock()
+
+	activeRoot := root
+	var openedRoot *os.Root
+	if activeRoot == nil {
+		var openErr error
+		openedRoot, openErr = os.OpenRoot(rootName)
+		if openErr != nil {
+			current.opMu.Unlock()
+			return 0, false, openErr
+		}
+		activeRoot = openedRoot
+	}
+
+	var (
+		watchErr error
+		newMeta  []*gitMetaWatcher
+	)
+	watchErr = updateWatchPaths(activeRoot, current, unionPaths)
+	if watchErr == nil && needMetaSwap {
+		newMeta = startGitMetaWatchers(unionMetaSpecs, current.metaEvents)
+	}
+	if openedRoot != nil {
+		_ = openedRoot.Close()
+	}
+
+	var (
+		oldMeta     []*gitMetaWatcher
+		onUnwatched func(string)
+	)
+	s.mu.Lock()
+	stillCurrent := !s.closed && s.roots[rootName] == current
+	if watchErr != nil {
+		if stillCurrent {
+			current.healthy = false
+			delete(s.roots, rootName)
+			oldMeta = current.metaWatchers
+			current.metaWatchers = nil
+			onUnwatched = s.onRootUnwatched
+		}
+		s.mu.Unlock()
+		current.opMu.Unlock()
+
+		closeErr := errors.Join(watchErr, current.watcher.Close(), closeGitMetaWatchers(oldMeta), closeGitMetaWatchers(newMeta))
+		if onUnwatched != nil {
+			onUnwatched(rootName)
+		}
+		return 0, stillCurrent, closeErr
+	}
+	if !stillCurrent {
+		s.mu.Unlock()
+		current.opMu.Unlock()
+		_ = closeGitMetaWatchers(newMeta)
+		return uint32(len(unionPaths)), false, nil
+	}
+	if needMetaSwap {
+		oldMeta = current.metaWatchers
+		current.metaWatchers = newMeta
+		current.metaSpecs = unionMetaSpecs
+		newMeta = nil
+	}
+	current.dirs = unionPaths
+	current.watchGit = anyIncludeGit && (unionPaths[".git"] || len(current.metaWatchers) > 0)
+	s.mu.Unlock()
+	current.opMu.Unlock()
+
+	_ = closeGitMetaWatchers(oldMeta)
+	return uint32(len(unionPaths)), false, nil
+}
+
+// pruneExpiredSubscriptions 主动扫描所有已注册工作区，回收超过 ttl 未续租的孤儿订阅及空闲 rootWatcher，
+// 彻底释放滞留的操作系统 FD 与 KQUEUE（BUG 0202）。返回本轮完全卸载的工作区根数量。
+func (s *watchState) pruneExpiredSubscriptions(now time.Time, ttl time.Duration) int {
+	if ttl <= 0 {
+		return 0
+	}
+	type affectedRoot struct {
+		rootName string
+		current  *workspaceWatch
+	}
+
+	var affected []affectedRoot
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return 0
+	}
+	for rootName, current := range s.roots {
+		if current == nil || len(current.subs) == 0 {
+			continue
+		}
+		removedAny := false
+		for k, sub := range current.subs {
+			if now.Sub(sub.updatedAt) > ttl {
+				delete(current.subs, k)
+				removedAny = true
+			}
+		}
+		if removedAny {
+			affected = append(affected, affectedRoot{
+				rootName: rootName,
+				current:  current,
+			})
+		}
+	}
+	s.mu.Unlock()
+
+	evicted := 0
+	for _, item := range affected {
+		if _, unwatched, _ := s.syncWorkspaceWatch(nil, item.rootName, item.current); unwatched {
+			evicted++
+		}
+	}
+	return evicted
+}
 
 type watchSubscription struct {
 	paths         map[string]bool
@@ -292,6 +450,7 @@ func mergeWatchSubscriptions(subs map[string]watchSubscription) (map[string]bool
 }
 
 type workspaceWatch struct {
+	opMu         sync.Mutex // 保护单个工作区的 updateWatchPaths / metaWatchers 串行更新，严格先于 watchState.mu 获取（BUG 0199）
 	watcher      directoryWatcher
 	dirs         map[string]bool // 值为 true 时将该目录作为 Git 元数据目录处理
 	watchGit     bool            // 标识是否处于 Git 仓库且已启用 Git 变更监听
@@ -609,6 +768,7 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 			onUnwatched = s.onRootUnwatched
 		}
 		s.mu.Unlock()
+		_ = current.watcher.Close()
 		_ = closeGitMetaWatchers(oldMeta)
 		if onUnwatched != nil {
 			onUnwatched(root)

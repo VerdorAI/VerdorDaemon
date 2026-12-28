@@ -322,6 +322,7 @@ func (m *Manager) ImportSkill(ctx context.Context, req *corev1.ImportSkillReques
 		_ = os.RemoveAll(backupDir)
 	}
 	hardenSkillDir(destDir)
+	invalidateSkillsDirCache(skillsBaseDir)
 
 	return &corev1.ImportSkillResponse{
 		Skill: &corev1.SkillInfo{

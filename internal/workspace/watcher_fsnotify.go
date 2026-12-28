@@ -5,6 +5,7 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,14 +21,17 @@ import (
 // ==============================
 
 type fsnotifyDirectoryWatcher struct {
-	watcher *fsnotify.Watcher
-	root    *os.Root
-	mu      sync.Mutex
-	byDir   map[string]*os.File
-	byAlias map[string]string
-	events  chan fsnotify.Event
-	stop    chan struct{}
-	done    chan struct{}
+	watcher   *fsnotify.Watcher
+	root      *os.Root
+	mu        sync.Mutex
+	closed    bool
+	closeOnce sync.Once
+	closeErr  error
+	byDir     map[string]*os.File
+	byAlias   map[string]string
+	events    chan fsnotify.Event
+	stop      chan struct{}
+	done      chan struct{}
 }
 
 func newDirectoryWatcher(root *os.Root) (directoryWatcher, error) {
@@ -50,12 +54,15 @@ func newDirectoryWatcher(root *os.Root) (directoryWatcher, error) {
 }
 
 func (w *fsnotifyDirectoryWatcher) Add(rel string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return fs.ErrClosed
+	}
 	if runtime.GOOS != "linux" {
 		return w.watcher.Add(filepath.Join(w.root.Name(), filepath.FromSlash(rel)))
 	}
 	// inotify 可通过 procfs 将路径注册固定到 os.Root 打开的目录 inode。
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.release(rel)
 	dir, err := w.root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -80,11 +87,14 @@ func (w *fsnotifyDirectoryWatcher) Add(rel string) error {
 }
 
 func (w *fsnotifyDirectoryWatcher) Remove(rel string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return fs.ErrClosed
+	}
 	if runtime.GOOS != "linux" {
 		return w.watcher.Remove(filepath.Join(w.root.Name(), filepath.FromSlash(rel)))
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	if dir := w.byDir[rel]; dir != nil {
 		if err := w.watcher.Remove(fdWatchPath(dir)); err != nil && !errors.Is(err, fsnotify.ErrNonExistentWatch) {
 			return err
@@ -95,10 +105,20 @@ func (w *fsnotifyDirectoryWatcher) Remove(rel string) error {
 }
 
 func (w *fsnotifyDirectoryWatcher) WatchList() []string {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return nil
+	}
+	w.mu.Unlock()
+
 	names := w.watcher.WatchList()
 	if runtime.GOOS == "linux" {
 		w.mu.Lock()
 		defer w.mu.Unlock()
+		if w.closed {
+			return nil
+		}
 		dirs := make([]string, 0, len(names))
 		active := make(map[string]bool, len(names))
 		for _, name := range names {
@@ -124,13 +144,26 @@ func (w *fsnotifyDirectoryWatcher) WatchList() []string {
 }
 
 func (w *fsnotifyDirectoryWatcher) Close() error {
-	close(w.stop)
-	err := w.watcher.Close()
-	<-w.done
+	w.closeOnce.Do(func() {
+		w.mu.Lock()
+		w.closed = true
+		w.mu.Unlock()
+
+		close(w.stop)
+		err := w.watcher.Close()
+		<-w.done
+		w.releaseAllDirs()
+		w.closeErr = errors.Join(err, w.root.Close())
+	})
+	return w.closeErr
+}
+
+func (w *fsnotifyDirectoryWatcher) releaseAllDirs() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	for rel := range w.byDir {
 		w.release(rel)
 	}
-	return errors.Join(err, w.root.Close())
 }
 
 func fdWatchPath(file *os.File) string {
@@ -167,6 +200,7 @@ func (w *fsnotifyDirectoryWatcher) Errors() <-chan error          { return w.wat
 func (w *fsnotifyDirectoryWatcher) forward() {
 	defer close(w.done)
 	defer close(w.events)
+	defer w.releaseAllDirs()
 	for event := range w.watcher.Events {
 		rel, ok := w.relativeEvent(event.Name)
 		if !ok {

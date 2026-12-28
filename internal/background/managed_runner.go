@@ -177,6 +177,7 @@ func (m *BackgroundManager) StartManagedCommand(_ context.Context, spec contract
 	m.mu.Lock()
 	m.tasks[taskID] = task
 	m.acpHandles[taskID] = task
+	m.pruneExitedTasksLocked(nowMs)
 	m.mu.Unlock()
 
 	go m.pumpManagedCommand(task, pr)
@@ -298,6 +299,7 @@ func (m *BackgroundManager) ReleaseManagedCommand(_ context.Context, sessionID, 
 	if !task.isPromoted() {
 		delete(m.tasks, task.id)
 	}
+	m.pruneExitedTasksLocked(time.Now().UnixMilli())
 	m.mu.Unlock()
 	return nil
 }
@@ -466,7 +468,11 @@ func (m *BackgroundManager) pumpManagedCommand(task *managedTask, pr *os.File) {
 		})
 		m.publishNotice(summary)
 	}
+	if task.ring != nil {
+		task.ring.Compact(exitedTaskRingKeepBytes)
+	}
 	task.closeDone()
+	m.pruneExitedTasks(time.Now().UnixMilli())
 }
 
 func (m *BackgroundManager) handleManagedCommandChunk(task *managedTask, raw []byte) {
@@ -849,6 +855,13 @@ func (m *BackgroundManager) RecordObservedTask(ctx context.Context, task *corev1
 		slot.closeDone()
 	}
 
+	if !IsTaskStatusActive(summary.GetStatus()) {
+		if slot.ring != nil {
+			slot.ring.Compact(exitedTaskRingKeepBytes)
+		}
+		m.pruneExitedTasks(time.Now().UnixMilli())
+	}
+
 	m.publishNotice(summary)
 	return summary, nil
 }
@@ -1050,9 +1063,15 @@ func (m *BackgroundManager) ReconcileSessionHarnessClosed(ctx context.Context, s
 				},
 			},
 		})
+		if t.ring != nil {
+			t.ring.Compact(exitedTaskRingKeepBytes)
+		}
 		t.closeDone()
 		m.publishNotice(summary)
 		updatedByID[summary.GetTaskId()] = summary
+	}
+	if len(updatedByID) > 0 {
+		m.pruneExitedTasks(nowMs)
 	}
 
 	// 兜底检查 SQLite 中可能存在但不在内存中的活跃外部任务。
@@ -1316,8 +1335,12 @@ func (m *BackgroundManager) stopObservedExternalTask(ctx context.Context, task *
 				},
 			},
 		})
+		if task.ring != nil {
+			task.ring.Compact(exitedTaskRingKeepBytes)
+		}
 		task.closeDone()
 	}
+	m.pruneExitedTasks(nowMs)
 	m.publishNotice(summary)
 	return summary, nil
 }

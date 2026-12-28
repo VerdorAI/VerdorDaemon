@@ -1,11 +1,13 @@
 package background
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,7 +31,75 @@ const (
 	logPersistThrottle        = 5 * time.Second // 运行中任务 log_size_bytes 回写 SQLite 的节流间隔
 	sessionTaskRetentionCap   = 200             // 单会话保留的终态任务历史上限
 	workspaceTaskRetentionCap = 50              // 单工作区保留的终态用户终端历史上限
+
+	// 终态任务内存环形缓冲缩容上限（64 KiB），既立即归还 2 MiB 堆内存，又完整保护 authPtyTaskKind 退出尾部 1024B 摘要读取（BUG 0202）。
+	exitedTaskRingKeepBytes = 64 * 1024
+	// 内存中最多保留的无订阅终态历史任务数与留存时长（BUG 0202）。
+	maxRetainedExitedTasks = 32
+	exitedTaskRetentionTTL = 30 * time.Minute
 )
+
+// pruneExitedTasks 在持有 m.mu 写锁下按 TTL 与数量上限淘汰内存中无活跃订阅者的终态任务（BUG 0202）。
+func (m *BackgroundManager) pruneExitedTasks(nowMs int64) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.pruneExitedTasksLocked(nowMs)
+	m.mu.Unlock()
+}
+
+// pruneExitedTasksLocked 必须在调用方已持有 m.mu.Lock() 时调用；严守 m.mu -> task.mu 锁序，
+// 统一使用 !IsTaskStatusActive(t.status) 保护 RUNNING 与 SCHEDULED 任务及有活跃订阅者任务不被误淘汰（BUG 0202）。
+func (m *BackgroundManager) pruneExitedTasksLocked(nowMs int64) {
+	if m == nil || len(m.tasks) == 0 {
+		return
+	}
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	type exitedCandidate struct {
+		id        string
+		updatedMs int64
+	}
+
+	ttlCutoff := nowMs - exitedTaskRetentionTTL.Milliseconds()
+	var remaining []exitedCandidate
+	for id, t := range m.tasks {
+		if t == nil {
+			delete(m.tasks, id)
+			continue
+		}
+		if _, heldByACP := m.acpHandles[id]; heldByACP {
+			continue
+		}
+		t.mu.RLock()
+		evictable := !IsTaskStatusActive(t.status) && len(t.subs) == 0
+		updatedMs := t.updatedUnixMs
+		t.mu.RUnlock()
+		if !evictable {
+			continue
+		}
+		if exitedTaskRetentionTTL > 0 && updatedMs > 0 && updatedMs < ttlCutoff {
+			delete(m.tasks, id)
+			continue
+		}
+		remaining = append(remaining, exitedCandidate{id: id, updatedMs: updatedMs})
+	}
+	if len(remaining) <= maxRetainedExitedTasks {
+		return
+	}
+	slices.SortFunc(remaining, func(a, b exitedCandidate) int {
+		if a.updatedMs != b.updatedMs {
+			return cmp.Compare(a.updatedMs, b.updatedMs)
+		}
+		return strings.Compare(a.id, b.id)
+	})
+	overflow := len(remaining) - maxRetainedExitedTasks
+	for i := 0; i < overflow; i++ {
+		delete(m.tasks, remaining[i].id)
+	}
+}
 
 type backgroundSubscriber struct {
 	id       uint64                             // 订阅者唯一递增标识
@@ -625,6 +695,7 @@ func (m *BackgroundManager) spawnPtyTask(spec spawnSpec) (*managedTask, error) {
 
 	m.mu.Lock()
 	m.tasks[taskID] = task
+	m.pruneExitedTasksLocked(nowMs)
 	m.mu.Unlock()
 
 	if spec.kind != authPtyTaskKind {
@@ -769,7 +840,12 @@ func (m *BackgroundManager) pumpTask(task *managedTask) {
 		},
 	})
 	m.publishNotice(summary)
+	// BUG 0202: 退出排空磁盘落盘并完成广播后，将 2 MiB 环形缓冲缩容至 64 KiB 尾部摘要并按 TTL/数量上限淘汰旧终态任务。
+	if task.ring != nil {
+		task.ring.Compact(exitedTaskRingKeepBytes)
+	}
 	task.closeDone()
+	m.pruneExitedTasks(time.Now().UnixMilli())
 }
 
 func (m *BackgroundManager) killTask(task *managedTask) error {

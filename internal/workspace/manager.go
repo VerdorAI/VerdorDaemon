@@ -12,12 +12,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/git-pkgs/gitignore"
+	"google.golang.org/protobuf/proto"
 )
 
 var _ contracts.WorkspaceManager = (*Manager)(nil)
@@ -766,8 +768,84 @@ func fuzzySubsequenceScore(text, pattern string) (float64, bool) {
 	return score, true
 }
 
+type cachedSkillFileStamp struct {
+	relPath     string
+	modUnixNano int64
+	size        int64
+}
+
+type cachedSkillDirStamp struct {
+	relPath     string
+	modUnixNano int64
+}
+
+type cachedSkillsDirEntry struct {
+	dirModUnixNano int64
+	cachedAt       time.Time
+	fileStamps     []cachedSkillFileStamp
+	dirStamps      []cachedSkillDirStamp
+	skills         []*corev1.SkillInfo
+}
+
+const (
+	skillsDirCacheTTL          = 3 * time.Second
+	maxCachedSkillDirStampDirs = 64
+)
+
+var (
+	skillsDirCacheMu sync.RWMutex
+	skillsDirCache   = make(map[string]cachedSkillsDirEntry)
+)
+
+// invalidateSkillsDirCache 按基础目录显式失效对应技能目录缓存（写入/覆盖技能后立即生效）。
+func invalidateSkillsDirCache(baseDir string) {
+	cleaned := filepath.Clean(strings.TrimSpace(baseDir))
+	if cleaned == "" || cleaned == "." {
+		return
+	}
+	suffix := "\x00" + cleaned
+	skillsDirCacheMu.Lock()
+	for k := range skillsDirCache {
+		if strings.HasSuffix(k, suffix) {
+			delete(skillsDirCache, k)
+		}
+	}
+	skillsDirCacheMu.Unlock()
+}
+
+func cloneSkillInfos(src []*corev1.SkillInfo) []*corev1.SkillInfo {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SkillInfo, len(src))
+	for i, s := range src {
+		if s == nil {
+			continue
+		}
+		out[i] = proto.Clone(s).(*corev1.SkillInfo)
+	}
+	return out
+}
+
+func verifySkillCacheStamps(baseDir string, fileStamps []cachedSkillFileStamp, dirStamps []cachedSkillDirStamp) bool {
+	for _, ds := range dirStamps {
+		st, err := os.Stat(filepath.Join(baseDir, filepath.FromSlash(ds.relPath)))
+		if err != nil || !st.IsDir() || st.ModTime().UnixNano() != ds.modUnixNano {
+			return false
+		}
+	}
+	for _, fsStamp := range fileStamps {
+		st, err := os.Stat(filepath.Join(baseDir, filepath.FromSlash(fsStamp.relPath)))
+		if err != nil || st.IsDir() || st.ModTime().UnixNano() != fsStamp.modUnixNano || st.Size() != fsStamp.size {
+			return false
+		}
+	}
+	return true
+}
+
 func scanSkillsDir(ctx context.Context, baseDir, scope string) ([]*corev1.SkillInfo, error) {
-	info, err := os.Stat(baseDir)
+	cleanedBase := filepath.Clean(baseDir)
+	info, err := os.Stat(cleanedBase)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -778,8 +856,26 @@ func scanSkillsDir(ctx context.Context, baseDir, scope string) ([]*corev1.SkillI
 		return nil, nil
 	}
 
-	var skills []*corev1.SkillInfo
-	walkErr := filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
+	cacheKey := scope + "\x00" + cleanedBase
+	modNano := info.ModTime().UnixNano()
+	now := time.Now()
+	skillsDirCacheMu.RLock()
+	entry, hasEntry := skillsDirCache[cacheKey]
+	skillsDirCacheMu.RUnlock()
+	if hasEntry &&
+		entry.dirModUnixNano == modNano &&
+		now.Sub(entry.cachedAt) <= skillsDirCacheTTL &&
+		verifySkillCacheStamps(cleanedBase, entry.fileStamps, entry.dirStamps) {
+		return cloneSkillInfos(entry.skills), nil
+	}
+
+	var (
+		skills         []*corev1.SkillInfo
+		fileStamps     []cachedSkillFileStamp
+		dirStamps      []cachedSkillDirStamp
+		cacheableDirs  = true
+	)
+	walkErr := filepath.WalkDir(cleanedBase, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -787,9 +883,24 @@ func scanSkillsDir(ctx context.Context, baseDir, scope string) ([]*corev1.SkillI
 			return nil
 		}
 		if d.IsDir() {
-			rel, rerr := filepath.Rel(baseDir, path)
-			if rerr == nil && rel != "." && strings.Count(filepath.ToSlash(rel), "/") >= 3 {
-				return filepath.SkipDir
+			rel, rerr := filepath.Rel(cleanedBase, path)
+			if rerr == nil && rel != "." {
+				slashRel := filepath.ToSlash(rel)
+				if strings.Count(slashRel, "/") >= 3 {
+					return filepath.SkipDir
+				}
+				if cacheableDirs {
+					if len(dirStamps) < maxCachedSkillDirStampDirs {
+						if dInfo, stErr := os.Stat(path); stErr == nil && dInfo.IsDir() {
+							dirStamps = append(dirStamps, cachedSkillDirStamp{
+								relPath:     slashRel,
+								modUnixNano: dInfo.ModTime().UnixNano(),
+							})
+						}
+					} else {
+						cacheableDirs = false
+					}
+				}
 			}
 			return nil
 		}
@@ -801,10 +912,40 @@ func scanSkillsDir(ctx context.Context, baseDir, scope string) ([]*corev1.SkillI
 			return nil
 		}
 		skills = append(skills, skill)
+		if rel, rerr := filepath.Rel(cleanedBase, path); rerr == nil {
+			if fInfo, stErr := os.Stat(path); stErr == nil {
+				fileStamps = append(fileStamps, cachedSkillFileStamp{
+					relPath:     filepath.ToSlash(rel),
+					modUnixNano: fInfo.ModTime().UnixNano(),
+					size:        fInfo.Size(),
+				})
+			}
+		}
 		return nil
 	})
 	if walkErr != nil {
 		return nil, walkErr
+	}
+	if cacheableDirs {
+		skillsDirCacheMu.Lock()
+		if len(skillsDirCache) >= 64 {
+			for k, v := range skillsDirCache {
+				if now.Sub(v.cachedAt) > skillsDirCacheTTL {
+					delete(skillsDirCache, k)
+				}
+			}
+			if len(skillsDirCache) >= 64 {
+				clear(skillsDirCache)
+			}
+		}
+		skillsDirCache[cacheKey] = cachedSkillsDirEntry{
+			dirModUnixNano: modNano,
+			cachedAt:       now,
+			fileStamps:     fileStamps,
+			dirStamps:      dirStamps,
+			skills:         cloneSkillInfos(skills),
+		}
+		skillsDirCacheMu.Unlock()
 	}
 	return skills, nil
 }

@@ -63,7 +63,18 @@ func (m *BackgroundManager) WatchBackground(req *corev1.WatchBackgroundRequest, 
 	// 按 32 KiB 分片重放 after_offset 之后的历史字节。
 	var replayEndOffset uint64
 	if task.ring != nil {
-		replayData, endOff, _ := task.ring.ReadSince(req.GetAfterOffset())
+		replayData, endOff, truncated := task.ring.ReadSince(req.GetAfterOffset())
+		// BUG 0202: 已终态任务在内存中缩容为 64 KiB 尾部缓冲；若客户端请求的 afterOffset 已被截断且存在磁盘滚存，
+		// 立即转走磁盘历史回放，确保 >64 KiB 已落盘日志完整重放零丢失。
+		if !IsTaskStatusActive(summary.Status) && truncated {
+			task.ioMu.Lock()
+			logRelPath := task.logRelPath
+			task.ioMu.Unlock()
+			if m.getLogStore() != nil && logRelPath != "" {
+				m.flushTaskLogWriter(ctx, task)
+				return m.watchHistoricalFallbackWithRecord(req, stream, summary, logRelPath)
+			}
+		}
 		replayEndOffset = endOff
 		if len(replayData) > 0 {
 			cursor := replayEndOffset - uint64(len(replayData))
@@ -183,7 +194,17 @@ func (m *BackgroundManager) watchHistoricalFallback(req *corev1.WatchBackgroundR
 		}
 		return status.Errorf(codes.Internal, "load historical background task %q: %v", taskID, err)
 	}
+	return m.watchHistoricalFallbackWithRecord(req, stream, rec, logRelPath)
+}
 
+func (m *BackgroundManager) watchHistoricalFallbackWithRecord(
+	req *corev1.WatchBackgroundRequest,
+	stream corev1.BackgroundService_WatchBackgroundServer,
+	rec *corev1.BackgroundTaskSummary,
+	logRelPath string,
+) error {
+	ctx := stream.Context()
+	taskID := strings.TrimSpace(req.GetTaskId())
 	endOffset := rec.GetLogSizeBytes()
 	logStore := m.getLogStore()
 	if logStore != nil && logRelPath != "" && rec.GetLogFormat() != corev1.TaskLogFormat_TASK_LOG_FORMAT_STRUCTURED_TIMELINE {

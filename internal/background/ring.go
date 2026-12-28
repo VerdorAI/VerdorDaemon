@@ -52,6 +52,9 @@ func (r *ByteRingBuffer) Write(p []byte) uint64 {
 	defer r.mu.Unlock()
 
 	r.totalOffset += uint64(len(p))
+	if r.capacity <= 0 || len(r.buf) == 0 {
+		return r.totalOffset
+	}
 
 	// 单次写入长度达到或超过容量上限时，直接保留末尾 capacity 字节即可。
 	if len(p) >= r.capacity {
@@ -109,7 +112,7 @@ func (r *ByteRingBuffer) ReadSince(afterOffset uint64) ([]byte, uint64, bool) {
 
 	skip := int(readFrom - earliest)
 	count := r.size - skip
-	if count <= 0 {
+	if count <= 0 || r.capacity <= 0 || len(r.buf) == 0 {
 		return nil, r.totalOffset, truncated
 	}
 
@@ -121,4 +124,38 @@ func (r *ByteRingBuffer) ReadSince(afterOffset uint64) ([]byte, uint64, bool) {
 		copy(out[firstPart:], r.buf[:remaining])
 	}
 	return out, r.totalOffset, truncated
+}
+
+// Compact 将底层缓冲区缩容为仅保留末尾不超过 maxKeep 字节的紧凑切片，
+// 严格保持 totalOffset 单调性与 ReadSince 语义不变，立即向 Go GC 归还终态任务的多余环形缓冲堆内存（BUG 0202）。
+func (r *ByteRingBuffer) Compact(maxKeep int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if maxKeep <= 0 || r.size <= 0 || len(r.buf) == 0 || r.capacity <= 0 {
+		r.buf = nil
+		r.capacity = 0
+		r.start = 0
+		r.size = 0
+		return
+	}
+	keep := min(r.size, maxKeep)
+	if len(r.buf) == keep && cap(r.buf) == keep && r.capacity == keep && r.start == 0 {
+		return
+	}
+	skip := r.size - keep
+	compact := make([]byte, keep)
+	begin := (r.start + skip) % r.capacity
+	firstPart := min(keep, r.capacity-begin)
+	copy(compact, r.buf[begin:begin+firstPart])
+	if remaining := keep - firstPart; remaining > 0 {
+		copy(compact[firstPart:], r.buf[:remaining])
+	}
+	r.buf = compact
+	r.capacity = keep
+	r.start = 0
+	r.size = keep
 }

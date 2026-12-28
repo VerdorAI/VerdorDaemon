@@ -30,16 +30,19 @@ const (
 var globalRootedKqueueFiles atomic.Int64
 
 type rootedKqueue struct {
-	root     *os.Root
-	queue    int
-	mu       sync.Mutex
-	dirs     map[string]*kqueueDirectory
-	files    map[uint64]kqueueEntry
-	maxFiles int
-	events   chan fsnotify.Event
-	errs     chan error
-	stop     chan struct{}
-	done     chan struct{}
+	root      *os.Root
+	queue     int
+	mu        sync.Mutex
+	closed    bool
+	closeOnce sync.Once
+	closeErr  error
+	dirs      map[string]*kqueueDirectory
+	files     map[uint64]kqueueEntry
+	maxFiles  int
+	events    chan fsnotify.Event
+	errs      chan error
+	stop      chan struct{}
+	done      chan struct{}
 }
 
 type kqueueDirectory struct {
@@ -86,6 +89,9 @@ func newDirectoryWatcher(root *os.Root) (directoryWatcher, error) {
 func (w *rootedKqueue) Add(dir string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		return fs.ErrClosed
+	}
 	if w.dirs[dir] != nil {
 		return nil
 	}
@@ -119,27 +125,40 @@ func (w *rootedKqueue) WatchList() []string {
 }
 
 func (w *rootedKqueue) Close() error {
-	close(w.stop)
-	wake := unix.Kevent_t{Ident: 1, Filter: unix.EVFILT_USER, Fflags: unix.NOTE_TRIGGER}
-	var wakeErr error
-	for {
-		_, wakeErr = unix.Kevent(w.queue, []unix.Kevent_t{wake}, nil, nil)
-		if !errors.Is(wakeErr, unix.EINTR) {
-			break
+	w.closeOnce.Do(func() {
+		w.mu.Lock()
+		w.closed = true
+		w.mu.Unlock()
+
+		close(w.stop)
+		wake := unix.Kevent_t{Ident: 1, Filter: unix.EVFILT_USER, Fflags: unix.NOTE_TRIGGER}
+		var wakeErr error
+		for {
+			_, wakeErr = unix.Kevent(w.queue, []unix.Kevent_t{wake}, nil, nil)
+			if !errors.Is(wakeErr, unix.EINTR) {
+				break
+			}
 		}
-	}
-	if wakeErr != nil {
-		_ = unix.Close(w.queue)
-	}
-	<-w.done
+		if wakeErr != nil {
+			_ = unix.Close(w.queue)
+		}
+		<-w.done
+		w.releaseAllDirs()
+		var closeErr error
+		if wakeErr == nil {
+			closeErr = unix.Close(w.queue)
+		}
+		w.closeErr = errors.Join(wakeErr, closeErr, w.root.Close())
+	})
+	return w.closeErr
+}
+
+func (w *rootedKqueue) releaseAllDirs() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	for dir := range w.dirs {
 		w.remove(dir)
 	}
-	var closeErr error
-	if wakeErr == nil {
-		closeErr = unix.Close(w.queue)
-	}
-	return errors.Join(wakeErr, closeErr, w.root.Close())
 }
 
 func (w *rootedKqueue) Events() <-chan fsnotify.Event { return w.events }
@@ -285,6 +304,8 @@ func (w *rootedKqueue) run() {
 	defer close(w.done)
 	defer close(w.events)
 	defer close(w.errs)
+	// BUG 0202: 无论正常关闭还是 kevent 异常退出，都立即释放全部已打开的目录与常规文件 FD。
+	defer w.releaseAllDirs()
 	var events [32]unix.Kevent_t
 	for {
 		n, err := unix.Kevent(w.queue, nil, events[:], nil)
@@ -313,6 +334,9 @@ func (w *rootedKqueue) run() {
 func (w *rootedKqueue) changedPaths(event unix.Kevent_t) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		return nil
+	}
 	entry, ok := w.files[event.Ident]
 	if !ok {
 		return nil
