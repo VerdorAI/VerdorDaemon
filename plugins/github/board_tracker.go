@@ -67,18 +67,24 @@ func (p *Plugin) GetBoardStatus(ctx context.Context, host *pluginsdk.HostClient,
 		refreshed := make([]storedBoardTrack, len(state.Tracks))
 		copy(refreshed, state.Tracks)
 
-		sem := make(chan struct{}, 5)
-		var wg sync.WaitGroup
-		for i := range refreshed {
-			wg.Add(1)
-			go func(idx int) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				p.refreshTrackSnapshotBestEffort(withoutHTTPProbeTracker(ctx), host, &refreshed[idx])
-			}(i)
+		rawTok, hasTok := p.readToken(ctx, host)
+		ghHost := p.resolveGitHubHost(ctx, host)
+		_, rateLimited := p.lookupActiveRateLimitCooldown(ghHost, tokenCacheFingerprint(rawTok, hasTok), time.Now())
+
+		if !rateLimited {
+			sem := make(chan struct{}, 5)
+			var wg sync.WaitGroup
+			for i := range refreshed {
+				wg.Add(1)
+				go func(idx int) {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					p.refreshTrackSnapshotBestEffort(withoutHTTPProbeTracker(ctx), host, &refreshed[idx])
+				}(i)
+			}
+			wg.Wait()
 		}
-		wg.Wait()
 
 		// 合并自愈升格（如旧 issue:slug#607 -> pr:slug#607）与原位重复项，保留 manual 优先级与最新快照。
 		deduped := make([]storedBoardTrack, 0, len(refreshed))

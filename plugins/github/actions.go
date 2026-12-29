@@ -27,7 +27,24 @@ const (
 	maxActionLogBytes        = 256 * 1024 // 单次返回至前端的日志字节预算上限（256 KiB）
 	actionLogHeadKeepBytes   = 24 * 1024  // 超长日志保留开头环境初始化片段（24 KiB）
 	activeJobLogPollMs       = 5000       // 运行中任务实时步骤与日志轮询节拍（5s）
+	maxCachedWorkflowYAMLs   = 128        // 不可变 commit SHA 维度缓存的 workflow YAML 上限
+	maxCachedJobLogs         = 32         // 已归档不可变任务日志内存缓存上限
+	maxNegCheckCacheEntries  = 256        // 外部 CheckRun / 不可用端点有界负缓存上限
+	jobLogArchiveGraceWindow = 45 * time.Second
 )
+
+func isFullCommitSHA(ref string) bool {
+	if len(ref) != 40 {
+		return false
+	}
+	for i := 0; i < len(ref); i++ {
+		c := ref[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
 
 type ghWorkflowRun struct {
 	ID              int64  `json:"id"`
@@ -295,8 +312,26 @@ func (p *Plugin) fetchWorkflowYAMLJobs(ctx context.Context, host *pluginsdk.Host
 	if cleanPath == "" || strings.Contains(cleanPath, "..") || strings.Contains(cleanPath, "@") {
 		return nil
 	}
-	// 避免把不可变 workflow YAML 请求混入轮询探针依赖表，使用独立无追踪上下文走 httpCache 复用。
-	fetchCtx := withoutHTTPProbeTracker(ctx)
+	cleanRef := strings.TrimSpace(ref)
+	// 仅对完整 40 位十六进制 commit SHA 视为不可变对象，避免 7+ 位纯数字/十六进制分支名被误永久缓存。
+	immutableRef := isFullCommitSHA(cleanRef)
+	yamlCacheKey := ""
+	if immutableRef && p != nil {
+		rawTok, hasTok := p.readToken(ctx, host)
+		ghHost := p.resolveGitHubHost(ctx, host)
+		yamlCacheKey = strings.ToLower(ghHost) + "|" + tokenCacheFingerprint(rawTok, hasTok) + "|" +
+			strings.ToLower(owner) + "/" + strings.ToLower(repo) + "|" +
+			cleanPath + "|" + strings.ToLower(cleanRef)
+		p.mu.Lock()
+		if cached, ok := p.workflowYAMLCache[yamlCacheKey]; ok {
+			p.mu.Unlock()
+			return append([]parsedYAMLWorkflowJob(nil), cached...)
+		}
+		p.mu.Unlock()
+	}
+
+	// 避免把不可变 workflow YAML 请求混入轮询探针依赖表，并关闭条件穿透以复用 30s 软缓存与 304。
+	fetchCtx := withoutConditionalRevalidate(withoutHTTPProbeTracker(ctx))
 	segs := strings.Split(cleanPath, "/")
 	escaped := make([]string, 0, len(segs))
 	for _, s := range segs {
@@ -309,11 +344,17 @@ func (p *Plugin) fetchWorkflowYAMLJobs(ctx context.Context, host *pluginsdk.Host
 		return nil
 	}
 	q := url.Values{}
-	if strings.TrimSpace(ref) != "" {
-		q.Set("ref", strings.TrimSpace(ref))
+	if cleanRef != "" {
+		q.Set("ref", cleanRef)
 	}
 	var fileResp ghContentFileResp
 	if err := p.githubGetPath(fetchCtx, host, buildRepoPath(owner, repo, "/contents/"+strings.Join(escaped, "/"), q), &fileResp); err != nil {
+		// 若该 commit SHA 下工作流文件返回确定性 404（如 pull_request_target 仅在基线分支存在），写入不可变空负缓存，
+		// 杜绝 15s 活跃轮询持续重打 404 消耗主配额（429/5xx 等瞬态错误不入负缓存）。
+		var apiErr *githubAPIError
+		if immutableRef && p != nil && yamlCacheKey != "" && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			p.storeWorkflowYAMLCache(yamlCacheKey, []parsedYAMLWorkflowJob{})
+		}
 		return nil
 	}
 	if !strings.EqualFold(strings.TrimSpace(fileResp.Encoding), "base64") || strings.TrimSpace(fileResp.Content) == "" {
@@ -324,13 +365,49 @@ func (p *Plugin) fetchWorkflowYAMLJobs(ctx context.Context, host *pluginsdk.Host
 	if err != nil || len(decoded) == 0 {
 		return nil
 	}
-	return parseWorkflowYAMLJobs(string(decoded))
+	parsed := parseWorkflowYAMLJobs(string(decoded))
+	if immutableRef && p != nil && yamlCacheKey != "" {
+		p.storeWorkflowYAMLCache(yamlCacheKey, parsed)
+	}
+	return append([]parsedYAMLWorkflowJob(nil), parsed...)
+}
+
+func (p *Plugin) storeWorkflowYAMLCache(key string, jobs []parsedYAMLWorkflowJob) {
+	if p == nil || key == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.workflowYAMLCache == nil {
+		p.workflowYAMLCache = make(map[string][]parsedYAMLWorkflowJob)
+	}
+	if _, exists := p.workflowYAMLCache[key]; !exists && len(p.workflowYAMLCache) >= maxCachedWorkflowYAMLs {
+		for k := range p.workflowYAMLCache {
+			delete(p.workflowYAMLCache, k)
+			break
+		}
+	}
+	p.workflowYAMLCache[key] = append([]parsedYAMLWorkflowJob(nil), jobs...)
 }
 
 func (p *Plugin) fetchActionJobLog(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, jobID int64) (int, string, bool, int, error) {
 	if jobID <= 0 {
 		return 0, "", false, 0, errors.New("invalid job id")
 	}
+	logCacheKey := ""
+	if p != nil {
+		rawTok, hasTok := p.readToken(ctx, host)
+		ghHost := p.resolveGitHubHost(ctx, host)
+		logCacheKey = strings.ToLower(ghHost) + "|" + tokenCacheFingerprint(rawTok, hasTok) + "|" +
+			strings.ToLower(owner) + "/" + strings.ToLower(repo) + "|" + strconv.FormatInt(jobID, 10)
+		p.mu.Lock()
+		if cached, ok := p.completedJobLogCache[logCacheKey]; ok {
+			p.mu.Unlock()
+			return http.StatusOK, cached.rawLog, cached.truncated, cached.totalBytes, nil
+		}
+		p.mu.Unlock()
+	}
+
 	apiPath := fmt.Sprintf("/repos/%s/%s/actions/jobs/%d/logs", url.PathEscape(owner), url.PathEscape(repo), jobID)
 	code, body, _, err := p.githubRawRequest(ctx, host, http.MethodGet, apiPath, map[string]string{
 		"Accept": "application/vnd.github+json",
@@ -343,6 +420,24 @@ func (p *Plugin) fetchActionJobLog(ctx context.Context, host *pluginsdk.HostClie
 	raw = strings.ReplaceAll(raw, "\r", "\n")
 	totalBytes := len(raw)
 	clipped, truncated := clipActionLogTailPreservingHead(raw, maxActionLogBytes, actionLogHeadKeepBytes)
+	if p != nil && logCacheKey != "" && code == http.StatusOK && len(clipped) > 0 {
+		p.mu.Lock()
+		if p.completedJobLogCache == nil {
+			p.completedJobLogCache = make(map[string]cachedActionJobLog)
+		}
+		if _, exists := p.completedJobLogCache[logCacheKey]; !exists && len(p.completedJobLogCache) >= maxCachedJobLogs {
+			for k := range p.completedJobLogCache {
+				delete(p.completedJobLogCache, k)
+				break
+			}
+		}
+		p.completedJobLogCache[logCacheKey] = cachedActionJobLog{
+			rawLog:     clipped,
+			truncated:  truncated,
+			totalBytes: totalBytes,
+		}
+		p.mu.Unlock()
+	}
 	return code, clipped, truncated, totalBytes, nil
 }
 
@@ -748,7 +843,12 @@ func (p *Plugin) queryPRChecksRichSlice(ctx context.Context, host *pluginsdk.Hos
 				innerWG.Add(2)
 				go func() {
 					defer innerWG.Done()
-					if j, jErr := p.fetchWorkflowRunJobs(withoutHTTPProbeTracker(ctx), host, target.Owner, target.Repo, wr.ID); jErr == nil {
+					jobCtx := withoutHTTPProbeTracker(ctx)
+					if !isCheckStatusActive(wr.Status) {
+						// 同 SHA 下已终态的兄弟工作流直接复用 30s 软缓存，避免 15s 活跃轮询重复探测已完成泳道。
+						jobCtx = withoutConditionalRevalidate(jobCtx)
+					}
+					if j, jErr := p.fetchWorkflowRunJobs(jobCtx, host, target.Owner, target.Repo, wr.ID); jErr == nil {
 						jobs = j
 					}
 				}()
@@ -919,16 +1019,70 @@ func (p *Plugin) queryPRChecksRichSlice(ctx context.Context, host *pluginsdk.Hos
 }
 
 func (p *Plugin) queryPRCheckLogSlice(ctx context.Context, host *pluginsdk.HostClient, loc string, target resolvedRepo, num int, rawTargetID string) (any, *cachedSliceSnapshot, error) {
+	return p.queryCheckOrJobLogSlice(ctx, host, loc, target, num, rawTargetID, false)
+}
+
+func (p *Plugin) negCheckEntityKey(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, targetID int64) string {
+	rawTok, hasTok := p.readToken(ctx, host)
+	ghHost := p.resolveGitHubHost(ctx, host)
+	return strings.ToLower(ghHost) + "|" + tokenCacheFingerprint(rawTok, hasTok) + "|" +
+		strings.ToLower(owner) + "/" + strings.ToLower(repo) + "|" + strconv.FormatInt(targetID, 10)
+}
+
+func (p *Plugin) isWithinCompletedLogGraceWindow(entityKey, completedAt string) bool {
+	if p != nil && entityKey != "" {
+		now := time.Now()
+		p.mu.Lock()
+		if p.completedJobSeenAt == nil {
+			p.completedJobSeenAt = make(map[string]time.Time)
+		}
+		seenAt, exists := p.completedJobSeenAt[entityKey]
+		if !exists {
+			if len(p.completedJobSeenAt) >= maxNegCheckCacheEntries {
+				for k := range p.completedJobSeenAt {
+					delete(p.completedJobSeenAt, k)
+					break
+				}
+			}
+			p.completedJobSeenAt[entityKey] = now
+			seenAt = now
+		}
+		p.mu.Unlock()
+		// 若服务端明确标注已完成很久（> 5min，远超典型时钟偏移），无需盲等；否则以 Daemon 本地单调观测窗为准（45s）。
+		if ts, ok := parseRFC3339Safe(completedAt); ok && time.Since(ts) > 5*time.Minute {
+			return false
+		}
+		return now.Sub(seenAt) <= jobLogArchiveGraceWindow
+	}
+	return isRecentlyCompleted(completedAt, jobLogArchiveGraceWindow)
+}
+
+func (p *Plugin) queryCheckOrJobLogSlice(ctx context.Context, host *pluginsdk.HostClient, loc string, target resolvedRepo, num int, rawTargetID string, onlyActionsJob bool) (any, *cachedSliceSnapshot, error) {
 	idStr := strings.TrimSpace(rawTargetID)
 	targetID, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil || targetID <= 0 {
 		return nil, nil, errors.New(t(loc, "checks.err_invalid_check_id", nil))
 	}
 
+	entityKey := p.negCheckEntityKey(ctx, host, target.Owner, target.Repo, targetID)
+	skipJobDetail := false
+	skipCheckRun := onlyActionsJob
+	if p != nil {
+		p.mu.Lock()
+		if !onlyActionsJob {
+			_, skipJobDetail = p.nonActionJobIDs[entityKey]
+		}
+		if !skipCheckRun {
+			_, skipCheckRun = p.unavailableCheckRunIDs[entityKey]
+		}
+		p.mu.Unlock()
+	}
+
 	var (
 		job         *ghActionJob
 		jobErr      error
 		checkRun    *ghCheckRun
+		checkRunErr error
 		annotations []ghCheckAnnotation
 		logCode     int
 		rawLog      string
@@ -937,36 +1091,118 @@ func (p *Plugin) queryPRCheckLogSlice(ctx context.Context, host *pluginsdk.HostC
 		logErr      error
 		wg          sync.WaitGroup
 	)
-	wg.Add(4)
-	go func() {
-		defer wg.Done()
-		// 活跃实时日志切片采用条件重验（If-None-Match 304），避免 5s 刷新被 30s 软 TTL 拖滞步骤进度。
-		job, jobErr = p.fetchActionJobDetail(withConditionalRevalidate(ctx), host, target.Owner, target.Repo, targetID)
-	}()
-	go func() {
-		defer wg.Done()
-		cr, cErr := p.fetchSingleCheckRun(withoutHTTPProbeTracker(ctx), host, target.Owner, target.Repo, targetID)
-		if cErr == nil {
-			checkRun = cr
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		if ann, aErr := p.fetchCheckRunAnnotations(withoutHTTPProbeTracker(ctx), host, target.Owner, target.Repo, targetID); aErr == nil {
-			annotations = ann
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		logCode, rawLog, truncated, totalBytes, logErr = p.fetchActionJobLog(withoutHTTPProbeTracker(ctx), host, target.Owner, target.Repo, targetID)
-	}()
+	// 第一阶段：仅拉取支持 If-None-Match 304 免计主配额的 Job 详情与 CheckRun 摘要，
+	// 并通过负缓存拦截外部 CheckRun 5s 重复打 /actions/jobs/{id} 404 以及 run:*:job_log:* 无谓打 /check-runs/{id} 403/404。
+	if !skipJobDetail {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			job, jobErr = p.fetchActionJobDetail(withConditionalRevalidate(ctx), host, target.Owner, target.Repo, targetID)
+		}()
+	}
+	if !skipCheckRun {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cr, cErr := p.fetchSingleCheckRun(withConditionalRevalidate(withoutHTTPProbeTracker(ctx)), host, target.Owner, target.Repo, targetID)
+			if cErr == nil {
+				checkRun = cr
+			} else {
+				checkRunErr = cErr
+			}
+		}()
+	}
 	wg.Wait()
+
+	// 写入有界负缓存：外部 CheckRun 的 /actions/jobs 404 与缺权限/不存在的 /check-runs 403/404 不再于后续轮询反复扣主配额。
+	if p != nil {
+		var jobAPIErr, crAPIErr *githubAPIError
+		markNonAction := !onlyActionsJob && job == nil && checkRun != nil &&
+			((errors.As(jobErr, &jobAPIErr) && jobAPIErr.StatusCode == http.StatusNotFound) ||
+				(checkRun.App != nil && checkRun.App.Slug != "" && !strings.EqualFold(strings.TrimSpace(checkRun.App.Slug), "github-actions")))
+		markUnavailCR := !skipCheckRun && checkRun == nil && job != nil &&
+			errors.As(checkRunErr, &crAPIErr) &&
+			(crAPIErr.StatusCode == http.StatusNotFound || (crAPIErr.StatusCode == http.StatusForbidden && crAPIErr.RateLimit != "0"))
+		if markNonAction || markUnavailCR {
+			p.mu.Lock()
+			if markNonAction {
+				if p.nonActionJobIDs == nil {
+					p.nonActionJobIDs = make(map[string]struct{})
+				}
+				if len(p.nonActionJobIDs) >= maxNegCheckCacheEntries {
+					for k := range p.nonActionJobIDs {
+						delete(p.nonActionJobIDs, k)
+						break
+					}
+				}
+				p.nonActionJobIDs[entityKey] = struct{}{}
+			}
+			if markUnavailCR {
+				if p.unavailableCheckRunIDs == nil {
+					p.unavailableCheckRunIDs = make(map[string]struct{})
+				}
+				if len(p.unavailableCheckRunIDs) >= maxNegCheckCacheEntries {
+					for k := range p.unavailableCheckRunIDs {
+						delete(p.unavailableCheckRunIDs, k)
+						break
+					}
+				}
+				p.unavailableCheckRunIDs[entityKey] = struct{}{}
+			}
+			p.mu.Unlock()
+		}
+	}
 
 	if job == nil && checkRun == nil {
 		if jobErr != nil {
 			return nil, nil, jobErr
 		}
+		if checkRunErr != nil {
+			return nil, nil, checkRunErr
+		}
 		return nil, nil, errors.New(t(loc, "client.err_not_found", nil))
+	}
+
+	isActionsJob := job != nil && job.ID > 0
+	probeStatus := ""
+	probeConclusion := ""
+	probeStartedAt := ""
+	if job != nil {
+		probeStatus = strings.ToLower(strings.TrimSpace(job.Status))
+		probeConclusion = strings.ToLower(strings.TrimSpace(job.Conclusion))
+		probeStartedAt = strings.TrimSpace(job.StartedAt)
+	}
+	if probeStatus == "" && checkRun != nil {
+		probeStatus = strings.ToLower(strings.TrimSpace(checkRun.Status))
+		probeConclusion = strings.ToLower(strings.TrimSpace(checkRun.Conclusion))
+		probeStartedAt = strings.TrimSpace(checkRun.StartedAt)
+	}
+	isActiveJob := isCheckStatusActive(probeStatus)
+	isUnrunSkippedJob := probeConclusion == "skipped" || (probeConclusion == "cancelled" && probeStartedAt == "")
+
+	// 第二阶段：仅对已终态且实际运行过的 Actions Job 拉取归档日志（命中本地不可变缓存时零网络），
+	// 并仅对已终态或显式带标注计数的 CheckRun 拉取标注，彻底消除 5s 活跃轮询与 skipped 任务的 404 配额泄漏。
+	shouldFetchLog := isActionsJob && !isActiveJob && !isUnrunSkippedJob
+	shouldFetchAnnotations := checkRun != nil && (!isActiveJob || (checkRun.Output != nil && checkRun.Output.AnnotationsCount > 0))
+	if shouldFetchLog || shouldFetchAnnotations {
+		var stage2WG sync.WaitGroup
+		if shouldFetchAnnotations {
+			stage2WG.Add(1)
+			go func() {
+				defer stage2WG.Done()
+				if ann, aErr := p.fetchCheckRunAnnotations(withoutHTTPProbeTracker(ctx), host, target.Owner, target.Repo, targetID); aErr == nil {
+					annotations = ann
+				}
+			}()
+		}
+		if shouldFetchLog {
+			stage2WG.Add(1)
+			go func() {
+				defer stage2WG.Done()
+				logCode, rawLog, truncated, totalBytes, logErr = p.fetchActionJobLog(withoutHTTPProbeTracker(ctx), host, target.Owner, target.Repo, targetID)
+			}()
+		}
+		stage2WG.Wait()
 	}
 
 	status := ""
@@ -980,7 +1216,6 @@ func (p *Plugin) queryPRCheckLogSlice(ctx context.Context, host *pluginsdk.HostC
 	var labels []string
 	var runID int64
 	var steps []sliceCheckStep
-	isActionsJob := job != nil && job.ID > 0
 
 	if job != nil {
 		runID = job.RunID
@@ -1013,8 +1248,11 @@ func (p *Plugin) queryPRCheckLogSlice(ctx context.Context, host *pluginsdk.HostC
 	case isCheckStatusActive(status):
 		logStatus = "pending_live"
 	case logCode == http.StatusNotFound:
-		// 刚结束的任务 GitHub 日志归档存在 2–5s 落盘延迟，短时间内视为 pending_live 以便自动补拉。
-		if isRecentlyCompleted(completedAt, 45*time.Second) {
+		// skipped 或未启动即取消的任务永不生成日志；正常完成任务存在 2–5s 归档落盘延迟，
+		// 基于 Daemon 本地单调观测窗等待归档，免受宿主机时钟偏移影响。
+		if isUnrunSkippedJob {
+			logStatus = "unavailable"
+		} else if p.isWithinCompletedLogGraceWindow(entityKey, completedAt) {
 			logStatus = "pending_live"
 		} else {
 			logStatus = "unavailable"
@@ -2002,7 +2240,7 @@ func (p *Plugin) queryRunSlice(ctx context.Context, host *pluginsdk.HostClient, 
 	case "jobs":
 		return p.querySingleWorkflowRunJobsSlice(ctx, host, loc, target, runID)
 	case "job_log":
-		return p.queryPRCheckLogSlice(ctx, host, loc, target, 0, jobIDStr)
+		return p.queryCheckOrJobLogSlice(ctx, host, loc, target, 0, jobIDStr, true)
 	default:
 		return nil, nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "run:" + rest}))
 	}

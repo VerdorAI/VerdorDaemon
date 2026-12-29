@@ -157,9 +157,28 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 		}
 	}
 
+	// 全局远端限流冷却守卫：处于活跃限流冷却期内时，对纯远端切片（非本地 Git 优先的 commit:/compare:）
+	// 直接返回受控冷却响应，避免非条件查询持续撞墙加剧 Secondary Rate Limit。
+	if !strings.HasPrefix(key, "commit:") && !strings.HasPrefix(key, "compare:") {
+		if cd, active := p.lookupActiveRateLimitCooldown(ghHost, tokenFP, time.Now()); active {
+			waitMs := computePositiveJitteredWaitMs(cd.Until, time.Now(), key)
+			return buildPollErrorQueryResponse(
+				t(loc, "client.err_rate_limit", nil),
+				&slicePollMeta{
+					NextIntervalMs: waitMs,
+					Reason:         firstNonEmpty(cd.Reason, "rate_limited"),
+				},
+			), nil
+		}
+	}
+
 	baseCtx := ctx
 	if conditionalReq {
-		baseCtx = withConditionalRevalidate(baseCtx)
+		// issue:*:discussion 刚完成探针未 304 回落时，最新 /issues/{n} 与 /timeline 200 OK 已落入 httpCache，
+		// 跳过二次 conditional 穿透以避免同一次更新双倍扣配额；其余条件切片仍穿透软缓存走 If-None-Match 304。
+		if !(strings.HasPrefix(key, "issue:") && strings.HasSuffix(key, ":discussion") && knownETag != "") {
+			baseCtx = withConditionalRevalidate(baseCtx)
+		}
 	}
 	queryCtx, tracker := withHTTPProbeTracker(baseCtx)
 	var snapHint *cachedSliceSnapshot
@@ -233,8 +252,8 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 	}
 
 	if hasPollMeta {
-		if (strings.Contains(key, ":check_log:") || strings.Contains(key, ":job_log:")) && !pollMeta.Stopped {
-			staleMs = activeJobLogPollMs
+		if (strings.Contains(key, ":check_log:") || strings.Contains(key, ":job_log:")) && !pollMeta.Stopped && pollMeta.NextIntervalMs > 0 {
+			staleMs = pollMeta.NextIntervalMs
 		}
 		snapKey := p.sliceSnapshotKey(tokenFP, key, repoHint)
 		nextSnap := cachedSliceSnapshot{

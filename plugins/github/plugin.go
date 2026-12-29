@@ -45,15 +45,26 @@ type Plugin struct {
 	avatars *avatarCache
 
 	mu                     sync.Mutex
-	httpCache              map[string]cachedHTTPResponse // 按凭据指纹 + 方法 + URL + Accept 缓存 GET 响应与 ETag
-	bundleCache            map[string]cachedPRBundle     // 按凭据指纹 + repo#number 缓存 PR Bundle（覆盖 POST /graphql 与 REST 降级）
-	sliceSnapshots         map[string]cachedSliceSnapshot // 有界切片快照一致性索引（供条件探针验证 ETag 与依赖代次）
-	rateLimitCooldowns     map[string]rateLimitCooldown   // 按 githubHost + tokenFP 共享的主/次级限流冷却状态
-	watchedProjectScopes   map[string]bool               // 记录已动态挂载 events:workspace 监听的项目作用域键
-	lastRefreshAt          time.Time                     // 工作区与 Git HEAD/分支事件触发刷新的防抖时间戳
-	deviceAuth             *deviceAuthSession            // 单实例 OAuth Device Flow 状态机与后台轮询句柄
-	deviceAuthSeq          uint64                        // 单调递增的设备授权会话序号，防止旧轮询协程写脏新会话
-	devicePollBaseInterval time.Duration                 // 仅供单测覆写轮询等待基准；生产环境为 0（严格按 RFC 8628 秒级退避）
+	httpCache              map[string]cachedHTTPResponse      // 按凭据指纹 + 方法 + URL + Accept 缓存 GET 响应与 ETag
+	bundleCache            map[string]cachedPRBundle          // 按凭据指纹 + repo#number 缓存 PR Bundle（覆盖 POST /graphql 与 REST 降级）
+	sliceSnapshots         map[string]cachedSliceSnapshot     // 有界切片快照一致性索引（供条件探针验证 ETag 与依赖代次）
+	workflowYAMLCache      map[string][]parsedYAMLWorkflowJob // 按 ghHost + commit SHA 缓存不可变 workflow YAML 解析结果（防 15s 轮询重拉）
+	completedJobLogCache   map[string]cachedActionJobLog      // 有界缓存已归档不可变 Action 任务日志（防重复下载）
+	nonActionJobIDs        map[string]struct{}                // 有界负缓存：已确认非 Actions Job 的外部 CheckRun ID（防 5s 404 泄漏）
+	unavailableCheckRunIDs map[string]struct{}                // 有界负缓存：无权限或不存在的 CheckRun ID（防 5s 403/404 泄漏）
+	completedJobSeenAt     map[string]time.Time               // 单调记录首次观测到 Job 终态的本地时间（消除本机时钟偏移误判归档窗口）
+	rateLimitCooldowns     map[string]rateLimitCooldown       // 按 githubHost + tokenFP 共享的主/次级限流冷却状态
+	watchedProjectScopes   map[string]bool                    // 记录已动态挂载 events:workspace 监听的项目作用域键
+	lastRefreshAt          time.Time                          // 工作区与 Git HEAD/分支事件触发刷新的防抖时间戳
+	deviceAuth             *deviceAuthSession                 // 单实例 OAuth Device Flow 状态机与后台轮询句柄
+	deviceAuthSeq          uint64                             // 单调递增的设备授权会话序号，防止旧轮询协程写脏新会话
+	devicePollBaseInterval time.Duration                      // 仅供单测覆写轮询等待基准；生产环境为 0（严格按 RFC 8628 秒级退避）
+}
+
+type cachedActionJobLog struct {
+	rawLog     string
+	truncated  bool
+	totalBytes int
 }
 
 type cachedHTTPResponse struct {
@@ -72,12 +83,17 @@ type cachedPRBundle struct {
 // NewPlugin 构造就绪的官方内置 GitHub [Plugin] 实例并装配公开 [pluginsdk.Server]。
 func NewPlugin() *Plugin {
 	p := &Plugin{
-		avatars:              newAvatarCache(),
-		httpCache:            make(map[string]cachedHTTPResponse),
-		bundleCache:          make(map[string]cachedPRBundle),
-		sliceSnapshots:       make(map[string]cachedSliceSnapshot),
-		rateLimitCooldowns:   make(map[string]rateLimitCooldown),
-		watchedProjectScopes: make(map[string]bool),
+		avatars:                newAvatarCache(),
+		httpCache:              make(map[string]cachedHTTPResponse),
+		bundleCache:            make(map[string]cachedPRBundle),
+		sliceSnapshots:         make(map[string]cachedSliceSnapshot),
+		workflowYAMLCache:      make(map[string][]parsedYAMLWorkflowJob),
+		completedJobLogCache:   make(map[string]cachedActionJobLog),
+		nonActionJobIDs:        make(map[string]struct{}),
+		unavailableCheckRunIDs: make(map[string]struct{}),
+		completedJobSeenAt:     make(map[string]time.Time),
+		rateLimitCooldowns:     make(map[string]rateLimitCooldown),
+		watchedProjectScopes:   make(map[string]bool),
 	}
 	p.dataRev.Store(1)
 	p.server = pluginsdk.NewServer(pluginsdk.ServeConfig{
@@ -163,6 +179,11 @@ func (p *Plugin) resetRuntimeState() {
 	p.httpCache = make(map[string]cachedHTTPResponse)
 	p.bundleCache = make(map[string]cachedPRBundle)
 	p.sliceSnapshots = make(map[string]cachedSliceSnapshot)
+	p.workflowYAMLCache = make(map[string][]parsedYAMLWorkflowJob)
+	p.completedJobLogCache = make(map[string]cachedActionJobLog)
+	p.nonActionJobIDs = make(map[string]struct{})
+	p.unavailableCheckRunIDs = make(map[string]struct{})
+	p.completedJobSeenAt = make(map[string]time.Time)
 	p.rateLimitCooldowns = make(map[string]rateLimitCooldown)
 	p.watchedProjectScopes = make(map[string]bool)
 	p.lastRefreshAt = time.Time{}

@@ -418,7 +418,9 @@ func (p *Plugin) OnEvent(ctx context.Context, host *pluginsdk.HostClient, req *p
 			isGitRefChange = true
 			continue
 		}
-		if ev.GetDomain() == "events:workspace" || ev.GetDomain() == "events:project" {
+		// 仅响应项目拓扑变更（events:project）；普通工作区文件保存（WorkspaceChanged）
+		// 不得清空 GitHub ETag 缓存或触发远端重拉，避免编码期每 2s 击穿 304 配额保护。
+		if ev.GetDomain() == "events:project" {
 			shouldRefresh = true
 		}
 	}

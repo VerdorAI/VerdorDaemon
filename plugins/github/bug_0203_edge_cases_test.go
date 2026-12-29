@@ -3,6 +3,7 @@ package github
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -294,5 +295,84 @@ func TestBug0203IssueClosePartialSuccessAndAvatarBatchCapAndInFlightIsolation(t 
 	}
 	if bigMock.settings["account_avatar:github.com:biguser"] != "" {
 		t.Fatalf("account avatar exceeding 32KiB JSON budget MUST NOT persist to host.storage@v1")
+	}
+}
+
+func TestActionPollingUses304SkipsActiveLog404AndCachesImmutableYAMLAndLogs(t *testing.T) {
+	t.Parallel()
+	yamlB64 := base64.StdEncoding.EncodeToString([]byte("name: CI\njobs:\n  build:\n    name: Build\n"))
+	var yamlHits, activeLogHits, doneLogHits, job304Hits, run304Hits, runJobs304Hits atomic.Int32
+	const commitSHA = "0123456789abcdef0123456789abcdef01234567"
+
+	mock := &mockHostClient{
+		token:      "ghp_quota_guard",
+		remoteHost: "github.com",
+		remoteSlug: "VerdorAI/VerdorDaemon",
+		httpHandler: func(req *pluginv1.HttpFetchRequest) *pluginv1.HttpFetchResponse {
+			u, inm := req.GetUrl(), req.GetHeaders()["If-None-Match"]
+			switch {
+			case strings.Contains(u, "/contents/.github/workflows/ci.yml"):
+				yamlHits.Add(1)
+				return &pluginv1.HttpFetchResponse{StatusCode: http.StatusOK, Headers: map[string]string{"ETag": `"etag-yaml"`}, Body: []byte(`{"encoding":"base64","content":"` + yamlB64 + `"}`)}
+			case strings.HasSuffix(u, "/actions/runs/8001"):
+				if inm == `"etag-run-8001"` {
+					run304Hits.Add(1)
+					return &pluginv1.HttpFetchResponse{StatusCode: http.StatusNotModified, Headers: map[string]string{"ETag": `"etag-run-8001"`}}
+				}
+				return &pluginv1.HttpFetchResponse{StatusCode: http.StatusOK, Headers: map[string]string{"ETag": `"etag-run-8001"`}, Body: []byte(`{"id":8001,"name":"CI","path":".github/workflows/ci.yml","status":"in_progress","head_sha":"` + commitSHA + `"}`)}
+			case strings.Contains(u, "/actions/runs/8001/jobs"):
+				if inm == `"etag-run-jobs-8001"` {
+					runJobs304Hits.Add(1)
+					return &pluginv1.HttpFetchResponse{StatusCode: http.StatusNotModified, Headers: map[string]string{"ETag": `"etag-run-jobs-8001"`}}
+				}
+				return &pluginv1.HttpFetchResponse{StatusCode: http.StatusOK, Headers: map[string]string{"ETag": `"etag-run-jobs-8001"`}, Body: []byte(`{"total_count":1,"jobs":[{"id":8101,"run_id":8001,"name":"Build","status":"in_progress"}]}`)}
+			case strings.HasSuffix(u, "/actions/jobs/8101"):
+				if inm == `"etag-job-8101"` {
+					job304Hits.Add(1)
+					return &pluginv1.HttpFetchResponse{StatusCode: http.StatusNotModified, Headers: map[string]string{"ETag": `"etag-job-8101"`}}
+				}
+				return &pluginv1.HttpFetchResponse{StatusCode: http.StatusOK, Headers: map[string]string{"ETag": `"etag-job-8101"`}, Body: []byte(`{"id":8101,"run_id":8001,"name":"Build","status":"in_progress"}`)}
+			case strings.HasSuffix(u, "/actions/jobs/8101/logs"):
+				activeLogHits.Add(1)
+				return &pluginv1.HttpFetchResponse{StatusCode: http.StatusNotFound}
+			case strings.HasSuffix(u, "/actions/jobs/8102"):
+				return &pluginv1.HttpFetchResponse{StatusCode: http.StatusOK, Headers: map[string]string{"ETag": `"etag-job-8102"`}, Body: []byte(`{"id":8102,"run_id":8001,"name":"Done","status":"completed","conclusion":"success"}`)}
+			case strings.HasSuffix(u, "/actions/jobs/8102/logs"):
+				doneLogHits.Add(1)
+				return &pluginv1.HttpFetchResponse{StatusCode: http.StatusOK, Body: []byte("PASS\n")}
+			default:
+				return &pluginv1.HttpFetchResponse{StatusCode: http.StatusNotFound}
+			}
+		},
+	}
+
+	p, ctx := NewPlugin(), context.Background()
+	host := pluginsdk.NewHostClient(mock, "")
+
+	// 1. 活跃 Run 条件轮询：命中 304 免计主配额，且 commit SHA 不可变 workflow YAML 仅拉取 1 次。
+	r1, err := p.QueryData(ctx, host, &pluginv1.QueryDataRequest{DataKey: "run:VerdorAI/VerdorDaemon#8001:jobs"})
+	if err != nil || r1.GetErrorMessage() != "" {
+		t.Fatalf("initial run jobs failed: err=%v msg=%q", err, r1.GetErrorMessage())
+	}
+	r2, err := p.QueryData(ctx, host, &pluginv1.QueryDataRequest{DataKey: "run:VerdorAI/VerdorDaemon#8001:jobs", KnownEtag: r1.GetEtag(), ParamsJson: `{"__verdor_revalidate":"conditional"}`})
+	if err != nil || !r2.GetNotModified() || yamlHits.Load() != 1 || run304Hits.Load() != 1 || runJobs304Hits.Load() != 1 {
+		t.Fatalf("expected 304 & cached yaml, notMod=%v yaml=%d run304=%d jobs304=%d err=%v", r2.GetNotModified(), yamlHits.Load(), run304Hits.Load(), runJobs304Hits.Load(), err)
+	}
+
+	// 2. 运行中任务 5s 实时探针：绝不盲打 /actions/jobs/{id}/logs（0 次 404 配额浪费），且任务详情走 304。
+	l1, err := p.QueryData(ctx, host, &pluginv1.QueryDataRequest{DataKey: "run:VerdorAI/VerdorDaemon#8001:job_log:8101"})
+	if err != nil || l1.GetErrorMessage() != "" {
+		t.Fatalf("initial active job log failed: err=%v msg=%q", err, l1.GetErrorMessage())
+	}
+	l2, err := p.QueryData(ctx, host, &pluginv1.QueryDataRequest{DataKey: "run:VerdorAI/VerdorDaemon#8001:job_log:8101", KnownEtag: l1.GetEtag(), ParamsJson: `{"__verdor_revalidate":"conditional"}`})
+	if err != nil || !l2.GetNotModified() || activeLogHits.Load() != 0 || job304Hits.Load() != 1 {
+		t.Fatalf("expected activeLog=0 job304=1 notMod=%v, got activeLog=%d job304=%d err=%v", l2.GetNotModified(), activeLogHits.Load(), job304Hits.Load(), err)
+	}
+
+	// 3. 已归档完成任务日志：缓存不可变日志，二次查看不再重复下载。
+	_, _ = p.QueryData(ctx, host, &pluginv1.QueryDataRequest{DataKey: "run:VerdorAI/VerdorDaemon#8001:job_log:8102"})
+	_, _ = p.QueryData(ctx, host, &pluginv1.QueryDataRequest{DataKey: "run:VerdorAI/VerdorDaemon#8001:job_log:8102", ParamsJson: `{"__verdor_revalidate":"conditional"}`})
+	if doneLogHits.Load() != 1 {
+		t.Fatalf("completed job log should be cached once, got %d hits", doneLogHits.Load())
 	}
 }

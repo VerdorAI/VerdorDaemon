@@ -433,7 +433,7 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 			mergedHdr.Set("ETag", cached.etag)
 		}
 		tr.lastHeaders = cloneHTTPHeader(mergedHdr)
-		tr.plugin.clearRateLimitCooldown(tr.ghHost, tr.tokenFP)
+		// 304 Not Modified 在主配额耗尽时仍可免费返回，绝不可清除正在生效的限流冷却。
 		tr.plugin.storeHTTPCache(cacheKey, mergedHdr.Get("ETag"), ct, mergedHdr, cached.body)
 		tracker.record(httpProbeRecord{
 			CacheKey:        cacheKey,
@@ -481,7 +481,7 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 				})
 		}
 	} else if code >= 200 && code < 300 && isGet && tr.plugin != nil {
-		tr.plugin.clearRateLimitCooldown(tr.ghHost, tr.tokenFP)
+		tr.plugin.clearRateLimitCooldownIfExpired(tr.ghHost, tr.tokenFP, respHeader, time.Now())
 		tr.plugin.storeHTTPCache(cacheKey, respHeader.Get("ETag"), respHeader.Get("Content-Type"), respHeader, body)
 		tracker.record(httpProbeRecord{
 			CacheKey:        cacheKey,
@@ -711,8 +711,24 @@ func cloneHTTPHeader(src http.Header) http.Header {
 func (p *Plugin) storeHTTPCache(cacheKey, etag, contentType string, headers http.Header, body []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.httpCache) >= maxCachedEntries {
+	if p.httpCache == nil {
 		p.httpCache = make(map[string]cachedHTTPResponse)
+	}
+	if _, exists := p.httpCache[cacheKey]; !exists && len(p.httpCache) >= maxCachedEntries {
+		// 仅淘汰最旧单条，严禁满容时悬崖式整表清空抹掉全部活跃轮询 ETag。
+		var oldestKey string
+		var oldestAt time.Time
+		first := true
+		for k, ent := range p.httpCache {
+			if first || ent.fetchedAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = ent.fetchedAt
+				first = false
+			}
+		}
+		if oldestKey != "" {
+			delete(p.httpCache, oldestKey)
+		}
 	}
 	p.httpCache[cacheKey] = cachedHTTPResponse{
 		etag:        strings.TrimSpace(etag),
@@ -723,9 +739,19 @@ func (p *Plugin) storeHTTPCache(cacheKey, etag, contentType string, headers http
 	}
 }
 
+// invalidateHTTPCache 软失效运行期缓存：清空 PR Bundle 与切片快照并将 httpCache 软 TTL 归零，
+// 同时保留已有 ETag 与正文（让紧随其后的刷新优先命中 If-None-Match 304 免扣主配额），
+// 且不清除按 commit SHA 索引的不可变工作流 YAML 与已归档任务日志缓存。
 func (p *Plugin) invalidateHTTPCache() {
 	p.mu.Lock()
-	p.httpCache = make(map[string]cachedHTTPResponse)
+	for k, ent := range p.httpCache {
+		if ent.etag == "" {
+			delete(p.httpCache, k)
+			continue
+		}
+		ent.fetchedAt = time.Time{}
+		p.httpCache[k] = ent
+	}
 	p.bundleCache = make(map[string]cachedPRBundle)
 	p.sliceSnapshots = make(map[string]cachedSliceSnapshot)
 	p.mu.Unlock()
@@ -880,8 +906,9 @@ func (p *Plugin) githubRawRequest(ctx context.Context, host *pluginsdk.HostClien
 	if len(reqBody) > 0 {
 		headers["Content-Type"] = "application/json"
 	}
-	if tok, ok := p.readToken(ctx, host); ok && tok != "" {
-		headers["Authorization"] = "Bearer " + tok
+	rawTok, hasTok := p.readToken(ctx, host)
+	if hasTok && rawTok != "" {
+		headers["Authorization"] = "Bearer " + rawTok
 	}
 	for k, v := range extraHeaders {
 		if strings.EqualFold(k, "Host") || strings.EqualFold(k, "Authorization") {
@@ -914,6 +941,9 @@ func (p *Plugin) githubRawRequest(ctx context.Context, host *pluginsdk.HostClien
 		hdr := make(http.Header, len(resp.GetHeaders()))
 		for k, v := range resp.GetHeaders() {
 			hdr.Set(k, v)
+		}
+		if code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusTooManyRequests {
+			p.recordRateLimitCooldown(ghHost, tokenCacheFingerprint(rawTok, hasTok), code, hdr, time.Now())
 		}
 		return code, body, false, parseGitHubError(loc, code, hdr, body)
 	}

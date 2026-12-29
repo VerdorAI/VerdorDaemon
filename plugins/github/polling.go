@@ -122,6 +122,10 @@ func withConditionalRevalidate(ctx context.Context) context.Context {
 	return context.WithValue(ctx, conditionalRevalidateCtxKey{}, true)
 }
 
+func withoutConditionalRevalidate(ctx context.Context) context.Context {
+	return context.WithValue(ctx, conditionalRevalidateCtxKey{}, false)
+}
+
 func isConditionalRevalidate(ctx context.Context) bool {
 	v, _ := ctx.Value(conditionalRevalidateCtxKey{}).(bool)
 	return v
@@ -288,6 +292,23 @@ func (p *Plugin) clearRateLimitCooldown(ghHost, tokenFP string) {
 	p.mu.Unlock()
 }
 
+// clearRateLimitCooldownIfExpired 仅当冷却截止时间已自然到期且响应未报告剩余配额为 0 时才清理冷却记录，
+// 防止并发 WaitGroup 中其他协程的 200/304 响应误删刚刚写入的有效冷却窗口。
+func (p *Plugin) clearRateLimitCooldownIfExpired(ghHost, tokenFP string, headers http.Header, now time.Time) {
+	if p == nil {
+		return
+	}
+	if headers != nil && strings.TrimSpace(headers.Get("X-RateLimit-Remaining")) == "0" {
+		return
+	}
+	scope := p.rateLimitScopeKey(ghHost, tokenFP)
+	p.mu.Lock()
+	if cd, ok := p.rateLimitCooldowns[scope]; ok && !now.Before(cd.Until) {
+		delete(p.rateLimitCooldowns, scope)
+	}
+	p.mu.Unlock()
+}
+
 func (p *Plugin) lookupActiveRateLimitCooldown(ghHost, tokenFP string, now time.Time) (rateLimitCooldown, bool) {
 	if p == nil {
 		return rateLimitCooldown{}, false
@@ -345,8 +366,23 @@ func (p *Plugin) putSliceSnapshot(snapKey string, snap cachedSliceSnapshot) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.sliceSnapshots == nil || len(p.sliceSnapshots) >= maxSliceSnapshots {
+	if p.sliceSnapshots == nil {
 		p.sliceSnapshots = make(map[string]cachedSliceSnapshot)
+	}
+	if _, exists := p.sliceSnapshots[snapKey]; !exists && len(p.sliceSnapshots) >= maxSliceSnapshots {
+		var oldestKey string
+		var oldestAt time.Time
+		first := true
+		for k, ent := range p.sliceSnapshots {
+			if first || ent.UpdatedAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = ent.UpdatedAt
+				first = false
+			}
+		}
+		if oldestKey != "" {
+			delete(p.sliceSnapshots, oldestKey)
+		}
 	}
 	snap.UpdatedAt = time.Now()
 	p.sliceSnapshots[snapKey] = snap
@@ -433,8 +469,14 @@ func computeSlicePollMetaForPayload(key string, payload any, hasToken bool, minP
 		(strings.HasPrefix(key, "run:") && strings.Contains(key, ":job_log:")) {
 		statusStr := strings.ToLower(strings.TrimSpace(fmt.Sprint(m["status"])))
 		logStatusStr := strings.ToLower(strings.TrimSpace(fmt.Sprint(m["logStatus"])))
+		isActionsJob, _ := m["isActionsJob"].(bool)
 		if isCheckStatusActive(statusStr) {
-			return slicePollMeta{NextIntervalMs: max(uint32(activeJobLogPollMs), minMs), Reason: "active_job_log"}, true
+			interval := uint32(activeJobLogPollMs)
+			if !isActionsJob {
+				// 外部非 Actions 检查无步骤级实时流，放宽至 15s 节拍降低配额开销。
+				interval = uint32(activeChecksPollIntervalMs)
+			}
+			return slicePollMeta{NextIntervalMs: max(interval, minMs), Reason: "active_job_log"}, true
 		}
 		if logStatusStr == "pending_live" {
 			return slicePollMeta{NextIntervalMs: max(uint32(activeJobLogPollMs), minMs), Reason: "awaiting_final_log"}, true
@@ -570,12 +612,12 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 		return nil, false, nil
 	}
 
-	// pr:*:discussion 低频完整 GraphQL 聚合兜底周期到达：定向清 bundleCache 与时间线软缓存走完整重验。
+	// pr:*:discussion 低频完整 GraphQL 聚合兜底周期到达：仅清 bundleCache 走 GraphQL 聚合，
+	// 保留 REST /timeline 的 httpCache ETag 供下一次条件探针直接命中 304。
 	if strings.HasPrefix(key, "pr:") && strings.HasSuffix(key, ":discussion") &&
 		!snap.LastFullGraphQLAt.IsZero() && now.Sub(snap.LastFullGraphQLAt) >= prDiscussionGraphQLFallbackTTL {
 		if target, num, ok := p.parsePRKeyForProbe(ctx, host, loc, key, repoHint); ok {
 			p.invalidatePRBundle(ctx, host, target.Owner, target.Repo, num)
-			p.invalidateEntityTimelineHTTPCache(target.Owner, target.Repo, num)
 		}
 		return nil, false, nil
 	}
@@ -602,7 +644,11 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 		}
 		resp, handled, fErr := p.finalizeProbeResult(snapKey, snap, tracker, staleMs)
 		if !handled {
-			p.invalidateEntityTimelineHTTPCache(target.Owner, target.Repo, num)
+			// 仅当 /timeline 在本次探针未返回新鲜 200（可能 100→101 跨页页头陈旧）时才驱逐其软缓存，
+			// 若探针本身刚拉回最新 200 OK，则保留供主路径直接命中软缓存避免同次查询双拉。
+			if shouldInvalidateTimelineAfterProbe(tracker) {
+				p.invalidateEntityTimelineHTTPCache(target.Owner, target.Repo, num)
+			}
 		}
 		return resp, handled, fErr
 
@@ -683,7 +729,9 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 		resp, handled, fErr := p.finalizeProbeResult(snapKey, snap, tracker, staleMs)
 		if !handled {
 			p.invalidatePRBundle(ctx, host, target.Owner, target.Repo, num)
-			p.invalidateEntityTimelineHTTPCache(target.Owner, target.Repo, num)
+			if shouldInvalidateTimelineAfterProbe(tracker) {
+				p.invalidateEntityTimelineHTTPCache(target.Owner, target.Repo, num)
+			}
 		}
 		return resp, handled, fErr
 
@@ -906,6 +954,26 @@ func parsePollIntervalHeader(headers http.Header) int {
 		return sec
 	}
 	return 0
+}
+
+// shouldInvalidateTimelineAfterProbe 判断本次条件探针中 `/timeline` 是否需要被驱逐：
+// 若探针刚收到 `/timeline` 的新鲜 200 OK，则无需驱逐（主路径直接复用刚落盘缓存，避免单次更新双拉）；
+// 若 `/timeline` 仅命中 304/软缓存而实体已变更（如 100 → 101 跨页导致 page=1 陈旧），则需驱逐确保尾页完整。
+func shouldInvalidateTimelineAfterProbe(tracker *httpProbeTracker) bool {
+	if tracker == nil {
+		return true
+	}
+	sawTimeline := false
+	sawTimeline200 := false
+	for _, r := range tracker.snapshot() {
+		if strings.Contains(strings.ToLower(r.URL), "/timeline") {
+			sawTimeline = true
+			if r.Outcome == httpOutcomeUpstream200 {
+				sawTimeline200 = true
+			}
+		}
+	}
+	return !sawTimeline || !sawTimeline200
 }
 
 func buildPollErrorQueryResponse(errMsg string, meta *slicePollMeta) *pluginv1.QueryDataResponse {
