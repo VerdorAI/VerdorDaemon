@@ -51,9 +51,13 @@ type ACPLaunchConfig struct {
 	StaticAdditionalDirs   []string                      // 通过驱动配置或选项显式声明的静态附加目录（独立于动态项目挂载）
 	AdditionalDirs         []string                      // 当代理支持时透传的附加工作区目录列表
 	SandboxAllowedPaths    []string                      // 外部驱动文件读写沙盒放行路径白名单（含活跃挂载目标与去重 GitCommonDir）
-	AllowedLogRoots        []string                      // 允许后台任务实时采集器安全读取的外部日志根目录白名单（遵循 os.OpenRoot 边界）
-	SystemPrompt           string                        // 当代理支持时按追加模式注入的系统提示词正文
-	MCPBridge              *contracts.MCPBridgeSpec      // 可选：会话作用域 verdor-mcp-bridge 聚合网关连接规格
+	AllowedLogRoots            []string                      // 允许后台任务实时采集器安全读取的外部日志根目录白名单（遵循 os.OpenRoot 边界）
+	SystemPrompt               string                        // 兼容旧调用方直接传入的完整系统提示词正文
+	BaseSystemPrompt           string                        // 非技能部分系统提示词（Instruction + RegisteredReposSummary，design/0095）
+	SkillsSummary              string                        // 仅当握手确认 len(mcpServers) > 0 时才拼入最终系统提示词的技能引导摘要（design/0095）
+	DisableAgyMetaSystemPrompt bool                          // 一键回退开关：为 true 时跳过 Tier B _meta.antigravity.systemPrompt.append 并降级至 Tier C（默认 false）
+	CompactSkillReminder       string                        // 仅 Tier C 且挂载了 MCP 工具的会话在压缩后下轮前置注入的极简技能重锚提醒（<= 256 字节）
+	MCPBridge                  *contracts.MCPBridgeSpec      // 可选：会话作用域 verdor-mcp-bridge 聚合网关连接规格
 	SupportsSkillIsolation bool                          // 驱动经探针确认是否支持屏蔽外部自带全局 Skill
 	AutoApprovePermissions bool                          // 是否以 YOLO 全自动免审批策略启动（命中 ACP RequestPermission 时即时自动放行）
 	RestartOnModeSwitch    bool                          // 切入/切出 YOLO 或受限权限模式时是否要求通过安全边界重启同会话生效
@@ -240,11 +244,17 @@ func OpenACPSession(
 		sess.initialAddDirsFP = fingerprintNormalizedDirs(addDirs)
 	}
 
-	sysPrompt, fallbackSysPrompt := prepareACPSystemPrompt(cfg.SystemPrompt, initResp.AgentCapabilities.SessionCapabilities.SystemPrompt != nil)
+	effectiveSysPrompt := resolveEffectiveACPSystemPrompt(cfg, len(mcpServers) > 0)
+	sysPrompt, sysPromptMeta, fallbackSysPrompt := prepareACPSystemPromptForAgent(effectiveSysPrompt, kind, initResp, cfg.DisableAgyMetaSystemPrompt)
 	sess.mcpServers = mcpServers
 	sess.addDirs = addDirs
 	sess.sysPrompt = sysPrompt
+	sess.sysPromptMeta = sysPromptMeta
+	sess.fallbackSystemPrompt = fallbackSysPrompt
 	sess.pendingSystemPrompt = fallbackSysPrompt
+	if len(mcpServers) > 0 {
+		sess.compactSkillReminder = resolveCompactSkillReminder(cfg)
+	}
 
 	var (
 		acpSessID     acp.SessionId
@@ -262,6 +272,7 @@ func OpenACPSession(
 				McpServers:            mcpServers,
 				AdditionalDirectories: addDirs,
 				SystemPrompt:          sysPrompt,
+				Meta:                  sysPromptMeta,
 			})
 			if resErr == nil {
 				acpSessID = acp.SessionId(extID)
@@ -276,6 +287,7 @@ func OpenACPSession(
 				McpServers:            mcpServers,
 				AdditionalDirectories: addDirs,
 				SystemPrompt:          sysPrompt,
+				Meta:                  sysPromptMeta,
 			})
 			if loadErr == nil {
 				acpSessID = acp.SessionId(extID)
@@ -284,6 +296,11 @@ func OpenACPSession(
 				resumed = true
 			}
 		}
+	}
+
+	if resumed {
+		// 恢复/模式重启已有历史会话时严禁重注 Tier C <system_instructions> 污染历史中部（design/0095）。
+		sess.pendingSystemPrompt = ""
 	}
 
 	if !resumed {
@@ -295,6 +312,7 @@ func OpenACPSession(
 			McpServers:            mcpServers,
 			AdditionalDirectories: addDirs,
 			SystemPrompt:          sysPrompt,
+			Meta:                  sysPromptMeta,
 		})
 		if newErr != nil {
 			if isACPAuthRequiredError(newErr) {
@@ -490,6 +508,117 @@ func prepareACPAdditionalDirs(rawDirs []string, supported bool) []string {
 		return nil
 	}
 	return out
+}
+
+func resolveEffectiveACPSystemPrompt(cfg ACPLaunchConfig, hasMCPServers bool) string {
+	base := strings.TrimSpace(cfg.BaseSystemPrompt)
+	if base == "" {
+		base = strings.TrimSpace(cfg.SystemPrompt)
+	}
+	if !hasMCPServers {
+		return base
+	}
+	return composeEffectiveSystemPrompt(base, cfg.SkillsSummary)
+}
+
+func shouldDisableAgyMetaSystemPrompt(opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry) bool {
+	raw := utility.FirstNonBlank(
+		optionValue(opts.HarnessOptions, "disable_agy_meta_system_prompt"),
+		configOption(cfg, "disable_agy_meta_system_prompt"),
+	)
+	return isTruthyOption(raw)
+}
+
+func resolveCompactSkillReminder(cfg ACPLaunchConfig) string {
+	if explicit := strings.TrimSpace(cfg.CompactSkillReminder); explicit != "" {
+		return explicit
+	}
+	return buildCompactSkillReminderFromSummary(cfg.SkillsSummary)
+}
+
+// buildCompactSkillReminderFromSummary 从已按 Bucket 1/2/3 排序的 SkillsSummary 提取前 8 项技能名，
+// 构造严格 <= 256 字节的单行压缩重锚提醒，供 Tier C 会话压缩后自动重锚（design/0095）。
+func buildCompactSkillReminderFromSummary(summary string) string {
+	trimmed := strings.TrimSpace(summary)
+	if trimmed == "" {
+		return ""
+	}
+	var names []string
+	for _, line := range strings.Split(trimmed, "\n") {
+		if !strings.HasPrefix(line, "- ") {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(line, "- "))
+		if idx := strings.Index(rest, " — "); idx > 0 {
+			rest = strings.TrimSpace(rest[:idx])
+		}
+		if rest != "" {
+			names = append(names, rest)
+			if len(names) >= 8 {
+				break
+			}
+		}
+	}
+	if len(names) == 0 {
+		return "[Verdor Skills Reminder] Call verdor_list_skills() / verdor_read_skill(name) before specialized tasks."
+	}
+	const prefix = "[Verdor Skills Reminder] Key active skills: "
+	const suffix = ". Call verdor_read_skill(name) or verdor_list_skills() before specialized tasks."
+	for k := len(names); k >= 1; k-- {
+		line := prefix + strings.Join(names[:k], ", ") + suffix
+		if len(line) <= 256 {
+			return line
+		}
+	}
+	return "[Verdor Skills Reminder] Call verdor_list_skills() / verdor_read_skill(name) before specialized tasks."
+}
+
+// prepareACPSystemPromptForAgent 按三阶优先级适配 ACP SystemPrompt（design/0095 §工作方式.二.2）：
+//   - Tier A：代理声明标准 sessionCapabilities.systemPrompt 时，返回 *acp.SystemPrompt；
+//   - Tier B：Antigravity 声明 _meta.antigravity.systemPrompt.append 且未禁用时，返回严格纯 string 载荷的 acp.Meta；
+//   - Tier C：其余无原生能力代理，返回留待首轮 <system_instructions> 兜底注入的 fallback 字符串。
+func prepareACPSystemPromptForAgent(
+	rawPrompt string,
+	kind corev1.HarnessKind,
+	initResp acp.InitializeResponse,
+	disableAgyMeta bool,
+) (*acp.SystemPrompt, acp.Meta, string) {
+	trimmed := strings.TrimSpace(rawPrompt)
+	if trimmed == "" {
+		return nil, nil, ""
+	}
+	if initResp.AgentCapabilities.SessionCapabilities.SystemPrompt != nil {
+		return &acp.SystemPrompt{
+			Mode:    acp.SystemPromptModeAppend,
+			Content: []acp.ContentBlock{acp.TextBlock(trimmed)},
+		}, nil, ""
+	}
+	if kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY &&
+		!disableAgyMeta &&
+		hasAgySystemPromptAppendCapability(initResp) {
+		return nil, buildAgySystemPromptMeta(trimmed), ""
+	}
+	return nil, nil, trimmed
+}
+
+func buildAgySystemPromptMeta(trimmed string) acp.Meta {
+	raw, err := json.Marshal(struct {
+		SystemPrompt struct {
+			Append string `json:"append"`
+		} `json:"systemPrompt"`
+	}{
+		SystemPrompt: struct {
+			Append string `json:"append"`
+		}{
+			Append: trimmed, // agy 1.6.5 硬校验：必须为纯 string
+		},
+	})
+	if err != nil {
+		return nil
+	}
+	return acp.Meta{
+		"antigravity": json.RawMessage(raw),
+	}
 }
 
 func prepareACPSystemPrompt(rawPrompt string, supported bool) (*acp.SystemPrompt, string) {

@@ -1014,8 +1014,13 @@ func (a *SessionActor) persistAndFanoutSteerCommitted(ctx context.Context, item 
 			if a.store != nil {
 				if preSeq, err := a.store.AppendEventTx(ctx, a.sessionID, nil, preMsg, nil); err == nil {
 					a.session.LatestSeq = preSeq
+					preMsg.Seq = preSeq
 				}
+			} else {
+				a.session.LatestSeq++
+				preMsg.Seq = a.session.LatestSeq
 			}
+			a.recordAssistantCommittedInContextTracker(ctx, preMsg)
 		}
 	}
 	msgID := "msg_" + uuid.NewString()
@@ -1073,9 +1078,13 @@ func (a *SessionActor) persistAndFanoutSteerCommitted(ctx context.Context, item 
 			},
 		},
 	}
-	_, _ = a.persistAndFanout(ctx, "steer_committed", frame, userMsg, &contracts.SessionStatusUpdate{
+	steerSeq, _ := a.persistAndFanout(ctx, "steer_committed", frame, userMsg, &contracts.SessionStatusUpdate{
 		UpdatedUnixMs: nowMs,
 	})
+	if steerSeq > 0 {
+		userMsg.Seq = steerSeq
+	}
+	a.recordUserTurnInContextTracker(userMsg, "", "")
 }
 
 // onDeliveryBoundary 只由已落库的整轮终态触发。不能挂在工具完成或文本流结束处。

@@ -169,6 +169,8 @@ func (a *DaemonMCPToolAdapter) ListTools(ctx context.Context, sessionID string) 
 				InputSchemaJSON:  schema,
 				RequiresApproval: pt.RequiresApproval,
 				Source:           "plugin",
+				SourceID:         pt.PluginID,
+				DisplayName:      pt.PluginDisplayName,
 			})
 		}
 	}

@@ -234,6 +234,16 @@ func (r *Router) RegisterRepoRenameTools(
 
 // ListTools 汇总所有静态工具与动态提供者暴露的工具，按优先级防碰撞去重并按名称排序返回。
 func (r *Router) ListTools(ctx context.Context, sessionID string) ([]contracts.MCPToolDefinition, error) {
+	return r.listToolsInternal(ctx, sessionID, false)
+}
+
+// ListToolsCached 以零外部 I/O 阻塞方式汇总所有静态工具与动态提供者暴露的工具（design/0095）：
+// 对实现 CachedToolsSnapshot() 的提供者（如 ExternalMCPPool）直接读取内存缓存副本，其余纯内存提供者走 ListTools。
+func (r *Router) ListToolsCached(ctx context.Context, sessionID string) ([]contracts.MCPToolDefinition, error) {
+	return r.listToolsInternal(ctx, sessionID, true)
+}
+
+func (r *Router) listToolsInternal(ctx context.Context, sessionID string, cachedOnly bool) ([]contracts.MCPToolDefinition, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -254,11 +264,27 @@ func (r *Router) ListTools(ctx context.Context, sessionID string) ([]contracts.M
 		out = append(out, def)
 	}
 
+	type cachedToolsSnapshotter interface {
+		CachedToolsSnapshot() []contracts.MCPToolDefinition
+	}
+
 	for _, p := range providersCopy {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		defs, err := p.Provider.ListTools(ctx, sessionID)
+		var (
+			defs []contracts.MCPToolDefinition
+			err  error
+		)
+		if cachedOnly {
+			if snap, ok := p.Provider.(cachedToolsSnapshotter); ok {
+				defs = snap.CachedToolsSnapshot()
+			} else {
+				defs, err = p.Provider.ListTools(ctx, sessionID)
+			}
+		} else {
+			defs, err = p.Provider.ListTools(ctx, sessionID)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("list tools from provider %q: %w", p.Name, err)
 		}

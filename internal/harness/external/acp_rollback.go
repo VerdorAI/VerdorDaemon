@@ -497,6 +497,7 @@ func (a *acpRollbackStrategy) runForkAsync(
 		McpServers:            a.sess.mcpServers,
 		AdditionalDirectories: a.sess.addDirs,
 		SystemPrompt:          a.sess.sysPrompt,
+		Meta:                  a.sess.sysPromptMeta,
 	})
 	cancel()
 	elapsed := time.Since(startedAt)
@@ -717,6 +718,7 @@ func (a *acpRollbackStrategy) Rollback(
 			McpServers:            a.sess.mcpServers,
 			AdditionalDirectories: a.sess.addDirs,
 			SystemPrompt:          a.sess.sysPrompt,
+			Meta:                  a.sess.sysPromptMeta,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("acp rollback session/new failed: %w", err)
@@ -741,6 +743,7 @@ func (a *acpRollbackStrategy) Rollback(
 			McpServers:            a.sess.mcpServers,
 			AdditionalDirectories: a.sess.addDirs,
 			SystemPrompt:          a.sess.sysPrompt,
+			Meta:                  a.sess.sysPromptMeta,
 		})
 		if forkErr == nil && strings.TrimSpace(string(forkResp.SessionId)) != "" {
 			workID = forkResp.SessionId
@@ -763,6 +766,16 @@ func (a *acpRollbackStrategy) Rollback(
 
 	if err := a.sess.rebindExternalSession(acp.SessionId(curID), workID, newConfigOptions, newModeState); err != nil {
 		return nil, err
+	}
+	if isFirstTurn {
+		// 首轮 /undo 重建全新空会话时，若为无原生 SystemPrompt 的 Tier C 会话，必须从母本恢复 pendingSystemPrompt，
+		// 杜绝首轮回退后永久丢失系统提示词（design/0095）。
+		a.sess.mu.Lock()
+		if a.sess.sysPrompt == nil && len(a.sess.sysPromptMeta) == 0 && a.sess.fallbackSystemPrompt != "" {
+			a.sess.pendingSystemPrompt = a.sess.fallbackSystemPrompt
+		}
+		a.sess.needsPostCompactSkillReminder = false
+		a.sess.mu.Unlock()
 	}
 	a.sess.replayConfigOptionsBestEffort(ctx, prevConfigOpts)
 
@@ -896,6 +909,7 @@ func (s *acpSession) resumeOrLoadExternalSession(
 			McpServers:            s.mcpServers,
 			AdditionalDirectories: s.addDirs,
 			SystemPrompt:          s.sysPrompt,
+			Meta:                  s.sysPromptMeta,
 		})
 		if err == nil {
 			return resp.ConfigOptions, resp.Modes, nil
@@ -911,6 +925,7 @@ func (s *acpSession) resumeOrLoadExternalSession(
 			McpServers:            s.mcpServers,
 			AdditionalDirectories: s.addDirs,
 			SystemPrompt:          s.sysPrompt,
+			Meta:                  s.sysPromptMeta,
 		})
 		if err != nil {
 			return nil, nil, err

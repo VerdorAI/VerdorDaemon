@@ -31,19 +31,20 @@ import (
 // ==============================
 
 var (
-	_ contracts.HarnessSession         = (*antigravityStreamSession)(nil)
-	_ contracts.RollbackCapableSession = (*antigravityStreamSession)(nil)
-	_ contracts.PlanSyncableSession    = (*antigravityStreamSession)(nil)
+	_ contracts.HarnessSession          = (*antigravityStreamSession)(nil)
+	_ contracts.RollbackCapableSession  = (*antigravityStreamSession)(nil)
+	_ contracts.PlanSyncableSession     = (*antigravityStreamSession)(nil)
+	_ contracts.ContextInventorySession = (*antigravityStreamSession)(nil)
 )
 
 type antigravityStreamSession struct {
-	sessionID              string                      // 守护进程受管会话 ID
-	workspaceRoot          string                      // 会话工作区根目录绝对路径
-	effectiveCWD           string                      // 子进程运行目录绝对路径
-	allowedLogRoots        []string                    // 允许后台任务实时日志轮询器安全读取的外部日志根目录白名单
-	externalSessionID      string                      // 外部对话 ID（由启动参数或协议帧更新）
-	registeredReposSummary string                      // 温和注入首轮上下文的轻量项目库摘要
-	summaryInjected        bool                        // 标记项目库摘要是否已随首轮提示注入
+	sessionID           string                      // 守护进程受管会话 ID
+	workspaceRoot       string                      // 会话工作区根目录绝对路径
+	effectiveCWD        string                      // 子进程运行目录绝对路径
+	allowedLogRoots     []string                    // 允许后台任务实时日志轮询器安全读取的外部日志根目录白名单
+	externalSessionID   string                      // 外部对话 ID（由启动参数或协议帧更新）
+	pendingSystemPrompt string                      // 温和注入首轮上下文的系统指令与项目库摘要（不含 SkillsSummary，design/0095）
+	summaryInjected     bool                        // 标记系统指令与项目库摘要是否已注入（恢复会话时预置 true 防重注）
 	caps                   *corev1.HarnessCapabilities // stream-json 模式能力位图
 	bgTracker              *bgtrack.Tracker            // 后台异步命令与定时调度归约状态机
 	agyAdapter             *bgtrack.AgyAdapter         // Antigravity 工具调用后台任务适配器
@@ -91,6 +92,16 @@ func (s *antigravityStreamSession) Kind() corev1.HarnessKind {
 // RollbackStrategy 对无原生回退/分叉能力的 stream-json 协议诚实返回不支持策略。
 func (s *antigravityStreamSession) RollbackStrategy() contracts.RollbackStrategy {
 	return harness.UnsupportedRollbackStrategy{}
+}
+
+// ExposesMCPTools 实现 [contracts.ContextInventorySession]，stream-json 模式不挂载 MCP 通道。
+func (s *antigravityStreamSession) ExposesMCPTools() bool {
+	return false
+}
+
+// ToolSchemaLoadMode 实现 [contracts.ContextInventorySession]，无 MCP 工具通道返回 UNSPECIFIED。
+func (s *antigravityStreamSession) ToolSchemaLoadMode() corev1.ToolSchemaLoadMode {
+	return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_UNSPECIFIED
 }
 
 // Capabilities 实现 [contracts.HarnessSession]，返回当前 Antigravity stream-json 会话的能力位图副本。
@@ -149,9 +160,9 @@ func (s *antigravityStreamSession) StartTurn(ctx context.Context, input contract
 		cancelCh: make(chan struct{}),
 		done:     make(chan struct{}),
 	}
-	var reposSummary string
-	if s.registeredReposSummary != "" && !s.summaryInjected {
-		reposSummary = s.registeredReposSummary
+	var sysPrompt string
+	if s.pendingSystemPrompt != "" && !s.summaryInjected {
+		sysPrompt = s.pendingSystemPrompt
 		s.summaryInjected = true
 	}
 	if s.boundary.unsafe {
@@ -172,8 +183,8 @@ func (s *antigravityStreamSession) StartTurn(ctx context.Context, input contract
 	if strings.TrimSpace(promptText) == "" && len(input.Attachments) > 0 {
 		promptText = "请结合附带的图片或文件协助处理。"
 	}
-	if reposSummary != "" {
-		promptText = reposSummary + "\n\n" + promptText
+	if sysPrompt != "" {
+		promptText = "<system_instructions>\n" + sysPrompt + "\n</system_instructions>\n\n" + promptText
 	}
 	if len(input.Mentions) > 0 {
 		promptText = promptText + "\n\nReferenced files:\n" + strings.Join(input.Mentions, "\n")

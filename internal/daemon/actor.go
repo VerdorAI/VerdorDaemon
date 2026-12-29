@@ -80,6 +80,13 @@ type SessionActorConfig struct {
 	OnAutomationTurnSettled             func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)  // 可选自动化回合结算回调（design/0065）
 	QuotaObserver                       contracts.QuotaObserver                                                                       // 可选旁路订阅配额观测器（异步接收活跃会话捕获的限额快照）
 	BackgroundSink                      contracts.SessionBackgroundSink                                                               // 可选后台异步任务与只读日志观测接收器（design/0081）
+	InitialStaticContext                *ContextStaticBaseline                                                                        // 可选初始静态上下文构成基线（design/0095）
+	InitialStaticContextDeferred        bool                                                                                          // 延迟建会快路径标记：仅填零扫盘基础基线，首屏由 GetSessionSnapshot/WatchSession 按需水合完整 ESTIMATED_ONLY
+	InitialContextTracker               *ContextCompositionTracker                                                                    // 可选冷恢复已重建的上下文构成追踪器（design/0095）
+	InitialContextWindow                *contracts.ContextWindowSnapshot                                                              // 可选冷恢复/建会初始上下文水位快照（design/0095）
+	InitialSkillsInjectedInSystemPrompt bool                                                                                          // 标记建会 SystemPrompt 已注入 SkillsSummary，首轮跳过通道 B 全量兜底
+	OnBuildStaticBaseline               func(ctx context.Context, rec contracts.SessionRecord, hSess contracts.HarnessSession) (ContextStaticBaseline, bool) // 唤醒/重建在循环外异步重建静态基线的回调
+	OnHydrateContextWindow              func(ctx context.Context, sessionID string) *contracts.ContextWindowSnapshot                  // WatchSession 在循环外单点水合休眠态上下文水位的回调（BUG 0108）
 	DaemonEpoch                         string                                                                                        // 当前守护进程启动纪元标识
 	HeartbeatInterval                   time.Duration                                                                                 // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
 	SubscriberBufSize                   int                                                                                           // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
@@ -135,6 +142,8 @@ type SessionActor struct {
 	onPurgeQueued                       func()
 	onResolveAccountLabel               func(ctx context.Context, providerID, accountID string) string
 	onAutomationTurnSettled             func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)
+	onBuildStaticBaseline               func(ctx context.Context, rec contracts.SessionRecord, hSess contracts.HarnessSession) (ContextStaticBaseline, bool)
+	onHydrateContextWindow              func(ctx context.Context, sessionID string) *contracts.ContextWindowSnapshot
 	quotaObserver                       contracts.QuotaObserver
 	bgSink                              contracts.SessionBackgroundSink // 后台异步任务与只读日志观测接收器（design/0081）
 	bgTaskCh                            chan bgTaskOp                   // 每会话有界保序后台任务投递通道（仅由主循环写入与关闭）
@@ -172,6 +181,11 @@ type SessionActor struct {
 	computerToolCalls                   map[string]string                           // 当前轮次已归类的 Computer Use 工具槽位映射（slot -> canonical tool name）
 	nonComputerToolCalls                map[string]bool                             // 当前轮次已确认非 Computer Use 的普通工具槽位集合
 	lastContextWindow                   *contracts.ContextWindowSnapshot            // 当前会话最新校准的真实上下文窗口占用快照（与累计计费解耦）
+	contextTracker                      *ContextCompositionTracker                  // 当前会话六大分类上下文窗口构成追踪器（仅由 Actor 主循环读写，design/0095）
+	lastCommittedMsgSeq                 uint64                                      // 当前活跃段已落库主线消息的最大 seq（供压缩边界落盘与回退越界判定）
+	compactedCycleActive                bool                                        // 标记当前是否处于已完成的压缩周期内（新用户回合提交、换段或回退越过压缩点时清零）
+	compactedCycleFromSlash             bool                                        // 标记本次压缩周期已由 /compact 斜杠命令同步受理，用于消除 Bamboo/Codex 双重广播
+	compactedCycleUsageSent             bool                                        // 标记本次压缩周期是否已持久化并广播过 usage_updated 帧
 	delivery                            actorDelivery                               // 仅由 loop 修改；快照从持久化事务读取。
 	harnessGen                          uint64                                      // 底层 HarnessSession 代次号，用于隔离热重启/休眠时旧连接吐出的残留事件
 	harnessPumpSegID                    *atomic.Uint64                              // 当前活跃事件泵绑定的运行段号（仅在首次 0->1 懒回填时原地晋升，换段时创建新实例隔离旧泵）
@@ -244,6 +258,7 @@ type SessionActor struct {
 	activePlansMirror          []*corev1.SessionPlanSnapshot      // 当前活跃执行计划只读排序镜像（供跨协程唤醒驱动与快照免阻塞读取，design/0075）
 	approvalExecsMirror        []*corev1.ApprovalExecution        // 审批副作用执行状态只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0107）
 	runtimeStateMirror         *corev1.SessionRuntimeState        // 权威 SessionRuntimeState 只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0112）
+	lastContextWindowMirror    *contracts.ContextWindowSnapshot   // 最新校准上下文窗口只读镜像（供 GetSessionSnapshot / WatchSession 免阻塞读取，design/0095）
 	externalSubagentsMirror    []*corev1.ExternalSubagentSnapshot // 活跃外部子代理只读镜像（供 GetSessionSnapshot 跨回合实况读取，BUG 0195）
 	pendingArchiveMirror       *pendingTurnEndArchive             // 当前单轮回合结束归档预约只读镜像（不含回调，供 MCP 工具幂等查询）
 	lastHibernateDone          chan struct{}                      // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
@@ -454,6 +469,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onPurgeQueued:                       cfg.OnPurgeQueued,
 		onResolveAccountLabel:               cfg.OnResolveAccountLabel,
 		onAutomationTurnSettled:             cfg.OnAutomationTurnSettled,
+		onBuildStaticBaseline:               cfg.OnBuildStaticBaseline,
+		onHydrateContextWindow:              cfg.OnHydrateContextWindow,
 		quotaObserver:                       cfg.QuotaObserver,
 		bgSink:                              cfg.BackgroundSink,
 		liveObservedTaskIDs:                 make(map[string]struct{}),
@@ -466,6 +483,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		activeSegmentID:                     rec.ActiveSegmentID,
 		segmentCount:                        rec.SegmentCount,
 		continuationReadOnly:                cfg.ContinuationReadOnly,
+		initialSkillsInjected:               cfg.InitialSkillsInjectedInSystemPrompt,
+		contextTracker:                      cfg.InitialContextTracker,
 		activeToolCalls:                     make(map[string]struct{}),
 		computerToolCalls:                   make(map[string]string),
 		nonComputerToolCalls:                make(map[string]bool),
@@ -620,6 +639,17 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		registerSinkSessionSecret(cfg.BackgroundSink, rec.SessionID, cfg.InitialMCPToken)
 	}
 	actor.delivery.init(cfg.Store, cfg.DeliverySettings)
+	if actor.contextTracker == nil && cfg.InitialStaticContext != nil {
+		actor.contextTracker = NewContextCompositionTracker(*cfg.InitialStaticContext)
+	}
+	if actor.contextTracker != nil {
+		actor.lastCommittedMsgSeq = actor.contextTracker.MaxSegmentMsgSeq()
+	}
+	if cfg.InitialContextWindow != nil {
+		actor.setLastContextWindow(cfg.InitialContextWindow.Clone())
+	} else if actor.contextTracker != nil && rec.LatestSeq == 0 && !cfg.InitialStaticContextDeferred {
+		actor.setLastContextWindow(actor.buildEstimatedOnlyContextWindow(context.Background()))
+	}
 	actor.evaluateForegroundPhaseLocked(time.Now().UnixMilli(), false)
 	if cfg.Harness != nil {
 		actor.startHarnessEventPump(cfg.Harness.Events())

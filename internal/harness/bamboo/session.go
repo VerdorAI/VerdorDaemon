@@ -29,7 +29,8 @@ import (
 // ==============================
 
 // BambooSession 实现 [contracts.HarnessSession]、[contracts.ConfigOptionsSession]、
-// [contracts.CompactableSession] 与 [contracts.PlanSyncableSession]（依据 design/0067 §3.5、design/0075），
+// [contracts.CompactableSession]、[contracts.PlanSyncableSession]、
+// [contracts.ContextInventorySession] 与 [contracts.HarnessToolInventoryProvider]（依据 design/0067 §3.5、design/0075、design/0095），
 // 将进程内 `bamboo-agent` 流式 ReAct 循环桥接为 VerdorDaemon 规范化事件流。
 type BambooSession struct {
 	cfgMgr                contracts.ConfigManager
@@ -56,11 +57,21 @@ type BambooSession struct {
 	activeCancel      context.CancelFunc
 	compacting        bool
 	compactionSummary string
+	lastTurnInventory []contracts.SessionToolInventoryItem // 当轮真实装配工具清单快照（含动态 ComputerTurnTools，design/0095）
 	boundary          atomic.Pointer[boundarySteerHook]
 	pendingApprovals  map[string]chan contracts.ApprovalDecision
 	closed            bool
 	wg                sync.WaitGroup
 }
+
+// BuiltinPersonaPrompt 是内生 Bamboo 智能助手固有的系统人设提示词（design/0095）。
+const BuiltinPersonaPrompt = contracts.BambooBuiltinPersonaPrompt
+
+var (
+	_ contracts.ContextInventorySession      = (*BambooSession)(nil)
+	_ contracts.SkillToolsExposingSession    = (*BambooSession)(nil)
+	_ contracts.HarnessToolInventoryProvider = (*BambooSession)(nil)
+)
 
 func newBambooSession(
 	cfgMgr contracts.ConfigManager,
@@ -116,6 +127,37 @@ func (s *BambooSession) ExternalSessionID() string {
 // Events 实现 [contracts.HarnessSession]，返回只读规范事件通道。
 func (s *BambooSession) Events() <-chan contracts.CanonicalEvent {
 	return s.events
+}
+
+// ExposesMCPTools 实现 [contracts.ContextInventorySession]，内生 Bamboo 以本地进程内桥接方式直接装配技能与领域工具。
+func (s *BambooSession) ExposesMCPTools() bool {
+	return s != nil && (s.opts.SkillTools != nil || s.opts.ArtifactTools != nil || s.opts.BrowserTools != nil || len(s.opts.PluginTools) > 0)
+}
+
+// ExposesSkillTools 实现 [contracts.SkillToolsExposingSession]，仅当实际装配了 SkillTools 时返回 true，
+// 避免仅装配 ArtifactTools/BrowserTools/PluginTools 的无技能通道 Bamboo 会话被误放行通道 B 技能提示（design/0095）。
+func (s *BambooSession) ExposesSkillTools() bool {
+	return s != nil && s.opts.SkillTools != nil
+}
+
+// ToolSchemaLoadMode 实现 [contracts.ContextInventorySession]，Bamboo 每轮将全部装配工具以 EAGER 形态发送给模型（design/0095）。
+func (s *BambooSession) ToolSchemaLoadMode() corev1.ToolSchemaLoadMode {
+	return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_EAGER
+}
+
+// InspectToolInventory 实现 [contracts.HarnessToolInventoryProvider]，返回当前会话真实装配给模型的只读工具清单快照
+// （含当轮是否附带 ComputerTurnTools），供上下文窗口构成计量器精确计算 TOOLS_AND_MCP（design/0095）。
+func (s *BambooSession) InspectToolInventory(_ context.Context) []contracts.SessionToolInventoryItem {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	snap := append([]contracts.SessionToolInventoryItem(nil), s.lastTurnInventory...)
+	s.mu.Unlock()
+	if len(snap) > 0 {
+		return snap
+	}
+	return bambooToolsToInventory(buildSessionToolsWithTracker(s.opts, nil, nil))
 }
 
 // ConfigOptions 返回当前会话实时动态配置项列表（模型、思考深度、执行权限模式）。
@@ -438,6 +480,9 @@ func (s *BambooSession) runTurnLoop(
 	if cuTools := buildComputerTurnTools(toolOpts, computerAuth, tracker); len(cuTools) > 0 {
 		tools = append(tools, cuTools...)
 	}
+	s.mu.Lock()
+	s.lastTurnInventory = bambooToolsToInventory(tools)
+	s.mu.Unlock()
 	if len(tools) > 0 {
 		agentOpts = append(agentOpts, bambooagent.WithTools(tools...))
 	}
@@ -722,12 +767,16 @@ func (s *BambooSession) drainPendingApprovalsLocked() []chan contracts.ApprovalD
 
 func buildSystemPrompt(opts contracts.OpenSessionOptions) string {
 	var parts []string
-	parts = append(parts, "你是幽篁（Verdor）内置的 Bamboo 智能助手，能够协助用户完成问答、代码分析、架构设计与工程开发任务。")
+	parts = append(parts, BuiltinPersonaPrompt)
 	if strings.TrimSpace(opts.Instruction.Content) != "" {
 		parts = append(parts, strings.TrimSpace(opts.Instruction.Content))
 	}
 	if strings.TrimSpace(opts.RegisteredReposSummary) != "" {
 		parts = append(parts, strings.TrimSpace(opts.RegisteredReposSummary))
+	}
+	// 工具通道门控（design/0095）：仅当真实挂载了 SkillTools 时拼入 SkillsSummary，杜绝无工具会话的幻觉。
+	if opts.SkillTools != nil && strings.TrimSpace(opts.SkillsSummary) != "" {
+		parts = append(parts, strings.TrimSpace(opts.SkillsSummary))
 	}
 	return strings.Join(parts, "\n\n")
 }

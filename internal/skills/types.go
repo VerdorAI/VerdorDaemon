@@ -22,6 +22,8 @@ type PluginSkillSource struct {
 	OriginEcosystem  string // 可选：来源生态标识（为空时默认 "verdor"）
 	OriginScope      string // 可选：来源作用域（"global" | "workspace"，为空时默认 "global"）
 	ReadonlyExternal bool   // 可选：是否来自外部只读自动发现插件
+	IsBuiltin        bool   // 可选：是否为官方内置插件（Bucket 2 置顶依据，design/0095）
+	HasAITools       bool   // 可选：插件是否提供 ai.tools@v1 能力（Bucket 2 归类依据，design/0095）
 }
 
 // MountProvider 按虚拟项目 ID 返回其当前挂载列表。

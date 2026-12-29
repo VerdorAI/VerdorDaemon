@@ -33,6 +33,7 @@ var (
 	_ contracts.HarnessSession          = (*piSession)(nil)
 	_ contracts.CompactableSession      = (*piSession)(nil)
 	_ contracts.PlanSyncableSession     = (*piSession)(nil)
+	_ contracts.ContextInventorySession = (*piSession)(nil)
 	_ delivery.TurnSteererWithID        = (*piSession)(nil)
 	_ delivery.SteerConsumptionReporter = (*piSession)(nil)
 )
@@ -107,6 +108,7 @@ type piSession struct {
 	isoMode                 string                        // 会话生效的隔离模式（verdor_managed / passthrough）
 	supportsSkillIsolation  bool                          // 本次会话是否启用了项目/托管 Skill 隔离
 	hasFallbackMCP          bool                          // 是否生成了降级态 mcp.json 配置
+	exposesMCPTools         bool                          // 当前会话是否真实挂载了 verdor-core MCP 工具通道（design/0095）
 	registeredReposSummary  string                        // 温和注入首轮提示的轻量项目库摘要
 	summaryInjected         bool                          // 标记项目库摘要是否已随首轮提示注入
 	systemPromptInjected    bool                          // 是否已在进程启动期通过 --append-system-prompt 注入上下文
@@ -172,6 +174,34 @@ func (s *piSession) ExternalSessionID() string {
 // Events 实现 [contracts.HarnessSession]，返回只读规范事件流通道。
 func (s *piSession) Events() <-chan contracts.CanonicalEvent {
 	return s.events
+}
+
+// ExposesMCPTools 实现 [contracts.ContextInventorySession]，报告当前 Pi 会话是否真实挂载了 verdor-core MCP 工具通道。
+func (s *piSession) ExposesMCPTools() bool {
+	if s == nil {
+		return false
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.exposesMCPTools || s.bridgeMCPRegistered || s.hasFallbackMCP
+}
+
+// ToolSchemaLoadMode 实现 [contracts.ContextInventorySession]，Pi 默认以 EAGER 形态加载桥接工具 Schema。
+func (s *piSession) ToolSchemaLoadMode() corev1.ToolSchemaLoadMode {
+	if !s.ExposesMCPTools() {
+		return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_UNSPECIFIED
+	}
+	return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_EAGER
+}
+
+// UsesChannelASkills 报告当前 Pi 会话是否启用了 verdor_managed 隔离模式下的 `--skill` 通道 A 原生技能加载（design/0095）。
+func (s *piSession) UsesChannelASkills() bool {
+	if s == nil {
+		return false
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.supportsSkillIsolation
 }
 
 // SyncPlansState 实现 [contracts.PlanSyncableSession]，在休眠唤醒恢复或原位 Rollback/Redo 后

@@ -375,6 +375,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		parentSessionID: parentID,
 		subSessionDepth: subDepth,
 		harnessKind:     harnessKind,
+		providerID:      effectiveProviderID,
 	}
 	p.mu.Unlock()
 	defer func() {
@@ -383,8 +384,18 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		p.mu.Unlock()
 	}()
 
+	// SubSession 继承父会话显式启停覆盖（挂载仓技能仍由独立虚拟项目隔离，design/0095）。
+	if parentID != "" {
+		p.cloneParentSkillOverrides(parentID, sessionID)
+	}
+
 	deferHarnessOpen := req.GetDeferHarnessOpen() && parentID == ""
-	var mcpSpec *contracts.MCPBridgeSpec
+	var (
+		mcpSpec            *contracts.MCPBridgeSpec
+		skillsSummary      string
+		totalEnabledSkills uint32
+	)
+	skillTools := p.skillToolRouter()
 	if !deferHarnessOpen && (p.SkillRegistry() != nil || p.MCPBridge() != nil) {
 		skillStart := time.Now()
 		emitStep("skill_mcp_prepare", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, "", "", "", 0)
@@ -415,6 +426,17 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			"",
 			"",
 			uint64(time.Since(skillStart).Milliseconds()),
+		)
+		hasMCPForSkills := mcpSpec != nil &&
+			!(harnessKind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY && p.isAntigravityStreamJSONProtocol(ctx, sessionID, effectiveProviderID, effectiveHarnessOpts))
+		skillsSummary, totalEnabledSkills = p.buildSessionSkillsSummaryForOpen(
+			ctx,
+			sessionID,
+			wsCtx.projectID,
+			wsCtx.wsRoot,
+			harnessKind,
+			hasMCPForSkills,
+			skillTools != nil,
 		)
 	}
 
@@ -471,6 +493,8 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			ModelID:                modelID,
 			Instruction:            instruction,
 			RegisteredReposSummary: wsCtx.reposSummary,
+			SkillsSummary:          skillsSummary,
+			SkillTools:             skillTools,
 			ProposeRepoRename:      p.repoRenameTool(sessionID, parentID, harnessKind),
 			SandboxAllowedPaths:    wsCtx.sandboxPaths,
 			HarnessOptions:         effectiveHarnessOpts,
@@ -600,6 +624,17 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		}
 
 		elapsed := uint64(time.Since(launchStart).Milliseconds())
+		hasSkillToolsChannel := false
+		if harnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+			hasSkillToolsChannel = skillTools != nil
+		} else if invSess, ok := hSess.(contracts.ContextInventorySession); ok && invSess != nil {
+			hasSkillToolsChannel = invSess.ExposesMCPTools()
+		} else {
+			hasSkillToolsChannel = mcpSpec != nil
+		}
+		if hasSkillToolsChannel {
+			p.alignSessionSkillsBaseline(ctx, sessionID)
+		}
 		detail := formatHandshakeDetail(sessionLocaleOrLegacyZh(ctx), configOpts)
 		if isExternal {
 			emitStep("harness_launch", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, providerName, "", "", elapsed)
@@ -723,6 +758,26 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	if p.harnesses != nil {
 		ensureFn = p.ensureSessionHarness
 	}
+	var (
+		initBaseline       ContextStaticBaseline
+		initSkillsInjected bool
+	)
+	if deferHarnessOpen {
+		// 延迟激活建会快路径严禁同步全盘扫描技能目录；仅填零扫盘基础元数据，
+		// 完整 ESTIMATED_ONLY 由首次 GetSessionSnapshot / WatchSession 或唤醒按需水合（design/0095）。
+		initBaseline = p.buildLightweightDeferredStaticBaseline(ctx, *rec, wsCtx.reposSummary, effectiveHarnessOpts)
+		initSkillsInjected = false
+	} else {
+		initBaseline, initSkillsInjected = p.buildContextStaticBaselineForSessionWithOpts(
+			ctx,
+			*rec,
+			wsCtx.reposSummary,
+			skillsSummary,
+			totalEnabledSkills,
+			effectiveHarnessOpts,
+			hSess,
+		)
+	}
 	actor := NewSessionActor(SessionActorConfig{
 		Session:                       rec,
 		Harness:                       hSess,
@@ -756,9 +811,16 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnHibernateCleanup:            p.revokeMCPBridgeTokenStringIfMatch,
 		OnHibernateBarrier:            p.registerSessionHibernateBarrier,
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
-		InitialMCPToken:               initialMCPToken,
-		InitialPlans:                  []*corev1.SessionPlanSnapshot{},
-		InitialClientLocale:           explicitClientLocaleFromContext(ctx),
+		InitialMCPToken:                     initialMCPToken,
+		InitialPlans:                        []*corev1.SessionPlanSnapshot{},
+		InitialStaticContext:                &initBaseline,
+		InitialStaticContextDeferred:        deferHarnessOpen,
+		InitialSkillsInjectedInSystemPrompt: initSkillsInjected,
+		OnBuildStaticBaseline: func(bCtx context.Context, r contracts.SessionRecord, h contracts.HarnessSession) (ContextStaticBaseline, bool) {
+			return p.buildContextStaticBaselineForSession(bCtx, r, "", "", 0, h)
+		},
+		OnHydrateContextWindow: p.hydrateContextWindowForSession,
+		InitialClientLocale:    explicitClientLocaleFromContext(ctx),
 		recaps:                        p.recaps,
 		autoTagger:                    p.autoTagger,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
@@ -1121,6 +1183,19 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		plans = snapTranslator.translateSessionPlans(plans)
 	}
 
+	var latestContextWindow *corev1.ContextWindowMetrics
+	if activeActor != nil {
+		if cw := activeActor.SnapshotLastContextWindow(); cw != nil {
+			latestContextWindow = cw.ToProto()
+			clampSnapshotCW(latestContextWindow)
+		}
+	}
+	if latestContextWindow == nil {
+		if cw, _ := p.hydrateColdContextWindow(ctx, snap.Session, nil, clampSnapshotCW); cw != nil {
+			latestContextWindow = cw.ToProto()
+		}
+	}
+
 	return &corev1.GetSessionSnapshotResponse{
 		DeliveryQueue:       p.deliverySnapshot(snap),
 		Recap:               snap.Recap,
@@ -1142,6 +1217,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		RightSideState:      snap.RightSideState,
 		Plans:               plans,
 		SessionTasks:        sessionTasks,
+		LatestContextWindow: latestContextWindow,
 	}, nil
 }
 

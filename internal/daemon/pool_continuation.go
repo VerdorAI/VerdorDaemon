@@ -1027,6 +1027,15 @@ func (p *DaemonCorePool) CommitContinuation(
 	p.continuationPreviews.DeleteBySession(sessionID)
 
 	// 13. 在 Actor 主循环内原子切换段/代次/驱动/镜像、按序广播并重放候选缓冲事件、异步回收源段旧句柄与旧 MCP Token。
+	var (
+		contStaticBaseline *ContextStaticBaseline
+		contSkillsInjected bool
+	)
+	if commitRes.UpdatedSession != nil {
+		b, inj := p.buildContextStaticBaselineForSession(dispatchCtx, *commitRes.UpdatedSession, "", "", 0, candHarness)
+		contStaticBaseline = &b
+		contSkillsInjected = inj
+	}
 	if swErr := actor.CommitContinuationSwitch(continuationCommitReq{
 		ctx:                dispatchCtx,
 		operationID:        opID,
@@ -1037,6 +1046,8 @@ func (p *DaemonCorePool) CommitContinuation(
 		updatedSession:     commitRes.UpdatedSession,
 		candHarness:        candHarness,
 		candMCPToken:       candMCPToken,
+		staticBaseline:     contStaticBaseline,
+		skillsInjected:     contSkillsInjected,
 		committedFrame:     committedFrame,
 		userTurnFrame:      userTurnFrame,
 		bufferedEvents:     awaitRes.bufferedEvents,
@@ -1735,6 +1746,7 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 	}
 
 	// 握手期间登记只读上下文，确保新目标在 session/new 回调 verdor-mcp-bridge 时可见。
+	effectiveProviderID := contracts.ResolveEffectiveProviderID(target.ProviderID, target.HarnessKind)
 	registeredOpening := false
 	p.mu.Lock()
 	if p.openingSessions == nil {
@@ -1749,6 +1761,7 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 			parentSessionID: srcRec.ParentSessionID,
 			subSessionDepth: srcRec.SubSessionDepth,
 			harnessKind:     target.HarnessKind,
+			providerID:      effectiveProviderID,
 		}
 		registeredOpening = true
 	}
@@ -1762,7 +1775,6 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 	}
 
 	p.prepareSessionSkills(ctx, srcRec.SessionID, srcRec.ProjectID, srcRec.WorkspaceRoot, projectionDir)
-	effectiveProviderID := contracts.ResolveEffectiveProviderID(target.ProviderID, target.HarnessKind)
 	isolationMode := p.resolveHarnessIsolationMode(ctx, target.HarnessKind, effectiveProviderID)
 
 	// 签发全新的会话级 MCP Bridge Token（源段旧令牌将在原子换段后精确吊销）。
@@ -1770,6 +1782,16 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 	if err != nil {
 		return nil, "", err
 	}
+	skillTools := p.skillToolRouter()
+	skillsSummary, _ := p.buildSessionSkillsSummaryForOpen(
+		ctx,
+		srcRec.SessionID,
+		srcRec.ProjectID,
+		srcRec.WorkspaceRoot,
+		target.HarnessKind,
+		mcpSpec != nil,
+		skillTools != nil,
+	)
 
 	var instruction contracts.InstructionSnapshot
 	if p.config != nil {
@@ -1796,6 +1818,8 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 		ModelID:                target.ModelID,
 		Instruction:            instruction,
 		RegisteredReposSummary: reposSummary,
+		SkillsSummary:          skillsSummary,
+		SkillTools:             skillTools,
 		ProposeRepoRename:      p.repoRenameTool(srcRec.SessionID, srcRec.ParentSessionID, target.HarnessKind),
 		SandboxAllowedPaths:    sandboxPaths,
 		PluginTools:            pluginTools,
@@ -1811,6 +1835,9 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 	if err != nil {
 		p.revokeMCPBridgeTokenIfMatch(srcRec.SessionID, mcpSpec)
 		return nil, "", err
+	}
+	if strings.TrimSpace(skillsSummary) != "" {
+		p.alignSessionSkillsBaseline(ctx, srcRec.SessionID)
 	}
 	mcpToken := ""
 	if mcpSpec != nil {

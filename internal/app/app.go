@@ -555,6 +555,8 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 						OriginEcosystem:  d.OriginEcosystem,
 						OriginScope:      d.OriginScope,
 						ReadonlyExternal: d.ReadonlyExternal,
+						IsBuiltin:        d.IsBuiltin,
+						HasAITools:       d.HasAITools,
 					})
 				}
 				return out, nil
@@ -579,6 +581,8 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 					OriginEcosystem:  d.OriginEcosystem,
 					OriginScope:      d.OriginScope,
 					ReadonlyExternal: d.ReadonlyExternal,
+					IsBuiltin:        d.IsBuiltin,
+					HasAITools:       d.HasAITools,
 				})
 			}
 			return out, nil
@@ -1747,6 +1751,18 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 			Executor: skillProv,
 		}); err != nil {
 			return nil, nil, err
+		}
+		if r.corePool != nil {
+			skillProv.SetSuppressedEcosystemLookup(r.corePool.SuppressedEcosystemForSession)
+			scopedSkills, ssErr := mcpbridge.NewScopedNativeRouter(mcpbridge.ScopedNativeRouterOptions{
+				Router:       router,
+				ProviderName: "skills",
+				AllowedNames: []string{mcpbridge.ToolNameListSkills, mcpbridge.ToolNameReadSkill},
+			})
+			if ssErr != nil {
+				return nil, nil, ssErr
+			}
+			r.corePool.SetSkillTools(scopedSkills)
 		}
 	}
 

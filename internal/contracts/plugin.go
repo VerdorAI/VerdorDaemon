@@ -293,12 +293,13 @@ type ExternalDiscoveryOverrideStore interface {
 
 // PluginToolSpec 描述由已授权插件暴露给 AI 调用的单个工具契约（限定名为 plugin__<id>__<tool>）。
 type PluginToolSpec struct {
-	PluginID         string // 所属插件 ID
-	ToolName         string // 插件内部声明的原始工具名
-	QualifiedName    string // 全局限定名称，格式为 plugin__<id>__<tool>
-	Description      string // 提供给模型理解的工具功能描述
-	RequiresApproval bool   // 标识调用该工具前是否必须触发 HITL 审批
-	InputSchemaJSON  string // 工具输入参数的 JSON Schema 文本
+	PluginID          string // 所属插件 ID
+	PluginDisplayName string // 所属插件语言无关展示名（如 "GitHub"，供上下文构成明细使用，design/0095）
+	ToolName          string // 插件内部声明的原始工具名
+	QualifiedName     string // 全局限定名称，格式为 plugin__<id>__<tool>
+	Description       string // 提供给模型理解的工具功能描述
+	RequiresApproval  bool   // 标识调用该工具前是否必须触发 HITL 审批
+	InputSchemaJSON   string // 工具输入参数的 JSON Schema 文本
 }
 
 // PluginToolRuntime 使执行引擎驱动与 SessionActor 无需直接导入 internal/plugin 即可发现并执行已授权插件工具。

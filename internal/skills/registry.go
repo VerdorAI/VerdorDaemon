@@ -17,8 +17,10 @@ import (
 
 // 编译期接口一致性断言。
 var (
-	_ contracts.SkillRegistry      = (*Registry)(nil)
-	_ contracts.SkillContentReader = (*Registry)(nil)
+	_ contracts.SkillRegistry              = (*Registry)(nil)
+	_ contracts.SkillContentReader         = (*Registry)(nil)
+	_ contracts.SessionSkillSummaryBuilder = (*Registry)(nil)
+	_ contracts.VisibleSessionSkillsLister = (*Registry)(nil)
 )
 
 // ==============================
@@ -53,13 +55,16 @@ type cachedProjectDiscovery struct {
 }
 
 type sessionSkillEntry struct {
-	projectID           string
-	workspaceRoot       string
-	enabledOverride     map[string]struct{}
-	disabledOverride    map[string]struct{}
-	resolved            map[string]contracts.SkillRecord
-	baselineInitialized bool
-	baselineEnabled     map[string]contracts.SkillRecord
+	projectID            string
+	workspaceRoot        string
+	enabledOverride      map[string]struct{}
+	disabledOverride     map[string]struct{}
+	resolved             map[string]contracts.SkillRecord
+	resolvedGlobalEpoch  uint64
+	resolvedProjectEpoch uint64
+	resolvedEpochSet     bool
+	baselineInitialized  bool
+	baselineEnabled      map[string]contracts.SkillRecord
 }
 
 // NewRegistry 创建并发安全的动态技能注册表实例。
@@ -259,6 +264,8 @@ func (r *Registry) Discover(ctx context.Context, workspaceRoot, projectID string
 		marketID := strings.TrimSpace(src.MarketID)
 		for _, rec := range plugSkills {
 			rec.SourcePluginID = pluginID
+			rec.SourcePluginBuiltin = src.IsBuiltin
+			rec.SourcePluginHasAITools = src.HasAITools
 			rec.SourceMarketID = marketID
 			// 插件侧的审批与启停已由 PluginBroker 统一门禁控制，此处仅保留来源元数据并标记为生效。
 			rec.DiscoveryApprovalState = contracts.DiscoveryApprovalActive
@@ -362,6 +369,7 @@ func (r *Registry) ResolveSessionSkills(ctx context.Context, sessionID, projectI
 	}
 
 	effProjectID, effWorkspaceRoot := r.resolveSessionContextHint(sessionID, projectID, workspaceRoot)
+	startGlobal, startProj := r.snapshotEpochs(effProjectID)
 	discovered, err := r.Discover(ctx, effWorkspaceRoot, effProjectID)
 	if err != nil {
 		return nil, err
@@ -386,6 +394,9 @@ func (r *Registry) ResolveSessionSkills(ctx context.Context, sessionID, projectI
 
 	resolvedList, resolvedMap, enabledMap := applySessionOverrides(discovered, entry.enabledOverride, entry.disabledOverride)
 	entry.resolved = resolvedMap
+	entry.resolvedGlobalEpoch = startGlobal
+	entry.resolvedProjectEpoch = startProj
+	entry.resolvedEpochSet = true
 	if !entry.baselineInitialized {
 		entry.baselineEnabled = copySkillMap(enabledMap)
 		entry.baselineInitialized = true
@@ -418,6 +429,7 @@ func (r *Registry) UpdateSessionSkills(
 	workspaceRoot = strings.TrimSpace(workspaceRoot)
 	effProjectID, effWorkspaceRoot := r.resolveSessionContextHint(sessionID, projectID, workspaceRoot)
 
+	startGlobal, startProj := r.snapshotEpochs(effProjectID)
 	discovered, err := r.Discover(ctx, effWorkspaceRoot, effProjectID)
 	if err != nil {
 		return nil, err
@@ -453,6 +465,9 @@ func (r *Registry) UpdateSessionSkills(
 
 	resolvedList, resolvedMap, _ := applySessionOverrides(discovered, entry.enabledOverride, entry.disabledOverride)
 	entry.resolved = resolvedMap
+	entry.resolvedGlobalEpoch = startGlobal
+	entry.resolvedProjectEpoch = startProj
+	entry.resolvedEpochSet = true
 	return filterEnabledSkills(resolvedList), nil
 }
 
@@ -616,6 +631,10 @@ func (r *Registry) ReadSkill(ctx context.Context, sessionID, name, resourcePath 
 		return nil, err
 	}
 
+	if err := r.refreshSessionEntryIfStale(ctx, sessionID); err != nil {
+		return nil, err
+	}
+
 	r.mu.RLock()
 	entry, ok := r.sessions[sessionID]
 	var rec contracts.SkillRecord
@@ -698,6 +717,7 @@ func (r *Registry) ReadDiscoveredSkill(
 }
 
 // PeekSessionDelta 只读计算指定会话自上次消费以来的 Skill 增删差集，不推进基线。
+// 若期间发生全局或项目级缓存失效（如聊中启用内置插件），自动刷新 entry.resolved 而保留原基线（design/0095）。
 func (r *Registry) PeekSessionDelta(ctx context.Context, sessionID string) (*contracts.SessionSkillDelta, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -706,6 +726,10 @@ func (r *Registry) PeekSessionDelta(ctx context.Context, sessionID string) (*con
 	if sessionID == "" {
 		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
+	if err := r.refreshSessionEntryIfStale(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	suppressedEco := r.sessionSuppressedEcosystem(ctx, sessionID)
 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -714,12 +738,13 @@ func (r *Registry) PeekSessionDelta(ctx context.Context, sessionID string) (*con
 	if !ok || !entry.baselineInitialized {
 		return &contracts.SessionSkillDelta{}, nil
 	}
-	delta, _ := computeSessionSkillDelta(entry)
+	delta, _ := computeSessionSkillDelta(entry, suppressedEco)
 	return delta, nil
 }
 
 // ConsumeSessionDelta 原子计算并返回指定会话自上次消费以来的 Skill 增删差集，
 // 随后将基线推进到当前最新启用快照。
+// 若期间发生全局或项目级缓存失效，自动刷新 entry.resolved 后再计算差集并推进基线（design/0095）。
 func (r *Registry) ConsumeSessionDelta(ctx context.Context, sessionID string) (*contracts.SessionSkillDelta, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -729,6 +754,10 @@ func (r *Registry) ConsumeSessionDelta(ctx context.Context, sessionID string) (*
 	if sessionID == "" {
 		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
+	if err := r.refreshSessionEntryIfStale(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	suppressedEco := r.sessionSuppressedEcosystem(ctx, sessionID)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -738,9 +767,87 @@ func (r *Registry) ConsumeSessionDelta(ctx context.Context, sessionID string) (*
 		return &contracts.SessionSkillDelta{}, nil
 	}
 
-	delta, currentEnabled := computeSessionSkillDelta(entry)
+	delta, currentEnabled := computeSessionSkillDelta(entry, suppressedEco)
 	entry.baselineEnabled = copySkillMap(currentEnabled)
 	return delta, nil
+}
+
+// AlignSessionBaseline 将指定会话的通道 B 差集基线对齐到当前最新生效技能快照（design/0095）。
+// 专供延迟激活或首次建会成功将 SkillsSummary 写入 SystemPrompt 后调用，避免首轮与通道 B 重复推送。
+func (r *Registry) AlignSessionBaseline(ctx context.Context, sessionID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+	if err := r.refreshSessionEntryIfStale(ctx, sessionID); err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	entry, ok := r.sessions[sessionID]
+	if !ok {
+		return nil
+	}
+	currentEnabled := make(map[string]contracts.SkillRecord, len(entry.resolved))
+	for name, rec := range entry.resolved {
+		if rec.Enabled {
+			currentEnabled[name] = rec
+		}
+	}
+	entry.baselineEnabled = copySkillMap(currentEnabled)
+	entry.baselineInitialized = true
+	return nil
+}
+
+// CloneSessionOverrides 将父会话的显式技能启用/禁用开关覆写克隆至子会话（design/0095）。
+// 仅克隆显式开关（enabledOverride / disabledOverride），不拷贝父挂载仓上下文，确保子会话挂载仓技能仍由自身 projectID 严格隔离。
+func (r *Registry) CloneSessionOverrides(parentSessionID, childSessionID string) {
+	parentID := strings.TrimSpace(parentSessionID)
+	childID := strings.TrimSpace(childSessionID)
+	if parentID == "" || childID == "" || parentID == childID {
+		return
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	parent, ok := r.sessions[parentID]
+	if !ok || parent == nil {
+		return
+	}
+	child := r.getOrCreateSessionLocked(childID)
+	for name := range parent.enabledOverride {
+		delete(child.disabledOverride, name)
+		child.enabledOverride[name] = struct{}{}
+	}
+	for name := range parent.disabledOverride {
+		delete(child.enabledOverride, name)
+		child.disabledOverride[name] = struct{}{}
+	}
+	// 若子会话之前已经解析过，标记代次过期以便下次读取/解析即时应用新开关。
+	if len(child.resolved) > 0 {
+		child.resolvedEpochSet = false
+	}
+}
+
+// ListVisibleSessionSkills 实现 [contracts.VisibleSessionSkillsLister]，返回指定会话当前启用且扣除
+// passthrough 同生态抑制后的可见技能列表（保证 verdor_list_skills 与 SkillsSummary 口径 100% 一致，design/0095）。
+func (r *Registry) ListVisibleSessionSkills(ctx context.Context, sessionID, projectID, workspaceRoot string) ([]contracts.SkillRecord, error) {
+	resolved, err := r.ResolveSessionSkills(ctx, sessionID, projectID, workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	active := filterEnabledSkills(resolved)
+	suppressedEco := r.sessionSuppressedEcosystem(ctx, sessionID)
+	return filterSuppressedEcosystemSkills(active, suppressedEco), nil
 }
 
 // InvalidateProject 使指定虚拟项目的挂载技能发现缓存失效并递增代次；传空串时清空全部项目缓存。
@@ -1172,23 +1279,91 @@ func openTrustedSkillRoot(rec contracts.SkillRecord) (*os.Root, func(), error) {
 	}, nil
 }
 
-func computeSessionSkillDelta(entry *sessionSkillEntry) (*contracts.SessionSkillDelta, map[string]contracts.SkillRecord) {
+func (r *Registry) snapshotEpochs(projectID string) (uint64, uint64) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if projectID == "" {
+		return r.globalEpoch, 0
+	}
+	return r.globalEpoch, r.projectEpoch[projectID]
+}
+
+// refreshSessionEntryIfStale 检查目标会话的解析快照是否因全局或项目级缓存失效（如聊中启停插件）而过期；
+// 若已过期则在锁外重新执行 Discover，并在锁内刷新 entry.resolved 与代次，同时严禁覆盖既有 baselineEnabled（design/0095）。
+func (r *Registry) refreshSessionEntryIfStale(ctx context.Context, sessionID string) error {
+	r.mu.RLock()
+	entry, ok := r.sessions[sessionID]
+	if !ok || entry == nil {
+		r.mu.RUnlock()
+		return nil
+	}
+	curGlobal := r.globalEpoch
+	curProj := uint64(0)
+	if entry.projectID != "" {
+		curProj = r.projectEpoch[entry.projectID]
+	}
+	stale := !entry.resolvedEpochSet ||
+		entry.resolvedGlobalEpoch != curGlobal ||
+		(entry.projectID != "" && entry.resolvedProjectEpoch != curProj)
+	projID := entry.projectID
+	wsRoot := entry.workspaceRoot
+	r.mu.RUnlock()
+
+	if !stale {
+		return nil
+	}
+	discovered, err := r.Discover(ctx, wsRoot, projID)
+	if err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry, ok = r.sessions[sessionID]
+	if !ok || entry == nil {
+		return nil
+	}
+	_, resolvedMap, _ := applySessionOverrides(discovered, entry.enabledOverride, entry.disabledOverride)
+	entry.resolved = resolvedMap
+	entry.resolvedGlobalEpoch = curGlobal
+	entry.resolvedProjectEpoch = curProj
+	entry.resolvedEpochSet = true
+	return nil
+}
+
+func computeSessionSkillDelta(entry *sessionSkillEntry, suppressedEco string) (*contracts.SessionSkillDelta, map[string]contracts.SkillRecord) {
+	sup := strings.ToLower(strings.TrimSpace(suppressedEco))
+	isSuppressed := func(rec contracts.SkillRecord) bool {
+		return sup != "" && rec.ReadonlyExternal && strings.EqualFold(strings.TrimSpace(rec.OriginEcosystem), sup)
+	}
+
 	currentEnabled := make(map[string]contracts.SkillRecord, len(entry.resolved))
+	visibleCurrent := make(map[string]contracts.SkillRecord, len(entry.resolved))
 	for name, rec := range entry.resolved {
 		if rec.Enabled {
 			currentEnabled[name] = rec
+			if !isSuppressed(rec) {
+				visibleCurrent[name] = rec
+			}
+		}
+	}
+
+	visibleBaseline := make(map[string]contracts.SkillRecord, len(entry.baselineEnabled))
+	for name, rec := range entry.baselineEnabled {
+		if !isSuppressed(rec) {
+			visibleBaseline[name] = rec
 		}
 	}
 
 	var added []contracts.SkillRecord
-	for name, rec := range currentEnabled {
-		if _, existed := entry.baselineEnabled[name]; !existed {
+	for name, rec := range visibleCurrent {
+		if _, existed := visibleBaseline[name]; !existed {
 			added = append(added, rec)
 		}
 	}
 	var removed []string
-	for name := range entry.baselineEnabled {
-		if _, exists := currentEnabled[name]; !exists {
+	for name := range visibleBaseline {
+		if _, exists := visibleCurrent[name]; !exists {
 			removed = append(removed, name)
 		}
 	}
@@ -1201,7 +1376,7 @@ func computeSessionSkillDelta(entry *sessionSkillEntry) (*contracts.SessionSkill
 	return &contracts.SessionSkillDelta{
 		Added:        added,
 		Removed:      removed,
-		TotalEnabled: len(currentEnabled),
+		TotalEnabled: len(visibleCurrent),
 	}, currentEnabled
 }
 
@@ -1210,13 +1385,16 @@ func cloneSessionSkillEntry(src *sessionSkillEntry) *sessionSkillEntry {
 		return nil
 	}
 	dst := &sessionSkillEntry{
-		projectID:           src.projectID,
-		workspaceRoot:       src.workspaceRoot,
-		enabledOverride:     make(map[string]struct{}, len(src.enabledOverride)),
-		disabledOverride:    make(map[string]struct{}, len(src.disabledOverride)),
-		resolved:            copySkillMap(src.resolved),
-		baselineInitialized: src.baselineInitialized,
-		baselineEnabled:     copySkillMap(src.baselineEnabled),
+		projectID:            src.projectID,
+		workspaceRoot:        src.workspaceRoot,
+		enabledOverride:      make(map[string]struct{}, len(src.enabledOverride)),
+		disabledOverride:     make(map[string]struct{}, len(src.disabledOverride)),
+		resolved:             copySkillMap(src.resolved),
+		resolvedGlobalEpoch:  src.resolvedGlobalEpoch,
+		resolvedProjectEpoch: src.resolvedProjectEpoch,
+		resolvedEpochSet:     src.resolvedEpochSet,
+		baselineInitialized:  src.baselineInitialized,
+		baselineEnabled:      copySkillMap(src.baselineEnabled),
 	}
 	for k := range src.enabledOverride {
 		dst.enabledOverride[k] = struct{}{}

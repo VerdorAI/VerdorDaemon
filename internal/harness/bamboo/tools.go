@@ -60,6 +60,26 @@ func buildSessionToolsWithTracker(opts contracts.OpenSessionOptions, tracker *to
 		})
 	}
 
+	if opts.SkillTools != nil {
+		if defs, err := opts.SkillTools.ListTools(context.Background(), opts.SessionID); err == nil {
+			for _, def := range defs {
+				maxChars := 120000
+				if def.Name == "verdor_read_skill" {
+					// 覆盖 contracts.MaxSkillReadBytes (256 KiB) + JSON 封装开销（design/0095）。
+					maxChars = 270000
+				}
+				tools = append(tools, &nativeBridgeTool{
+					def:                def,
+					router:             opts.SkillTools,
+					sessionID:          opts.SessionID,
+					readOnly:           nativetool.IsReadOnlyBuiltin(def.Name),
+					maxResultSizeChars: maxChars,
+					tracker:            tracker,
+				})
+			}
+		}
+	}
+
 	if opts.ArtifactTools != nil {
 		if defs, err := opts.ArtifactTools.ListTools(context.Background(), opts.SessionID); err == nil {
 			for _, def := range defs {
@@ -526,11 +546,12 @@ func (t *pluginBridgeTool) Execute(ctx context.Context, input json.RawMessage) (
 // nativeBridgeTool 将经 ScopedNativeRouter 包装的统一 [contracts.MCPToolRouter] 暴露工具桥接为
 // 内生 Bamboo [bambootool.Tool]，并在调用前原子弹出真 L0 ToolCallID 透传至 Router 观测旁路。
 type nativeBridgeTool struct {
-	def       contracts.MCPToolDefinition
-	router    contracts.MCPToolRouter
-	sessionID string
-	readOnly  bool
-	tracker   *toolTrackingBambooClient
+	def                contracts.MCPToolDefinition
+	router             contracts.MCPToolRouter
+	sessionID          string
+	readOnly           bool
+	maxResultSizeChars int
+	tracker            *toolTrackingBambooClient
 }
 
 var (
@@ -552,11 +573,15 @@ func (t *nativeBridgeTool) Info() bambootool.ToolInfo {
 			schema.Type = "object"
 		}
 	}
+	maxChars := t.maxResultSizeChars
+	if maxChars <= 0 {
+		maxChars = 120000
+	}
 	return bambootool.ToolInfo{
 		Name:               t.def.Name,
 		Description:        t.def.Description,
 		Parameters:         schema,
-		MaxResultSizeChars: 120000,
+		MaxResultSizeChars: maxChars,
 	}
 }
 
@@ -650,6 +675,39 @@ func (t *updateStepsTool) Execute(_ context.Context, input json.RawMessage) (*ba
 		t.onUpdate(snap)
 	}
 	return &bambootool.ToolResult{Content: "OK"}, nil
+}
+
+func bambooToolsToInventory(tools []bambootool.Tool) []contracts.SessionToolInventoryItem {
+	if len(tools) == 0 {
+		return nil
+	}
+	out := make([]contracts.SessionToolInventoryItem, 0, len(tools))
+	for _, t := range tools {
+		if t == nil {
+			continue
+		}
+		info := t.Info()
+		schemaBytes, _ := json.Marshal(info.Parameters)
+		schemaJSON := string(schemaBytes)
+		if strings.TrimSpace(schemaJSON) == "" || schemaJSON == "null" {
+			schemaJSON = `{"type":"object"}`
+		}
+		item := contracts.SessionToolInventoryItem{
+			Name:            info.Name,
+			SourceKind:      "builtin",
+			SourceID:        "bamboo",
+			Description:     info.Description,
+			InputSchemaJSON: schemaJSON,
+			AlwaysLoaded:    true,
+		}
+		if pb, ok := t.(*pluginBridgeTool); ok {
+			item.SourceKind = "plugin"
+			item.SourceID = strings.TrimSpace(pb.spec.PluginID)
+			item.DisplayName = utility.FirstNonBlank(pb.spec.PluginDisplayName, pb.spec.PluginID)
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func sanitizeRelativePath(raw string) string {

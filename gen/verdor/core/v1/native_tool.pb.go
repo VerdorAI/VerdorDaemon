@@ -1287,6 +1287,7 @@ type SkillToolDetail struct {
 	Action        string                 `protobuf:"bytes,1,opt,name=action,proto3" json:"action,omitempty"`
 	SkillName     string                 `protobuf:"bytes,2,opt,name=skill_name,json=skillName,proto3" json:"skill_name,omitempty"`
 	SkillCount    uint32                 `protobuf:"varint,3,opt,name=skill_count,json=skillCount,proto3" json:"skill_count,omitempty"`
+	ContentBytes  uint64                 `protobuf:"varint,4,opt,name=content_bytes,json=contentBytes,proto3" json:"content_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1338,6 +1339,13 @@ func (x *SkillToolDetail) GetSkillName() string {
 func (x *SkillToolDetail) GetSkillCount() uint32 {
 	if x != nil {
 		return x.SkillCount
+	}
+	return 0
+}
+
+func (x *SkillToolDetail) GetContentBytes() uint64 {
+	if x != nil {
+		return x.ContentBytes
 	}
 	return 0
 }
@@ -1921,13 +1929,14 @@ const file_verdor_core_v1_native_tool_proto_rawDesc = "" +
 	"\x05title\x18\x03 \x01(\tR\x05title\x12\x15\n" +
 	"\x06run_id\x18\x04 \x01(\tR\x05runId\x12\x16\n" +
 	"\x06status\x18\x05 \x01(\tR\x06status\x12!\n" +
-	"\ftrigger_kind\x18\x06 \x01(\tR\vtriggerKind\"i\n" +
+	"\ftrigger_kind\x18\x06 \x01(\tR\vtriggerKind\"\x8e\x01\n" +
 	"\x0fSkillToolDetail\x12\x16\n" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x12\x1d\n" +
 	"\n" +
 	"skill_name\x18\x02 \x01(\tR\tskillName\x12\x1f\n" +
 	"\vskill_count\x18\x03 \x01(\rR\n" +
-	"skillCount\"\xb9\x01\n" +
+	"skillCount\x12#\n" +
+	"\rcontent_bytes\x18\x04 \x01(\x04R\fcontentBytes\"\xb9\x01\n" +
 	"\x15SessionMetaToolDetail\x12\x16\n" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x12\x1b\n" +
 	"\ttag_names\x18\x02 \x03(\tR\btagNames\x12#\n" +

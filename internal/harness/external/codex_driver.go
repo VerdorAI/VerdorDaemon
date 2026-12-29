@@ -516,7 +516,11 @@ func (d *CodexDriver) Open(
 			initialThought = norm
 		}
 	}
-	devInstr := composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary)
+	skillsSummary := ""
+	if opts.MCPBridge != nil {
+		skillsSummary = opts.SkillsSummary
+	}
+	devInstr := composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary, skillsSummary)
 
 	var threadRaw json.RawMessage
 	if extID := strings.TrimSpace(opts.ExternalSessionID); extID != "" {
@@ -579,6 +583,7 @@ func (d *CodexDriver) Open(
 		CurrentMode:     verdorMode,
 		SkillIsolation:  isoMode == contracts.HarnessIsolationModeVerdorManaged,
 		MCPOverride:     isoProfile != nil && isoProfile.SupportsMCPOverrid,
+		HasMCPBridge:    opts.MCPBridge != nil,
 		PromoteAfter:    resolveBGTrackPromoteAfter(opts, cfg),
 	})
 	conn.attachThread(threadID, sess)

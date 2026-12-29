@@ -37,6 +37,8 @@ var (
 	_ contracts.SubagentControllableSession   = (*acpSession)(nil)
 	_ contracts.DecisionReplyPreflightSession = (*acpSession)(nil)
 	_ contracts.PlanSyncableSession           = (*acpSession)(nil)
+	_ contracts.PostCompactReminderSession    = (*acpSession)(nil)
+	_ contracts.ContextInventorySession       = (*acpSession)(nil)
 )
 
 type trackedToolCall struct {
@@ -127,10 +129,13 @@ type acpSession struct {
 	rollbackStratOnce      sync.Once                       // 缓存稳定回退策略实例，避免重复 SetStrategy 误判策略变更（BUG 0197）
 	rollbackStrat          *acpRollbackStrategy            // 绑定到本会话的唯一回退策略对象
 	prefork                acpPreForkState                 // 空闲期后台异步预分叉、超时防孤儿与体积/耗时熔断状态（BUG 0197）
-	mcpServers             []acp.McpServer                 // 建会期下发的 MCP Server 列表（回退/重做重绑时原样透传）
-	addDirs                []string                        // 建会期下发的附加目录列表（回退/重做重绑时原样透传）
-	sysPrompt              *acp.SystemPrompt               // 建会期下发的系统提示词配置（回退/重做重绑时原样透传）
-	initialAddDirsFP       string                          // 建会期下发的附加目录规范指纹，用于动态挂载重连判定
+	mcpServers                    []acp.McpServer                 // 建会期下发的 MCP Server 列表（回退/重做重绑时原样透传）
+	addDirs                       []string                        // 建会期下发的附加目录列表（回退/重做重绑时原样透传）
+	sysPrompt                     *acp.SystemPrompt               // 建会期下发的 Tier A 标准系统提示词配置（回退/重做重绑时原样透传）
+	sysPromptMeta                 acp.Meta                        // 建会期下发的 Tier B Antigravity _meta 系统提示词载荷（回退/重做/分叉/恢复 5 处全透传，design/0095）
+	fallbackSystemPrompt          string                          // Tier C 只读系统指令母本（供首轮 /undo 重建空会话时无损恢复，design/0095）
+	compactSkillReminder          string                          // Tier C 压缩后下轮前置注入的极简技能重锚提醒（<= 256 字节，design/0095）
+	initialAddDirsFP              string                          // 建会期下发的附加目录规范指纹，用于动态挂载重连判定
 	autoApprovePermissions bool                            // 启动时是否开启 YOLO 全自动免审批模式
 	restartOnModeSwitch    bool                            // 切入/切出 YOLO 或不可热切权限模式时是否要求通过安全边界重启同会话生效
 
@@ -155,8 +160,9 @@ type acpSession struct {
 	activeTurn              *activeTurnState                            // 当前正在执行的活跃回合状态；空闲时为 nil
 	bufferedFlush           []contracts.CanonicalEvent                  // 热交接屏障解锁后待按严格 FIFO 顺序排空的主线事件缓冲
 	flushingBuffered        bool                                        // 标记是否存在正在顺序排空 bufferedFlush 的协程，确保新事件严禁插队
-	lastContextWindow       *contracts.ContextWindowSnapshot            // 最近一次由代理上报的真实上下文窗口占用快照
-	pendingSystemPrompt     string                                      // 代理不支持 SessionCapabilities.SystemPrompt 时，留待首轮前导注入的系统指令
+	lastContextWindow             *contracts.ContextWindowSnapshot            // 最近一次由代理上报的真实上下文窗口占用快照
+	pendingSystemPrompt           string                                      // 代理不支持原生 SystemPrompt（Tier C）时，留待首轮前导注入的系统指令
+	needsPostCompactSkillReminder bool                                        // Tier C 会话上下文压缩后置位，下一轮 StartTurn 前置注入 compactSkillReminder 并复位（design/0095）
 	configOptions           []*corev1.SessionConfigOption               // 会话握手及运行中最新水合的动态配置项列表
 	availableModes          []acp.SessionMode                           // 握手阶段 ACP 返回的可用模式集合
 	currentMode             string                                      // 当前 ACP 会话模式标识
@@ -226,6 +232,35 @@ func (s *acpSession) ExternalSessionID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.externalSessionID
+}
+
+// MarkCompactedReminder 实现 [contracts.PostCompactReminderSession]，在上下文压缩完成后为无原生
+// SystemPrompt 能力的 Tier C 会话置位压缩重锚标记，下一轮 StartTurn 前置注入极简技能提醒并自动复位（design/0095）。
+func (s *acpSession) MarkCompactedReminder() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sysPrompt == nil && len(s.sysPromptMeta) == 0 && strings.TrimSpace(s.compactSkillReminder) != "" {
+		s.needsPostCompactSkillReminder = true
+	}
+}
+
+// ExposesMCPTools 实现 [contracts.ContextInventorySession]，报告当前 ACP 会话是否真实挂载了 MCP 服务。
+func (s *acpSession) ExposesMCPTools() bool {
+	return s != nil && len(s.mcpServers) > 0
+}
+
+// ToolSchemaLoadMode 实现 [contracts.ContextInventorySession]，区分 Antigravity LAZY 与通用 ACP EAGER 模式（design/0095）。
+func (s *acpSession) ToolSchemaLoadMode() corev1.ToolSchemaLoadMode {
+	if !s.ExposesMCPTools() {
+		return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_UNSPECIFIED
+	}
+	if s.kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY {
+		return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_LAZY
+	}
+	return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_EAGER
 }
 
 // ConfigOptions 实现 [contracts.ConfigOptionsSession]，返回当前会话动态配置项列表的深拷贝。
@@ -561,6 +596,11 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 	}
 	fallbackSysPrompt := s.pendingSystemPrompt
 	s.pendingSystemPrompt = ""
+	compactReminder := ""
+	if fallbackSysPrompt == "" && s.needsPostCompactSkillReminder && s.sysPrompt == nil && len(s.sysPromptMeta) == 0 {
+		compactReminder = s.compactSkillReminder
+	}
+	s.needsPostCompactSkillReminder = false
 	s.mu.Unlock()
 
 	pt, _ := s.ensurePlanTrackers()
@@ -568,6 +608,12 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 
 	if fallbackSysPrompt != "" {
 		preamble := acp.TextBlock("<system_instructions>\n" + fallbackSysPrompt + "\n</system_instructions>")
+		blocks = append([]acp.ContentBlock{preamble}, blocks...)
+		if len(imageFallbackBlocks) > 0 {
+			imageFallbackBlocks = append([]acp.ContentBlock{preamble}, imageFallbackBlocks...)
+		}
+	} else if compactReminder != "" {
+		preamble := acp.TextBlock(compactReminder)
 		blocks = append([]acp.ContentBlock{preamble}, blocks...)
 		if len(imageFallbackBlocks) > 0 {
 			imageFallbackBlocks = append([]acp.ContentBlock{preamble}, imageFallbackBlocks...)

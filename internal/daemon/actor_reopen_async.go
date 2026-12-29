@@ -67,6 +67,8 @@ type reopenHarnessResult struct {
 	savedMode       string
 	savedModel      string
 	savedEffort     string
+	staticBaseline  *ContextStaticBaseline
+	skillsInjected  bool
 	err             error
 }
 
@@ -224,6 +226,15 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 		reopenProxySeq := a.proxyRefreshSeq.Load()
 		reopenCtx, reopenCancel := a.contextWithStop(defaultReopenHarnessTimeout)
 		newHarness, newToken, err := reopenFn(reopenCtx, recSnapshot, reopenOpts)
+		var (
+			staticBaseline *ContextStaticBaseline
+			skillsInjected bool
+		)
+		if err == nil && newHarness != nil && a.onBuildStaticBaseline != nil {
+			b, inj := a.onBuildStaticBaseline(reopenCtx, recSnapshot, newHarness)
+			staticBaseline = &b
+			skillsInjected = inj
+		}
 		reopenCancel()
 
 		res := reopenHarnessResult{
@@ -237,6 +248,8 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 			savedMode:       savedMode,
 			savedModel:      savedModel,
 			savedEffort:     savedEffort,
+			staticBaseline:  staticBaseline,
+			skillsInjected:  skillsInjected,
 			err:             err,
 		}
 		select {
@@ -306,6 +319,7 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 
 	a.setHarness(res.harness)
 	a.activeMCPToken = res.mcpToken
+	a.applyStaticBaselineLocked(res.staticBaseline, res.skillsInjected)
 	// 若本次异步重建是在最新代理变更之后拉起的新进程，则清零陈旧的 hibernateAfterTurn 避免无谓二次休眠；
 	// 若重建期间又发生了新的代理变更，则保留 hibernateAfterTurn=true。
 	if a.proxyRefreshSeq.Load() == res.proxyRefreshSeq {

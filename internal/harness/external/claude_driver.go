@@ -367,7 +367,11 @@ func (d *ClaudeCodeDriver) Open(
 		parseListOption(configOption(cfg, "add_dir")),
 		parseListOption(optionValue(opts.HarnessOptions, "add_dir")),
 	)
-	effectiveSysPrompt := composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary)
+	skillsSummary := ""
+	if opts.MCPBridge != nil {
+		skillsSummary = opts.SkillsSummary
+	}
+	effectiveSysPrompt := composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary, skillsSummary)
 
 	extSessionID := strings.TrimSpace(opts.ExternalSessionID)
 	resumeMode := extSessionID != ""

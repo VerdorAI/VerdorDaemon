@@ -104,16 +104,169 @@ func (u UsageTotals) ToProto() *corev1.UsageMetrics {
 	}
 }
 
+// ContextBreakdownSubItem 描述上下文窗口单个一级分类下的有界二级构成明细（design/0095）。
+//
+// 多语言解耦约定：Label 仅存放语言无关专有名词（如 "verdor-github-help"、"GitHub"、"stitch"），
+// 严禁写入中英文结构性文案；所有结构性名称由客户端按 Kind 与计数走 i18n 渲染。
+type ContextBreakdownSubItem struct {
+	Key         string `json:"key"`                    // 稳定机器键（如 "skill:verdor-github-help" / "plugin:verdor-github" / "mcp:stitch"）
+	Label       string `json:"label,omitempty"`        // 仅放语言无关专有名词（结构性名称留空由客户端按 kind 翻译）
+	Kind        string `json:"kind"`                   // 结构性分类键（instruction/repos/env_preamble/skill_index/skill_delta/skill_body/builtin_tools/plugin_tools/external_mcp/messages/summary/tool_output/tool_input/reasoning/other）
+	Tokens      uint64 `json:"tokens"`                 // 该二级细项估算或校准后的 Token 占用
+	ItemCount   uint32 `json:"item_count,omitempty"`   // 汇总条目总数（如工具数、消息数）
+	ActiveCount uint32 `json:"active_count,omitempty"` // 激活/已读条目数（如 Lazy 已激活工具数、已读技能数）
+}
+
+// ToProto 将 ContextBreakdownSubItem 转换为 Protobuf 线协议结构。
+func (s ContextBreakdownSubItem) ToProto() *corev1.ContextBreakdownSubItem {
+	return &corev1.ContextBreakdownSubItem{
+		Key:         s.Key,
+		Label:       s.Label,
+		Kind:        s.Kind,
+		Tokens:      s.Tokens,
+		ItemCount:   s.ItemCount,
+		ActiveCount: s.ActiveCount,
+	}
+}
+
+// ContextCategoryBreakdown 描述六大互斥一级上下文分类中的单个分类及其 Top 8 + other 二级明细（design/0095）。
+type ContextCategoryBreakdown struct {
+	Category     corev1.ContextCategory    `json:"category"`                 // 一级分类枚举（1..6）
+	Tokens       uint64                    `json:"tokens"`                   // 校准后该分类占据的 Token 数
+	Estimated    bool                      `json:"estimated,omitempty"`      // 标记该分类是否基于启发式估算而非精确分词
+	ToolLoadMode corev1.ToolSchemaLoadMode `json:"tool_load_mode,omitempty"` // 仅 TOOLS_AND_MCP 使用：EAGER 或 LAZY
+	ItemCount    uint32                    `json:"item_count,omitempty"`     // 该分类下的总条目数
+	ActiveCount  uint32                    `json:"active_count,omitempty"`   // 该分类下的激活/已读条目数
+	SubItems     []ContextBreakdownSubItem `json:"sub_items,omitempty"`      // Top 8 + optional "other" 二级构成明细
+}
+
+// ToProto 将 ContextCategoryBreakdown 转换为 Protobuf 线协议结构。
+func (c ContextCategoryBreakdown) ToProto() *corev1.ContextCategoryBreakdown {
+	out := &corev1.ContextCategoryBreakdown{
+		Category:     c.Category,
+		Tokens:       c.Tokens,
+		Estimated:    c.Estimated,
+		ToolLoadMode: c.ToolLoadMode,
+		ItemCount:    c.ItemCount,
+		ActiveCount:  c.ActiveCount,
+	}
+	if len(c.SubItems) > 0 {
+		out.SubItems = make([]*corev1.ContextBreakdownSubItem, len(c.SubItems))
+		for i, sub := range c.SubItems {
+			out.SubItems[i] = sub.ToProto()
+		}
+	}
+	return out
+}
+
+// Clone 返回 ContextCategoryBreakdown 的深拷贝。
+func (c ContextCategoryBreakdown) Clone() ContextCategoryBreakdown {
+	cp := c
+	if len(c.SubItems) > 0 {
+		cp.SubItems = append([]ContextBreakdownSubItem(nil), c.SubItems...)
+	}
+	return cp
+}
+
+// ContextCompositionBreakdown 描述当前生效上下文窗口的六大分类守恒构成快照（design/0095）。
+type ContextCompositionBreakdown struct {
+	Mode                corev1.ContextBreakdownMode `json:"mode"`                           // 计量与校准模式
+	AnchoredTotalTokens uint64                      `json:"anchored_total_tokens"`          // 守恒锚定总水位 U（ESTIMATED_ONLY 时等于预估和）
+	RawEstimatedTokens  uint64                      `json:"raw_estimated_tokens,omitempty"` // 校准前前五类原始估算总和 S
+	Categories          []ContextCategoryBreakdown  `json:"categories,omitempty"`           // 固定顺序的六大分类明细
+}
+
+// ToProto 将 ContextCompositionBreakdown 转换为 Protobuf 线协议结构；接收器为 nil 时返回 nil。
+func (b *ContextCompositionBreakdown) ToProto() *corev1.ContextCompositionBreakdown {
+	if b == nil {
+		return nil
+	}
+	out := &corev1.ContextCompositionBreakdown{
+		Mode:                b.Mode,
+		AnchoredTotalTokens: b.AnchoredTotalTokens,
+		RawEstimatedTokens:  b.RawEstimatedTokens,
+	}
+	if len(b.Categories) > 0 {
+		out.Categories = make([]*corev1.ContextCategoryBreakdown, len(b.Categories))
+		for i, cat := range b.Categories {
+			out.Categories[i] = cat.ToProto()
+		}
+	}
+	return out
+}
+
+// Clone 返回 ContextCompositionBreakdown 的深拷贝；接收器为 nil 时返回 nil。
+func (b *ContextCompositionBreakdown) Clone() *ContextCompositionBreakdown {
+	if b == nil {
+		return nil
+	}
+	cp := *b
+	if len(b.Categories) > 0 {
+		cp.Categories = make([]ContextCategoryBreakdown, len(b.Categories))
+		for i, cat := range b.Categories {
+			cp.Categories[i] = cat.Clone()
+		}
+	}
+	return &cp
+}
+
+// ContextCompositionFromProto 将线协议 [*corev1.ContextCompositionBreakdown] 还原为领域值对象。
+func ContextCompositionFromProto(pb *corev1.ContextCompositionBreakdown) *ContextCompositionBreakdown {
+	if pb == nil {
+		return nil
+	}
+	out := &ContextCompositionBreakdown{
+		Mode:                pb.GetMode(),
+		AnchoredTotalTokens: pb.GetAnchoredTotalTokens(),
+		RawEstimatedTokens:  pb.GetRawEstimatedTokens(),
+	}
+	if cats := pb.GetCategories(); len(cats) > 0 {
+		out.Categories = make([]ContextCategoryBreakdown, 0, len(cats))
+		for _, c := range cats {
+			if c == nil {
+				continue
+			}
+			item := ContextCategoryBreakdown{
+				Category:     c.GetCategory(),
+				Tokens:       c.GetTokens(),
+				Estimated:    c.GetEstimated(),
+				ToolLoadMode: c.GetToolLoadMode(),
+				ItemCount:    c.GetItemCount(),
+				ActiveCount:  c.GetActiveCount(),
+			}
+			if subs := c.GetSubItems(); len(subs) > 0 {
+				item.SubItems = make([]ContextBreakdownSubItem, 0, len(subs))
+				for _, s := range subs {
+					if s == nil {
+						continue
+					}
+					item.SubItems = append(item.SubItems, ContextBreakdownSubItem{
+						Key:         s.GetKey(),
+						Label:       s.GetLabel(),
+						Kind:        s.GetKind(),
+						Tokens:      s.GetTokens(),
+						ItemCount:   s.GetItemCount(),
+						ActiveCount: s.GetActiveCount(),
+					})
+				}
+			}
+			out.Categories = append(out.Categories, item)
+		}
+	}
+	return out
+}
+
 // ContextWindowSnapshot 表示当前单步真实生效的上下文窗口占用水位（严格与会话累计计费解耦）。
 type ContextWindowSnapshot struct {
-	UsedTokens       uint64 `json:"used_tokens"`                  // 当前生效上下文窗口已用 Token 数
-	MaxTokens        uint64 `json:"max_tokens,omitempty"`         // 引擎实时上报的上下文上限（0 表示未上报）
-	InputTokens      uint64 `json:"input_tokens,omitempty"`       // 最近单步未命中缓存输入 Token
-	OutputTokens     uint64 `json:"output_tokens,omitempty"`      // 最近单步输出 Token
-	ThoughtTokens    uint64 `json:"thought_tokens,omitempty"`     // 最近单步推理思考 Token
-	CacheReadTokens  uint64 `json:"cache_read_tokens,omitempty"`  // 最近单步缓存命中读取 Token
-	CacheWriteTokens uint64 `json:"cache_write_tokens,omitempty"` // 最近单步缓存写入 Token
-	Compacted        bool   `json:"compacted,omitempty"`          // 是否为自动或手动 Compact 后的重置校准快照
+	UsedTokens       uint64                       `json:"used_tokens"`                  // 当前生效上下文窗口已用 Token 数
+	MaxTokens        uint64                       `json:"max_tokens,omitempty"`         // 引擎实时上报的上下文上限（0 表示未上报）
+	InputTokens      uint64                       `json:"input_tokens,omitempty"`       // 最近单步未命中缓存输入 Token
+	OutputTokens     uint64                       `json:"output_tokens,omitempty"`      // 最近单步输出 Token
+	ThoughtTokens    uint64                       `json:"thought_tokens,omitempty"`     // 最近单步推理思考 Token
+	CacheReadTokens  uint64                       `json:"cache_read_tokens,omitempty"`  // 最近单步缓存命中读取 Token
+	CacheWriteTokens uint64                       `json:"cache_write_tokens,omitempty"` // 最近单步缓存写入 Token
+	Compacted        bool                         `json:"compacted,omitempty"`          // 是否为自动或手动 Compact 后的重置校准快照
+	Composition      *ContextCompositionBreakdown `json:"composition,omitempty"`        // 六大分类上下文窗口构成拆解（design/0095）
 }
 
 // ToProto 将 ContextWindowSnapshot 转换为 Protobuf 线协议结构 *corev1.ContextWindowMetrics。
@@ -130,15 +283,35 @@ func (c *ContextWindowSnapshot) ToProto() *corev1.ContextWindowMetrics {
 		CacheReadTokens:  c.CacheReadTokens,
 		CacheWriteTokens: c.CacheWriteTokens,
 		Compacted:        c.Compacted,
+		Composition:      c.Composition.ToProto(),
 	}
 }
 
-// Clone 返回 ContextWindowSnapshot 的值拷贝指针；接收器为 nil 时返回 nil。
+// ContextWindowSnapshotFromProto 将线协议 [*corev1.ContextWindowMetrics] 还原为领域值对象。
+func ContextWindowSnapshotFromProto(pb *corev1.ContextWindowMetrics) *ContextWindowSnapshot {
+	if pb == nil {
+		return nil
+	}
+	return &ContextWindowSnapshot{
+		UsedTokens:       pb.GetUsedTokens(),
+		MaxTokens:        pb.GetMaxTokens(),
+		InputTokens:      pb.GetInputTokens(),
+		OutputTokens:     pb.GetOutputTokens(),
+		ThoughtTokens:    pb.GetThoughtTokens(),
+		CacheReadTokens:  pb.GetCacheReadTokens(),
+		CacheWriteTokens: pb.GetCacheWriteTokens(),
+		Compacted:        pb.GetCompacted(),
+		Composition:      ContextCompositionFromProto(pb.GetComposition()),
+	}
+}
+
+// Clone 返回 ContextWindowSnapshot 的深拷贝指针；接收器为 nil 时返回 nil。
 func (c *ContextWindowSnapshot) Clone() *ContextWindowSnapshot {
 	if c == nil {
 		return nil
 	}
 	cp := *c
+	cp.Composition = c.Composition.Clone()
 	return &cp
 }
 
@@ -627,4 +800,16 @@ type ActiveTurnSessionStore interface {
 type MessageBlocksUpdater interface {
 	// UpdateMessageBlocks 按 (sessionID, msg.MessageID) 原位覆盖已落盘消息的序列化内容块。
 	UpdateMessageBlocks(ctx context.Context, sessionID string, msg *StoredMessage) error
+}
+
+// SessionContextWindowRecoveryStore 是 [Store] 的可选扩展接口，依托既有 events(session_id, event_type, seq)
+// 索引以零 Schema 变更实现休眠快照补齐与压缩水位冷恢复（design/0095）。
+type SessionContextWindowRecoveryStore interface {
+	// FindLatestActiveContextWindow 按 seq 降序查找归属于当前存活主线回合的最新权威上下文窗口快照。
+	// allowedTurnIDs 为空时直接返回 nil；preferredTurnID 非空时优先匹配最新存活回合（防止回退/重做后旧回合补发帧遮蔽恢复回合）；
+	// minSeqExclusive > 0 时遇 seq <= minSeqExclusive 立即终止扫描，绝不穿透压缩边界读取压缩前的旧虚高水位。
+	FindLatestActiveContextWindow(ctx context.Context, sessionID string, allowedTurnIDs map[string]struct{}, preferredTurnID string, minSeqExclusive uint64) (*ContextWindowSnapshot, error)
+	// FindLatestCompletedCompactionEvent 查找当前活跃段内未被后续非 FILES_ONLY 回退越过的最新一条
+	// status=="completed" 的 compaction_updated 事件序号与摘要。
+	FindLatestCompletedCompactionEvent(ctx context.Context, sessionID string, maxActiveMsgSeq uint64, sessionCompactedThroughSeq uint64) (seq uint64, summary string, err error)
 }

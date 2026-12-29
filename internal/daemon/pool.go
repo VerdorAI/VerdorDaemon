@@ -152,6 +152,7 @@ type DaemonCorePool struct {
 	computerBackend           contracts.ComputerBackend               // 在线本机 Computer Use 控制仲裁后端（受 mu 保护，仅本机 UDS 可达）
 	automationObserver        contracts.AutomationSessionTurnObserver // 可选自动化运行回合终态观测器（受 mu 保护）
 	automationRepo            contracts.AutomationRepository          // 可选自动化仓储（受 mu 保护，用于识别自动化起源会话）
+	skillTools                contracts.MCPToolRouter                 // 经 ScopedNativeRouter 包装的内置 Skill 工具路由器，供内生 Bamboo 注入（受 mu 保护，design/0095）
 	artifactTools             contracts.MCPToolRouter                 // 产物与统一评论 13 工具路由器，供内生 Bamboo 注入（受 mu 保护）
 	browserTools              contracts.MCPToolRouter                 // 内置 Browser Use 工具路由器，供内生 Bamboo 注入（受 mu 保护）
 	computerTools             contracts.MCPToolRouter                 // 受控 Computer Use 进程内受观测工具路由器，供内生 Bamboo 直通（受 mu 保护）
@@ -216,6 +217,7 @@ type openingSessionContext struct {
 	parentSessionID string
 	subSessionDepth uint32
 	harnessKind     corev1.HarnessKind
+	providerID      string
 }
 
 type subSessionOutcomeSummary struct {
@@ -622,6 +624,25 @@ func (p *DaemonCorePool) standbyBrowserSession(ctx context.Context, sessionID, r
 
 // 编译期接口契约断言：确保 DaemonCorePool 完整实现 contracts.SessionContextResolver。
 var _ contracts.SessionContextResolver = (*DaemonCorePool)(nil)
+
+// SetSkillTools 注入经 ScopedNativeRouter 包装的内置 Skill 工具路由器，供所有新开/恢复/续接会话传入 OpenSessionOptions（内生 Bamboo 真 L0 桥接，design/0095）。
+func (p *DaemonCorePool) SetSkillTools(router contracts.MCPToolRouter) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.skillTools = router
+	p.mu.Unlock()
+}
+
+func (p *DaemonCorePool) skillToolRouter() contracts.MCPToolRouter {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.skillTools
+}
 
 // SetArtifactTools 注入产物与统一评论 13 工具路由器，供所有新开/恢复/续接会话传入 OpenSessionOptions（内生 Bamboo 直连）。
 func (p *DaemonCorePool) SetArtifactTools(router contracts.MCPToolRouter) {
@@ -1693,6 +1714,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		initPriorAskToolIDs    []string
 		initWaitingForDecision bool
 		initWaitingTurnID      string
+		activeMsgs             []*contracts.StoredMessage
 	)
 	if p.store != nil {
 		if subs, cmds, snapErr := p.store.LoadSessionRuntimeSnapshots(ctx, sessionID, rec.ActiveTurnID != ""); snapErr == nil {
@@ -1704,10 +1726,14 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 				initPlans = loadedPlans
 			}
 		}
-		if activeMsgs, msgErr := p.store.ListAllActiveMessages(ctx, sessionID); msgErr == nil {
+		if msgs, msgErr := p.store.ListAllActiveMessages(ctx, sessionID); msgErr == nil {
+			activeMsgs = msgs
 			initPriorAskToolIDs, initWaitingForDecision, initWaitingTurnID = deriveAskQuestionStateFromMessages(activeMsgs)
 		}
 	}
+	initContextWindow, initContextTracker := p.hydrateColdContextWindow(ctx, rec, activeMsgs, nil)
+	initSkillsInjected := rec.LatestSeq > 0 ||
+		(initContextTracker != nil && (initContextTracker.baseline.ExposesSkillTools || strings.TrimSpace(initContextTracker.baseline.SkillsSummary) != ""))
 
 	p.mu.RLock()
 	if p.closed {
@@ -1768,7 +1794,14 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		InitialPriorAskQuestionToolIDs:   initPriorAskToolIDs,
 		InitialWaitingForDecision:        initWaitingForDecision,
 		InitialWaitingDecisionTurnID:     initWaitingTurnID,
-		InitialClientLocale:              explicitClientLocaleFromContext(ctx),
+		InitialContextTracker:               initContextTracker,
+		InitialContextWindow:                initContextWindow,
+		InitialSkillsInjectedInSystemPrompt: initSkillsInjected,
+		OnBuildStaticBaseline: func(bCtx context.Context, r contracts.SessionRecord, h contracts.HarnessSession) (ContextStaticBaseline, bool) {
+			return p.buildContextStaticBaselineForSession(bCtx, r, "", "", 0, h)
+		},
+		OnHydrateContextWindow: p.hydrateContextWindowForSession,
+		InitialClientLocale:    explicitClientLocaleFromContext(ctx),
 		ContinuationReadOnly:             contReadOnly,
 		InitialOpenContinuation:          openContOp,
 		recaps:                           p.recaps,
@@ -1948,6 +1981,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 	}
 
 	// 唤醒/重建握手期登记只读上下文，确保对端在 session/new 或 session/load 回调 mcpbridge 时上下文立即可见（incidents/0006）。
+	effectiveProviderID := contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
 	registeredOpening := false
 	p.mu.Lock()
 	if p.openingSessions == nil {
@@ -1962,6 +1996,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 			parentSessionID: rec.ParentSessionID,
 			subSessionDepth: rec.SubSessionDepth,
 			harnessKind:     rec.HarnessKind,
+			providerID:      effectiveProviderID,
 		}
 		registeredOpening = true
 	}
@@ -1975,12 +2010,23 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 	}
 
 	p.prepareSessionSkills(ctx, rec.SessionID, rec.ProjectID, rec.WorkspaceRoot, projectionDir)
-	effectiveProviderID := contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
 	isolationMode := p.resolveHarnessIsolationMode(ctx, rec.HarnessKind, effectiveProviderID)
 	mcpSpec, err := p.issueMCPBridgeForSession(rec.SessionID)
 	if err != nil {
 		return nil, "", err
 	}
+	skillTools := p.skillToolRouter()
+	hasMCPForSkills := mcpSpec != nil &&
+		!(rec.HarnessKind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY && p.isAntigravityStreamJSONProtocol(ctx, rec.SessionID, effectiveProviderID, extraHarnessOpts))
+	skillsSummary, _ := p.buildSessionSkillsSummaryForOpen(
+		ctx,
+		rec.SessionID,
+		rec.ProjectID,
+		rec.WorkspaceRoot,
+		rec.HarnessKind,
+		hasMCPForSkills,
+		skillTools != nil,
+	)
 
 	// 先还原建会期保留的会话级隔离/启动选项（如 force_dedicated_process、sandbox、agent、env 覆盖），
 	// 再叠加最新 ConfigOptions 权限模式、思考深度与本次重建显式覆盖参数，保证休眠与原地重建后不漂移。
@@ -2033,15 +2079,12 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 	}
 
 	// 首次延迟激活建会尚未打开过引擎时按新建语义打开（Restoring=false），
-	// 确保驱动执行默认模型补全且不重复加载刚乐观落库的活跃首轮。
+	// 仅以已存在的外部会话 ID 或有效回合检查点（UndoCount > 0）判定恢复态，避免带预设 model_id 的延迟建会在重启后首开被误判为恢复。
 	p.mu.RLock()
 	_, isDeferredInitialOpen := p.deferredOpenSessions[rec.SessionID]
 	p.mu.RUnlock()
 	isRestoring := !isDeferredInitialOpen &&
-		(strings.TrimSpace(rec.ExternalSessionID) != "" ||
-			rec.LatestSeq > 1 ||
-			(rec.LatestSeq == 1 && strings.TrimSpace(rec.ActiveTurnID) == "") ||
-			strings.TrimSpace(rec.ModelID) != "")
+		(strings.TrimSpace(rec.ExternalSessionID) != "" || rec.UndoCount > 0)
 
 	var initialPlans []*corev1.SessionPlanSnapshot
 	if isRestoring {
@@ -2074,6 +2117,8 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		Instruction:            rec.Instruction,
 		HarnessOptions:         mergedOpts,
 		RegisteredReposSummary: reposSummary,
+		SkillsSummary:          skillsSummary,
+		SkillTools:             skillTools,
 		ProposeRepoRename:      p.repoRenameTool(rec.SessionID, rec.ParentSessionID, rec.HarnessKind),
 		SandboxAllowedPaths:    sandboxPaths,
 		PluginTools:            pluginTools,
@@ -2095,6 +2140,17 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		p.mu.Lock()
 		delete(p.deferredOpenSessions, rec.SessionID)
 		p.mu.Unlock()
+	}
+	hasSkillToolsChannel := false
+	if rec.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+		hasSkillToolsChannel = skillTools != nil
+	} else if invSess, ok := hSess.(contracts.ContextInventorySession); ok && invSess != nil {
+		hasSkillToolsChannel = invSess.ExposesMCPTools()
+	} else {
+		hasSkillToolsChannel = mcpSpec != nil
+	}
+	if !isRestoring && hasSkillToolsChannel {
+		p.alignSessionSkillsBaseline(ctx, rec.SessionID)
 	}
 	mcpToken := ""
 	if mcpSpec != nil {

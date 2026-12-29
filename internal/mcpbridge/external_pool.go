@@ -100,6 +100,7 @@ type serverRuntimeState struct {
 	connected   bool
 	lastError   string
 	tools       []contracts.McpToolInfo
+	cachedDefs  []contracts.MCPToolDefinition // 零阻塞只读缓存副本，供 SessionToolInventoryInspector 使用（design/0095）
 }
 
 type initCall struct {
@@ -236,6 +237,7 @@ func (p *ExternalMCPPool) OnNetworkProxyChanged(ctx context.Context) error {
 			st.connected = false
 			st.status = "disconnected"
 			st.tools = nil
+			st.cachedDefs = nil
 			p.states[serverID] = st
 		}
 	}
@@ -330,6 +332,7 @@ func (p *ExternalMCPPool) ReapIdle(ctx context.Context) int {
 				st.connected = false
 				st.status = "disconnected"
 				st.tools = nil
+				st.cachedDefs = nil
 				p.states[serverID] = st
 			}
 		}
@@ -485,6 +488,37 @@ func (p *ExternalMCPPool) ReconnectServer(ctx context.Context, name string) (con
 	return snap, nil
 }
 
+// CachedToolsSnapshot 零 I/O 阻塞地返回当前池内所有已启用且已有缓存定义的外部 MCP 工具定义副本（design/0095）。
+// 严禁拉起子进程、执行网络握手或调用 configProvider，确保 SessionActor 主循环毫秒级安全读取。
+func (p *ExternalMCPPool) CachedToolsSnapshot() []contracts.MCPToolDefinition {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed || len(p.configs) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(p.configs))
+	for name, cfg := range p.configs {
+		if cfg.Enabled {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+
+	var out []contracts.MCPToolDefinition
+	for _, name := range names {
+		cfg := p.configs[name]
+		st, ok := p.states[name]
+		if !ok || st.fingerprint != configFingerprint(cfg) || len(st.cachedDefs) == 0 {
+			continue
+		}
+		out = append(out, st.cachedDefs...)
+	}
+	return out
+}
+
 // ListTools 枚举所有已启用外部 MCP Server 的工具并冠以 `mcp__<serverID>__<toolName>` 前缀。
 // 若配置了 ConfigProvider，会在枚举前自动同步最新配置。单个不可用 Server 不会阻塞其余 Server 暴露。
 func (p *ExternalMCPPool) ListTools(ctx context.Context, _ string) ([]contracts.MCPToolDefinition, error) {
@@ -610,6 +644,8 @@ func (p *ExternalMCPPool) listServerToolsWithTimeout(ctx context.Context, cfg co
 			InputSchemaJSON:  schemaJSON,
 			RequiresApproval: reqApproval,
 			Source:           "external_mcp",
+			SourceID:         cfg.Name,
+			DisplayName:      cfg.Name,
 			OriginEcosystem:  cfg.OriginEcosystem,
 			OriginScope:      cfg.OriginScope,
 			ReadonlyExternal: cfg.ReadonlyExternal,
@@ -623,6 +659,7 @@ func (p *ExternalMCPPool) listServerToolsWithTimeout(ctx context.Context, cfg co
 		return toolInfos[i].Name < toolInfos[j].Name
 	})
 
+	cachedCopy := append([]contracts.MCPToolDefinition(nil), defs...)
 	p.mu.Lock()
 	if !p.closed {
 		if latestCfg, ok := p.configs[cfg.Name]; ok && latestCfg.Enabled && configFingerprint(latestCfg) == fp {
@@ -632,6 +669,7 @@ func (p *ExternalMCPPool) listServerToolsWithTimeout(ctx context.Context, cfg co
 				connected:   true,
 				lastError:   "",
 				tools:       toolInfos,
+				cachedDefs:  cachedCopy,
 			}
 		}
 	}
@@ -809,9 +847,17 @@ func (p *ExternalMCPPool) acquireClient(ctx context.Context, cfg contracts.McpSe
 				inFlight:    1,
 			}
 			p.clients[cfg.Name] = entry
-			var preservedTools []contracts.McpToolInfo
-			if prev, ok := p.states[cfg.Name]; ok && prev.fingerprint == fp && len(prev.tools) > 0 {
-				preservedTools = prev.tools
+			var (
+				preservedTools []contracts.McpToolInfo
+				preservedDefs  []contracts.MCPToolDefinition
+			)
+			if prev, ok := p.states[cfg.Name]; ok && prev.fingerprint == fp {
+				if len(prev.tools) > 0 {
+					preservedTools = prev.tools
+				}
+				if len(prev.cachedDefs) > 0 {
+					preservedDefs = prev.cachedDefs
+				}
 			}
 			p.states[cfg.Name] = serverRuntimeState{
 				fingerprint: fp,
@@ -819,6 +865,7 @@ func (p *ExternalMCPPool) acquireClient(ctx context.Context, cfg contracts.McpSe
 				connected:   true,
 				lastError:   "",
 				tools:       preservedTools,
+				cachedDefs:  preservedDefs,
 			}
 			call.client = client
 			p.mu.Unlock()
@@ -879,6 +926,7 @@ func (p *ExternalMCPPool) evictIfSame(serverID string, target ExternalMCPClient)
 			st.connected = false
 			st.status = "disconnected"
 			st.tools = nil
+			st.cachedDefs = nil
 			p.states[serverID] = st
 		}
 	}

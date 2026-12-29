@@ -62,6 +62,19 @@ func hasAgyTurnUsageCapability(resp acp.InitializeResponse) bool {
 	return resp.AgentCapabilities.Meta.Get("antigravity", &meta) == nil && meta.TurnUsage
 }
 
+// hasAgySystemPromptAppendCapability 检查 Antigravity ACP 握手是否声明了
+// agentCapabilities._meta.antigravity.systemPrompt.append == true（agy 1.6.5 实证锁定，design/0095）。
+func hasAgySystemPromptAppendCapability(resp acp.InitializeResponse) bool {
+	var meta struct {
+		SystemPrompt *struct {
+			Append bool `json:"append"`
+		} `json:"systemPrompt"`
+	}
+	return resp.AgentCapabilities.Meta.Get("antigravity", &meta) == nil &&
+		meta.SystemPrompt != nil &&
+		meta.SystemPrompt.Append
+}
+
 // agyVersionAtLeast 按 SemVer 2.0.0 三段主次修订号与预发布规则比较 actual >= minimum。
 // 允许可选的 "v" 前缀与 "+build" 构建元数据；无法解析为有效三段版本号时返回 false。
 func agyVersionAtLeast(actual, minimum string) bool {

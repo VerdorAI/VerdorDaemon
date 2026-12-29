@@ -244,19 +244,16 @@ func isTruthyOption(v string) bool {
 	}
 }
 
-// composeEffectiveSystemPrompt 将轻量已登记项目库摘要温和拼入既有系统提示词末尾，
-// 绝不覆盖原始全局指令或仓库 AGENTS.md。
-func composeEffectiveSystemPrompt(basePrompt, registeredReposSummary string) string {
-	base := strings.TrimSpace(basePrompt)
-	summary := strings.TrimSpace(registeredReposSummary)
-	switch {
-	case base == "":
-		return summary
-	case summary == "":
-		return base
-	default:
-		return base + "\n\n" + summary
+// composeEffectiveSystemPrompt 将多项非空系统提示词片段（如全局指令、项目库摘要与技能引导摘要）
+// 依次温和拼接，自动跳过空串，绝不覆盖原始全局指令或仓库 AGENTS.md（design/0095）。
+func composeEffectiveSystemPrompt(sections ...string) string {
+	parts := make([]string, 0, len(sections))
+	for _, raw := range sections {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
 	}
+	return strings.Join(parts, "\n\n")
 }
 
 // mergeAllowedDirs 合并外部配置附加目录与虚拟项目沙盒放行路径（含活跃挂载目标与 GitCommonDir），

@@ -70,6 +70,8 @@ type MCPToolDefinition struct {
 	InputSchemaJSON  string // 工具入参的 JSON Schema 字符串
 	RequiresApproval bool   // 标识调用前是否必须经 ApprovalBroker 触发人工审批
 	Source           string // 工具来源分类："builtin" | "plugin" | "external_mcp"
+	SourceID         string // 可选来源唯一标识（如 pluginID 或 external serverID，design/0095）
+	DisplayName      string // 可选语言无关来源专有名词（如 "GitHub" / "stitch"，design/0095）
 	OriginEcosystem  string // 外部自动发现工具归属生态（供 passthrough 会话级同生态抑制，design/0087）
 	OriginScope      string // "global" | "workspace"（design/0087）
 	ReadonlyExternal bool   // 标记来自外部标准目录的只读自动发现工具（design/0087）
@@ -205,4 +207,23 @@ type MCPTurnTokenIssuer interface {
 	RevokeComputerTurnToken(sessionID, turnID string)
 	// RevokeSessionComputerTurnTokens 立即吊销指定会话名下所有单轮桌面控制令牌。
 	RevokeSessionComputerTurnTokens(sessionID string)
+}
+
+// SessionToolInventoryItem 描述单个暴露给会话模型的工具 Schema 盘点条目，
+// 供上下文窗口构成计量器计算 TOOLS_AND_MCP 分类与二级明细（design/0095）。
+type SessionToolInventoryItem struct {
+	Name            string // 暴露给模型的工具完整名称（如 verdor_read_skill、plugin__verdor-github__gh、mcp__stitch__list_projects）
+	SourceKind      string // 工具来源分类："builtin" | "plugin" | "external_mcp"
+	SourceID        string // 来源唯一标识（如内建域、pluginID 或 external serverID）
+	DisplayName     string // 语言无关专有名词（如 "GitHub" / "stitch"；严禁写本地化结构词）
+	Description     string // 工具功能描述正文
+	InputSchemaJSON string // 工具入参 JSON Schema 原文
+	AlwaysLoaded    bool   // 标记该工具是否附带 alwaysLoad 元数据（Lazy 引擎下按 Eager 计完整 Schema）
+}
+
+// SessionToolInventoryInspector 为 [MCPBridge] 提供可选的零阻塞会话工具清单盘点扩展接口（design/0095）。
+// 采用可选接口模式，零破坏既有 MCPBridge 测试桩；实现方须使用缓存快照且套用会话 toolFilter，绝不阻塞 SessionActor。
+type SessionToolInventoryInspector interface {
+	// InspectSessionToolInventory 在零外部 I/O 阻塞的前提下返回指定会话可见的工具盘点清单。
+	InspectSessionToolInventory(ctx context.Context, sessionID string) ([]SessionToolInventoryItem, error)
 }

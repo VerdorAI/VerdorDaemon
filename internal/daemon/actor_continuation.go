@@ -88,6 +88,8 @@ type continuationCommitReq struct {
 	updatedSession     *contracts.SessionRecord
 	candHarness        contracts.HarnessSession
 	candMCPToken       string
+	staticBaseline     *ContextStaticBaseline
+	skillsInjected     bool
 	committedFrame     *corev1.SessionServerFrame
 	userTurnFrame      *corev1.SessionServerFrame
 	bufferedEvents     []contracts.CanonicalEvent
@@ -610,7 +612,47 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 		_ = a.rollback.PrepareTurn(req.ctx, 0, req.targetTurnID, req.userTurnSeq)
 	}
 
-	// 4. 重置本轮流式状态机与待办任务，释放发送权。
+	// 4. 重置本轮流式状态机与待办任务，释放发送权；同步切换新段上下文构成账本并彻底清零旧段压缩锚点与水位。
+	if a.session.CompactedThroughSeq != 0 || a.session.CompactionSummary != "" {
+		a.session.CompactedThroughSeq = 0
+		a.session.CompactionSummary = ""
+		if enhStore, ok := a.store.(contracts.SessionPlatformEnhancementStore); ok && enhStore != nil {
+			_ = enhStore.UpdateSessionCompaction(req.ctx, a.sessionID, 0, "")
+		}
+	}
+	a.lastCommittedMsgSeq = 0
+	a.resetCompactedCycleLocked()
+	if req.staticBaseline != nil {
+		a.contextTracker = NewContextCompositionTracker(*req.staticBaseline)
+	} else {
+		a.contextTracker = nil
+	}
+	a.initialSkillsInjected = req.skillsInjected
+	a.setLastContextWindow(nil)
+	if req.userTurnFrame != nil {
+		if utc := req.userTurnFrame.GetUserTurnCommitted(); utc != nil {
+			uBlocks := make([]*corev1.ContentBlock, 0, 1+len(utc.GetAttachments()))
+			if utc.GetPrompt() != "" {
+				uBlocks = append(uBlocks, &corev1.ContentBlock{
+					Block: &corev1.ContentBlock_Text{Text: &corev1.TextContentBlock{Text: utc.GetPrompt()}},
+				})
+			}
+			for _, att := range utc.GetAttachments() {
+				uBlocks = append(uBlocks, &corev1.ContentBlock{
+					Block: &corev1.ContentBlock_Attachment{Attachment: att},
+				})
+			}
+			a.recordUserTurnInContextTracker(&contracts.StoredMessage{
+				MessageID: utc.GetMessageId(),
+				SessionID: a.sessionID,
+				TurnID:    req.targetTurnID,
+				Role:      corev1.MessageRole_MESSAGE_ROLE_USER,
+				Blocks:    uBlocks,
+				Seq:       req.userTurnSeq,
+				SegmentID: req.targetSegment,
+			}, "", "")
+		}
+	}
 	// 按 design/0075 跨渠道换段故意保留既有 a.activePlans 内存投影，直至新引擎首次覆盖更新或显式清空。
 	a.acc.reset(req.targetTurnID)
 	a.turnUsageEmitted = false

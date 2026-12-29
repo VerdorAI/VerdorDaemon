@@ -32,14 +32,15 @@ import (
 // ==============================
 
 var (
-	_ contracts.HarnessSession         = (*claudeSession)(nil)
-	_ contracts.ConfigOptionsSession   = (*claudeSession)(nil)
-	_ contracts.SlashCommandsSession   = (*claudeSession)(nil)
-	_ contracts.ForkableSession        = (*claudeSession)(nil)
-	_ contracts.RollbackCapableSession = (*claudeSession)(nil)
-	_ contracts.PoolMetadataSession    = (*claudeSession)(nil)
-	_ contracts.BackgroundTaskStopper  = (*claudeSession)(nil)
-	_ contracts.PlanSyncableSession    = (*claudeSession)(nil)
+	_ contracts.HarnessSession          = (*claudeSession)(nil)
+	_ contracts.ConfigOptionsSession    = (*claudeSession)(nil)
+	_ contracts.SlashCommandsSession    = (*claudeSession)(nil)
+	_ contracts.ForkableSession         = (*claudeSession)(nil)
+	_ contracts.RollbackCapableSession  = (*claudeSession)(nil)
+	_ contracts.PoolMetadataSession     = (*claudeSession)(nil)
+	_ contracts.BackgroundTaskStopper   = (*claudeSession)(nil)
+	_ contracts.PlanSyncableSession     = (*claudeSession)(nil)
+	_ contracts.ContextInventorySession = (*claudeSession)(nil)
 )
 
 type claudePendingApproval struct {
@@ -92,6 +93,7 @@ type claudeSession struct {
 	lastUserUUID      string
 	lastAssistantUUID string
 	turnUserUUID      string
+	lastMainStepUsage *contracts.UsageTotals // 本轮主线程（parentTU == ""）最新单步推理用量，供构造准确上下文水位（design/0095）
 	toolNames         map[string]string
 	toolStartTimes    map[string]time.Time
 	toolArgTracker    *harness.ToolArgStreamTracker
@@ -217,6 +219,25 @@ func (s *claudeSession) SyncPlansState(plans []*corev1.SessionPlanSnapshot) {
 // RollbackStrategy 实现 [contracts.RollbackCapableSession]，返回 Claude Code 原生无损回退策略。
 func (s *claudeSession) RollbackStrategy() contracts.RollbackStrategy {
 	return s.rollbackStrat
+}
+
+// ExposesMCPTools 实现 [contracts.ContextInventorySession]，报告当前 Claude 会话是否已挂载 verdor-core MCP 通道。
+func (s *claudeSession) ExposesMCPTools() bool {
+	return s != nil && s.launchCfg.MCPBridge != nil
+}
+
+// ToolSchemaLoadMode 实现 [contracts.ContextInventorySession]，按配置与 MCP 通道申报 Claude 工具加载形态。
+func (s *claudeSession) ToolSchemaLoadMode() corev1.ToolSchemaLoadMode {
+	if !s.ExposesMCPTools() {
+		return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_UNSPECIFIED
+	}
+	if isTruthyOption(optionValue(s.launchCfg.Opts, "lazy_mcp")) ||
+		isTruthyOption(configOption(s.launchCfg.Cfg, "lazy_mcp")) ||
+		isTruthyOption(optionValue(s.launchCfg.Opts, "env.ENABLE_TOOL_SEARCH")) ||
+		isTruthyOption(configOption(s.launchCfg.Cfg, "env.ENABLE_TOOL_SEARCH")) {
+		return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_LAZY
+	}
+	return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_EAGER
 }
 
 // PoolMetadata 实现 [contracts.PoolMetadataSession]，返回独占子进程的 OS PID 与进程键元数据。
@@ -430,6 +451,7 @@ func (s *claudeSession) StartTurn(ctx context.Context, input contracts.TurnInput
 	s.boundary = streamBoundary{}
 	s.boundaryRequestID = ""
 	s.turnUserUUID = ""
+	s.lastMainStepUsage = nil
 	clear(s.toolNames)
 	clear(s.toolStartTimes)
 	if s.toolArgTracker != nil {
@@ -1490,6 +1512,21 @@ func (s *claudeSession) handleAssistantFrame(frame claudeInboundFrame) {
 	if frame.Message == nil {
 		return
 	}
+	// 仅在主线程（parentTU == ""）捕获最新单步 Message.Usage，避免轮末 result.usage 多步及子代理累计和虚高上下文水位（design/0095）。
+	if parentTU == "" && frame.Message.Usage != nil {
+		stepU := contracts.UsageTotals{
+			InputTokens:      frame.Message.Usage.InputTokens,
+			OutputTokens:     frame.Message.Usage.OutputTokens,
+			CacheReadTokens:  frame.Message.Usage.CacheReadInputTokens,
+			CacheWriteTokens: frame.Message.Usage.CacheCreationInputTokens,
+		}
+		if stepU.InputTokens+stepU.OutputTokens+stepU.CacheReadTokens+stepU.CacheWriteTokens > 0 {
+			s.stateMu.Lock()
+			uCopy := stepU
+			s.lastMainStepUsage = &uCopy
+			s.stateMu.Unlock()
+		}
+	}
 	if parentTU != "" {
 		subID := "claude-task:" + parentTU
 		if model, changed := s.recordSubagentModelIfChanged(subID, frame.Message.Model); changed {
@@ -1676,6 +1713,8 @@ func (s *claudeSession) handleResultFrame(frame claudeInboundFrame) {
 	if s.boundary.attempted {
 		failed = failed || s.boundary.unsafe || (frame.Subtype != "success" && frame.Subtype != "interrupted")
 	}
+	stepUsage := s.lastMainStepUsage
+	s.lastMainStepUsage = nil
 	s.stateMu.Unlock()
 	if sid := strings.TrimSpace(frame.SessionID); sid != "" {
 		s.stateMu.Lock()
@@ -1697,7 +1736,13 @@ func (s *claudeSession) handleResultFrame(frame claudeInboundFrame) {
 			u.CacheWriteTokens = frame.Usage.CacheCreationInputTokens
 		}
 		usageTotals = &u
-		cwSnap = contracts.SingleStepContextWindow(u)
+	}
+	// 上下文窗口水位优先取主线程最新单步 Message.Usage，避免多步工具轮累计和造成 5-10 倍虚高；
+	// 仅在全程未观测到主线程单步用量时回退整轮 frame.Usage（design/0095）。
+	if stepUsage != nil {
+		cwSnap = contracts.SingleStepContextWindow(*stepUsage)
+	} else if usageTotals != nil {
+		cwSnap = contracts.SingleStepContextWindow(*usageTotals)
 	}
 	if len(frame.ModelUsage) > 0 {
 		var maxWindow uint64

@@ -991,7 +991,12 @@ func (c *acpMuxConnection) openSession(
 	if c.supportsAdditionalDirs {
 		initialAddDirsFP = fingerprintNormalizedDirs(addDirs)
 	}
-	sysPrompt, fallbackSysPrompt := prepareACPSystemPrompt(cfg.SystemPrompt, c.initResp.AgentCapabilities.SessionCapabilities.SystemPrompt != nil)
+	effectiveSysPrompt := resolveEffectiveACPSystemPrompt(cfg, len(mcpServers) > 0)
+	sysPrompt, sysPromptMeta, fallbackSysPrompt := prepareACPSystemPromptForAgent(effectiveSysPrompt, kind, c.initResp, cfg.DisableAgyMetaSystemPrompt)
+	compactReminder := ""
+	if len(mcpServers) > 0 {
+		compactReminder = resolveCompactSkillReminder(cfg)
+	}
 
 	sess = &acpSession{
 		sessionID:              strings.TrimSpace(cfg.SessionID),
@@ -1020,6 +1025,9 @@ func (c *acpMuxConnection) openSession(
 		mcpServers:             mcpServers,
 		addDirs:                addDirs,
 		sysPrompt:              sysPrompt,
+		sysPromptMeta:          sysPromptMeta,
+		fallbackSystemPrompt:   fallbackSysPrompt,
+		compactSkillReminder:   compactReminder,
 		initialAddDirsFP:       initialAddDirsFP,
 		autoApprovePermissions: cfg.AutoApprovePermissions,
 		restartOnModeSwitch:    cfg.RestartOnModeSwitch,
@@ -1083,6 +1091,7 @@ func (c *acpMuxConnection) openSession(
 				McpServers:            mcpServers,
 				AdditionalDirectories: addDirs,
 				SystemPrompt:          sysPrompt,
+				Meta:                  sysPromptMeta,
 			})
 			if resErr == nil {
 				acpSessID = targetID
@@ -1097,6 +1106,7 @@ func (c *acpMuxConnection) openSession(
 				McpServers:            mcpServers,
 				AdditionalDirectories: addDirs,
 				SystemPrompt:          sysPrompt,
+				Meta:                  sysPromptMeta,
 			})
 			if loadErr == nil {
 				acpSessID = targetID
@@ -1104,6 +1114,11 @@ func (c *acpMuxConnection) openSession(
 				modeState = loadResp.Modes
 				resumed = true
 			}
+		}
+
+		if resumed {
+			// 恢复/模式重启已有历史会话时严禁重注 Tier C <system_instructions> 污染历史中部（design/0095）。
+			sess.pendingSystemPrompt = ""
 		}
 
 		if !resumed && preRegistered != "" {
@@ -1128,6 +1143,7 @@ func (c *acpMuxConnection) openSession(
 			McpServers:            mcpServers,
 			AdditionalDirectories: addDirs,
 			SystemPrompt:          sysPrompt,
+			Meta:                  sysPromptMeta,
 		})
 		if newErr != nil {
 			if isACPAuthRequiredError(newErr) {

@@ -839,9 +839,16 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			usageDelta = ev.Usage
 		}
 		var ctxWinProto *corev1.ContextWindowMetrics
+		compactedUsage := false
 		if ev.ContextWindow != nil {
-			a.lastContextWindow = a.calibrateContextWindow(ctx, ev.ContextWindow)
-			ctxWinProto = a.lastContextWindow.ToProto()
+			if ev.ContextWindow.Compacted {
+				compactedUsage = true
+				a.onContextCompacted(ctx, "", nil, nowMs, turnID, false, false, a.session.LatestSeq)
+			}
+			cw := a.calibrateContextWindow(ctx, ev.ContextWindow)
+			a.attachContextComposition(ctx, cw, true)
+			a.setLastContextWindow(cw)
+			ctxWinProto = cw.ToProto()
 		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -859,6 +866,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			UsageDelta:    usageDelta,
 			UpdatedUnixMs: nowMs,
 		})
+		if compactedUsage {
+			a.compactedCycleUsageSent = true
+		}
 
 	case contracts.CanonicalEventTurnSettled:
 		// BUG 0098 & 0106: 收到已中断旧轮次的迟到驱动结算事件时，清空排空标记；若存在待排空续发的 SEND_NOW 队首则立即续发。
@@ -896,8 +906,23 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				settledDelta = ev.Usage
 			}
 		}
+		// 回合终态漏报兜底：仅对强产出未认领写操作（且无活跃外部子代理运行同名未归因工具）
+		// 发射 synthetic=true 的 NativeToolUpdatedEvent，绝不污染父主线 a.acc.blocks（design/0093 §工作方式.4）。
+		a.emitSyntheticNativeToolFallbacks(ctx, turnID, nowMs)
+
+		assistantMsg := a.acc.finalize(a.sessionID, a.session.LatestSeq+1, nowMs)
+		if ev.ContextWindow != nil && ev.ContextWindow.Compacted {
+			a.onContextCompacted(ctx, "", nil, nowMs, turnID, false, false, a.session.LatestSeq)
+		}
+		a.recordAssistantCommittedInContextTracker(ctx, assistantMsg)
 		if ev.ContextWindow != nil {
-			a.lastContextWindow = a.calibrateContextWindow(ctx, ev.ContextWindow)
+			cw := a.calibrateContextWindow(ctx, ev.ContextWindow)
+			a.attachContextComposition(ctx, cw, false)
+			a.setLastContextWindow(cw)
+		} else if a.lastContextWindow != nil {
+			cw := a.lastContextWindow.Clone()
+			a.attachContextComposition(ctx, cw, false)
+			a.setLastContextWindow(cw)
 		}
 		var ctxWinProto *corev1.ContextWindowMetrics
 		if a.lastContextWindow != nil {
@@ -920,11 +945,6 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			statusUpd.ExternalSessionID = &extID
 		}
 
-		// 回合终态漏报兜底：仅对强产出未认领写操作（且无活跃外部子代理运行同名未归因工具）
-		// 发射 synthetic=true 的 NativeToolUpdatedEvent，绝不污染父主线 a.acc.blocks（design/0093 §工作方式.4）。
-		a.emitSyntheticNativeToolFallbacks(ctx, turnID, nowMs)
-
-		assistantMsg := a.acc.finalize(a.sessionID, a.session.LatestSeq+1, nowMs)
 		settledReason, settledMeta := classifyTurnSettledError(finalStatus, ev.ErrorReason, ev.ErrorMetadata, ev.ErrorMessage)
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -943,6 +963,10 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		seq, persistErr := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		if persistErr == nil && assistantMsg != nil && seq > 0 {
+			assistantMsg.Seq = seq
+			a.noteCommittedMessageSeq(seq)
+		}
 		// BUG 0159：若本轮因上游明确提示未决提问拒单而以 FAILED 结算，须立即恢复决策等待态并广播，
 		// 禁止过早清零 waitingForDecision 导致问答卡消失与后续队列抢跑盲跑。
 		restoredDecisionWait := false
@@ -1238,7 +1262,15 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				},
 			},
 		}
+		preNoticeSeq := a.session.LatestSeq
 		_, _ = a.persistAndFanout(ctx, "system_notice", frame, nil, nil)
+		if ev.NoticeCode == "pi_compaction_end" || ev.NoticeCode == "context_compacted" {
+			// NoticeMessage 是 UI 提示文案（如「上下文压缩已完成」），严禁写入 CompactionSummary；
+			// 若当前周期已由前序 UsageUpdated(Compacted=true) 完成重置且本次未带新水位，直接幂等跳过。
+			if !(a.compactedCycleActive && ev.ContextWindow == nil) {
+				a.onContextCompacted(ctx, "", ev.ContextWindow, nowMs, turnID, ev.ContextWindow != nil, false, preNoticeSeq)
+			}
+		}
 
 	case contracts.CanonicalEventConfigOptionsUpdated:
 		_, _, _ = a.persistConfigOptionsIfChanged(ctx, turnID, ev.ConfigOptions, "")
@@ -1371,7 +1403,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				},
 			},
 		}
+		preCompactSeq := a.session.LatestSeq
 		_, _ = a.persistAndFanout(ctx, "compaction_updated", frame, nil, nil)
+		if strings.EqualFold(strings.TrimSpace(ev.CompactionStatus), "completed") {
+			a.onContextCompacted(ctx, summary, ev.ContextWindow, nowMs, turnID, true, false, preCompactSeq)
+		}
 
 	case contracts.CanonicalEventAvailableCommandsUpdated:
 		cloned := runtimesnapshot.CloneSlashCommands(ev.AvailableCommands)

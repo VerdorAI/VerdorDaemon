@@ -174,6 +174,12 @@ func (s *BambooSession) Compact(ctx context.Context, instructions string) (*cont
 	return cw, nil
 }
 
+// EmitsCompactionEvent 表明 BambooSession.Compact 在返回前必定同步向事件流投递
+// CanonicalEventCompactionUpdated(status="completed")，供宿主避免与 /compact 命令路径双重广播 usage_updated（design/0095）。
+func (s *BambooSession) EmitsCompactionEvent() bool {
+	return true
+}
+
 // LastCompactionSummary 线程安全地返回最近一次成功压缩或冷恢复注入的上下文摘要正文，
 // 供宿主在 `/compact` 完成后经 [contracts.SessionPlatformEnhancementStore.UpdateSessionCompaction] 持久化。
 func (s *BambooSession) LastCompactionSummary() string {

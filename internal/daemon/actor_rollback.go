@@ -527,6 +527,7 @@ func (a *SessionActor) handleRollbackSession(ctx context.Context, req *corev1.Ro
 			tsMs = out.EventFrame.GetTimestampUnixMs()
 		}
 		a.reconcilePlansAfterTimelineMutation(ctx, out.EventSeq, tsMs)
+		a.rebuildContextAfterTimelineMutation(ctx, tsMs)
 	}
 	a.pauseDeliveries()
 	a.publishSessionRollbackNotice("session_rolled_back")
@@ -587,6 +588,7 @@ func (a *SessionActor) handleRedoSession(ctx context.Context, req *corev1.RedoSe
 		a.rebuildAskQuestionStateFromStore(ctx)
 		a.publishRuntimeStateChanged()
 		a.reconcilePlansAfterTimelineMutation(ctx, out.EventSeq, a.session.UpdatedUnixMs)
+		a.rebuildContextAfterTimelineMutation(ctx, a.session.UpdatedUnixMs)
 	}
 	a.pauseDeliveries()
 	a.publishSessionRollbackNotice("session_redone")

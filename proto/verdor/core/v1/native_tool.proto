@@ -195,6 +195,7 @@ message SkillToolDetail {
   string action = 1;
   string skill_name = 2;
   uint32 skill_count = 3;
+  uint64 content_bytes = 4;
 }
 
 message SessionMetaToolDetail {

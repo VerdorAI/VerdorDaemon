@@ -49,8 +49,9 @@ type SessionContextResolver func(ctx context.Context, sessionID string) (Session
 // `verdor_list_skills` 与 `verdor_read_skill`。
 // 所有调用严格以网关鉴权传入的 req.SessionID 作为唯一身份依据，绝不信任模型入参自报的 session_id。
 type SkillToolProvider struct {
-	registry contracts.SkillRegistry
-	resolver SessionContextResolver
+	registry            contracts.SkillRegistry
+	resolver            SessionContextResolver
+	suppressedEcoLookup func(ctx context.Context, sessionID string) string
 }
 
 // NewSkillToolProvider 构造内置 Skill 工具提供者与执行器。
@@ -63,6 +64,15 @@ func NewSkillToolProvider(registry contracts.SkillRegistry, resolver SessionCont
 		registry: registry,
 		resolver: resolver,
 	}, nil
+}
+
+// SetSuppressedEcosystemLookup 注入可选的会话 passthrough 同生态抑制查询回调（当 registry 未实现
+// [contracts.VisibleSessionSkillsLister] 时作为兜底过滤器，确保与 SkillsSummary 100% 一致，design/0095）。
+func (p *SkillToolProvider) SetSuppressedEcosystemLookup(fn func(ctx context.Context, sessionID string) string) {
+	if p == nil {
+		return
+	}
+	p.suppressedEcoLookup = fn
 }
 
 // AllBuiltinToolDefinitions 返回全部 2 项第一方 Skill 内置工具静态全集。
@@ -144,7 +154,15 @@ func (p *SkillToolProvider) handleListSkills(ctx context.Context, sessionID stri
 		sctx = resolvedCtx
 	}
 
-	records, err := p.registry.ResolveSessionSkills(ctx, sessionID, sctx.ProjectID, sctx.WorkspaceRoot)
+	var (
+		records []contracts.SkillRecord
+		err     error
+	)
+	if lister, ok := p.registry.(contracts.VisibleSessionSkillsLister); ok && lister != nil {
+		records, err = lister.ListVisibleSessionSkills(ctx, sessionID, sctx.ProjectID, sctx.WorkspaceRoot)
+	} else {
+		records, err = p.registry.ResolveSessionSkills(ctx, sessionID, sctx.ProjectID, sctx.WorkspaceRoot)
+	}
 	if err != nil {
 		return contracts.MCPToolCallResult{
 			Content: fmt.Sprintf("list skills failed: %v", err),
@@ -152,9 +170,17 @@ func (p *SkillToolProvider) handleListSkills(ctx context.Context, sessionID stri
 		}, nil
 	}
 
+	suppressedEco := ""
+	if p.suppressedEcoLookup != nil {
+		suppressedEco = strings.ToLower(strings.TrimSpace(p.suppressedEcoLookup(ctx, sessionID)))
+	}
+
 	items := make([]listSkillItemPayload, 0, len(records))
 	for _, rec := range records {
 		if !rec.Enabled {
+			continue
+		}
+		if suppressedEco != "" && rec.ReadonlyExternal && strings.EqualFold(strings.TrimSpace(rec.OriginEcosystem), suppressedEco) {
 			continue
 		}
 		items = append(items, listSkillItemPayload{
@@ -181,8 +207,9 @@ func (p *SkillToolProvider) handleListSkills(ctx context.Context, sessionID stri
 			Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
 			Detail: &corev1.ToolInvocationMeta_Skill{
 				Skill: &corev1.SkillToolDetail{
-					Action:     "list",
-					SkillCount: uint32(len(items)),
+					Action:       "list",
+					SkillCount:   uint32(len(items)),
+					ContentBytes: uint64(len(raw)),
 				},
 			},
 		},
@@ -238,8 +265,9 @@ func (p *SkillToolProvider) handleReadSkill(ctx context.Context, sessionID, argu
 			Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
 			Detail: &corev1.ToolInvocationMeta_Skill{
 				Skill: &corev1.SkillToolDetail{
-					Action:    "read",
-					SkillName: res.Name,
+					Action:       "read",
+					SkillName:    res.Name,
+					ContentBytes: uint64(len(raw)),
 				},
 			},
 		},

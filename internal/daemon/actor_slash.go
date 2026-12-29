@@ -160,40 +160,17 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 				isErr = true
 				output = i18n.T(loc, "slash.compact_failed", map[string]string{"error": formatCompactErrorForUser(err)})
 			} else {
-				// 将 Bamboo 生成的精炼压缩摘要与当前最新事件序号水位落盘，供休眠/重启冷恢复续聊继承（design/0067 §3.5）。
+				// 将压缩摘要与当前活跃段消息水位统一经 onContextCompacted 落盘并刷新构成快照（design/0067 §3.5 & design/0095）；
+				// 若底层驱动（如 BambooSession）已同步向事件流发射 CompactionUpdated，则由事件流唯一广播 usage_updated，消除双发。
+				var summary string
 				if provider, ok := a.harness.(interface{ LastCompactionSummary() string }); ok {
-					if summary := strings.TrimSpace(provider.LastCompactionSummary()); summary != "" {
-						compactedSeq := a.session.LatestSeq
-						a.session.CompactedThroughSeq = compactedSeq
-						a.session.CompactionSummary = summary
-						if enhStore, ok := a.store.(contracts.SessionPlatformEnhancementStore); ok && enhStore != nil {
-							_ = enhStore.UpdateSessionCompaction(ctx, a.sessionID, compactedSeq, summary)
-						}
-					}
+					summary = strings.TrimSpace(provider.LastCompactionSummary())
 				}
-				if cw == nil {
-					cw = &contracts.ContextWindowSnapshot{Compacted: true}
-				} else {
-					cw = cw.Clone()
-					cw.Compacted = true
+				emitsCompactionEvent := false
+				if emitter, ok := a.harness.(interface{ EmitsCompactionEvent() bool }); ok && emitter.EmitsCompactionEvent() {
+					emitsCompactionEvent = true
 				}
-				if cw.MaxTokens == 0 && a.lastContextWindow != nil {
-					cw.MaxTokens = a.lastContextWindow.MaxTokens
-				}
-				a.lastContextWindow = cw
-				nowMs := time.Now().UnixMilli()
-				usageFrame := &corev1.SessionServerFrame{
-					SessionId:       a.sessionID,
-					TimestampUnixMs: nowMs,
-					TurnId:          a.session.ActiveTurnID,
-					Event: &corev1.SessionServerFrame_UsageUpdated{
-						UsageUpdated: &corev1.UsageUpdatedEvent{
-							SessionTotal:  a.session.Usage.ToProto(),
-							ContextWindow: cw.ToProto(),
-						},
-					},
-				}
-				_, _ = a.persistAndFanout(ctx, "usage_updated", usageFrame, nil, nil)
+				a.onContextCompacted(ctx, summary, cw, time.Now().UnixMilli(), a.session.ActiveTurnID, !emitsCompactionEvent, true, a.session.LatestSeq)
 				output = i18n.T(loc, "slash.compact_done", nil)
 			}
 		} else if a.harness != nil && a.session.ActiveTurnID == "" {
@@ -345,7 +322,9 @@ func (a *SessionActor) commitStartedSlashTurn(
 	}
 
 	frame.Seq = seq
+	userMsg.Seq = seq
 	a.session.LatestSeq = seq
+	a.recordUserTurnInContextTracker(userMsg, "", "")
 	// 新斜杠命令回合覆盖旧回退分支：强制清零内存态 RedoCount/RedoStackJSON，并触发检查点预打点与暂存旧栈回收（BUG 0134）。
 	a.prepareRollbackBeforeTurn(ctx, turnID, seq)
 	a.session.ActiveTurnID = turnID

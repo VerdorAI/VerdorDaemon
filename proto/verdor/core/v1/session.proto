@@ -345,6 +345,7 @@ message GetSessionSnapshotResponse {
   SessionRecapStatus recap_status = 18;
   repeated SessionPlanSnapshot plans = 19;
   repeated BackgroundTaskSummary session_tasks = 20;
+  ContextWindowMetrics latest_context_window = 21;
 }
 
 // Latest completed recap; never included in the conversation transcript.
@@ -567,6 +568,7 @@ message WatchAttachedEvent {
   string account_label = 18;
   repeated SessionPlanSnapshot plans = 19;
   repeated BackgroundTaskSummary session_tasks = 20;
+  ContextWindowMetrics latest_context_window = 21;
 }
 
 // 执行计划载体形态（design/0075）：区分结构化步骤清单与自由文本 Markdown 方案文档。
@@ -744,6 +746,59 @@ message ApprovalExecutionChangedEvent {
   ApprovalExecution execution = 1;
 }
 
+// ContextCategory classifies tokens occupying the current effective context window (design/0095).
+enum ContextCategory {
+  CONTEXT_CATEGORY_UNSPECIFIED = 0;
+  CONTEXT_CATEGORY_SYSTEM_INSTRUCTIONS = 1;
+  CONTEXT_CATEGORY_SKILLS = 2;
+  CONTEXT_CATEGORY_TOOLS_AND_MCP = 3;
+  CONTEXT_CATEGORY_CONVERSATION = 4;
+  CONTEXT_CATEGORY_TOOL_ACTIVITY = 5;
+  CONTEXT_CATEGORY_HOST_AND_OTHER = 6;
+}
+
+// ContextBreakdownMode describes how composition token counts were derived and calibrated.
+enum ContextBreakdownMode {
+  CONTEXT_BREAKDOWN_MODE_UNSPECIFIED = 0;
+  CONTEXT_BREAKDOWN_MODE_HYBRID_ANCHORED = 1;
+  CONTEXT_BREAKDOWN_MODE_TRANSPARENT_CALIBRATED = 2;
+  CONTEXT_BREAKDOWN_MODE_ESTIMATED_ONLY = 3;
+  CONTEXT_BREAKDOWN_MODE_SCALED_TO_TOTAL = 4;
+}
+
+// ToolSchemaLoadMode distinguishes eager full-schema injection from lazy on-demand MCP loading.
+enum ToolSchemaLoadMode {
+  TOOL_SCHEMA_LOAD_MODE_UNSPECIFIED = 0;
+  TOOL_SCHEMA_LOAD_MODE_EAGER = 1;
+  TOOL_SCHEMA_LOAD_MODE_LAZY = 2;
+}
+
+message ContextBreakdownSubItem {
+  string key = 1;
+  string label = 2;
+  string kind = 3;
+  uint64 tokens = 4;
+  uint32 item_count = 5;
+  uint32 active_count = 6;
+}
+
+message ContextCategoryBreakdown {
+  ContextCategory category = 1;
+  uint64 tokens = 2;
+  bool estimated = 3;
+  ToolSchemaLoadMode tool_load_mode = 4;
+  uint32 item_count = 5;
+  uint32 active_count = 6;
+  repeated ContextBreakdownSubItem sub_items = 7;
+}
+
+message ContextCompositionBreakdown {
+  ContextBreakdownMode mode = 1;
+  uint64 anchored_total_tokens = 2;
+  uint64 raw_estimated_tokens = 3;
+  repeated ContextCategoryBreakdown categories = 4;
+}
+
 message ContextWindowMetrics {
   uint64 used_tokens = 1;
   uint64 max_tokens = 2;
@@ -753,6 +808,7 @@ message ContextWindowMetrics {
   uint64 cache_read_tokens = 6;
   uint64 cache_write_tokens = 7;
   bool compacted = 8;
+  ContextCompositionBreakdown composition = 9;
 }
 
 message UsageUpdatedEvent {

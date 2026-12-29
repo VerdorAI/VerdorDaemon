@@ -74,6 +74,11 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 			res.attached.Plans = translateSessionPlansForClient(ctx, a.projects, pid, a.currentProjectionDir(), res.attached.Plans)
 		}
 	}
+	// BUG 0108 & design/0095: handleAttach(loop 内) 仅读内存 a.lastContextWindow；
+	// 休眠态内存为空时在 WatchSession 流协程（loop 外）单点查 SQLite 或填充 ESTIMATED_ONLY 静态预估。
+	if res.attached != nil && res.attached.LatestContextWindow == nil {
+		res.attached.LatestContextWindow = a.hydrateLatestContextWindowOutsideLoop(ctx)
+	}
 
 	// 1. 附着后始终首先下发 WatchAttachedEvent 握手事件。
 	if err := stream.Send(&corev1.SessionServerFrame{
@@ -334,6 +339,7 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		Plans:               a.snapshotActivePlans(),
 		ControlMode:         a.currentControlMode(),
 		RuntimeState:        a.buildRuntimeStateLocked(),
+		LatestContextWindow: a.lastContextWindow.ToProto(),
 		Recovery: &corev1.StreamRecoveryInfo{
 			DaemonEpoch:          a.daemonEpoch,
 			EarliestAvailableSeq: earliestInRing,

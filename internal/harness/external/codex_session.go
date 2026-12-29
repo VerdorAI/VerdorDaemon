@@ -36,6 +36,7 @@ var (
 	_ contracts.WorkspaceSyncableSession = (*codexSession)(nil)
 	_ contracts.PoolMetadataSession      = (*codexSession)(nil)
 	_ contracts.PlanSyncableSession      = (*codexSession)(nil)
+	_ contracts.ContextInventorySession  = (*codexSession)(nil)
 	_ delivery.TurnSteererWithID         = (*codexSession)(nil)
 	_ delivery.SteerConsumptionReporter  = (*codexSession)(nil)
 )
@@ -56,6 +57,7 @@ type codexSessionConfig struct {
 	CurrentMode     string
 	SkillIsolation  bool
 	MCPOverride     bool
+	HasMCPBridge    bool
 	PromoteAfter    time.Duration
 	BGClock         bgtrack.Clock
 }
@@ -82,6 +84,7 @@ type codexSession struct {
 	bucketHash      string
 	skillIsolation  bool
 	mcpOverride     bool
+	hasMCPBridge    bool
 	emitter         *harness.EventEmitter
 	bgTracker       *bgtrack.Tracker
 	bgAdapter       *bgtrack.CodexAdapter
@@ -130,6 +133,7 @@ func newCodexSession(cfg codexSessionConfig) *codexSession {
 		bucketHash:       cfg.BucketHash,
 		skillIsolation:   cfg.SkillIsolation,
 		mcpOverride:      cfg.MCPOverride,
+		hasMCPBridge:     cfg.HasMCPBridge,
 		emitter:          harness.NewEventEmitter(defaultEventBufSize),
 		threadID:         strings.TrimSpace(cfg.ThreadID),
 		models:           append([]codexModelItem(nil), cfg.Models...),
@@ -1685,16 +1689,30 @@ func (s *codexSession) handleTokenUsageUpdated(p codexThreadTokenUsageNotif) {
 	s.hasLastTotalUsage = true
 	s.stateMu.Unlock()
 
-	cw := &contracts.ContextWindowSnapshot{
-		UsedTokens:       last.InputTokens + last.OutputTokens + last.CachedInputTokens + last.CacheWriteInputTokens,
-		InputTokens:      last.InputTokens,
-		OutputTokens:     last.OutputTokens,
-		ThoughtTokens:    last.ReasoningOutputTokens,
-		CacheReadTokens:  last.CachedInputTokens,
-		CacheWriteTokens: last.CacheWriteInputTokens,
-	}
-	if cw.UsedTokens == 0 && last.TotalTokens > 0 {
-		cw.UsedTokens = last.TotalTokens
+	var cw *contracts.ContextWindowSnapshot
+	// OpenAI Responses API / codex-rs 的 inputTokens 已包含 cachedInputTokens；
+	// 当满足包含式不变式时锚定 last.TotalTokens 并剥离非缓存输入，防止 90% 缓存命中场景下上下文虚高近一倍（design/0095）。
+	if isCodexInclusiveBreakdown(last) {
+		cw = &contracts.ContextWindowSnapshot{
+			UsedTokens:       last.TotalTokens,
+			InputTokens:      last.InputTokens - last.CachedInputTokens,
+			OutputTokens:     last.OutputTokens,
+			ThoughtTokens:    last.ReasoningOutputTokens,
+			CacheReadTokens:  last.CachedInputTokens,
+			CacheWriteTokens: last.CacheWriteInputTokens,
+		}
+	} else {
+		cw = &contracts.ContextWindowSnapshot{
+			UsedTokens:       last.InputTokens + last.OutputTokens + last.CachedInputTokens + last.CacheWriteInputTokens,
+			InputTokens:      last.InputTokens,
+			OutputTokens:     last.OutputTokens,
+			ThoughtTokens:    last.ReasoningOutputTokens,
+			CacheReadTokens:  last.CachedInputTokens,
+			CacheWriteTokens: last.CacheWriteInputTokens,
+		}
+		if cw.UsedTokens == 0 && last.TotalTokens > 0 {
+			cw.UsedTokens = last.TotalTokens
+		}
 	}
 	if p.TokenUsage.ModelContextWindow != nil {
 		cw.MaxTokens = *p.TokenUsage.ModelContextWindow
@@ -1994,9 +2012,32 @@ func extractCodexUserMessageText(item codexItemEntry) string {
 	return strings.TrimSpace(item.Text)
 }
 
+// ExposesMCPTools 实现 [contracts.ContextInventorySession]，报告当前 Codex 会话是否已挂载 verdor-core MCP 通道。
+func (s *codexSession) ExposesMCPTools() bool {
+	return s != nil && s.hasMCPBridge
+}
+
+// ToolSchemaLoadMode 实现 [contracts.ContextInventorySession]，Codex 默认采用 EAGER 全量 Schema 注入。
+func (s *codexSession) ToolSchemaLoadMode() corev1.ToolSchemaLoadMode {
+	if !s.ExposesMCPTools() {
+		return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_UNSPECIFIED
+	}
+	return corev1.ToolSchemaLoadMode_TOOL_SCHEMA_LOAD_MODE_EAGER
+}
+
+func isCodexInclusiveBreakdown(b codexTokenBreakdown) bool {
+	return b.TotalTokens > 0 &&
+		b.CachedInputTokens <= b.InputTokens &&
+		b.InputTokens+b.OutputTokens == b.TotalTokens
+}
+
 func breakdownToUsageTotals(b codexTokenBreakdown) contracts.UsageTotals {
+	inputTokens := b.InputTokens
+	if isCodexInclusiveBreakdown(b) {
+		inputTokens = b.InputTokens - b.CachedInputTokens
+	}
 	return contracts.UsageTotals{
-		InputTokens:      b.InputTokens,
+		InputTokens:      inputTokens,
 		OutputTokens:     b.OutputTokens,
 		CacheReadTokens:  b.CachedInputTokens,
 		CacheWriteTokens: b.CacheWriteInputTokens,
@@ -2011,12 +2052,14 @@ func diffBreakdownToUsageTotals(cur, prev codexTokenBreakdown) contracts.UsageTo
 		}
 		return 0
 	}
+	c := breakdownToUsageTotals(cur)
+	p := breakdownToUsageTotals(prev)
 	return contracts.UsageTotals{
-		InputTokens:      sub(cur.InputTokens, prev.InputTokens),
-		OutputTokens:     sub(cur.OutputTokens, prev.OutputTokens),
-		CacheReadTokens:  sub(cur.CachedInputTokens, prev.CachedInputTokens),
-		CacheWriteTokens: sub(cur.CacheWriteInputTokens, prev.CacheWriteInputTokens),
-		ThoughtTokens:    sub(cur.ReasoningOutputTokens, prev.ReasoningOutputTokens),
+		InputTokens:      sub(c.InputTokens, p.InputTokens),
+		OutputTokens:     sub(c.OutputTokens, p.OutputTokens),
+		CacheReadTokens:  sub(c.CacheReadTokens, p.CacheReadTokens),
+		CacheWriteTokens: sub(c.CacheWriteTokens, p.CacheWriteTokens),
+		ThoughtTokens:    sub(c.ThoughtTokens, p.ThoughtTokens),
 	}
 }
 

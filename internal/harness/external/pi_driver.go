@@ -214,8 +214,14 @@ func (d *PiDriver) Open(
 	thinkingLevel := resolvePiInitialThinking(opts, cfg)
 	targetProvider, targetModelID := resolvePiInitialModel(opts)
 
+	exposesMCP := opts.MCPBridge != nil && (bridgeAttempted || hasFallbackMCP)
+	skillsSummary := ""
+	if exposesMCP {
+		skillsSummary = opts.SkillsSummary
+	}
+
 	var appendSystemPromptFile string
-	effectiveSystemPrompt := composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary)
+	effectiveSystemPrompt := composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary, skillsSummary)
 	if effectiveSystemPrompt != "" && isoProbe.SupportsAppendSystemPrompt {
 		tmpFile, tErr := writePiAppendSystemPromptTempFile(effectiveSystemPrompt)
 		if tErr == nil {
@@ -332,7 +338,9 @@ func (d *PiDriver) Open(
 		isoMode:                isoMode,
 		supportsSkillIsolation: supportsSkillIso,
 		hasFallbackMCP:         hasFallbackMCP,
+		exposesMCPTools:        exposesMCP,
 		registeredReposSummary: effectiveSystemPrompt,
+		summaryInjected:        opts.Restoring && strings.TrimSpace(opts.ExternalSessionID) != "",
 		systemPromptInjected:   appendSystemPromptFile != "",
 		appendSystemPromptFile: appendSystemPromptFile,
 		bgPromoteAfter:         resolveBGTrackPromoteAfter(opts, cfg),

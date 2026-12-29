@@ -591,18 +591,31 @@ func (a *SessionActor) executeMidTurnModeCutover(ctx context.Context) error {
 			statusUpd.ExternalSessionID = &extID
 		}
 		assistantMsg := a.acc.finalize(a.sessionID, a.session.LatestSeq+1, nowMs)
+		a.recordAssistantCommittedInContextTracker(ctx, assistantMsg)
+		var ctxWinProto *corev1.ContextWindowMetrics
+		if a.lastContextWindow != nil {
+			cw := a.lastContextWindow.Clone()
+			a.attachContextComposition(ctx, cw, false)
+			a.setLastContextWindow(cw)
+			ctxWinProto = cw.ToProto()
+		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
 			TurnId:          oldTurnID,
 			Event: &corev1.SessionServerFrame_TurnSettled{
 				TurnSettled: &corev1.TurnSettledEvent{
-					Status:    completedStatus,
-					UndoCount: a.session.UndoCount,
+					Status:        completedStatus,
+					UndoCount:     a.session.UndoCount,
+					ContextWindow: ctxWinProto,
 				},
 			},
 		}
-		_, _ = a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		seq, persistErr := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		if persistErr == nil && assistantMsg != nil && seq > 0 {
+			assistantMsg.Seq = seq
+			a.noteCommittedMessageSeq(seq)
+		}
 		a.lastSettledTurnID = oldTurnID
 		a.session.ActiveTurnID = ""
 		a.setActiveTurnID("")

@@ -1441,3 +1441,169 @@ WHERE session_id = ? AND message_id = ?`,
 	}
 	return nil
 }
+
+var _ contracts.SessionContextWindowRecoveryStore = (*SQLiteStore)(nil)
+
+// FindLatestActiveContextWindow 经既有 idx_events_session_type_seq 索引按 seq 降序回查
+// 归属于当前存活主线回合的最新权威上下文窗口快照（零 SQLite Schema 变更，design/0095）。
+//
+// 当 minSeqExclusive > 0 时，凡 seq <= minSeqExclusive 立即停止扫描，绝不穿透压缩边界读取压缩前的旧虚高水位；
+// 遇跨渠道切换事件 continuation_committed 同样立即终止，隔离旧段水位；
+// 若压缩后最新事件本身为 Compacted=true && UsedTokens>0（即使 TurnId 为空，如空闲态 /compact），直接优先返回；
+// 若遇 Compacted=true && UsedTokens==0 的压缩重置帧，停止向更早事件穿透。
+func (s *SQLiteStore) FindLatestActiveContextWindow(
+	ctx context.Context,
+	sessionID string,
+	allowedTurnIDs map[string]struct{},
+	preferredTurnID string,
+	minSeqExclusive uint64,
+) (*contracts.ContextWindowSnapshot, error) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || len(allowedTurnIDs) == 0 {
+		return nil, nil
+	}
+	preferredTurnID = strings.TrimSpace(preferredTurnID)
+	rows, err := s.readPool().QueryContext(ctx, `
+SELECT seq, turn_id, event_type, frame_proto
+FROM events
+WHERE session_id = ? AND event_type IN ('turn_settled', 'usage_updated', 'continuation_committed')
+ORDER BY seq DESC
+LIMIT 512`, sid)
+	if err != nil {
+		return nil, fmt.Errorf("query latest active context window: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var fallback *contracts.ContextWindowSnapshot
+	for rows.Next() {
+		var (
+			seq        int64
+			turnID     string
+			eventType  string
+			frameProto []byte
+		)
+		if scanErr := rows.Scan(&seq, &turnID, &eventType, &frameProto); scanErr != nil {
+			return nil, fmt.Errorf("scan context window event: %w", scanErr)
+		}
+		if eventType == "continuation_committed" {
+			break
+		}
+		if minSeqExclusive > 0 && seq <= int64(minSeqExclusive) {
+			break
+		}
+		var frame corev1.SessionServerFrame
+		if unmarshalErr := proto.Unmarshal(frameProto, &frame); unmarshalErr != nil {
+			continue
+		}
+		effTurnID := strings.TrimSpace(turnID)
+		if effTurnID == "" {
+			effTurnID = strings.TrimSpace(frame.GetTurnId())
+		}
+		var pbCW *corev1.ContextWindowMetrics
+		switch eventType {
+		case "turn_settled":
+			pbCW = frame.GetTurnSettled().GetContextWindow()
+		case "usage_updated":
+			pbCW = frame.GetUsageUpdated().GetContextWindow()
+		}
+		if pbCW == nil {
+			continue
+		}
+		if pbCW.GetCompacted() {
+			if pbCW.GetUsedTokens() > 0 {
+				if fallback != nil {
+					return fallback, nil
+				}
+				return contracts.ContextWindowSnapshotFromProto(pbCW), nil
+			}
+			// 压缩后落盘的零水位重置帧：严禁继续向下穿透读取压缩前的旧虚高水位。
+			break
+		}
+		if pbCW.GetUsedTokens() == 0 {
+			continue
+		}
+		if effTurnID == "" {
+			continue
+		}
+		if _, ok := allowedTurnIDs[effTurnID]; !ok {
+			continue
+		}
+		if preferredTurnID == "" || effTurnID == preferredTurnID {
+			return contracts.ContextWindowSnapshotFromProto(pbCW), nil
+		}
+		if fallback == nil {
+			fallback = contracts.ContextWindowSnapshotFromProto(pbCW)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate context window events: %w", err)
+	}
+	return fallback, nil
+}
+
+// FindLatestCompletedCompactionEvent 经既有 idx_events_session_type_seq 索引查找当前活跃段内
+// 未被后续非 FILES_ONLY 回退越过的最新一条 status=="completed" 的 compaction_updated 事件序号与摘要（design/0095）。
+func (s *SQLiteStore) FindLatestCompletedCompactionEvent(
+	ctx context.Context,
+	sessionID string,
+	maxActiveMsgSeq uint64,
+	sessionCompactedThroughSeq uint64,
+) (uint64, string, error) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || maxActiveMsgSeq == 0 {
+		return 0, "", nil
+	}
+	rows, err := s.readPool().QueryContext(ctx, `
+SELECT seq, event_type, frame_proto
+FROM events
+WHERE session_id = ? AND event_type IN ('compaction_updated', 'continuation_committed', 'session_rolled_back')
+ORDER BY seq DESC
+LIMIT 128`, sid)
+	if err != nil {
+		return 0, "", fmt.Errorf("query latest completed compaction event: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	sawConvRollback := false
+	for rows.Next() {
+		var (
+			seq        int64
+			eventType  string
+			frameProto []byte
+		)
+		if scanErr := rows.Scan(&seq, &eventType, &frameProto); scanErr != nil {
+			return 0, "", fmt.Errorf("scan compaction_updated event: %w", scanErr)
+		}
+		if eventType == "continuation_committed" {
+			// 严格隔离历史渠道运行段，绝不把第 1 段的压缩事件带入第 2 段。
+			break
+		}
+		var frame corev1.SessionServerFrame
+		if unmarshalErr := proto.Unmarshal(frameProto, &frame); unmarshalErr != nil {
+			continue
+		}
+		if eventType == "session_rolled_back" {
+			rb := frame.GetSessionRolledBack()
+			if rb == nil || rb.GetMode() != corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY {
+				sawConvRollback = true
+			}
+			continue
+		}
+		cu := frame.GetCompactionUpdated()
+		if cu == nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(cu.GetStatus()), "completed") && seq > 0 {
+			// 若该压缩事件之后发生过非 FILES_ONLY 对话回退，且当前会话已清零压缩锚点或存活消息已越过压缩边界，
+			// 则该次历史压缩已失效，停止回溯防止旧摘要复活。
+			if sawConvRollback && (sessionCompactedThroughSeq == 0 || maxActiveMsgSeq < sessionCompactedThroughSeq) {
+				break
+			}
+			return uint64(seq), strings.TrimSpace(cu.GetSummary()), nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, "", fmt.Errorf("iterate compaction_updated events: %w", err)
+	}
+	return 0, "", nil
+}

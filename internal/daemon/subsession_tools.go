@@ -134,9 +134,14 @@ func (p *DaemonCorePool) SuppressedEcosystemForSession(ctx context.Context, sess
 		found      bool
 	)
 	p.mu.RLock()
+	opening, hasOpening := p.openingSessions[sessionID]
 	actor := p.actors[sessionID]
 	p.mu.RUnlock()
-	if actor != nil {
+	if hasOpening {
+		kind = opening.harnessKind
+		providerID = opening.providerID
+		found = true
+	} else if actor != nil {
 		kind = actor.HarnessKind()
 		providerID = actor.ProviderID()
 		found = true

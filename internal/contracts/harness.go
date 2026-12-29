@@ -121,6 +121,7 @@ type OpenSessionOptions struct {
 	ModelID                string                        // 会话指定的模型 ID
 	Instruction            InstructionSnapshot           // 会话冻结的全局指令快照
 	RegisteredReposSummary string                        // 注入会话系统提示词的轻量已登记项目库摘要（不含未挂载仓文件内容）
+	SkillsSummary          string                        // 仅在会话真实挂载技能工具通道时非空（<= 12 KiB），由驱动按通道门控拼入 SystemPrompt（design/0095）
 	SandboxAllowedPaths    []string                      // 外部驱动与 OS 沙盒放行的路径白名单（含活跃挂载目标路径与去重 GitCommonDir）
 	HarnessOptions         map[string]string             // 来自配置与请求合并后的引擎特定扩展选项
 	PluginTools            []PluginToolSpec              // 当前工作区下对 AI 暴露的已授权插件工具清单
@@ -128,6 +129,7 @@ type OpenSessionOptions struct {
 	NativeExternalPlugins  []NativeExternalPlugin        // 已信任启用的完整 Claude Code / Codex 插件包目录，供原生引擎优先挂载
 	IsolationMode          string                        // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
 	MCPBridge              *MCPBridgeSpec                // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）
+	SkillTools             MCPToolRouter                 // 经 ScopedNativeRouter 包装的内置 Skill 工具路由器，专供内生 Bamboo 桥接（design/0095）
 	ArtifactTools          MCPToolRouter                 // 产物与统一评论 13 项内建工具路由器，供内生 Bamboo 直接桥接（未启用时可为 nil）
 	BrowserTools           MCPToolRouter                 // 内置 Browser Use 工具路由器，供内生 Bamboo 直接桥接（未启用或自动化会话时可为 nil）
 	ComputerTools          MCPToolRouter                 // 受控 Computer Use 进程内受观测工具路由器，供内生 Bamboo 内存直通（未启用时可为 nil）
@@ -418,6 +420,40 @@ type BackgroundTaskStopper interface {
 type PlanSyncableSession interface {
 	// SyncPlansState 以当前活跃主线重建后的权威计划快照列表重置并重灌驱动内部计划追踪状态。
 	SyncPlansState(plans []*corev1.SessionPlanSnapshot)
+}
+
+// PostCompactReminderSession 为无原生系统提示词能力的 Tier C [HarnessSession] 提供可选扩展接口（design/0095）：
+// 当上下文完成压缩后由 SessionActor 通知置位，使下一轮 StartTurn 前置附带极简技能重锚提醒。
+type PostCompactReminderSession interface {
+	// MarkCompactedReminder 标记当前会话已完成一次上下文压缩，下一轮需前置注入极简技能重锚提醒（仅 Tier C 生效）。
+	MarkCompactedReminder()
+}
+
+// BambooBuiltinPersonaPrompt 是内生 Bamboo 智能助手固有的系统人设提示词，
+// 由 internal/harness/bamboo 注入系统提示词，并由上下文构成计量器在透明模式下独立计入 SYSTEM_INSTRUCTIONS（design/0095）。
+const BambooBuiltinPersonaPrompt = "你是幽篁（Verdor）内置的 Bamboo 智能助手，能够协助用户完成问答、代码分析、架构设计与工程开发任务。"
+
+// ContextInventorySession 为主动申报工具 Schema 加载模式、MCP 暴露状态与自管工具清单的
+// [HarnessSession] 提供可选扩展接口，供上下文窗口构成计量器精确计算 TOOLS_AND_MCP（design/0095）。
+type ContextInventorySession interface {
+	// ToolSchemaLoadMode 返回当前会话面向底层模型的工具 Schema 加载形态（EAGER / LAZY / UNSPECIFIED）。
+	ToolSchemaLoadMode() corev1.ToolSchemaLoadMode
+
+	// ExposesMCPTools 报告当前引擎会话是否已真实挂载技能/MCP 工具通道。
+	ExposesMCPTools() bool
+}
+
+// SkillToolsExposingSession 为区分「通用工具装配」与「技能读取工具通道（verdor_read_skill / verdor_list_skills）」的
+// [HarnessSession]（如内生 Bamboo）提供窄接口，供通道 B 技能引导门控精确判断（design/0095）。
+type SkillToolsExposingSession interface {
+	// ExposesSkillTools 报告当前引擎会话是否实际向模型暴露了技能读取工具通道。
+	ExposesSkillTools() bool
+}
+
+// HarnessToolInventoryProvider 为自管进程内工具列表的 [HarnessSession]（如内生 Bamboo）提供可选只读盘点接口（design/0095）。
+type HarnessToolInventoryProvider interface {
+	// InspectToolInventory 返回当前会话真实装配给模型的工具清单快照（含当轮动态工具）。
+	InspectToolInventory(ctx context.Context) []SessionToolInventoryItem
 }
 
 // ForkSessionResult 封装底层执行引擎完成会话分叉后的关联外部会话 ID、提示词预填文本与历史消息快照。

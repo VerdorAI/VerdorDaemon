@@ -38,6 +38,8 @@ type pendingAsyncTurnHandoff struct {
 	modelID               string
 	consumedDeltaIDs      []string
 	topoUpdateCount       int
+	envPreamble           string
+	skillDelta            string
 	commitSkills          func()
 	preWorkspaceSnap      *contracts.WorkspaceTurnSnapshot
 }
@@ -271,7 +273,10 @@ func (a *SessionActor) handleAsyncWaitTurnHandoff(
 	topoUpdates := a.peekTopologyUpdates()
 	skillNotice, commitSkills := a.prepareTurnSkillPreamble(ctx)
 	harnessPrompt := effectiveUserPrompt
-	var preambles []string
+	var (
+		preambles   []string
+		envPreamble string
+	)
 	if len(topoUpdates) > 0 {
 		var b strings.Builder
 		b.WriteString("[Project Topology Update]\n")
@@ -280,7 +285,8 @@ func (a *SessionActor) handleAsyncWaitTurnHandoff(
 			b.WriteString(upd)
 			b.WriteByte('\n')
 		}
-		preambles = append(preambles, strings.TrimSpace(b.String()))
+		envPreamble = strings.TrimSpace(b.String())
+		preambles = append(preambles, envPreamble)
 	}
 	if skillNotice != "" {
 		preambles = append(preambles, skillNotice)
@@ -315,6 +321,8 @@ func (a *SessionActor) handleAsyncWaitTurnHandoff(
 		modelID:             modelID,
 		consumedDeltaIDs:    consumedDeltaIDs,
 		topoUpdateCount:     len(topoUpdates),
+		envPreamble:         envPreamble,
+		skillDelta:          skillNotice,
 		commitSkills:        commitSkills,
 		preWorkspaceSnap:    preWorkspaceSnap,
 	}
@@ -436,9 +444,12 @@ func (a *SessionActor) commitAsyncWaitTurnHandoff(
 			settledDelta = handoffRes.PrevTurnUsage
 		}
 	}
-	calibratedCW := a.lastContextWindow
+	calibratedCW := a.lastContextWindow.Clone()
 	if handoffRes.PrevContextWindow != nil {
 		calibratedCW = a.calibrateContextWindow(persistCtx, handoffRes.PrevContextWindow)
+	}
+	if calibratedCW != nil {
+		a.attachContextComposition(persistCtx, calibratedCW, true)
 	}
 	var ctxWinProto *corev1.ContextWindowMetrics
 	if calibratedCW != nil {
@@ -643,7 +654,13 @@ func (a *SessionActor) commitAsyncWaitTurnHandoff(
 		a.session.Usage.ThoughtTokens += settledDelta.ThoughtTokens
 		a.session.Usage.CostUSD += settledDelta.CostUSD
 	}
-	a.lastContextWindow = calibratedCW
+	a.setLastContextWindow(calibratedCW)
+	if assistantMsg != nil {
+		assistantMsg.Seq = settleSeq
+		a.recordAssistantCommittedInContextTracker(persistCtx, assistantMsg)
+	}
+	userMsg.Seq = commitSeq
+	a.recordUserTurnInContextTracker(userMsg, pending.envPreamble, pending.skillDelta)
 	if extSessionID != "" {
 		a.session.ExternalSessionID = extSessionID
 	}

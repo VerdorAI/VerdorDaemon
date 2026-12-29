@@ -8,16 +8,16 @@
     "en-US": {
       "description": "Connect GitHub Pull Requests, Issues, Commits, and CI checks with an edge-to-edge side workbench, two-column code diff review, OAuth Device Flow sign-in, direct link cards, session board status tracking, slash commands, # mentions, and approval-gated AI tools.",
       "tools": {
-        "gh": "Built-in pure-Go GitHub CLI proxy requiring no host gh installation: pass subcommands without leading 'gh' (e.g. 'check', 'pr view 251', 'issue list', 'run list', 'api ...'). Read commands run directly; write commands follow session approval / YOLO policy.",
-        "get_pull_request": "Fetch title, status, review decision, checks summary, and merge details for a GitHub Pull Request",
-        "list_pull_requests": "List Pull Requests for the target or linked GitHub repository (supports state, author, head branch, and limit)",
+        "gh": "Built-in pure-Go GitHub CLI proxy requiring no host gh installation: pass subcommands without leading 'gh' (e.g. 'check', 'pr view 251', 'issue list', 'run list', 'api ...'). Read commands run directly; write commands follow session approval / YOLO policy. Call verdor_read_skill(\"verdor-github-help\") first for recommended GitHub workflows.",
+        "get_pull_request": "Fetch title, status, review decision, checks summary, and merge details for a GitHub Pull Request (see skill verdor-github-help for workflow guidelines)",
+        "list_pull_requests": "List Pull Requests for the target or linked GitHub repository (supports state, author, head branch, and limit; see skill verdor-github-help for workflow guidelines)",
         "get_pull_request_files": "List changed files, statuses, and line stats for a GitHub Pull Request",
         "get_pull_request_diff": "Fetch unified diff patches for an entire GitHub Pull Request or a specific file path (with size guard)",
         "get_commit_changes": "Fetch commit metadata, changed files, and optional unified diff (prioritizes local Git repository before falling back to GitHub API)",
         "list_repo_commits": "List recent commits for the repository branch (combines local unpushed markers with GitHub remote commits)",
         "get_issue": "Fetch title, body summary, labels, and status for a GitHub Issue",
         "list_issues": "List Issues for the target or linked GitHub repository (automatically excludes Pull Requests)",
-        "get_pr_checks": "Query GitHub Actions / Check Runs results for a Pull Request, branch, or commit SHA",
+        "get_pr_checks": "Query GitHub Actions / Check Runs results for a Pull Request, branch, or commit SHA (see skill verdor-github-help for workflow guidelines)",
         "inspect_repo_git": "Combine authorized repository Git status with GitHub remote metadata, branches, changed files, unpushed commits, and worktrees",
         "comment_issue_or_pr": "Post a comment to a GitHub Issue or Pull Request (requires approval)",
         "review_pull_request_line": "Post an inline review comment on a specific file and line of a Pull Request, or reply to an existing review comment (requires approval)",
@@ -219,7 +219,7 @@
   "tools": [
     {
       "name": "get_pull_request",
-      "description": "获取指定或当前关联 GitHub 仓库 Pull Request 的标题、状态、评审裁决、检查汇总与合并信息",
+      "description": "获取指定或当前关联 GitHub 仓库 Pull Request 的标题、状态、评审裁决、检查汇总与合并信息（建议先通过 verdor_read_skill(\"verdor-github-help\") 查看推荐用法）",
       "requiresApproval": false,
       "inputSchema": {
         "type": "object",
@@ -233,7 +233,7 @@
     },
     {
       "name": "list_pull_requests",
-      "description": "列出指定或当前关联 GitHub 仓库的 Pull Request 列表（支持 state、author、head 与数量上限）",
+      "description": "列出指定或当前关联 GitHub 仓库的 Pull Request 列表（支持 state、author、head 与数量上限；建议先通过 verdor_read_skill(\"verdor-github-help\") 查看推荐用法）",
       "requiresApproval": false,
       "inputSchema": {
         "type": "object",
@@ -338,7 +338,7 @@
     },
     {
       "name": "get_pr_checks",
-      "description": "查询指定 Pull Request 或分支/提交 SHA 的 GitHub Actions / Check Runs 检查结果",
+      "description": "查询指定 Pull Request 或分支/提交 SHA 的 GitHub Actions / Check Runs 检查结果（建议先通过 verdor_read_skill(\"verdor-github-help\") 查看推荐用法）",
       "requiresApproval": false,
       "inputSchema": {
         "type": "object",
@@ -434,7 +434,7 @@
     },
     {
       "name": "gh",
-      "description": "免宿主机安装 gh CLI 的内置纯 Go GitHub CLI 代理执行工具：直接传入不带 gh 前缀的子命令（如 check、pr view 251、issue list、run list、api repos/{owner}/{repo}/pulls）；只读免审批，写操作按会话权限模式（普通审批 / YOLO 自动放行）执行",
+      "description": "免宿主机安装 gh CLI 的内置纯 Go GitHub CLI 代理执行工具：直接传入不带 gh 前缀的子命令（如 check、pr view 251、issue list、run list、api repos/{owner}/{repo}/pulls）；只读免审批，写操作按会话权限模式（普通审批 / YOLO 自动放行）执行（建议先调用 verdor_read_skill(\"verdor-github-help\") 查看完整指引）",
       "requiresApproval": false,
       "inputSchema": {
         "type": "object",

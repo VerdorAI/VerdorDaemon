@@ -207,7 +207,10 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 			}
 		}
 	}
-	var preambles []string
+	var (
+		preambles   []string
+		envPreamble string
+	)
 	if topoUpdates := a.drainTopologyUpdates(); len(topoUpdates) > 0 {
 		var tb strings.Builder
 		tb.WriteString("[Project Topology Update]\n")
@@ -216,7 +219,8 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 			tb.WriteString(upd)
 			tb.WriteByte('\n')
 		}
-		preambles = append(preambles, strings.TrimSpace(tb.String()))
+		envPreamble = strings.TrimSpace(tb.String())
+		preambles = append(preambles, envPreamble)
 	}
 	skillNotice, commitSkills := a.prepareTurnSkillPreamble(ctx)
 	if skillNotice != "" {
@@ -264,6 +268,11 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 	}
 	if commitSkills != nil {
 		commitSkills()
+	}
+	// userMsg 与先序 assistantMsg 已由 recordSteerResult -> persistAndFanoutSteerCommitted 精确记账，
+	// 此处仅补充记录动态环境前导块与通道 B 技能增量，杜绝重复计入用户消息（design/0095）。
+	if envPreamble != "" || skillNotice != "" {
+		a.ensureContextTrackerLocked().RecordDynamicPreamble(envPreamble, skillNotice)
 	}
 	b.provider, b.model = provider, model
 	b.segment = segment

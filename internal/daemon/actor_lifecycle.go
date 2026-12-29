@@ -51,6 +51,8 @@ type attachHarnessReq struct {
 	projectID       string
 	workspaceRoot   string
 	effectiveCWD    string
+	staticBaseline  *ContextStaticBaseline
+	skillsInjected  bool
 	respCh          chan error
 }
 
@@ -561,6 +563,17 @@ func (a *SessionActor) runWakeHarness(wakeCtx context.Context, call *wakeHarness
 			return
 		}
 
+		// 4.5 在循环外构造最新静态上下文构成基线（零阻塞主循环，design/0095）。
+		var (
+			staticBaseline *ContextStaticBaseline
+			skillsInjected bool
+		)
+		if a.onBuildStaticBaseline != nil {
+			b, inj := a.onBuildStaticBaseline(wakeCtx, snap.rec, hSess)
+			staticBaseline = &b
+			skillsInjected = inj
+		}
+
 		// 5. 投递至 Actor 主循环原子核验拓扑代次并挂入句柄与令牌，更新元数据并启动事件泵。
 		attachRespCh := make(chan error, 1)
 		select {
@@ -573,6 +586,8 @@ func (a *SessionActor) runWakeHarness(wakeCtx context.Context, call *wakeHarness
 			projectID:       snap.rec.ProjectID,
 			workspaceRoot:   snap.rec.WorkspaceRoot,
 			effectiveCWD:    snap.rec.EffectiveCWD,
+			staticBaseline:  staticBaseline,
+			skillsInjected:  skillsInjected,
 			respCh:          attachRespCh,
 		}:
 		case <-a.doneCh:
@@ -670,6 +685,10 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 	}
 	a.setHarness(req.harness)
 	a.activeMCPToken = req.mcpToken
+	a.applyStaticBaselineLocked(req.staticBaseline, req.skillsInjected)
+	if a.lastContextWindow == nil && a.session.LatestSeq == 0 && a.contextTracker != nil {
+		a.setLastContextWindow(a.buildEstimatedOnlyContextWindow(context.Background()))
+	}
 	// 仅当本次唤醒是在最新一次网络代理变更之后拉起时才清零延后休眠标记；
 	// 若唤醒耗时期间再次发生代理变更，则保留 hibernateAfterTurn=true 待回合安全结束后切入新代理。
 	if a.proxyRefreshSeq.Load() == req.proxyRefreshSeq {
@@ -1108,18 +1127,31 @@ func (a *SessionActor) executeMidTurnWorkspaceSyncCutover(ctx context.Context) e
 			statusUpd.ExternalSessionID = &extID
 		}
 		assistantMsg := a.acc.finalize(a.sessionID, a.session.LatestSeq+1, nowMs)
+		a.recordAssistantCommittedInContextTracker(ctx, assistantMsg)
+		var ctxWinProto *corev1.ContextWindowMetrics
+		if a.lastContextWindow != nil {
+			cw := a.lastContextWindow.Clone()
+			a.attachContextComposition(ctx, cw, false)
+			a.setLastContextWindow(cw)
+			ctxWinProto = cw.ToProto()
+		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
 			TurnId:          oldTurnID,
 			Event: &corev1.SessionServerFrame_TurnSettled{
 				TurnSettled: &corev1.TurnSettledEvent{
-					Status:    completedStatus,
-					UndoCount: a.session.UndoCount,
+					Status:        completedStatus,
+					UndoCount:     a.session.UndoCount,
+					ContextWindow: ctxWinProto,
 				},
 			},
 		}
-		_, _ = a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		seq, persistErr := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		if persistErr == nil && assistantMsg != nil && seq > 0 {
+			assistantMsg.Seq = seq
+			a.noteCommittedMessageSeq(seq)
+		}
 		a.session.ActiveTurnID = ""
 		a.setActiveTurnID("")
 		a.session.TurnStatus = completedStatus

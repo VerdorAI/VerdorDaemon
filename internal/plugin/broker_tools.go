@@ -38,6 +38,8 @@ type PluginSkillDir struct {
 	ReadonlyExternal bool   // 标识来自外部标准目录的只读自动发现插件
 	OriginKey        string // SQLite external_discovery_overrides 稳定主键
 	SourceSHA256     string // 来源插件目录 SHA-256 指纹
+	IsBuiltin        bool   // 是否为官方内置插件（Bucket 2 置顶依据，design/0095）
+	HasAITools       bool   // 是否声明提供 ai.tools@v1 能力（Bucket 2 归类依据，design/0095）
 }
 
 // ListEnabledSkillDirs 列举全部全局可信且启用的插件（含已生效只读外部插件）暴露的 Skill 只读目录。
@@ -111,6 +113,8 @@ func (b *Broker) ListEnabledSkillDirsForWorkspace(ctx context.Context, workspace
 				ReadonlyExternal: dp.readonlyExternal,
 				OriginKey:        dp.originKey,
 				SourceSHA256:     dp.sourceSHA256,
+				IsBuiltin:        dp.source == "builtin",
+				HasAITools:       dp.manifest.HasProvidedAbility(pluginsdk.AbilityAITools),
 			})
 		}
 	}
@@ -359,18 +363,40 @@ func (b *Broker) ListAITools(ctx context.Context, workspaceRoot string) ([]contr
 		if b.requireExecutable(dp) != nil || !dp.manifest.HasProvidedAbility(pluginsdk.AbilityAITools) {
 			continue
 		}
+		displayName := resolveLanguageNeutralPluginDisplayName(dp.manifest)
 		for _, t := range dp.manifest.Tools {
 			out = append(out, contracts.PluginToolSpec{
-				PluginID:         dp.manifest.ID,
-				ToolName:         t.Name,
-				QualifiedName:    QualifiedToolName(dp.manifest.ID, t.Name),
-				Description:      dp.manifest.LocalizedToolDescription(locale, t.Name, t.Description),
-				RequiresApproval: t.RequiresApproval,
-				InputSchemaJSON:  string(t.InputSchema),
+				PluginID:          dp.manifest.ID,
+				PluginDisplayName: displayName,
+				ToolName:          t.Name,
+				QualifiedName:     QualifiedToolName(dp.manifest.ID, t.Name),
+				Description:       dp.manifest.LocalizedToolDescription(locale, t.Name, t.Description),
+				RequiresApproval:  t.RequiresApproval,
+				InputSchemaJSON:   string(t.InputSchema),
 			})
 		}
 	}
 	return out, nil
+}
+
+// resolveLanguageNeutralPluginDisplayName 返回适合落盘至上下文构成的语言无关插件展示名（design/0095）。
+// 若 manifest.I18n 对不同语言定义了不同的 displayName，为避免把单一语种写死落盘 SQLite，回退为语言无关的 manifest.ID；
+// 单语言或跨语言同名（如 "GitHub"）则保留 manifest.DisplayName。
+func resolveLanguageNeutralPluginDisplayName(m *Manifest) string {
+	if m == nil {
+		return ""
+	}
+	base := strings.TrimSpace(m.DisplayName)
+	if base == "" {
+		return m.ID
+	}
+	for _, entry := range m.I18n {
+		locName := strings.TrimSpace(entry.DisplayName)
+		if locName != "" && !strings.EqualFold(locName, base) {
+			return m.ID
+		}
+	}
+	return base
 }
 
 // ExecuteAITool 实现 [contracts.PluginToolRuntime]，解析 `plugin__<id>__<tool>` 限定名称，

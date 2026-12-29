@@ -17,10 +17,11 @@ import (
 
 // 编译期接口一致性断言。
 var (
-	_ contracts.MCPBridge              = (*Server)(nil)
-	_ contracts.MCPBridgeTokenObserver = (*Server)(nil)
-	_ contracts.MCPTurnTokenIssuer     = (*Server)(nil)
-	_ contracts.MCPTokenAuthenticator  = (*Server)(nil)
+	_ contracts.MCPBridge                     = (*Server)(nil)
+	_ contracts.MCPBridgeTokenObserver        = (*Server)(nil)
+	_ contracts.MCPTurnTokenIssuer            = (*Server)(nil)
+	_ contracts.MCPTokenAuthenticator         = (*Server)(nil)
+	_ contracts.SessionToolInventoryInspector = (*Server)(nil)
 )
 
 // ==============================
@@ -200,6 +201,70 @@ func (s *Server) SetToolFilter(fn contracts.MCPToolFilterFunc) {
 	s.mu.Lock()
 	s.toolFilter = fn
 	s.mu.Unlock()
+}
+
+// InspectSessionToolInventory 实现 [contracts.SessionToolInventoryInspector]，
+// 构造只读会话作用域鉴权上下文，通过路由器的零阻塞缓存路径读取工具定义并统一套用 s.toolFilter，
+// 返回供上下文窗口构成计量器使用的工具盘点清单（design/0095）。
+func (s *Server) InspectSessionToolInventory(ctx context.Context, sessionID string) ([]contracts.SessionToolInventoryItem, error) {
+	if s == nil || s.router == nil {
+		return nil, nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	authCtx := contracts.MCPCallAuthContext{
+		Scope:     contracts.MCPTokenScopeSession,
+		SessionID: sid,
+	}
+	listCtx := contracts.WithMCPCallAuth(ctx, authCtx)
+
+	type cachedToolsLister interface {
+		ListToolsCached(ctx context.Context, sessionID string) ([]contracts.MCPToolDefinition, error)
+	}
+	var (
+		tools []contracts.MCPToolDefinition
+		err   error
+	)
+	if cached, ok := s.router.(cachedToolsLister); ok {
+		tools, err = cached.ListToolsCached(listCtx, sid)
+	} else {
+		tools, err = s.router.ListTools(listCtx, sid)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	filter := s.toolFilter
+	s.mu.RUnlock()
+	if filter != nil {
+		tools = filter(listCtx, sid, tools)
+	}
+
+	out := make([]contracts.SessionToolInventoryItem, 0, len(tools))
+	for _, t := range tools {
+		sourceKind, sourceID, displayName := classifyToolInventorySource(t)
+		schemaJSON := strings.TrimSpace(t.InputSchemaJSON)
+		if schemaJSON == "" {
+			schemaJSON = defaultEmptyObjectSchema
+		}
+		out = append(out, contracts.SessionToolInventoryItem{
+			Name:            t.Name,
+			SourceKind:      sourceKind,
+			SourceID:        sourceID,
+			DisplayName:     displayName,
+			Description:     t.Description,
+			InputSchemaJSON: schemaJSON,
+			AlwaysLoaded:    isAlwaysLoadedMCPTool(t.Name),
+		})
+	}
+	return out, nil
 }
 
 // Start 在 127.0.0.1:0 随机本地端口启动内嵌 HTTP/SSE 网关服务，绝不监听 0.0.0.0。
@@ -477,6 +542,50 @@ type mcpToolWireItem struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"inputSchema"`
+	Meta        map[string]any  `json:"_meta,omitempty"`
+}
+
+func isAlwaysLoadedMCPTool(name string) bool {
+	return name == ToolNameListSkills || name == ToolNameReadSkill
+}
+
+func classifyToolInventorySource(t contracts.MCPToolDefinition) (sourceKind, sourceID, displayName string) {
+	src := strings.ToLower(strings.TrimSpace(t.Source))
+	name := strings.TrimSpace(t.Name)
+	switch {
+	case src == "plugin" || strings.HasPrefix(name, "plugin__"):
+		pid := strings.TrimSpace(t.SourceID)
+		if pid == "" {
+			if rest, ok := strings.CutPrefix(name, "plugin__"); ok {
+				if p, _, hasTool := strings.Cut(rest, "__"); hasTool && p != "" {
+					pid = p
+				}
+			}
+		}
+		disp := strings.TrimSpace(t.DisplayName)
+		if disp == "" {
+			disp = pid
+		}
+		return "plugin", pid, disp
+	case src == "external_mcp" || strings.HasPrefix(name, ExternalMCPToolPrefix):
+		srvID := strings.TrimSpace(t.SourceID)
+		if srvID == "" {
+			if parsedSrv, _, ok := ParseExternalToolName(name); ok {
+				srvID = parsedSrv
+			}
+		}
+		disp := strings.TrimSpace(t.DisplayName)
+		if disp == "" {
+			disp = srvID
+		}
+		return "external_mcp", srvID, disp
+	default:
+		sid := strings.TrimSpace(t.SourceID)
+		if sid == "" {
+			sid = "verdor"
+		}
+		return "builtin", sid, ""
+	}
 }
 
 func (s *Server) handleToolsList(w http.ResponseWriter, ctx context.Context, req jsonRPCRequest, authCtx contracts.MCPCallAuthContext, token string) {
@@ -498,10 +607,17 @@ func (s *Server) handleToolsList(w http.ResponseWriter, ctx context.Context, req
 		if schemaRaw == "" || !json.Valid([]byte(schemaRaw)) {
 			schemaRaw = defaultEmptyObjectSchema
 		}
+		var meta map[string]any
+		if isAlwaysLoadedMCPTool(t.Name) {
+			meta = map[string]any{
+				"antigravity/alwaysLoad": true,
+			}
+		}
 		wire = append(wire, mcpToolWireItem{
 			Name:        t.Name,
 			Description: t.Description,
 			InputSchema: json.RawMessage(schemaRaw),
+			Meta:        meta,
 		})
 	}
 

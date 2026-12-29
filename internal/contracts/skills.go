@@ -41,6 +41,8 @@ type SkillRecord struct {
 	HasReferences    bool   // 源技能目录下是否存在 references/ 附属参考资料目录
 	SourceRepoID           string   // 来源已登记项目库 ID（全局或插件来源时为空）
 	SourcePluginID         string   // 若来自插件或市场安装，记录归属插件 ID（design/0037）
+	SourcePluginBuiltin    bool     // 所属插件是否为官方内置插件（Bucket 2 置顶依据，design/0095）
+	SourcePluginHasAITools bool     // 所属插件是否提供 ai.tools@v1 能力（Bucket 2 归类依据，design/0095）
 	SourceMarketID         string   // 若来自市场安装，记录 "<source_id>/<listing_id>"（design/0037）
 	OriginEcosystem        string   // 来源生态："verdor" | "agents" | "claude_code" | "codex" | "custom"（design/0087）
 	OriginScope            string   // 来源作用域："global" | "workspace"（design/0087）
@@ -149,8 +151,37 @@ type SkillRegistry interface {
 	InvalidateProject(projectID string)
 }
 
+// SkillsSummaryBuildResult 描述为单会话构造的系统提示词技能优先引导摘要及其统计指标（design/0095）。
+type SkillsSummaryBuildResult struct {
+	PromptText     string   // 拼入 SystemPrompt 的最终技能索引与优先读取契约文本（<= 12 KiB）
+	TotalEnabled   int      // 当前会话可见且启用的技能总数（已扣除 passthrough 同生态抑制）
+	DetailedCount  int      // 输出单行完整描述的技能数（<= 32）
+	OverflowCount  int      // 折叠入紧凑纯名称尾表或超出尾表的技能数
+	EstimatedBytes int      // PromptText 的 UTF-8 字节数
+	CompactNames   []string // 优先技能名列表（Bucket 1+2 前 8 项），供 Tier C 压缩后极简重锚使用
+}
+
 // SkillContentReader 是可选扩展接口，供市场详情面板只读预览任意已发现技能的 SKILL.md 正文与参考文档列表（design/0037）。
 type SkillContentReader interface {
 	// ReadDiscoveredSkill 按受信任可信根逐层防软链校验，安全读取已发现技能的正文（受 MaxSkillReadBytes 限制）。
 	ReadDiscoveredSkill(ctx context.Context, workspaceRoot, projectID, sessionID, name, scope, resourcePath string) (*SkillReadResult, SkillRecord, error)
+}
+
+// SessionSkillSummaryBuilder 是 [SkillRegistry] 的可选扩展接口，提供三档分桶系统提示词摘要构造、
+// 首轮基线对齐与子会话显式开关继承能力（design/0095）。
+type SessionSkillSummaryBuilder interface {
+	// BuildSessionSkillsSummary 按三档优先级分桶为指定会话构造系统提示词技能摘要（硬限 12 KiB，不内联正文）。
+	BuildSessionSkillsSummary(ctx context.Context, sessionID, projectID, workspaceRoot string) (*SkillsSummaryBuildResult, error)
+
+	// AlignSessionBaseline 将指定会话的通道 B 差集基线对齐到当前生效技能集合，避免首轮系统提示词与通道 B 重复注入。
+	AlignSessionBaseline(ctx context.Context, sessionID string) error
+
+	// CloneSessionOverrides 将父会话的显式启用与禁用技能覆写表克隆至子会话，防止父会话禁用项在子会话复活。
+	CloneSessionOverrides(parentSessionID, childSessionID string)
+}
+
+// VisibleSessionSkillsLister 是 [SkillRegistry] 的可选扩展接口，返回经会话开关与 passthrough 同生态抑制过滤后的可见技能集合（design/0095）。
+type VisibleSessionSkillsLister interface {
+	// ListVisibleSessionSkills 解析指定会话当前生效且未被同生态抑制的技能列表。
+	ListVisibleSessionSkills(ctx context.Context, sessionID, projectID, workspaceRoot string) ([]SkillRecord, error)
 }

@@ -601,9 +601,21 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	usePreflightBeforeCommit := !deferWakeAfterCommit && prevWaitingForDecision && len(turnAttachments) > 0 && preflightsDecisionReply(a.harness)
 
 	topoUpdates := a.peekTopologyUpdates()
-	skillNotice, commitSkills := a.prepareTurnSkillPreamble(ctx)
+	isInitialTurnBeforeCommit := a.session.UndoCount == 0 && a.lastCommittedMsgSeq == 0 && strings.TrimSpace(a.session.ExternalSessionID) == ""
+	var (
+		skillNotice  string
+		commitSkills func()
+	)
+	// design/0095: defer_harness_open 延迟建会的首轮交由后台 ensureSessionHarness 一次性按最新技能状态
+	// 生成 SystemPrompt.SkillsSummary 并 AlignSessionBaseline，跳过此处首轮通道 B 彻底杜绝双重注入。
+	if !(deferWakeAfterCommit && isInitialTurnBeforeCommit) {
+		skillNotice, commitSkills = a.prepareTurnSkillPreamble(ctx)
+	}
 	harnessPrompt := effectiveUserPrompt
-	var preambles []string
+	var (
+		preambles    []string
+		envPreambles []string
+	)
 	if len(topoUpdates) > 0 {
 		var b strings.Builder
 		b.WriteString("[Project Topology Update]\n")
@@ -612,16 +624,21 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 			b.WriteString(upd)
 			b.WriteByte('\n')
 		}
-		preambles = append(preambles, strings.TrimSpace(b.String()))
+		topoStr := strings.TrimSpace(b.String())
+		preambles = append(preambles, topoStr)
+		envPreambles = append(envPreambles, topoStr)
 	}
 	if skillNotice != "" {
 		preambles = append(preambles, skillNotice)
 	}
 	if computerAllocated {
-		preambles = append(preambles, "[Computer Use Authorized Turn]\nThis turn is bound to a single authorized desktop window. Use verdor_computer_* MCP tools rather than shell automation such as osascript. Call verdor_computer_observe first (pass {\"image\": true} when visual inspection is needed or when accessibility nodes are empty). Use verdor_computer_act with semantic ref actions (press/set_value) when nodes exist, or universal window-normalized actions (click/scroll with ratio_x, ratio_y in [0,1], type with value and optional ratio_x/ratio_y, or key) for any custom-rendered app. Call verdor_computer_release when done.")
+		compPreamble := "[Computer Use Authorized Turn]\nThis turn is bound to a single authorized desktop window. Use verdor_computer_* MCP tools rather than shell automation such as osascript. Call verdor_computer_observe first (pass {\"image\": true} when visual inspection is needed or when accessibility nodes are empty). Use verdor_computer_act with semantic ref actions (press/set_value) when nodes exist, or universal window-normalized actions (click/scroll with ratio_x, ratio_y in [0,1], type with value and optional ratio_x/ratio_y, or key) for any custom-rendered app. Call verdor_computer_release when done."
+		preambles = append(preambles, compPreamble)
+		envPreambles = append(envPreambles, compPreamble)
 	} else {
 		a.resetComputerTurnState()
 	}
+	envPreambleStr := strings.Join(envPreambles, "\n\n")
 	if len(preambles) > 0 {
 		harnessPrompt = strings.Join(preambles, "\n\n") + "\n\n" + harnessPrompt
 	}
@@ -796,6 +813,8 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		clearedStalePendingArchive = true
 	}
 	a.consumeTopologyUpdates(len(topoUpdates))
+	userMsg.Seq = seq
+	a.recordUserTurnInContextTracker(userMsg, envPreambleStr, skillNotice)
 
 	a.recordAndFanout(frame)
 	if prevWaitingForDecision || clearedStalePendingArchive || clearedPromptSuggestion {
@@ -1897,6 +1916,8 @@ func (a *SessionActor) persistConfigOptionsIfChanged(
 		extID := strings.TrimSpace(extSessionID)
 		statusUpd.ExternalSessionID = &extID
 	}
+	prevModelProvider := a.session.ModelProvider
+	prevModelID := a.session.ModelID
 	if modelVal := extractModelIDFromConfigOptions(cloned); modelVal != "" {
 		if p, m, ok := contracts.SplitCompositeModelOptionValue(modelVal); ok {
 			provider, modelID := normalizeSessionModelPair(a.session.HarnessKind, p, m)
@@ -1924,6 +1945,15 @@ func (a *SessionActor) persistConfigOptionsIfChanged(
 			a.setModelIDMirror(modelVal)
 			statusUpd.ModelID = &modelVal
 		}
+	}
+	modelChanged := a.session.ModelProvider != prevModelProvider || a.session.ModelID != prevModelID
+	if modelChanged && a.session.ActiveTurnID == "" && a.lastContextWindow != nil {
+		// 空闲态切换模型后顺手按新模型目录/配置重校准 MaxTokens，避免残留旧模型上限（design/0095）。
+		recalInput := a.lastContextWindow.Clone()
+		if strings.TrimSpace(prevModelID) != "" {
+			recalInput.MaxTokens = 0
+		}
+		a.setLastContextWindow(a.calibrateContextWindow(ctx, recalInput))
 	}
 
 	frame := &corev1.SessionServerFrame{
@@ -1957,6 +1987,11 @@ func (a *SessionActor) prepareTurnSkillPreamble(ctx context.Context) (string, fu
 	if a.skills == nil {
 		return "", nil
 	}
+	// 无技能读取工具通道的驱动（如 agy stream-json、无 SkillTools 的 Bamboo、无 MCP ACP 及休眠态对应会话）
+	// 严禁推送通道 B 技能提示，防模型幻觉（design/0095）。
+	if !a.exposesSkillToolsLocked() {
+		return "", nil
+	}
 	type deltaPeeker interface {
 		PeekSessionDelta(ctx context.Context, sessionID string) (*contracts.SessionSkillDelta, error)
 	}
@@ -1977,18 +2012,21 @@ func (a *SessionActor) prepareTurnSkillPreamble(ctx context.Context) (string, fu
 	}
 	if !a.initialSkillsInjected {
 		if a.session.ProjectID == "" {
-			records, rerr := a.skills.ResolveSessionSkills(ctx, a.sessionID, "", a.session.WorkspaceRoot)
-			if rerr == nil {
-				var enabled []contracts.SkillRecord
+			var enabled []contracts.SkillRecord
+			if lister, ok := a.skills.(contracts.VisibleSessionSkillsLister); ok && lister != nil {
+				if visible, verr := lister.ListVisibleSessionSkills(ctx, a.sessionID, "", a.session.WorkspaceRoot); verr == nil {
+					enabled = visible
+				}
+			} else if records, rerr := a.skills.ResolveSessionSkills(ctx, a.sessionID, "", a.session.WorkspaceRoot); rerr == nil {
 				for _, r := range records {
 					if r.Enabled {
 						enabled = append(enabled, r)
 					}
 				}
-				if len(enabled) > 0 {
-					return formatInitialSkillsPreamble(enabled), func() {
-						a.initialSkillsInjected = true
-					}
+			}
+			if len(enabled) > 0 {
+				return formatInitialSkillsPreamble(enabled), func() {
+					a.initialSkillsInjected = true
 				}
 			}
 		}
