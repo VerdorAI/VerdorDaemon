@@ -177,6 +177,81 @@ func TestACPClientToolCallLocationsAndDeferredRawInput(t *testing.T) {
 	if ev2Done.Kind != contracts.CanonicalEventToolCallCompleted {
 		t.Fatalf("expected ToolCallCompleted, got %s", ev2Done.Kind)
 	}
+	if ev2Done.ToolKind != string(acp.ToolKindEdit) {
+		t.Fatalf("expected ToolCallCompleted to preserve ToolKind=edit, got %q", ev2Done.ToolKind)
+	}
+
+	// 场景 3：ACP 代理省略 Name 仅传人类标题 + Content.Diff 与多 Locations，完成帧仍完整透传 ToolKind 与全部目标路径。
+	if err := handler.SessionUpdate(context.Background(), acp.SessionNotification{
+		Update: acp.SessionUpdate{
+			ToolCall: &acp.SessionUpdateToolCall{
+				ToolCallId: "tc-diff-3",
+				Title:      "编辑两个文件",
+				Kind:       acp.ToolKindEdit,
+				Locations: []acp.ToolCallLocation{
+					{Path: "/Users/dev/repo/a.ts"},
+					{Path: "/Users/dev/repo/b.ts"},
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SessionUpdate(ToolCall multi-location) failed: %v", err)
+	}
+	ev3Start := <-sess.events
+	if ev3Start.ToolKind != string(acp.ToolKindEdit) || len(ev3Start.ToolTargetPaths) != 2 {
+		t.Fatalf("expected ToolKind=edit and 2 target paths on start, got kind=%q paths=%+v", ev3Start.ToolKind, ev3Start.ToolTargetPaths)
+	}
+	if err := handler.SessionUpdate(context.Background(), acp.SessionNotification{
+		Update: acp.SessionUpdate{
+			ToolCallUpdate: &acp.SessionToolCallUpdate{
+				ToolCallId: "tc-diff-3",
+				Content: acp.PatchSet([]acp.ToolCallContent{
+					acp.ToolDiffContent("/Users/dev/repo/c.ts", "new\n", "old\n"),
+				}),
+				Status: acp.PatchSet(acp.ToolCallStatusCompleted),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SessionUpdate(ToolCallUpdate diff content) failed: %v", err)
+	}
+	ev3Done := <-sess.events
+	if ev3Done.Kind != contracts.CanonicalEventToolCallCompleted || ev3Done.ToolKind != string(acp.ToolKindEdit) || len(ev3Done.ToolTargetPaths) != 3 {
+		t.Fatalf("expected ToolCallCompleted with ToolKind=edit and 3 merged target paths, got %+v", ev3Done)
+	}
+
+	// 场景 4：开始时仅传无路径标题 "Editing file"，完成时仅在 ToolCallUpdate.Title 补报 "Edited /Users/dev/repo/late.ts"，
+	// 完成帧仍能自动提取目标路径并透传 InputJSON。
+	if err := handler.SessionUpdate(context.Background(), acp.SessionNotification{
+		Update: acp.SessionUpdate{
+			ToolCall: &acp.SessionUpdateToolCall{
+				ToolCallId: "tc-diff-4",
+				Title:      "Editing file",
+				Kind:       acp.ToolKindEdit,
+				RawInput:   json.RawMessage(`{"Path":"/Users/dev/repo/late.ts"}`),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SessionUpdate(ToolCall generic edit title) failed: %v", err)
+	}
+	<-sess.events
+	if err := handler.SessionUpdate(context.Background(), acp.SessionNotification{
+		Update: acp.SessionUpdate{
+			ToolCallUpdate: &acp.SessionToolCallUpdate{
+				ToolCallId: "tc-diff-4",
+				Title:      acp.PatchSet("Edited /Users/dev/repo/late2.ts"),
+				Status:     acp.PatchSet(acp.ToolCallStatusCompleted),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SessionUpdate(ToolCallUpdate past-tense title) failed: %v", err)
+	}
+	ev4Done := <-sess.events
+	if ev4Done.Kind != contracts.CanonicalEventToolCallCompleted || !strings.Contains(ev4Done.InputJSON, "/Users/dev/repo/late.ts") {
+		t.Fatalf("expected ToolCallCompleted to forward InputJSON, got %+v", ev4Done)
+	}
+	if len(ev4Done.ToolTargetPaths) != 1 || ev4Done.ToolTargetPaths[0] != "/Users/dev/repo/late2.ts" {
+		t.Fatalf("expected ToolTargetPaths to capture updated Title path, got %+v", ev4Done.ToolTargetPaths)
+	}
 }
 
 func TestACPClientToolCallUpdateEnrichesGenericNameToAskQuestion(t *testing.T) {
@@ -227,5 +302,56 @@ func TestACPClientToolCallUpdateEnrichesGenericNameToAskQuestion(t *testing.T) {
 	evDone := <-sess.events
 	if evDone.Kind != contracts.CanonicalEventToolCallCompleted || evDone.ToolName != "ask_question" {
 		t.Fatalf("expected ToolCallCompleted(ask_question), got %+v", evDone)
+	}
+}
+
+func TestACPFSWriteTargetAttributionL2SubagentAndParallelIsolation(t *testing.T) {
+	t.Parallel()
+
+	// P1-1：L2 Claude Code 子代理（meta:<parent>\x00<child>）写盘必须归属到子写工具，
+	// 严禁错标到父 Task 容器或并行只读/询问工具。
+	toolCalls := map[string]*trackedToolCall{
+		"parent-task": {
+			Name:             "Task",
+			Kind:             acp.ToolKindOther,
+			LinkedSubagentID: "meta:parent-task",
+			IsMetaSubagent:   true,
+		},
+		"read-parallel": {
+			Name: "read_file",
+			Kind: acp.ToolKindRead,
+		},
+		"ask-parallel": {
+			Name: "ask_question",
+			Kind: acp.ToolKindOther,
+		},
+		"meta:parent-task\x00child-write": {
+			Name:      "edit_file",
+			Kind:      acp.ToolKindEdit,
+			InputJSON: `{"path":"/repo/src/sub.go"}`,
+		},
+		"l1-child\x00other-write": {
+			Name: "edit_file",
+			Kind: acp.ToolKindEdit,
+		},
+	}
+
+	recordACPFSWriteTargetLocked(toolCalls, "", "/repo/src/sub.go")
+
+	if toolCalls["parent-task"].HadFSWrite || len(toolCalls["parent-task"].TargetPaths) != 0 {
+		t.Fatalf("parent Task container must not receive HadFSWrite: %+v", toolCalls["parent-task"])
+	}
+	if toolCalls["read-parallel"].HadFSWrite || len(toolCalls["read-parallel"].TargetPaths) != 0 {
+		t.Fatalf("parallel read tool must not receive HadFSWrite: %+v", toolCalls["read-parallel"])
+	}
+	if toolCalls["ask-parallel"].HadFSWrite || len(toolCalls["ask-parallel"].TargetPaths) != 0 {
+		t.Fatalf("parallel ask_question must not receive HadFSWrite: %+v", toolCalls["ask-parallel"])
+	}
+	if toolCalls["l1-child\x00other-write"].HadFSWrite {
+		t.Fatalf("unrelated L1 child session tool must not receive HadFSWrite: %+v", toolCalls["l1-child\x00other-write"])
+	}
+	child := toolCalls["meta:parent-task\x00child-write"]
+	if !child.HadFSWrite || len(child.TargetPaths) != 1 || child.TargetPaths[0] != "/repo/src/sub.go" {
+		t.Fatalf("expected L2 meta subagent write tool to receive path, got %+v", child)
 	}
 }

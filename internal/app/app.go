@@ -427,10 +427,17 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}); ok {
 		workspace.SetNoticePublisher(func(notice *corev1.WorkspaceFsChangedNotice) {
 			r.noticeBus.PublishWorkspaceFsChanged(notice)
-			if notice != nil && notice.GetGitChanged() {
-				if pool := editDiffPool.Load(); pool != nil {
-					pool.ScheduleEditDiffReconcileRepo(notice.GetWorkspaceRoot(), 450*time.Millisecond)
-				}
+			if notice == nil {
+				return
+			}
+			pool := editDiffPool.Load()
+			if pool == nil {
+				return
+			}
+			if notice.GetGitChanged() {
+				pool.ScheduleEditDiffReconcileRepo(notice.GetWorkspaceRoot(), 250*time.Millisecond)
+			} else if len(notice.GetChangedDirs()) > 0 && pool.HasActiveEditDiffRepo(notice.GetWorkspaceRoot()) {
+				pool.ScheduleEditDiffReconcileRepo(notice.GetWorkspaceRoot(), 180*time.Millisecond)
 			}
 		})
 		defer func() {

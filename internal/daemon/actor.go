@@ -664,6 +664,9 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 	if cfg.InitialMCPToken != "" {
 		registerSinkSessionSecret(cfg.BackgroundSink, rec.SessionID, cfg.InitialMCPToken)
 	}
+	if actor.editDiff != nil && rec.EditDiffFiles > 0 {
+		actor.editDiff.setSessionActiveFlag(rec.SessionID, true)
+	}
 	actor.delivery.init(cfg.Store, cfg.DeliverySettings)
 	if actor.contextTracker == nil && cfg.InitialStaticContext != nil {
 		actor.contextTracker = NewContextCompositionTracker(*cfg.InitialStaticContext)

@@ -271,6 +271,8 @@ type CanonicalEvent struct {
 	ThinkingDelta              string                        // 思考链增量片段（用于 thinking_delta）
 	ToolCallID                 string                        // 工具调用唯一标识
 	ToolName                   string                        // 工具名称
+	ToolKind                   string                        // 可选标准化工具语义类别（如 ACP ToolKind: "edit" / "delete" / "move" / "read" / "execute"）
+	ToolTargetPaths            []string                      // 可选结构化目标文件路径清单（如 ACP 多 Locations、Content.Diff.Path 或客户端直写路径）
 	InputJSON                  string                        // 工具调用输入参数 JSON
 	OutputDelta                string                        // 工具流式输出增量文本
 	Output                     string                        // 工具执行结束时的完整输出文本

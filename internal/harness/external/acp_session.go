@@ -45,6 +45,8 @@ type trackedToolCall struct {
 	Name              string       // 工具显示名或内部工具标识
 	Kind              acp.ToolKind // ACP 工具语义分类（如 execute/read/edit）
 	InputJSON         string       // 已上报的工具入参 JSON（含由 Locations 补齐的路径信息）
+	TargetPaths       []string     // 工具期间累积观测到的全部目标文件路径（Locations / Content.Diff / WriteTextFile）
+	HadFSWrite        bool         // 工具期间是否观测到 ACP 客户端 fs/write_text_file 直写落盘
 	LastOutput        string       // 最近一次上报的工具输出文本，用于累计型 ToolCallUpdate 计算增量
 	StartedAt         time.Time    // 工具调用开始时间，用于补齐完成耗时
 	LinkedSubagentID  string       // L1 SessionReference 指向的子代理会话 ID

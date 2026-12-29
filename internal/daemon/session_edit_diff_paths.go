@@ -32,12 +32,21 @@ func (t ResolvedEditTarget) Key() string {
 }
 
 // IsWriteFileToolName 判断规范化工具名或原始工具名是否属于六大执行引擎的写文件类工具白名单。
-// 覆盖 Claude Code、Codex（含 file_change / apply_patch）、Pi、Bamboo、Antigravity 与 ACP（含 edit/delete/move）。
+// 覆盖 Claude Code、Codex（含 file_change / apply_patch）、Pi、Bamboo、Antigravity 与 ACP（含人类标题与 edit/delete/move）。
 func IsWriteFileToolName(canonicalToolName, rawToolName string) bool {
-	if isCanonicalWriteTool(normalizeWriteToolToken(canonicalToolName)) {
+	return IsWriteFileToolCall(canonicalToolName, rawToolName, "")
+}
+
+// IsWriteFileToolCall 结合工具规范名、原始显示名与标准化语义类别（如 ACP ToolKind: edit/delete/move）
+// 判断当前调用是否属于写文件类工具。
+func IsWriteFileToolCall(canonicalToolName, rawToolName, toolKind string) bool {
+	if isWriteToolKind(toolKind) {
 		return true
 	}
-	if isCanonicalWriteTool(normalizeWriteToolToken(rawToolName)) {
+	if isWriteToolName(canonicalToolName) {
+		return true
+	}
+	if isWriteToolName(rawToolName) {
 		return true
 	}
 	return false
@@ -47,13 +56,20 @@ func IsWriteFileToolName(canonicalToolName, rawToolName string) bool {
 //
 // 完整覆盖六大引擎格式（design/0098 §5.1）：
 //   - Claude Code：write / edit / multiedit / notebookedit（含 notebook_path）；
-//   - Codex：file_change（解析顶层 changes[].path 及输出兜底）与 apply_patch（全文扫描全部 Update/Add/Delete/Move to 多文件头）；
-//   - Pi / Bamboo / Antigravity：write / edit / write_file / edit_file / write_to_file / replace_file_content / multi_replace_file_content / create_file 等；
-//   - ACP（25 款驱动）：具名写工具与 edit/delete/move Kind 回退，解析顶层路径键、locations[].path 与 files[]。
+//   - Codex：file_change（解析顶层对象 changes[].path 及完成帧顶层 JSON 数组输出兜底）与 apply_patch（全文扫描全部多文件头）；
+//   - Pi / Bamboo / Antigravity：write / edit / write_file / edit_file / write_to_file / replace_file_content / multi_replace_file_content / str_replace_editor / create_file 等；
+//   - ACP（25 款驱动）：具名写工具、人类标题（如 "Edit src/app.ts"）与 edit/delete/move Kind，解析顶层路径键、locations[]、files[] 与 Content.Diff。
 func ExtractWriteToolTargetPaths(canonicalToolName, rawToolName, rawArgsJSON, rawOutput string) []string {
-	canon := normalizeWriteToolToken(canonicalToolName)
-	rawTok := normalizeWriteToolToken(rawToolName)
-	if !isCanonicalWriteTool(canon) && !isCanonicalWriteTool(rawTok) {
+	return ExtractWriteToolTargetPathsWithHint(canonicalToolName, rawToolName, "", rawArgsJSON, rawOutput, nil)
+}
+
+// ExtractWriteToolTargetPathsWithHint 在 [ExtractWriteToolTargetPaths] 基础上结合标准化 toolKind
+// （如 ACP ToolKindEdit）与结构化 extraPaths（多 Locations / Content.Diff.Path / fs/write_text_file）提取全部目标路径。
+func ExtractWriteToolTargetPathsWithHint(
+	canonicalToolName, rawToolName, toolKind, rawArgsJSON, rawOutput string,
+	extraPaths []string,
+) []string {
+	if !IsWriteFileToolCall(canonicalToolName, rawToolName, toolKind) {
 		return nil
 	}
 
@@ -71,8 +87,16 @@ func ExtractWriteToolTargetPaths(canonicalToolName, rawToolName, rawArgsJSON, ra
 		out = append(out, cleaned)
 	}
 
-	isApplyPatch := canon == "apply_patch" || rawTok == "apply_patch"
-	isFileChange := canon == "file_change" || rawTok == "file_change"
+	for _, p := range extraPaths {
+		addPath(p)
+	}
+
+	canon := normalizeWriteToolToken(canonicalToolName)
+	rawTok := normalizeWriteToolToken(rawToolName)
+	isApplyPatch := isPatchToolName(canon) || isPatchToolName(rawTok) ||
+		strings.Contains(strings.ToLower(strings.TrimSpace(rawToolName)), "apply patch")
+	isFileChange := canon == "file_change" || rawTok == "file_change" ||
+		strings.Contains(strings.ToLower(strings.TrimSpace(rawToolName)), "file change")
 
 	if isApplyPatch {
 		for _, p := range extractApplyPatchPaths(rawArgsJSON) {
@@ -82,8 +106,34 @@ func ExtractWriteToolTargetPaths(canonicalToolName, rawToolName, rawArgsJSON, ra
 
 	extractJSONWritePaths(rawArgsJSON, addPath)
 
-	if isFileChange && strings.TrimSpace(rawOutput) != "" {
-		extractJSONWritePaths(rawOutput, addPath)
+	if trimmedOut := strings.TrimSpace(rawOutput); trimmedOut != "" {
+		if isFileChange || len(out) == 0 {
+			extractJSONWritePaths(trimmedOut, addPath)
+		}
+		if isApplyPatch || len(out) == 0 {
+			for _, p := range extractApplyPatchPaths(trimmedOut) {
+				addPath(p)
+			}
+			for _, p := range extractACPDiffOutputPaths(trimmedOut) {
+				addPath(p)
+			}
+			if len(out) == 0 {
+				for _, p := range extractWriteToolOutputSummaryPaths(trimmedOut) {
+					addPath(p)
+				}
+			}
+		}
+	}
+
+	if len(out) == 0 {
+		for _, p := range extractPathsFromHumanToolTitle(rawToolName) {
+			addPath(p)
+		}
+		if len(out) == 0 && canonicalToolName != rawToolName {
+			for _, p := range extractPathsFromHumanToolTitle(canonicalToolName) {
+				addPath(p)
+			}
+		}
 	}
 
 	return out
@@ -113,12 +163,14 @@ func ResolveSessionPhysicalEditTarget(
 		return resolveVirtualProjectEditTarget(ctx, pm, sess.ProjectID, projectionDir, cleaned)
 	}
 
-	// 2. 单仓 / Worktree 会话解析链路：WorktreePath -> EffectiveCWD -> WorkspaceRoot。
+	// 2. 单仓 / Worktree 会话解析链路：相对路径按 WorktreePath -> EffectiveCWD -> WorkspaceRoot，
+	// 授权边界锚定在 WorktreePath -> WorkspaceRoot -> EffectiveCWD。
 	baseDir := firstNonBlankPath(sess.WorktreePath, sess.EffectiveCWD, sess.WorkspaceRoot)
 	if baseDir == "" {
 		return ResolvedEditTarget{}, false
 	}
-	return resolveSingleRepoEditTarget(ctx, baseDir, "primary", cleaned)
+	boundaryDir := firstNonBlankPath(sess.WorktreePath, sess.WorkspaceRoot, sess.EffectiveCWD)
+	return resolveSingleRepoEditTarget(ctx, baseDir, boundaryDir, "primary", cleaned)
 }
 
 // ResolveSessionPhysicalRepoRoots 解析当前会话关联的全部规范化物理 Git 仓库顶层根目录列表，
@@ -166,6 +218,95 @@ func ResolveSessionPhysicalRepoRoots(
 // 私有写工具匹配、路径解析与边界守卫辅助
 // ==============================
 
+func isWriteToolKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "edit", "delete", "move":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPatchToolName(tok string) bool {
+	switch tok {
+	case "apply_patch", "patch", "patch_file", "apply_diff":
+		return true
+	default:
+		return false
+	}
+}
+
+func isWriteToolName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return false
+	}
+	if isCanonicalWriteTool(normalizeWriteToolToken(trimmed)) {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	if lower == "apply patch" || lower == "file change" ||
+		strings.HasPrefix(lower, "apply patch ") || strings.HasPrefix(lower, "file change ") {
+		return true
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) < 2 {
+		return false
+	}
+	first := strings.ToLower(strings.TrimRight(fields[0], ":;,"))
+	// 兼容 ACP Title 前导执行动词（如 "Run edit_file" / "Call write_file"）。
+	switch first {
+	case "run", "call", "execute", "invoke", "use":
+		if isCanonicalWriteTool(normalizeWriteToolToken(strings.TrimRight(fields[1], ":;,"))) {
+			return true
+		}
+	}
+	// 兼容 ACP 人类标题写动词 + 文件/路径（如 "Edit src/app.ts" / "Write file docs/a.md" / "Update foo.go"），
+	// 同时屏蔽非文件领域词（steps/plan/task/todo/issue/pr/automation/session/tag 等）。
+	if !isHumanWriteTitleVerb(first) {
+		return false
+	}
+	second := strings.ToLower(strings.Trim(fields[1], ":;,`'\"()[]"))
+	if isNonFileTitleObject(second) {
+		return false
+	}
+	if second == "file" || second == "files" || second == "patch" || second == "diff" {
+		return true
+	}
+	return len(extractPathsFromHumanToolTitle(trimmed)) > 0
+}
+
+func isHumanWriteTitleVerb(word string) bool {
+	switch word {
+	case "edit", "editing", "edited",
+		"write", "writing", "wrote", "written",
+		"create", "creating", "created",
+		"update", "updating", "updated",
+		"patch", "patching", "patched",
+		"replace", "replacing", "replaced",
+		"modify", "modifying", "modified",
+		"delete", "deleting", "deleted",
+		"remove", "removing", "removed",
+		"move", "moving", "moved",
+		"rename", "renaming", "renamed":
+		return true
+	default:
+		return false
+	}
+}
+
+func isNonFileTitleObject(word string) bool {
+	switch word {
+	case "step", "steps", "plan", "plans", "task", "tasks", "todo", "todos",
+		"issue", "issues", "pr", "pull", "comment", "comments",
+		"automation", "automations", "session", "sessions", "subsession", "subsessions",
+		"tag", "tags", "title", "memory", "memories", "artifact", "artifacts":
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizeWriteToolToken(name string) string {
 	s := strings.ToLower(strings.TrimSpace(name))
 	if s == "" {
@@ -186,11 +327,15 @@ func isCanonicalWriteTool(tok string) bool {
 	case "write", "edit", "delete", "move",
 		"multiedit", "multi_edit",
 		"notebookedit", "notebook_edit",
-		"file_change", "apply_patch",
-		"write_file", "edit_file", "write_to_file",
+		"file_change", "apply_patch", "patch", "apply_diff",
+		"write_file", "writefile", "edit_file", "editfile",
+		"write_to_file", "write_text_file",
 		"replace_file_content", "multi_replace_file_content",
-		"create_file", "delete_file", "remove_file",
+		"str_replace", "str_replace_editor", "str_replace_based_edit_tool",
+		"create_file", "createfile", "delete_file", "remove_file",
 		"rename_file", "move_file", "patch_file",
+		"update_file", "modify_file", "append_file", "save_file",
+		"file_write", "file_edit",
 		"insert_edit_into_file":
 		return true
 	default:
@@ -206,8 +351,9 @@ func extractApplyPatchPaths(rawArgsJSON string) []string {
 	var patchTexts []string
 	var obj map[string]json.RawMessage
 	if json.Unmarshal([]byte(trimmed), &obj) == nil && obj != nil {
-		for _, k := range []string{"patch", "input", "content", "diff", "raw_input", "text"} {
-			if raw, ok := obj[k]; ok {
+		for k, raw := range obj {
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "patch", "patchtext", "patch_text", "input", "content", "diff", "unified_diff", "unifieddiff", "raw_input", "rawinput", "text":
 				var s string
 				if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
 					patchTexts = append(patchTexts, s)
@@ -233,12 +379,52 @@ func extractApplyPatchPaths(rawArgsJSON string) []string {
 	for _, text := range patchTexts {
 		for _, line := range strings.Split(text, "\n") {
 			line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+			matchedCodexHeader := false
 			for _, pfx := range prefixes {
 				if strings.HasPrefix(line, pfx) {
 					if candidate := strings.TrimSpace(strings.TrimPrefix(line, pfx)); candidate != "" {
 						out = append(out, candidate)
 					}
+					matchedCodexHeader = true
 					break
+				}
+			}
+			if matchedCodexHeader {
+				continue
+			}
+			if strings.HasPrefix(line, "diff --git ") {
+				fields := strings.Fields(line)
+				if len(fields) >= 4 {
+					src := strings.TrimPrefix(fields[2], "a/")
+					if src != "" && src != "/dev/null" {
+						out = append(out, src)
+					}
+					dst := strings.TrimPrefix(fields[3], "b/")
+					if dst != "" && dst != "/dev/null" {
+						out = append(out, dst)
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(line, "--- ") {
+				rest := strings.TrimSpace(strings.TrimPrefix(line, "--- "))
+				if tabIdx := strings.IndexByte(rest, '\t'); tabIdx >= 0 {
+					rest = strings.TrimSpace(rest[:tabIdx])
+				}
+				rest = strings.TrimPrefix(rest, "a/")
+				if rest != "" && rest != "/dev/null" {
+					out = append(out, rest)
+				}
+				continue
+			}
+			if strings.HasPrefix(line, "+++ ") {
+				rest := strings.TrimSpace(strings.TrimPrefix(line, "+++ "))
+				if tabIdx := strings.IndexByte(rest, '\t'); tabIdx >= 0 {
+					rest = strings.TrimSpace(rest[:tabIdx])
+				}
+				rest = strings.TrimPrefix(rest, "b/")
+				if rest != "" && rest != "/dev/null" {
+					out = append(out, rest)
 				}
 			}
 		}
@@ -246,9 +432,152 @@ func extractApplyPatchPaths(rawArgsJSON string) []string {
 	return out
 }
 
+func extractACPDiffOutputPaths(rawOutput string) []string {
+	var out []string
+	for _, line := range strings.Split(rawOutput, "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if !strings.HasPrefix(line, "diff ") || strings.HasPrefix(line, "diff --") {
+			continue
+		}
+		candidate := strings.TrimSpace(strings.TrimPrefix(line, "diff "))
+		if looksLikeFilePathToken(candidate) {
+			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
+// extractWriteToolOutputSummaryPaths 在入参完全缺失时，从常见写工具完成摘要文本
+// （如 "Applied 8 edits in /abs/path/a.ts (+10/-2 lines)."、"Made 1 replacement in /abs/path/b.go starting at line 12"、
+// "Wrote /abs/path/c.md"）中保守提取明确文件路径。
+func extractWriteToolOutputSummaryPaths(rawOutput string) []string {
+	var out []string
+	lines := strings.Split(rawOutput, "\n")
+	if len(lines) > 12 {
+		lines = lines[:12]
+	}
+	for _, line := range lines {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 {
+			continue
+		}
+		for i, f := range fields {
+			tok := strings.Trim(f, "'\"`(),;[]")
+			tok = strings.TrimRight(tok, ".:;,")
+			if tok == "" {
+				continue
+			}
+			// 仅提取明显带路径分隔符的候选，或紧随 "in" / "to" / 写动词后的文件 token，防止把普通英文句误当路径。
+			hasSep := strings.Contains(tok, "/") || strings.Contains(tok, "\\")
+			if !hasSep {
+				if i == 0 {
+					continue
+				}
+				prev := strings.ToLower(strings.TrimRight(fields[i-1], ":;,"))
+				if prev != "in" && prev != "to" && prev != "file" && !isHumanWriteTitleVerb(prev) {
+					continue
+				}
+			}
+			if looksLikeFilePathToken(tok) {
+				out = append(out, tok)
+			}
+		}
+	}
+	return out
+}
+
+func extractPathsFromHumanToolTitle(raw string) []string {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) < 2 {
+		return nil
+	}
+	var out []string
+	for _, f := range fields[1:] {
+		tok := strings.Trim(f, "'\"`(),;[]")
+		if tok == "" {
+			continue
+		}
+		lowerTok := strings.ToLower(tok)
+		if lowerTok == "file" || lowerTok == "files" || lowerTok == "in" || lowerTok == "to" || lowerTok == "from" || lowerTok == "->" {
+			continue
+		}
+		if colonIdx := strings.LastIndexByte(tok, ':'); colonIdx > 1 {
+			suffix := tok[colonIdx+1:]
+			allDigits := len(suffix) > 0
+			for i := 0; i < len(suffix); i++ {
+				if suffix[i] < '0' || suffix[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				tok = tok[:colonIdx]
+			}
+		}
+		if looksLikeFilePathToken(tok) {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+func looksLikeFilePathToken(candidate string) bool {
+	if candidate == "" || strings.ContainsAny(candidate, " \t\r\n") {
+		return false
+	}
+	if strings.HasPrefix(candidate, "http://") || strings.HasPrefix(candidate, "https://") {
+		return false
+	}
+	if strings.HasPrefix(candidate, "+") || strings.HasPrefix(candidate, "-") || strings.HasSuffix(candidate, "/") || strings.HasSuffix(candidate, "\\") {
+		return false
+	}
+	if strings.Contains(candidate, "/") || strings.Contains(candidate, "\\") {
+		hasAlphaOrNonASCII := false
+		for i := 0; i < len(candidate); i++ {
+			c := candidate[i]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80 {
+				hasAlphaOrNonASCII = true
+				break
+			}
+		}
+		return hasAlphaOrNonASCII
+	}
+	dot := strings.LastIndexByte(candidate, '.')
+	if dot <= 0 || dot >= len(candidate)-1 {
+		return false
+	}
+	ext := candidate[dot+1:]
+	if len(ext) > 12 {
+		return false
+	}
+	for i := 0; i < len(ext); i++ {
+		c := ext[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
 func extractJSONWritePaths(rawJSON string, add func(string)) {
+	extractJSONWritePathsDepth(rawJSON, add, 0)
+}
+
+func extractJSONWritePathsDepth(rawJSON string, add func(string), depth int) {
+	if depth > 2 {
+		return
+	}
 	trimmed := strings.TrimSpace(rawJSON)
-	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+	if trimmed == "" || trimmed == "{}" || trimmed == "[]" || trimmed == "null" {
+		return
+	}
+	// 兼容顶层 JSON 数组（例如 Codex file_change 完成帧直接序列化 []codexFileChangeEntry）。
+	if strings.HasPrefix(trimmed, "[") {
+		var elems []json.RawMessage
+		if json.Unmarshal([]byte(trimmed), &elems) != nil {
+			return
+		}
+		extractWritePathsFromJSONArray(elems, add)
 		return
 	}
 	var obj map[string]json.RawMessage
@@ -256,40 +585,46 @@ func extractJSONWritePaths(rawJSON string, add func(string)) {
 		return
 	}
 
-	// 1. 顶层单路径键（复用 harness.ToolPathKey 并补齐重命名/移动源目键）。
+	// 1. 顶层单路径键 + 2. 多文件数组键 + 3. 嵌套包装键（全部大小写不敏感，兼容 Antigravity PascalCase Schema）。
 	for k, raw := range obj {
 		if isWriteObjectPathKey(k) {
 			var s string
 			if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
 				add(s)
 			}
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "changes", "files", "locations", "edits", "paths", "targets":
+			var elems []json.RawMessage
+			if json.Unmarshal(raw, &elems) == nil {
+				extractWritePathsFromJSONArray(elems, add)
+			}
+		case "arguments", "params", "input", "args", "raw_input", "rawinput":
+			var nestedStr string
+			if json.Unmarshal(raw, &nestedStr) == nil {
+				extractJSONWritePathsDepth(nestedStr, add, depth+1)
+			} else {
+				extractJSONWritePathsDepth(string(raw), add, depth+1)
+			}
 		}
 	}
+}
 
-	// 2. 常见多文件/结构化数组字段：changes[] / files[] / locations[] / edits[] / paths[]。
-	for _, listKey := range []string{"changes", "files", "locations", "edits", "paths", "targets"} {
-		rawList, ok := obj[listKey]
-		if !ok {
+func extractWritePathsFromJSONArray(elems []json.RawMessage, add func(string)) {
+	for _, elem := range elems {
+		var asStr string
+		if json.Unmarshal(elem, &asStr) == nil && strings.TrimSpace(asStr) != "" {
+			add(asStr)
 			continue
 		}
-		var elems []json.RawMessage
-		if json.Unmarshal(rawList, &elems) != nil {
-			continue
-		}
-		for _, elem := range elems {
-			var asStr string
-			if json.Unmarshal(elem, &asStr) == nil && strings.TrimSpace(asStr) != "" {
-				add(asStr)
-				continue
-			}
-			var sub map[string]json.RawMessage
-			if json.Unmarshal(elem, &sub) == nil && sub != nil {
-				for sk, sraw := range sub {
-					if isWriteObjectPathKey(sk) {
-						var v string
-						if json.Unmarshal(sraw, &v) == nil && strings.TrimSpace(v) != "" {
-							add(v)
-						}
+		var sub map[string]json.RawMessage
+		if json.Unmarshal(elem, &sub) == nil && sub != nil {
+			for sk, sraw := range sub {
+				if isWriteObjectPathKey(sk) {
+					var v string
+					if json.Unmarshal(sraw, &v) == nil && strings.TrimSpace(v) != "" {
+						add(v)
 					}
 				}
 			}
@@ -304,7 +639,8 @@ func isWriteObjectPathKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
 	case "old_path", "oldpath", "new_path", "newpath",
 		"source_path", "sourcepath", "destination_path", "destinationpath",
-		"dest_path", "destpath", "from", "to", "src", "dst":
+		"dest_path", "destpath", "file_uri", "fileuri", "document_uri", "documenturi",
+		"from", "to", "src", "dst":
 		return true
 	default:
 		return false
@@ -375,7 +711,7 @@ func resolveVirtualProjectEditTarget(
 		res, rErr := resolveVirtual(cand)
 		if rErr == nil && res.Matched && strings.TrimSpace(res.TranslatedPath) != "" {
 			if m := mountByID[res.MountID]; m != nil {
-				if target, ok := resolveSingleRepoEditTarget(ctx, m.ActiveTargetPath, m.MountID, res.TranslatedPath); ok {
+				if target, ok := resolveSingleRepoEditTarget(ctx, m.ActiveTargetPath, m.ActiveTargetPath, m.MountID, res.TranslatedPath); ok {
 					return target, true
 				}
 			}
@@ -386,29 +722,47 @@ func resolveVirtualProjectEditTarget(
 	if filepath.IsAbs(rawPath) {
 		if tr, tErr := pm.TranslateRealToVirtual(ctx, projectID, rawPath); tErr == nil && tr.Matched {
 			if m := mountByID[tr.MountID]; m != nil {
-				if target, ok := resolveSingleRepoEditTarget(ctx, m.ActiveTargetPath, m.MountID, rawPath); ok {
+				if target, ok := resolveSingleRepoEditTarget(ctx, m.ActiveTargetPath, m.ActiveTargetPath, m.MountID, rawPath); ok {
 					return target, true
 				}
 			}
 		}
 		// 容错：尝试直接匹配已规范化的活跃挂载物理前缀（处理新建文件父链尚含软链别名情形）。
 		for _, m := range activeMounts {
-			if target, ok := resolveSingleRepoEditTarget(ctx, m.ActiveTargetPath, m.MountID, rawPath); ok {
+			if target, ok := resolveSingleRepoEditTarget(ctx, m.ActiveTargetPath, m.ActiveTargetPath, m.MountID, rawPath); ok {
 				return target, true
 			}
 		}
 		return ResolvedEditTarget{}, false
 	}
 
-	// 3. 单活跃挂载省略 <alias>/ 相对路径兜底。
+	// 3. 单活跃挂载省略 <alias>/ 相对路径兜底；多活跃挂载时若恰好唯一一个活跃挂载磁盘存在该相对文件亦精准归属。
 	if len(activeMounts) == 1 {
 		m := activeMounts[0]
-		return resolveSingleRepoEditTarget(ctx, m.ActiveTargetPath, m.MountID, rawPath)
+		return resolveSingleRepoEditTarget(ctx, m.ActiveTargetPath, m.ActiveTargetPath, m.MountID, rawPath)
+	}
+	var uniqueTarget ResolvedEditTarget
+	matchCount := 0
+	for _, m := range activeMounts {
+		target, ok := resolveSingleRepoEditTarget(ctx, m.ActiveTargetPath, m.ActiveTargetPath, m.MountID, rawPath)
+		if !ok {
+			continue
+		}
+		if _, statErr := os.Lstat(filepath.Join(target.RepoRoot, filepath.FromSlash(target.RelPath))); statErr == nil {
+			uniqueTarget = target
+			matchCount++
+			if matchCount > 1 {
+				break
+			}
+		}
+	}
+	if matchCount == 1 {
+		return uniqueTarget, true
 	}
 	return ResolvedEditTarget{}, false
 }
 
-func resolveSingleRepoEditTarget(ctx context.Context, baseDir, mountKey, rawPath string) (ResolvedEditTarget, bool) {
+func resolveSingleRepoEditTarget(ctx context.Context, baseDir, boundaryDir, mountKey, rawPath string) (ResolvedEditTarget, bool) {
 	isGit, topLevel, _, _, err := workspace.ResolveGitRepoDirs(ctx, baseDir)
 	if err != nil || !isGit || topLevel == "" {
 		return ResolvedEditTarget{}, false
@@ -426,6 +780,25 @@ func resolveSingleRepoEditTarget(ctx context.Context, baseDir, mountKey, rawPath
 		absTarget = resolvePathPreserveMissingTail(rawPath)
 	} else {
 		absTarget = resolvePathPreserveMissingTail(filepath.Join(resolvedBase, filepath.FromSlash(rawPath)))
+	}
+
+	// 强校验授权目录边界：虚拟项目挂载 Monorepo 子目录时，严禁越界至同仓未授权兄弟目录或被其他挂载抢先归属。
+	if strings.TrimSpace(boundaryDir) != "" {
+		resolvedBoundary := boundaryDir
+		if realBound, bErr := filepath.EvalSymlinks(boundaryDir); bErr == nil {
+			resolvedBoundary = filepath.Clean(realBound)
+		} else {
+			resolvedBoundary = filepath.Clean(boundaryDir)
+		}
+		boundRel, bErr := filepath.Rel(resolvedBoundary, absTarget)
+		if bErr != nil {
+			return ResolvedEditTarget{}, false
+		}
+		boundRelSlash := path.Clean(filepath.ToSlash(boundRel))
+		if boundRelSlash == "" || boundRelSlash == "." || boundRelSlash == ".." ||
+			strings.HasPrefix(boundRelSlash, "../") || strings.HasPrefix(boundRelSlash, "/") {
+			return ResolvedEditTarget{}, false
+		}
 	}
 
 	rel, err := filepath.Rel(topLevel, absTarget)

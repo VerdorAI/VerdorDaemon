@@ -264,7 +264,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 		}
 		if ev.ToolCallID != "" && a.acc.finished[slot] {
-			a.onEditDiffToolCallStarted(ctx, turnID, slot, ev.ToolName, unwrapped, nowMs, true)
+			a.onEditDiffToolCallStarted(ctx, turnID, slot, ev.ToolName, ev.ToolKind, ev.ToolTargetPaths, unwrapped, nowMs, true)
 			correlatorMeta, newlyBound := a.nativeTools.OnHarnessToolStarted(slot, ev.ToolCallID, ev.SubagentID, subTitle, unwrapped, true)
 			if ev.SubagentID == "" && correlatorMeta != nil {
 				a.syncAccBlockToolMeta(ev.ToolCallID, correlatorMeta)
@@ -405,7 +405,16 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			return
 		}
 
-		a.onEditDiffToolCallStarted(ctx, turnID, slot, ev.ToolName, unwrapped, nowMs, false)
+		effectiveEditToolName := ev.ToolName
+		if effectiveEditToolName == "" && ev.ToolCallID != "" && ev.SubagentID == "" {
+			for i := len(a.acc.blocks) - 1; i >= 0; i-- {
+				if tu := a.acc.blocks[i].GetToolUse(); tu != nil && tu.ToolCallId == ev.ToolCallID && tu.ToolName != "" {
+					effectiveEditToolName = tu.ToolName
+					break
+				}
+			}
+		}
+		a.onEditDiffToolCallStarted(ctx, turnID, slot, effectiveEditToolName, ev.ToolKind, ev.ToolTargetPaths, unwrapped, nowMs, false)
 		toolMeta, _ := a.nativeTools.OnHarnessToolStarted(slot, ev.ToolCallID, ev.SubagentID, subTitle, unwrapped, false)
 		inputJSON := rawInputJSON
 		if isComputer {
@@ -592,7 +601,16 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			ev.IsError = false
 		}
 		toolMeta := a.nativeTools.OnHarnessToolCompleted(slot, unwrapped, ev.IsError)
-		a.onEditDiffToolCallCompleted(ctx, turnID, slot, ev.ToolName, unwrapped, ev.Output, ev.IsError, nowMs)
+		effectiveCompletedToolName := ev.ToolName
+		if effectiveCompletedToolName == "" && ev.ToolCallID != "" && ev.SubagentID == "" {
+			for i := len(a.acc.blocks) - 1; i >= 0; i-- {
+				if tu := a.acc.blocks[i].GetToolUse(); tu != nil && tu.ToolCallId == ev.ToolCallID && tu.ToolName != "" {
+					effectiveCompletedToolName = tu.ToolName
+					break
+				}
+			}
+		}
+		a.onEditDiffToolCallCompleted(ctx, turnID, slot, effectiveCompletedToolName, ev.ToolKind, ev.ToolTargetPaths, unwrapped, ev.Output, ev.IsError, nowMs)
 		durationMs := ev.DurationMs
 		if ev.ToolCallID != "" {
 			if startMs, ok := a.toolStartUnixMs[slot]; ok && startMs > 0 && nowMs >= startMs {

@@ -291,7 +291,118 @@ func handleACPWriteTextFile(sess *acpSession, sub *acpSubagentBinding, req acp.W
 	if err := root.WriteFile(relPath, []byte(req.Content), 0o644); err != nil {
 		return acp.WriteTextFileResponse{}, err
 	}
+	absWritten := filepath.Join(matchedRoot, filepath.FromSlash(relPath))
+	subID := ""
+	if sub != nil {
+		subID = string(sub.ChildSessionID)
+	}
+	sess.mu.Lock()
+	recordACPFSWriteTargetLocked(sess.toolCalls, subID, absWritten)
+	sess.mu.Unlock()
 	return acp.WriteTextFileResponse{}, nil
+}
+
+// recordACPFSWriteTargetLocked 将 ACP 宿主直写文件路径精准归属到对应正在执行的写工具槽位，
+// 同时兼容父会话直写与 Claude Code L2 元子代理（meta:*\x00*），避免串写只读/容器/无关并行工具。
+func recordACPFSWriteTargetLocked(toolCalls map[string]*trackedToolCall, subID, absWritten string) {
+	if len(toolCalls) == 0 || strings.TrimSpace(absWritten) == "" {
+		return
+	}
+	absSlash := filepath.ToSlash(filepath.Clean(absWritten))
+	baseName := filepath.Base(absWritten)
+
+	var exactMatches []*trackedToolCall
+	var writeKindMatches []*trackedToolCall
+	var fallbackMatches []*trackedToolCall
+
+	for slotKey, tc := range toolCalls {
+		if tc == nil {
+			continue
+		}
+		if subID == "" {
+			if strings.Contains(slotKey, "\x00") && !strings.HasPrefix(slotKey, "meta:") {
+				continue
+			}
+		} else if !strings.HasPrefix(slotKey, subID+"\x00") {
+			continue
+		}
+		// 排除子代理父容器与明确只读/交互类工具，防止 L2 子代理写盘错标到父 Task 或串写并行读工具。
+		if tc.IsMetaSubagent || strings.TrimSpace(tc.LinkedSubagentID) != "" {
+			continue
+		}
+		switch tc.Kind {
+		case acp.ToolKindRead, acp.ToolKindSearch, acp.ToolKindThink, acp.ToolKindFetch:
+			continue
+		}
+		if isACPFSWriteNonMutatingToolName(tc.Name) {
+			continue
+		}
+
+		matchedPath := false
+		for _, existing := range tc.TargetPaths {
+			cleanExisting := filepath.ToSlash(filepath.Clean(strings.TrimSpace(existing)))
+			if cleanExisting == "" {
+				continue
+			}
+			if cleanExisting == absSlash || strings.HasSuffix(absSlash, "/"+strings.TrimPrefix(cleanExisting, "./")) ||
+				(baseName != "" && filepath.Base(cleanExisting) == baseName) {
+				matchedPath = true
+				break
+			}
+		}
+		if !matchedPath && tc.InputJSON != "" {
+			if strings.Contains(tc.InputJSON, absWritten) || strings.Contains(tc.InputJSON, absSlash) ||
+				(baseName != "" && strings.Contains(tc.InputJSON, baseName)) {
+				matchedPath = true
+			}
+		}
+
+		if matchedPath {
+			exactMatches = append(exactMatches, tc)
+			continue
+		}
+		switch tc.Kind {
+		case acp.ToolKindEdit, acp.ToolKindDelete, acp.ToolKindMove:
+			writeKindMatches = append(writeKindMatches, tc)
+		default:
+			fallbackMatches = append(fallbackMatches, tc)
+		}
+	}
+
+	targets := exactMatches
+	if len(targets) == 0 {
+		targets = writeKindMatches
+	}
+	if len(targets) == 0 {
+		targets = fallbackMatches
+	}
+	for _, tc := range targets {
+		tc.TargetPaths = mergeUniqueStrings(tc.TargetPaths, []string{absWritten})
+		tc.HadFSWrite = true
+	}
+}
+
+func isACPFSWriteNonMutatingToolName(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return false
+	}
+	if idx := strings.LastIndexAny(s, "/.:"); idx >= 0 && idx+1 < len(s) {
+		s = s[idx+1:]
+	}
+	compact := strings.NewReplacer("_", "", "-", "").Replace(s)
+	switch compact {
+	case "read", "readfile", "viewfile", "viewfileoutline", "viewcodeitem", "notebookread",
+		"listdir", "listdirectory", "listfiles", "ls", "find", "findbyname", "glob",
+		"grep", "grepsearch", "search", "ripgrep", "codebasesearch", "filesearch", "toolsearch",
+		"websearch", "searchweb", "webfetch", "fetch", "readurlcontent",
+		"askquestion", "askuser", "askuserquestion", "sendmessage",
+		"updatesteps", "updateplan", "todowrite", "task", "agent", "invokesubagent", "managesubagents",
+		"managetask", "schedule", "listresources", "readresource", "enterplanmode", "exitplanmode",
+		"getdiagnostics":
+		return true
+	}
+	return false
 }
 
 // CreateTerminal 实现 [acp.Client]，委托宿主托管终端运行器在强只读模式下创建受管命令终端。

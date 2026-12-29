@@ -1275,6 +1275,14 @@ func (p *DaemonCorePool) ScheduleEditDiffReconcileRepo(repoRoot string, delay ti
 	p.editDiff.ScheduleReconcileRepo(repoRoot, delay)
 }
 
+// HasActiveEditDiffRepo 以 O(1) 纯内存查表判断指定物理仓库是否存在活跃编辑差异追踪记录。
+func (p *DaemonCorePool) HasActiveEditDiffRepo(repoRoot string) bool {
+	if p == nil || p.editDiff == nil {
+		return false
+	}
+	return p.editDiff.HasActiveRepo(repoRoot)
+}
+
 // ScheduleEditDiffReconcileSession 排入指定会话的跨仓编辑差异防抖核销。
 func (p *DaemonCorePool) ScheduleEditDiffReconcileSession(sessionID string, delay time.Duration) {
 	if p == nil || p.editDiff == nil {

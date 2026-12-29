@@ -26,8 +26,9 @@ import (
 // ==============================
 
 const (
-	editDiffToolDebounceDelay     = 300 * time.Millisecond
-	editDiffWatcherDebounceDelay  = 450 * time.Millisecond
+	editDiffToolDebounceDelay     = 80 * time.Millisecond
+	editDiffToolMaxWait           = 160 * time.Millisecond
+	editDiffWatcherDebounceDelay  = 250 * time.Millisecond
 	editDiffFallbackPollInterval  = 15 * time.Second
 	editDiffMaxWatchedActiveRepos = 64
 	editDiffReconcileTimeout      = 5 * time.Second
@@ -78,23 +79,27 @@ type SessionEditDiffTracker struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu                sync.Mutex
-	closed            bool
-	sessionTimers     map[string]*time.Timer
-	repoTimers        map[string]*time.Timer
-	inFlightSessions  map[string]bool
-	requeueSessions   map[string]bool
-	inFlightRepos     map[string]bool
-	requeueRepos      map[string]bool
-	repoGitCache      map[string]repoGitLayoutCacheEntry
-	turnWindows       map[string]map[string]*peerTurnWindow // repoRoot -> sessionID -> window
-	fsw               *fsnotify.Watcher
-	fswStarted        bool
-	watchedRepos      map[string]*watchedActiveRepo
-	watcherDirToRepo  map[string]string
-	lstatFingerprints map[string]string
-	pollRunning       bool
-	pollStopCh        chan struct{}
+	mu                   sync.Mutex
+	closed               bool
+	sessionTimers        map[string]*time.Timer
+	sessionFirstQueued   map[string]time.Time
+	sessionLastTriggered map[string]time.Time
+	repoTimers           map[string]*time.Timer
+	inFlightSessions     map[string]bool
+	requeueSessions      map[string]bool
+	inFlightRepos        map[string]bool
+	requeueRepos         map[string]bool
+	repoGitCache         map[string]repoGitLayoutCacheEntry
+	turnWindows          map[string]map[string]*peerTurnWindow // repoRoot -> sessionID -> window
+	fsw                  *fsnotify.Watcher
+	fswStarted           bool
+	activeRepoSet        map[string]struct{} // 所有存在活跃编辑追踪记录的物理仓库集合（O(1) 无锁 I/O 快筛）
+	activeSessionSet     map[string]struct{} // 所有存在活跃编辑追踪记录的会话集合（O(1) 纯内存快筛）
+	watchedRepos         map[string]*watchedActiveRepo
+	watcherDirToRepo    map[string]string
+	lstatFingerprints   map[string]string
+	pollRunning         bool
+	pollStopCh          chan struct{}
 }
 
 // NewSessionEditDiffTracker 构造会话级已编辑内容差异追踪协调器；若 store 未实现 [contracts.SessionEditDiffStore] 则返回 nil。
@@ -119,17 +124,21 @@ func NewSessionEditDiffTracker(cfg SessionEditDiffTrackerConfig) *SessionEditDif
 		pollInterval:      pollInterval,
 		ctx:               ctx,
 		cancel:            cancel,
-		sessionTimers:     make(map[string]*time.Timer),
-		repoTimers:        make(map[string]*time.Timer),
-		inFlightSessions:  make(map[string]bool),
-		requeueSessions:   make(map[string]bool),
-		inFlightRepos:     make(map[string]bool),
-		requeueRepos:      make(map[string]bool),
-		repoGitCache:      make(map[string]repoGitLayoutCacheEntry),
-		turnWindows:       make(map[string]map[string]*peerTurnWindow),
-		watchedRepos:      make(map[string]*watchedActiveRepo),
-		watcherDirToRepo:  make(map[string]string),
-		lstatFingerprints: make(map[string]string),
+		sessionTimers:        make(map[string]*time.Timer),
+		sessionFirstQueued:   make(map[string]time.Time),
+		sessionLastTriggered: make(map[string]time.Time),
+		repoTimers:           make(map[string]*time.Timer),
+		inFlightSessions:     make(map[string]bool),
+		requeueSessions:      make(map[string]bool),
+		inFlightRepos:        make(map[string]bool),
+		requeueRepos:         make(map[string]bool),
+		repoGitCache:         make(map[string]repoGitLayoutCacheEntry),
+		turnWindows:          make(map[string]map[string]*peerTurnWindow),
+		activeRepoSet:        make(map[string]struct{}),
+		activeSessionSet:     make(map[string]struct{}),
+		watchedRepos:         make(map[string]*watchedActiveRepo),
+		watcherDirToRepo:   make(map[string]string),
+		lstatFingerprints:  make(map[string]string),
 	}
 }
 
@@ -148,6 +157,8 @@ func (t *SessionEditDiffTracker) Close() {
 		tm.Stop()
 		delete(t.sessionTimers, sid)
 	}
+	clear(t.sessionFirstQueued)
+	clear(t.sessionLastTriggered)
 	for repo, tm := range t.repoTimers {
 		tm.Stop()
 		delete(t.repoTimers, repo)
@@ -157,6 +168,8 @@ func (t *SessionEditDiffTracker) Close() {
 	pollStop := t.pollStopCh
 	t.pollStopCh = nil
 	t.pollRunning = false
+	t.activeRepoSet = make(map[string]struct{})
+	t.activeSessionSet = make(map[string]struct{})
 	t.watchedRepos = make(map[string]*watchedActiveRepo)
 	t.watcherDirToRepo = make(map[string]string)
 	t.mu.Unlock()
@@ -424,6 +437,7 @@ func (t *SessionEditDiffTracker) RecordToolFileEdits(ctx context.Context, in Too
 	if err := t.editStore.UpsertSessionEditedFiles(ctx, upserts); err != nil {
 		return err
 	}
+	t.setSessionActiveFlag(in.SessionID, true)
 	for _, repo := range touchedRepos {
 		t.ensureActiveRepoWatched(ctx, repo)
 	}
@@ -550,6 +564,7 @@ func (t *SessionEditDiffTracker) RecordTurnSettledFileChanges(ctx context.Contex
 		t.ensureActiveRepoWatched(ctx, repo)
 	}
 	if len(touchedRepos) > 0 {
+		t.setSessionActiveFlag(in.SessionID, true)
 		t.ensureFallbackPollRunning()
 	}
 
@@ -560,7 +575,80 @@ func (t *SessionEditDiffTracker) RecordTurnSettledFileChanges(ctx context.Contex
 	return totals, true
 }
 
-// ScheduleReconcileSession 按 delay 防抖并单飞合并触发指定会话的跨仓编辑差异核销。
+// HasActiveRepo 以 O(1) 纯内存查表判断指定物理仓库或其子目录是否归属当前存在活跃编辑差异的仓库，
+// 供工作区 FsChanged 监听快速短路零活跃仓库，避免无谓 SQLite/Git I/O。
+func (t *SessionEditDiffTracker) HasActiveRepo(repoOrDir string) bool {
+	if t == nil || strings.TrimSpace(repoOrDir) == "" {
+		return false
+	}
+	norm := normalizeRepoKeyFast(repoOrDir)
+	if norm == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.activeRepoSet) == 0 {
+		return false
+	}
+	if _, ok := t.activeRepoSet[norm]; ok {
+		return true
+	}
+	if cached, ok := t.repoGitCache[norm]; ok && cached.topLevel != "" {
+		if _, hit := t.activeRepoSet[cached.topLevel]; hit {
+			return true
+		}
+	}
+	// 容错 repoGitCache 30s TTL 淘汰后仍可纯内存命中活跃 Git 仓库的子目录，避免误短路 WorkspaceFsChangedNotice。
+	sep := string(filepath.Separator)
+	for activeRepo := range t.activeRepoSet {
+		prefix := activeRepo
+		if !strings.HasSuffix(prefix, sep) {
+			prefix += sep
+		}
+		if strings.HasPrefix(norm, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasActiveSession 以 O(1) 纯内存查表判断指定会话当前是否存在活跃编辑差异追踪记录，
+// 供 shell/非只读工具完成时免 I/O 快速决定是否立即刷新该会话差异。
+func (t *SessionEditDiffTracker) HasActiveSession(sessionID string) bool {
+	if t == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	t.mu.Lock()
+	_, ok := t.activeSessionSet[sid]
+	t.mu.Unlock()
+	return ok
+}
+
+func (t *SessionEditDiffTracker) setSessionActiveFlag(sessionID string, active bool) {
+	if t == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	t.mu.Lock()
+	if !t.closed {
+		if active {
+			t.activeSessionSet[sid] = struct{}{}
+		} else {
+			delete(t.activeSessionSet, sid)
+		}
+	}
+	t.mu.Unlock()
+}
+
+// ScheduleReconcileSession 按前沿即时触发 + 在途即时续跑 + 有界尾沿合并（editDiffToolMaxWait）
+// 单飞调度指定会话的跨仓编辑差异核销，确保单次编辑 0ms 即刻响应且高频连改不丢帧不饿死。
 func (t *SessionEditDiffTracker) ScheduleReconcileSession(sessionID string, delay time.Duration) {
 	if t == nil {
 		return
@@ -574,31 +662,72 @@ func (t *SessionEditDiffTracker) ScheduleReconcileSession(sessionID string, dela
 		t.mu.Unlock()
 		return
 	}
-	if delay <= 0 {
+	triggerNowLocked := func(now time.Time) {
 		if tm, ok := t.sessionTimers[sid]; ok {
 			tm.Stop()
 			delete(t.sessionTimers, sid)
 		}
+		delete(t.sessionFirstQueued, sid)
 		if t.inFlightSessions[sid] {
 			t.requeueSessions[sid] = true
 			t.mu.Unlock()
 			return
 		}
 		t.inFlightSessions[sid] = true
+		t.sessionLastTriggered[sid] = now
 		t.wg.Add(1)
 		t.mu.Unlock()
 		go t.runSingleflightSession(sid)
+	}
+	now := time.Now()
+	if delay <= 0 {
+		triggerNowLocked(now)
 		return
 	}
-
-	if tm, ok := t.sessionTimers[sid]; ok {
-		tm.Reset(delay)
+	// 在途核销期间收到新写入：直接标记立即续跑并撤销陈旧定时器，防止 ExpectedLastEditedUnixMs 跳过后空等。
+	if t.inFlightSessions[sid] {
+		if tm, ok := t.sessionTimers[sid]; ok {
+			tm.Stop()
+			delete(t.sessionTimers, sid)
+		}
+		delete(t.sessionFirstQueued, sid)
+		t.requeueSessions[sid] = true
 		t.mu.Unlock()
 		return
 	}
-	t.sessionTimers[sid] = time.AfterFunc(delay, func() {
+	// Leading-edge：无挂起定时器且已超过冷却间隔（或首次编辑）时 0ms 立即执行。
+	if _, hasTimer := t.sessionTimers[sid]; !hasTimer {
+		if last, hasLast := t.sessionLastTriggered[sid]; !hasLast || now.Sub(last) >= delay {
+			triggerNowLocked(now)
+			return
+		}
+	}
+
+	if tm, ok := t.sessionTimers[sid]; ok {
+		if first, hasFirst := t.sessionFirstQueued[sid]; hasFirst {
+			elapsed := now.Sub(first)
+			if elapsed >= editDiffToolMaxWait {
+				triggerNowLocked(now)
+				return
+			}
+			if remain := editDiffToolMaxWait - elapsed; remain < delay {
+				delay = remain
+			}
+		}
+		// 停止旧 timer 并换装新实例配合指针一致校验，杜绝旧到期回调进锁误删已重置的新 timer。
+		tm.Stop()
+	} else {
+		t.sessionFirstQueued[sid] = now
+	}
+	var created *time.Timer
+	created = time.AfterFunc(delay, func() {
 		t.mu.Lock()
+		if t.sessionTimers[sid] != created {
+			t.mu.Unlock()
+			return
+		}
 		delete(t.sessionTimers, sid)
+		delete(t.sessionFirstQueued, sid)
 		if t.closed {
 			t.mu.Unlock()
 			return
@@ -609,10 +738,12 @@ func (t *SessionEditDiffTracker) ScheduleReconcileSession(sessionID string, dela
 			return
 		}
 		t.inFlightSessions[sid] = true
+		t.sessionLastTriggered[sid] = time.Now()
 		t.wg.Add(1)
 		t.mu.Unlock()
 		go t.runSingleflightSession(sid)
 	})
+	t.sessionTimers[sid] = created
 	t.mu.Unlock()
 }
 
@@ -648,12 +779,15 @@ func (t *SessionEditDiffTracker) ScheduleReconcileRepo(repoRoot string, delay ti
 	}
 
 	if tm, ok := t.repoTimers[repo]; ok {
-		tm.Reset(delay)
-		t.mu.Unlock()
-		return
+		tm.Stop()
 	}
-	t.repoTimers[repo] = time.AfterFunc(delay, func() {
+	var created *time.Timer
+	created = time.AfterFunc(delay, func() {
 		t.mu.Lock()
+		if t.repoTimers[repo] != created {
+			t.mu.Unlock()
+			return
+		}
 		delete(t.repoTimers, repo)
 		if t.closed {
 			t.mu.Unlock()
@@ -669,6 +803,7 @@ func (t *SessionEditDiffTracker) ScheduleReconcileRepo(repoRoot string, delay ti
 		t.mu.Unlock()
 		go t.runSingleflightRepo(repo)
 	})
+	t.repoTimers[repo] = created
 	t.mu.Unlock()
 }
 
@@ -723,6 +858,7 @@ func (t *SessionEditDiffTracker) ReconcileRepoNow(ctx context.Context, repoRoot 
 			continue
 		}
 		remaining = rem
+		t.setSessionActiveFlag(sid, newTotals.FilesChanged > 0)
 		t.syncPreDirtyBasePin(callCtx, sid, normalizedRepo, recsBySession[sid], sPatches)
 		if changed {
 			t.notifySessionTotalsChanged(sid, newTotals)
@@ -751,6 +887,7 @@ func (t *SessionEditDiffTracker) ReconcileSessionNow(ctx context.Context, sessio
 		return contracts.SessionEditDiffTotals{}, false, err
 	}
 	if len(records) == 0 {
+		t.setSessionActiveFlag(sessionID, false)
 		rec, gErr := t.store.GetSession(callCtx, sessionID)
 		if gErr != nil || rec == nil {
 			return contracts.SessionEditDiffTotals{}, false, gErr
@@ -809,6 +946,9 @@ func (t *SessionEditDiffTracker) ReconcileSessionNow(ctx context.Context, sessio
 			}
 		}
 	}
+	if hasTotals {
+		t.setSessionActiveFlag(sessionID, latestTotals.FilesChanged > 0)
+	}
 	if anyChanged {
 		t.notifySessionTotalsChanged(sessionID, latestTotals)
 	}
@@ -840,6 +980,7 @@ func (t *SessionEditDiffTracker) SettleSessionRepo(ctx context.Context, sessionI
 		if rem == 0 {
 			t.unwatchActiveRepo(cand)
 		}
+		t.setSessionActiveFlag(sessionID, newTotals.FilesChanged > 0)
 		if changed {
 			t.notifySessionTotalsChanged(sessionID, newTotals)
 		}
@@ -869,7 +1010,10 @@ func (t *SessionEditDiffTracker) MigrateSessionRepoRoot(ctx context.Context, ses
 	if rawOld := filepath.Clean(strings.TrimSpace(oldRepoRoot)); rawOld != "" && rawOld != oldNorm {
 		_ = t.editStore.MigrateSessionEditedFilesRepoRoot(ctx, sessionID, rawOld, newNorm)
 	}
-	t.unwatchActiveRepo(oldNorm)
+	// 仅当旧仓库下已无其他会话的活跃追踪记录时才摘除监听，避免多会话共享同一仓库时误踢 activeRepoSet。
+	if remaining, err := t.editStore.ListActiveEditedFilesByRepo(ctx, oldNorm); err == nil && len(remaining) == 0 {
+		t.unwatchActiveRepo(oldNorm)
+	}
 	t.ensureActiveRepoWatched(ctx, newNorm)
 	t.ensureFallbackPollRunning()
 	return nil
@@ -904,12 +1048,30 @@ func (t *SessionEditDiffTracker) PruneSessionRefsOnDelete(ctx context.Context, s
 	if t == nil || strings.TrimSpace(sessionID) == "" {
 		return
 	}
+	sid := strings.TrimSpace(sessionID)
+	t.mu.Lock()
+	delete(t.activeSessionSet, sid)
+	if tm, ok := t.sessionTimers[sid]; ok {
+		tm.Stop()
+		delete(t.sessionTimers, sid)
+	}
+	delete(t.sessionFirstQueued, sid)
+	delete(t.sessionLastTriggered, sid)
+	delete(t.requeueSessions, sid)
+	for repo, peers := range t.turnWindows {
+		delete(peers, sid)
+		if len(peers) == 0 {
+			delete(t.turnWindows, repo)
+		}
+	}
+	t.mu.Unlock()
+
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	pruneCtx, cancel := context.WithTimeout(ctx, editDiffReconcileTimeout)
 	defer cancel()
-	_ = workspace.PruneEditBaseRefs(pruneCtx, sessionID, repoRoots)
+	_ = workspace.PruneEditBaseRefs(pruneCtx, sid, repoRoots)
 	for _, repo := range repoRoots {
 		norm := normalizeRepoKeyFast(repo)
 		if norm == "" {
@@ -973,6 +1135,7 @@ func (t *SessionEditDiffTracker) runSingleflightSession(sessionID string) {
 			return
 		}
 		delete(t.requeueSessions, sessionID)
+		t.sessionLastTriggered[sessionID] = time.Now()
 		t.mu.Unlock()
 	}
 }
@@ -1157,6 +1320,7 @@ func (t *SessionEditDiffTracker) ensureActiveRepoWatched(ctx context.Context, re
 	if t.closed {
 		return
 	}
+	t.activeRepoSet[repo] = struct{}{}
 	if existing, already := t.watchedRepos[repo]; already {
 		if !existing.hasLogs && logsExists && t.fsw != nil {
 			if err := t.fsw.Add(logsDir); err == nil {
@@ -1207,6 +1371,7 @@ func (t *SessionEditDiffTracker) unwatchActiveRepo(repoRoot string) {
 		return
 	}
 	t.mu.Lock()
+	delete(t.activeRepoSet, repo)
 	entry, ok := t.watchedRepos[repo]
 	if !ok {
 		delete(t.lstatFingerprints, repo)

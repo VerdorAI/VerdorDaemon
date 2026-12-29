@@ -263,6 +263,10 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			toolName = string(tc.Kind)
 		}
 		inputJSON := buildACPToolInputJSON(tc.RawInput, tc.Locations)
+		targetPaths := mergeUniqueStrings(
+			collectACPToolTargetPaths(tc.Locations, tc.Content),
+			extractACPTitlePaths(tc.Title, tc.Kind),
+		)
 		linkedSubID := extractLinkedSubagentID(tc.Content)
 		terminalIDs := extractEmbeddedTerminalIDs(tc.Content)
 		cc := extractClaudeCodeMeta(params.Meta, tc.Meta)
@@ -295,10 +299,17 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		}
 
 		slotKey := contracts.ToolCallSlotKey(effectiveSubID, tcID)
+		hadFSWrite := false
+		if prev := sess.toolCalls[slotKey]; prev != nil {
+			targetPaths = mergeUniqueStrings(prev.TargetPaths, targetPaths)
+			hadFSWrite = prev.HadFSWrite
+		}
 		sess.toolCalls[slotKey] = &trackedToolCall{
 			Name:              toolName,
 			Kind:              tc.Kind,
 			InputJSON:         inputJSON,
+			TargetPaths:       targetPaths,
+			HadFSWrite:        hadFSWrite,
 			StartedAt:         time.Now(),
 			LinkedSubagentID:  linkedSubID,
 			LinkedTerminalIDs: terminalIDs,
@@ -339,10 +350,17 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			sess.ensureMetaSubagentAnnounced(linkedSubID, tcID, tc.Title, extractSubagentModelFromInputJSON(inputJSON), nowMs)
 		}
 
+		effectiveKindStr := string(tc.Kind)
+		if hadFSWrite && (tc.Kind == "" || tc.Kind == acp.ToolKindOther) {
+			effectiveKindStr = string(acp.ToolKindEdit)
+		}
+
 		sess.emit(contracts.CanonicalEvent{
 			Kind:             contracts.CanonicalEventToolCallStarted,
 			ToolCallID:       tcID,
 			ToolName:         toolName,
+			ToolKind:         effectiveKindStr,
+			ToolTargetPaths:  cloneNonEmptyStrings(targetPaths),
 			InputJSON:        inputJSON,
 			SubagentID:       effectiveSubID,
 			ParentToolCallID: parentTCID,
@@ -369,6 +387,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				Kind:             contracts.CanonicalEventToolCallCompleted,
 				ToolCallID:       tcID,
 				ToolName:         toolName,
+				ToolKind:         effectiveKindStr,
+				ToolTargetPaths:  cloneNonEmptyStrings(targetPaths),
+				InputJSON:        inputJSON,
 				Output:           out,
 				IsError:          tc.Status == acp.ToolCallStatusFailed,
 				SubagentID:       effectiveSubID,
@@ -436,6 +457,8 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		toolKind := acp.ToolKind("")
 		prevInput := ""
 		prevOutput := ""
+		var prevTargetPaths []string
+		hadFSWrite := false
 		isMetaStart := false
 		var staleMetaIDToClose string
 		var startedAt time.Time
@@ -445,6 +468,8 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			toolKind = tracked.Kind
 			prevInput = tracked.InputJSON
 			prevOutput = tracked.LastOutput
+			prevTargetPaths = append(prevTargetPaths, tracked.TargetPaths...)
+			hadFSWrite = tracked.HadFSWrite
 			startedAt = tracked.StartedAt
 			allTerminalIDs = append(allTerminalIDs, tracked.LinkedTerminalIDs...)
 			if linkedSubID == "" {
@@ -496,11 +521,18 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				}
 			}
 		}
+		deltaTargetPaths := mergeUniqueStrings(
+			collectACPToolTargetPaths(locs, content),
+			extractACPTitlePaths(updTitle, toolKind),
+		)
+		allTargetPaths := mergeUniqueStrings(prevTargetPaths, deltaTargetPaths)
 		if tracked == nil {
 			tracked = &trackedToolCall{
 				Name:              toolName,
 				Kind:              toolKind,
 				InputJSON:         utility.FirstNonBlank(enrichedInput, prevInput),
+				TargetPaths:       allTargetPaths,
+				HadFSWrite:        hadFSWrite,
 				StartedAt:         time.Now(),
 				LinkedSubagentID:  linkedSubID,
 				LinkedTerminalIDs: allTerminalIDs,
@@ -517,6 +549,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			}
 			if enrichedInput != "" {
 				tracked.InputJSON = enrichedInput
+			}
+			if len(allTargetPaths) > 0 {
+				tracked.TargetPaths = allTargetPaths
 			}
 			if linkedSubID != "" {
 				tracked.LinkedSubagentID = linkedSubID
@@ -581,11 +616,17 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		if isMetaStart {
 			sess.ensureMetaSubagentAnnounced(linkedSubID, tcID, toolName, extractSubagentModelFromInputJSON(effectiveInput), nowMs)
 		}
+		effectiveKindStr := string(toolKind)
+		if hadFSWrite && (toolKind == "" || toolKind == acp.ToolKindOther) {
+			effectiveKindStr = string(acp.ToolKindEdit)
+		}
 		if enrichedInput != "" || nameEnriched || (linkedSubID != "" && recTier == "acp_native") || promotedHeuristic {
 			sess.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventToolCallStarted,
 				ToolCallID:       tcID,
 				ToolName:         toolName,
+				ToolKind:         effectiveKindStr,
+				ToolTargetPaths:  cloneNonEmptyStrings(allTargetPaths),
 				InputJSON:        effectiveInput,
 				SubagentID:       effectiveSubID,
 				ParentToolCallID: parentTCID,
@@ -624,6 +665,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				Kind:             contracts.CanonicalEventToolCallCompleted,
 				ToolCallID:       tcID,
 				ToolName:         toolName,
+				ToolKind:         effectiveKindStr,
+				ToolTargetPaths:  cloneNonEmptyStrings(allTargetPaths),
+				InputJSON:        effectiveInput,
 				Output:           outText,
 				IsError:          status == acp.ToolCallStatusFailed,
 				DurationMs:       durMs,
@@ -1304,6 +1348,120 @@ func firstNonEmptyACPLocation(locs []acp.ToolCallLocation) (string, *int64) {
 		}
 	}
 	return "", nil
+}
+
+func collectACPToolTargetPaths(locs []acp.ToolCallLocation, content []acp.ToolCallContent) []string {
+	if len(locs) == 0 && len(content) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{}, len(locs)+len(content))
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return
+		}
+		if _, dup := seen[p]; dup {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	for _, loc := range locs {
+		add(loc.Path)
+	}
+	for _, item := range content {
+		if item.Diff != nil {
+			add(item.Diff.Path)
+		}
+	}
+	return out
+}
+
+func cloneNonEmptyStrings(src []string) []string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]string, len(src))
+	copy(out, src)
+	return out
+}
+
+// extractACPTitlePaths 从 ACP 写工具（或含写动词的动态完成标题，如 "Edited src/app.ts"）中提取目标路径，
+// 防止仅在 ToolCallUpdate.Title 补报真实文件路径时被 prevToolName 覆盖而错失实时差异刷新。
+func extractACPTitlePaths(title string, kind acp.ToolKind) []string {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
+		return nil
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) < 2 {
+		return nil
+	}
+	isWriteKind := kind == acp.ToolKindEdit || kind == acp.ToolKindDelete || kind == acp.ToolKindMove
+	if !isWriteKind {
+		first := strings.ToLower(strings.TrimRight(fields[0], ":;,"))
+		switch first {
+		case "edit", "editing", "edited",
+			"write", "writing", "wrote", "written",
+			"create", "creating", "created",
+			"update", "updating", "updated",
+			"patch", "patching", "patched",
+			"replace", "replacing", "replaced",
+			"modify", "modifying", "modified",
+			"delete", "deleting", "deleted",
+			"remove", "removing", "removed",
+			"move", "moving", "moved",
+			"rename", "renaming", "renamed":
+		default:
+			return nil
+		}
+	}
+	var out []string
+	seen := make(map[string]struct{}, 2)
+	for _, f := range fields[1:] {
+		tok := strings.Trim(f, "'\"`(),;[]")
+		if tok == "" || strings.HasPrefix(tok, "http://") || strings.HasPrefix(tok, "https://") ||
+			strings.HasPrefix(tok, "+") || strings.HasPrefix(tok, "-") ||
+			strings.HasSuffix(tok, "/") || strings.HasSuffix(tok, "\\") {
+			continue
+		}
+		if colonIdx := strings.LastIndexByte(tok, ':'); colonIdx > 1 {
+			suffix := tok[colonIdx+1:]
+			allDigits := len(suffix) > 0
+			for i := 0; i < len(suffix); i++ {
+				if suffix[i] < '0' || suffix[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				tok = tok[:colonIdx]
+			}
+		}
+		looksPath := strings.Contains(tok, "/") || strings.Contains(tok, "\\")
+		if !looksPath {
+			if dot := strings.LastIndexByte(tok, '.'); dot > 0 && dot < len(tok)-1 && len(tok)-dot-1 <= 12 {
+				validExt := true
+				for i := dot + 1; i < len(tok); i++ {
+					c := tok[i]
+					if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+						validExt = false
+						break
+					}
+				}
+				looksPath = validExt
+			}
+		}
+		if !looksPath {
+			continue
+		}
+		if _, dup := seen[tok]; !dup {
+			seen[tok] = struct{}{}
+			out = append(out, tok)
+		}
+	}
+	return out
 }
 
 // buildACPToolInputJSON 将 ACP 工具调用的 RawInput 与 Locations 合并为规范化输入 JSON，

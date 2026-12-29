@@ -283,6 +283,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 			Kind:            contracts.CanonicalEventToolCallCompleted,
 			ToolCallID:      toolCallID,
 			ToolName:        toolName,
+			InputJSON:       savedInput,
 			Output:          output,
 			IsError:         env.IsError,
 			DurationMs:      durMs,

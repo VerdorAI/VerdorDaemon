@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
+	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -37,6 +39,7 @@ const maxInFlightPreToolSampleBytes int64 = 8 << 20 // 单会话在途写工具�
 type trackedWriteToolCall struct {
 	canonicalName string
 	rawToolName   string
+	toolKind      string
 	paths         []string
 	pathSet       map[string]struct{}
 	preSamples    map[string][]byte // target.Key() -> 原始字节（nil 显式表示 Started 瞬间文件尚不存在）
@@ -118,6 +121,8 @@ func (a *SessionActor) onEditDiffToolCallStarted(
 	turnID string,
 	slot string,
 	rawToolName string,
+	toolKind string,
+	extraPaths []string,
 	unwrapped nativetool.UnwrappedTool,
 	nowMs int64,
 	isLateBackfill bool,
@@ -125,13 +130,17 @@ func (a *SessionActor) onEditDiffToolCallStarted(
 	if a == nil || a.editDiff == nil {
 		return
 	}
-	paths := ExtractWriteToolTargetPaths(unwrapped.CanonicalName, rawToolName, unwrapped.UnwrappedArgs, "")
-	if len(paths) == 0 {
+	isWrite := IsWriteFileToolCall(unwrapped.CanonicalName, rawToolName, toolKind)
+	paths := ExtractWriteToolTargetPathsWithHint(unwrapped.CanonicalName, rawToolName, toolKind, unwrapped.UnwrappedArgs, "", extraPaths)
+	if !isWrite && len(paths) == 0 {
 		return
 	}
 
 	// BUG 0130 迟到回填分支：若 Completed 先到达且未报错，立刻补记写文件轨迹。
 	if isLateBackfill {
+		if len(paths) == 0 {
+			return
+		}
 		if a.erroredWriteToolCalls != nil && a.erroredWriteToolCalls[slot] {
 			return
 		}
@@ -147,6 +156,7 @@ func (a *SessionActor) onEditDiffToolCallStarted(
 		entry = &trackedWriteToolCall{
 			canonicalName: unwrapped.CanonicalName,
 			rawToolName:   rawToolName,
+			toolKind:      toolKind,
 			pathSet:       make(map[string]struct{}, len(paths)),
 		}
 		a.pendingWriteToolCalls[slot] = entry
@@ -157,6 +167,13 @@ func (a *SessionActor) onEditDiffToolCallStarted(
 		if rawToolName != "" {
 			entry.rawToolName = rawToolName
 		}
+		if toolKind != "" {
+			entry.toolKind = toolKind
+		}
+	}
+
+	if len(paths) == 0 {
+		return
 	}
 
 	needPreSample := a.rollback == nil || !a.rollback.Capabilities().SupportsFiles
@@ -198,6 +215,8 @@ func (a *SessionActor) onEditDiffToolCallCompleted(
 	turnID string,
 	slot string,
 	rawToolName string,
+	toolKind string,
+	extraPaths []string,
 	unwrapped nativetool.UnwrappedTool,
 	rawOutput string,
 	isError bool,
@@ -243,6 +262,7 @@ func (a *SessionActor) onEditDiffToolCallCompleted(
 	}
 	canonForExtract := unwrapped.CanonicalName
 	rawForExtract := rawToolName
+	kindForExtract := toolKind
 	if entry != nil {
 		for _, p := range entry.paths {
 			add(p)
@@ -254,14 +274,80 @@ func (a *SessionActor) onEditDiffToolCallCompleted(
 		if rawForExtract == "" {
 			rawForExtract = entry.rawToolName
 		}
+		if kindForExtract == "" {
+			kindForExtract = entry.toolKind
+		}
 	}
-	for _, p := range ExtractWriteToolTargetPaths(canonForExtract, rawForExtract, unwrapped.UnwrappedArgs, rawOutput) {
+	for _, p := range ExtractWriteToolTargetPathsWithHint(canonForExtract, rawForExtract, kindForExtract, unwrapped.UnwrappedArgs, rawOutput, extraPaths) {
 		add(p)
 	}
 	if len(allPaths) == 0 {
+		if a.editDiff.HasActiveSession(a.sessionID) && mayMutateWorkspaceTool(canonForExtract, rawForExtract, kindForExtract, unwrapped.ReadOnly) {
+			a.editDiff.ScheduleReconcileSession(a.sessionID, editDiffToolDebounceDelay)
+		}
 		return
 	}
 	a.dispatchToolFileEdits(turnID, allPaths, preSamples, nowMs)
+}
+
+func mayMutateWorkspaceTool(canonicalName, rawToolName, toolKind string, unwrappedReadOnly bool) bool {
+	if unwrappedReadOnly {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(toolKind)) {
+	case "read", "search", "think", "fetch":
+		return false
+	case "execute", "edit", "delete", "move":
+		return true
+	}
+	checkHumanReadOnlyPrefix := func(raw string) bool {
+		fields := strings.Fields(strings.ToLower(strings.TrimSpace(raw)))
+		if len(fields) < 2 {
+			return false
+		}
+		switch strings.Trim(fields[0], ":,.") {
+		case "read", "reading", "view", "viewing", "search", "searching",
+			"grep", "grepping", "glob", "globbing", "list", "listing",
+			"find", "finding", "fetch", "fetching", "ask", "asking",
+			"think", "thinking", "inspect", "inspecting", "check", "checking":
+			return true
+		}
+		return false
+	}
+	if checkHumanReadOnlyPrefix(rawToolName) || checkHumanReadOnlyPrefix(canonicalName) {
+		return false
+	}
+	checkName := func(raw string) (known bool, mutates bool) {
+		tok := normalizeWriteToolToken(raw)
+		if tok == "" {
+			return false, false
+		}
+		compact := strings.NewReplacer("_", "", "-", "").Replace(tok)
+		switch compact {
+		case "read", "readfile", "viewfile", "viewfileoutline", "viewcodeitem", "notebookread",
+			"listdir", "listdirectory", "listfiles", "ls", "find", "findbyname", "findsymbol",
+			"glob", "grep", "grepsearch", "search", "ripgrep", "codebasesearch", "filesearch",
+			"toolsearch", "getdiagnostics", "getsymbolsoverview", "websearch", "searchweb",
+			"webfetch", "fetch", "readurlcontent",
+			"updatesteps", "updateplan", "todowrite", "taskcreate", "taskupdate", "tasklist", "taskget",
+			"task", "agent", "invokesubagent", "definesubagent", "managesubagents",
+			"enterplanmode", "exitplanmode",
+			"askquestion", "askuser", "askuserquestion", "sendmessage", "managetask",
+			"schedule", "listresources", "readresource":
+			return true, false
+		case "bash", "sh", "zsh", "shell", "runcommand", "runshellcommand", "executecommand",
+			"exec", "execute", "terminal", "command", "commandexecution":
+			return true, true
+		}
+		return false, false
+	}
+	if known, mut := checkName(canonicalName); known {
+		return mut
+	}
+	if known, mut := checkName(rawToolName); known {
+		return mut
+	}
+	return true
 }
 
 func (a *SessionActor) dispatchToolFileEdits(turnID string, rawPaths []string, preSamples map[string][]byte, nowMs int64) {
@@ -307,13 +393,20 @@ func (a *SessionActor) dispatchToolFileEdits(turnID string, rawPaths []string, p
 		}
 		a.turnEditTouchedMu.Unlock()
 
-		_ = tracker.RecordToolFileEdits(callCtx, ToolFileEditsInput{
+		if err := tracker.RecordToolFileEdits(callCtx, ToolFileEditsInput{
 			SessionID:    sessCopy.SessionID,
 			TurnID:       turnID,
 			Targets:      targets,
 			PreSamples:   preSamples,
 			EditedUnixMs: nowMs,
-		})
+		}); err != nil && !errors.Is(err, context.Canceled) {
+			slog.Warn("record tool file edits failed",
+				"session_id", sessCopy.SessionID,
+				"turn_id", turnID,
+				"target_count", len(targets),
+				"error", err,
+			)
+		}
 	}()
 }
 
