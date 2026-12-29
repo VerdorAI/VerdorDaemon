@@ -17,6 +17,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc"
@@ -172,6 +173,10 @@ type HostCallbackHub struct {
 	windowStates         map[pluginWindowScopeKey][]*pluginv1.PluginOpenWindowSnapshot
 	windowCooldowns      map[string]time.Time                      // 按 (workspaceRoot, pluginID) 记录最近一次非手势新开窗时间
 	windowPendingOpens   map[string]map[string]pendingPluginWindow // 记录已发通知尚未收到客户端状态回执的在途窗口（防并发绕过配额）
+	progressMu           sync.Mutex                                // 保护活跃工具执行票据表、进度广播器与只读槽位回查回调（design/0097）
+	activeToolExecs      map[string]*activeToolExecEntry           // 按 execution_id 索引的在途插件工具执行上下文
+	progressPub          contracts.PluginToolProgressPublisher     // 可选纯内存插件工具实时进度广播器（CallbackBus）
+	slotResolver         contracts.ToolCallSlotResolver            // 可选无阻塞 tool_call_id 只读回查回调
 
 	mu         sync.RWMutex                  // 保护令牌表与 UDS 监听生命周期字段的互斥锁
 	tokens     map[string]*PluginSessionAuth // 活跃回调令牌到会话权限上下文的映射
@@ -295,6 +300,8 @@ func (h *HostCallbackHub) Close() error {
 	h.windowCooldowns = nil
 	h.windowPendingOpens = nil
 	h.windowMu.Unlock()
+
+	h.clearActiveToolExecs()
 
 	if srv != nil {
 		srv.Stop()

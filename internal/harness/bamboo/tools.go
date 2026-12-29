@@ -108,8 +108,39 @@ func buildSessionToolsWithTracker(opts contracts.OpenSessionOptions, tracker *to
 		}
 	}
 
+	var routedPluginTools map[string]struct{}
+	if opts.PluginToolRouter != nil {
+		if defs, err := opts.PluginToolRouter.ListTools(context.Background(), opts.SessionID); err == nil {
+			routedPluginTools = make(map[string]struct{}, len(defs))
+			for _, def := range defs {
+				if !strings.HasPrefix(def.Name, "plugin__") {
+					continue
+				}
+				routedPluginTools[def.Name] = struct{}{}
+				tools = append(tools, &nativeBridgeTool{
+					def:       def,
+					router:    opts.PluginToolRouter,
+					sessionID: opts.SessionID,
+					readOnly:  false,
+					tracker:   tracker,
+				})
+			}
+		}
+	}
+
 	if opts.PluginRuntime != nil && len(opts.PluginTools) > 0 {
 		for _, spec := range opts.PluginTools {
+			qName := strings.TrimSpace(spec.QualifiedName)
+			if qName == "" {
+				qName = spec.ToolName
+			}
+			if _, routed := routedPluginTools[qName]; routed {
+				continue
+			}
+			if routedPluginTools != nil && strings.HasPrefix(qName, "plugin__") {
+				// 经 ScopedNativeRouter 成功加载插件工具后，plugin__* 统一经 nativeBridgeTool 复用真 L0 与富卡片观测（design/0097）。
+				continue
+			}
 			tools = append(tools, &pluginBridgeTool{
 				spec:          spec,
 				runtime:       opts.PluginRuntime,
@@ -704,6 +735,10 @@ func bambooToolsToInventory(tools []bambootool.Tool) []contracts.SessionToolInve
 			item.SourceKind = "plugin"
 			item.SourceID = strings.TrimSpace(pb.spec.PluginID)
 			item.DisplayName = utility.FirstNonBlank(pb.spec.PluginDisplayName, pb.spec.PluginID)
+		} else if nb, ok := t.(*nativeBridgeTool); ok && nb.def.Source == "plugin" {
+			item.SourceKind = "plugin"
+			item.SourceID = strings.TrimSpace(nb.def.SourceID)
+			item.DisplayName = utility.FirstNonBlank(nb.def.DisplayName, nb.def.SourceID)
 		}
 		out = append(out, item)
 	}

@@ -137,6 +137,9 @@ service HostCallbackService {
   rpc UpdatePluginWindow(UpdatePluginWindowRequest) returns (UpdatePluginWindowResponse);
   rpc ClosePluginWindow(ClosePluginWindowRequest) returns (ClosePluginWindowResponse);
   rpc ListPluginWindows(ListPluginWindowsRequest) returns (ListPluginWindowsResponse);
+
+  // Wave 7 (design/0097): strictly Unary live progress reporting bound to an active CallTool execution_id.
+  rpc ReportToolProgress(ReportToolProgressRequest) returns (ReportToolProgressResponse);
 }
 
 message HandshakeRequest {
@@ -180,6 +183,8 @@ message CallToolRequest {
   string session_id = 3;
   string workspace_root = 4;
   string locale = 5;
+  // Opaque execution handle minted by the host for correlating live ReportToolProgress callbacks.
+  string execution_id = 6;
 }
 
 message CallToolResponse {
@@ -187,6 +192,8 @@ message CallToolResponse {
   string output_json = 2;
   string output_text = 3;
   string error_message = 4;
+  // Optional human-facing structured timeline action card & compact read-only SDUI details (design/0097).
+  PluginTimelineCard timeline_card = 5;
 }
 
 // ViewNode represents one semantic SDUI node rendered natively by Electron/Web,
@@ -631,4 +638,72 @@ message ListPluginWindowsRequest {}
 message ListPluginWindowsResponse {
   repeated PluginOpenWindowSnapshot windows = 1;
   PluginErrorInfo error = 2;
+}
+
+// ==============================
+// Wave 7 (design/0097): Plugin Timeline Cards & Live Tool Progress
+// ==============================
+
+message PluginTimelineBadge {
+  string label = 1;
+  string tone = 2;
+}
+
+message PluginTimelineField {
+  string label = 1;
+  string value = 2;
+  string tone = 3;
+  bool monospace = 4;
+}
+
+message PluginTimelineAction {
+  string id = 1;
+  string label = 2;
+  string icon = 3;
+  string tone = 4;
+  string kind = 5;
+  string target_id = 6;
+  string payload_json = 7;
+  bool requires_confirmation = 8;
+}
+
+message PluginTimelineCard {
+  string title = 1;
+  string subtitle = 2;
+  string icon = 3;
+  string tone = 4;
+  repeated PluginTimelineBadge badges = 5;
+  repeated PluginTimelineField fields = 6;
+  repeated PluginTimelineAction actions = 7;
+  string compact_sdui_title = 8;
+  repeated ViewNode compact_sdui_nodes = 9;
+}
+
+message PluginTimelineProgressStep {
+  string id = 1;
+  string label = 2;
+  string status = 3;
+  string detail = 4;
+}
+
+message ReportToolProgressRequest {
+  string execution_id = 1;
+  string headline = 2;
+  string detail_text = 3;
+  string icon = 4;
+  string tone = 5;
+  optional int32 percent = 6;
+  uint32 current_step = 7;
+  uint32 total_steps = 8;
+  repeated PluginTimelineBadge badges = 9;
+  repeated PluginTimelineProgressStep steps = 10;
+  bool waiting_human = 11;
+}
+
+message ReportToolProgressResponse {
+  bool accepted = 1;
+  bool throttled = 2;
+  uint32 retry_after_ms = 3;
+  uint32 delivered_subscribers = 4;
+  PluginErrorInfo error = 5;
 }

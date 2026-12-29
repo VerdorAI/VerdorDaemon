@@ -983,8 +983,11 @@ func (w *WasmRuntime) registerHostModule(ctx context.Context, rt wazero.Runtime)
 	// Wave 5 (design/0078 v2): host.auth@v1（3 项）与 host.git@v1 提交历史/对比扩展（4 项）。
 	w.registerWave5WasmHostBridges(builder)
 
-	// Wave 6 (design/0091): host.window@v1 独立窗口与自由悬浮表面动态控制（4 项，累计 60 项全 Unary 回调）。
+	// Wave 6 (design/0091): host.window@v1 独立窗口与自由悬浮表面动态控制（4 项）。
 	w.registerWave6WasmHostBridges(builder)
+
+	// Wave 7 (design/0097): ai.tools@v1 执行期高频实时进度上报（第 61 项全 Unary 回调）。
+	w.registerToolProgressWasmHostBridge(builder)
 
 	_, err := builder.Instantiate(ctx)
 	return err

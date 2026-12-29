@@ -128,7 +128,7 @@ func newGitHubConformanceHTTPTestServer(t *testing.T) (*httptest.Server, *http.C
 
 // TestOpenPluginAPIConformance 串联真实 plugin.Broker、HostCallbackHub、httptest GitHub 桩、
 // 内置 verdor-github v2、内置标杆 verdor-pet（覆盖 ui.window@v1 + host.window@v1）与测试探针，
-// 端到端核验 spec/0005 与 design/0091 登记的全部 28 项开放 Ability 与 60 个 HostCallbackService 全 Unary RPC（永久无 EraseArtifact）。
+// 端到端核验 spec/0005 与 design/0091/0097 登记的全部 28 项开放 Ability 与 61 个 HostCallbackService 全 Unary RPC（永久无 EraseArtifact）。
 func TestOpenPluginAPIConformance(t *testing.T) {
 	ctx := context.Background()
 	domains := &stubConformanceDomains{}
@@ -142,8 +142,8 @@ func TestOpenPluginAPIConformance(t *testing.T) {
 	if got := len(plugin.HostSupportedAbilities); got != 28 {
 		t.Fatalf("expected 28 HostSupportedAbilities per spec/0005 & design/0091, got %d", got)
 	}
-	if got := len(pluginv1.HostCallbackService_ServiceDesc.Methods); got != 60 {
-		t.Fatalf("expected 60 open HostCallbackService RPCs (all Unary), got %d", got)
+	if got := len(pluginv1.HostCallbackService_ServiceDesc.Methods); got != 61 {
+		t.Fatalf("expected 61 open HostCallbackService RPCs (all Unary), got %d", got)
 	}
 	if got := len(pluginv1.HostCallbackService_ServiceDesc.Streams); got != 0 {
 		t.Fatalf("HostCallbackService must remain strictly Unary (0 streams), got %d", got)

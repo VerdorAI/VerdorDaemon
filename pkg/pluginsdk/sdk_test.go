@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"google.golang.org/grpc/metadata"
 )
 
 // ==============================
@@ -151,5 +152,18 @@ func TestWithCallHostClientConcurrentIsolation(t *testing.T) {
 	close(errCh)
 	for failed := range errCh {
 		t.Fatalf("concurrent CallTool lost per-call HostClient for %s", failed)
+	}
+}
+
+func TestHostClientWithTokenNilContextSafe(t *testing.T) {
+	hc := NewHostClient(nil, "tok-nil-safe")
+	var nilCtx context.Context
+	outCtx := hc.withToken(nilCtx)
+	if outCtx == nil {
+		t.Fatal("expected non-nil context from withToken(nil)")
+	}
+	md, ok := metadata.FromOutgoingContext(outCtx)
+	if !ok || len(md.Get(MetadataPluginToken)) != 1 || md.Get(MetadataPluginToken)[0] != "tok-nil-safe" {
+		t.Fatalf("expected outgoing plugin token metadata, got ok=%v md=%v", ok, md)
 	}
 }

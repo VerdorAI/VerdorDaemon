@@ -500,6 +500,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			HarnessOptions:         effectiveHarnessOpts,
 			PluginTools:            pluginTools,
 			PluginRuntime:          pluginRT,
+			PluginToolRouter:       p.pluginToolRouterForSession(),
 			NativeExternalPlugins:  p.resolveNativeExternalPlugins(ctx),
 			IsolationMode:          isolationMode,
 			MCPBridge:              mcpSpec,

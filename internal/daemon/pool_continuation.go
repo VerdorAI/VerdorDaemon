@@ -1824,6 +1824,7 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 		SandboxAllowedPaths:    sandboxPaths,
 		PluginTools:            pluginTools,
 		PluginRuntime:          pluginRT,
+		PluginToolRouter:       p.pluginToolRouterForSession(),
 		NativeExternalPlugins:  p.resolveNativeExternalPlugins(ctx),
 		IsolationMode:          isolationMode,
 		MCPBridge:              mcpSpec,

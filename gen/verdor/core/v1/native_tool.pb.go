@@ -515,6 +515,62 @@ func (ComputerToolAction) EnumDescriptor() ([]byte, []int) {
 	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{6}
 }
 
+// PluginToolActionKind enumerates governed declarative actions allowed on a plugin timeline card (design/0097).
+type PluginToolActionKind int32
+
+const (
+	PluginToolActionKind_PLUGIN_TOOL_ACTION_KIND_UNSPECIFIED     PluginToolActionKind = 0
+	PluginToolActionKind_PLUGIN_TOOL_ACTION_KIND_OPEN_VIEW       PluginToolActionKind = 1
+	PluginToolActionKind_PLUGIN_TOOL_ACTION_KIND_OPEN_WINDOW     PluginToolActionKind = 2
+	PluginToolActionKind_PLUGIN_TOOL_ACTION_KIND_INVOKE_ACTION   PluginToolActionKind = 3
+	PluginToolActionKind_PLUGIN_TOOL_ACTION_KIND_NAVIGATE_TARGET PluginToolActionKind = 4
+)
+
+// Enum value maps for PluginToolActionKind.
+var (
+	PluginToolActionKind_name = map[int32]string{
+		0: "PLUGIN_TOOL_ACTION_KIND_UNSPECIFIED",
+		1: "PLUGIN_TOOL_ACTION_KIND_OPEN_VIEW",
+		2: "PLUGIN_TOOL_ACTION_KIND_OPEN_WINDOW",
+		3: "PLUGIN_TOOL_ACTION_KIND_INVOKE_ACTION",
+		4: "PLUGIN_TOOL_ACTION_KIND_NAVIGATE_TARGET",
+	}
+	PluginToolActionKind_value = map[string]int32{
+		"PLUGIN_TOOL_ACTION_KIND_UNSPECIFIED":     0,
+		"PLUGIN_TOOL_ACTION_KIND_OPEN_VIEW":       1,
+		"PLUGIN_TOOL_ACTION_KIND_OPEN_WINDOW":     2,
+		"PLUGIN_TOOL_ACTION_KIND_INVOKE_ACTION":   3,
+		"PLUGIN_TOOL_ACTION_KIND_NAVIGATE_TARGET": 4,
+	}
+)
+
+func (x PluginToolActionKind) Enum() *PluginToolActionKind {
+	p := new(PluginToolActionKind)
+	*p = x
+	return p
+}
+
+func (x PluginToolActionKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PluginToolActionKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_native_tool_proto_enumTypes[7].Descriptor()
+}
+
+func (PluginToolActionKind) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_native_tool_proto_enumTypes[7]
+}
+
+func (x PluginToolActionKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PluginToolActionKind.Descriptor instead.
+func (PluginToolActionKind) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{7}
+}
+
 type BrowserToolDetail struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Action        BrowserToolAction      `protobuf:"varint,1,opt,name=action,proto3,enum=verdor.core.v1.BrowserToolAction" json:"action,omitempty"`
@@ -1426,19 +1482,253 @@ func (x *SessionMetaToolDetail) GetSubAction() string {
 	return ""
 }
 
+// PluginToolBadge represents one compact semantic status badge on a plugin timeline card or progress frame.
+type PluginToolBadge struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Label         string                 `protobuf:"bytes,1,opt,name=label,proto3" json:"label,omitempty"`
+	Tone          string                 `protobuf:"bytes,2,opt,name=tone,proto3" json:"tone,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PluginToolBadge) Reset() {
+	*x = PluginToolBadge{}
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginToolBadge) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginToolBadge) ProtoMessage() {}
+
+func (x *PluginToolBadge) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginToolBadge.ProtoReflect.Descriptor instead.
+func (*PluginToolBadge) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *PluginToolBadge) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *PluginToolBadge) GetTone() string {
+	if x != nil {
+		return x.Tone
+	}
+	return ""
+}
+
+// PluginToolField represents one compact key-value summary item rendered inside a plugin timeline card.
+type PluginToolField struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Label         string                 `protobuf:"bytes,1,opt,name=label,proto3" json:"label,omitempty"`
+	Value         string                 `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"`
+	Tone          string                 `protobuf:"bytes,3,opt,name=tone,proto3" json:"tone,omitempty"`
+	Monospace     bool                   `protobuf:"varint,4,opt,name=monospace,proto3" json:"monospace,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PluginToolField) Reset() {
+	*x = PluginToolField{}
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginToolField) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginToolField) ProtoMessage() {}
+
+func (x *PluginToolField) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginToolField.ProtoReflect.Descriptor instead.
+func (*PluginToolField) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *PluginToolField) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *PluginToolField) GetValue() string {
+	if x != nil {
+		return x.Value
+	}
+	return ""
+}
+
+func (x *PluginToolField) GetTone() string {
+	if x != nil {
+		return x.Tone
+	}
+	return ""
+}
+
+func (x *PluginToolField) GetMonospace() bool {
+	if x != nil {
+		return x.Monospace
+	}
+	return false
+}
+
+// PluginToolAction defines one governed interactive button on a plugin timeline card.
+type PluginToolAction struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	Id                   string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Label                string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	Icon                 string                 `protobuf:"bytes,3,opt,name=icon,proto3" json:"icon,omitempty"`
+	Tone                 string                 `protobuf:"bytes,4,opt,name=tone,proto3" json:"tone,omitempty"`
+	Kind                 PluginToolActionKind   `protobuf:"varint,5,opt,name=kind,proto3,enum=verdor.core.v1.PluginToolActionKind" json:"kind,omitempty"`
+	TargetId             string                 `protobuf:"bytes,6,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"`
+	PayloadJson          string                 `protobuf:"bytes,7,opt,name=payload_json,json=payloadJson,proto3" json:"payload_json,omitempty"`
+	RequiresConfirmation bool                   `protobuf:"varint,8,opt,name=requires_confirmation,json=requiresConfirmation,proto3" json:"requires_confirmation,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *PluginToolAction) Reset() {
+	*x = PluginToolAction{}
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginToolAction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginToolAction) ProtoMessage() {}
+
+func (x *PluginToolAction) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginToolAction.ProtoReflect.Descriptor instead.
+func (*PluginToolAction) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *PluginToolAction) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *PluginToolAction) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *PluginToolAction) GetIcon() string {
+	if x != nil {
+		return x.Icon
+	}
+	return ""
+}
+
+func (x *PluginToolAction) GetTone() string {
+	if x != nil {
+		return x.Tone
+	}
+	return ""
+}
+
+func (x *PluginToolAction) GetKind() PluginToolActionKind {
+	if x != nil {
+		return x.Kind
+	}
+	return PluginToolActionKind_PLUGIN_TOOL_ACTION_KIND_UNSPECIFIED
+}
+
+func (x *PluginToolAction) GetTargetId() string {
+	if x != nil {
+		return x.TargetId
+	}
+	return ""
+}
+
+func (x *PluginToolAction) GetPayloadJson() string {
+	if x != nil {
+		return x.PayloadJson
+	}
+	return ""
+}
+
+func (x *PluginToolAction) GetRequiresConfirmation() bool {
+	if x != nil {
+		return x.RequiresConfirmation
+	}
+	return false
+}
+
 type PluginToolDetail struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	PluginId          string                 `protobuf:"bytes,1,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
 	PluginDisplayName string                 `protobuf:"bytes,2,opt,name=plugin_display_name,json=pluginDisplayName,proto3" json:"plugin_display_name,omitempty"`
 	ToolName          string                 `protobuf:"bytes,3,opt,name=tool_name,json=toolName,proto3" json:"tool_name,omitempty"`
 	RequiresApproval  bool                   `protobuf:"varint,4,opt,name=requires_approval,json=requiresApproval,proto3" json:"requires_approval,omitempty"`
+	Title             string                 `protobuf:"bytes,5,opt,name=title,proto3" json:"title,omitempty"`
+	Subtitle          string                 `protobuf:"bytes,6,opt,name=subtitle,proto3" json:"subtitle,omitempty"`
+	Icon              string                 `protobuf:"bytes,7,opt,name=icon,proto3" json:"icon,omitempty"`
+	Tone              string                 `protobuf:"bytes,8,opt,name=tone,proto3" json:"tone,omitempty"`
+	Badges            []*PluginToolBadge     `protobuf:"bytes,9,rep,name=badges,proto3" json:"badges,omitempty"`
+	Fields            []*PluginToolField     `protobuf:"bytes,10,rep,name=fields,proto3" json:"fields,omitempty"`
+	Actions           []*PluginToolAction    `protobuf:"bytes,11,rep,name=actions,proto3" json:"actions,omitempty"`
+	CompactSduiTitle  string                 `protobuf:"bytes,12,opt,name=compact_sdui_title,json=compactSduiTitle,proto3" json:"compact_sdui_title,omitempty"`
+	CompactSduiJson   string                 `protobuf:"bytes,13,opt,name=compact_sdui_json,json=compactSduiJson,proto3" json:"compact_sdui_json,omitempty"`
+	HasLiveProgress   bool                   `protobuf:"varint,14,opt,name=has_live_progress,json=hasLiveProgress,proto3" json:"has_live_progress,omitempty"`
+	CardSchemaVersion uint32                 `protobuf:"varint,15,opt,name=card_schema_version,json=cardSchemaVersion,proto3" json:"card_schema_version,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
 
 func (x *PluginToolDetail) Reset() {
 	*x = PluginToolDetail{}
-	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1450,7 +1740,7 @@ func (x *PluginToolDetail) String() string {
 func (*PluginToolDetail) ProtoMessage() {}
 
 func (x *PluginToolDetail) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1463,7 +1753,7 @@ func (x *PluginToolDetail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginToolDetail.ProtoReflect.Descriptor instead.
 func (*PluginToolDetail) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{9}
+	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *PluginToolDetail) GetPluginId() string {
@@ -1492,6 +1782,83 @@ func (x *PluginToolDetail) GetRequiresApproval() bool {
 		return x.RequiresApproval
 	}
 	return false
+}
+
+func (x *PluginToolDetail) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *PluginToolDetail) GetSubtitle() string {
+	if x != nil {
+		return x.Subtitle
+	}
+	return ""
+}
+
+func (x *PluginToolDetail) GetIcon() string {
+	if x != nil {
+		return x.Icon
+	}
+	return ""
+}
+
+func (x *PluginToolDetail) GetTone() string {
+	if x != nil {
+		return x.Tone
+	}
+	return ""
+}
+
+func (x *PluginToolDetail) GetBadges() []*PluginToolBadge {
+	if x != nil {
+		return x.Badges
+	}
+	return nil
+}
+
+func (x *PluginToolDetail) GetFields() []*PluginToolField {
+	if x != nil {
+		return x.Fields
+	}
+	return nil
+}
+
+func (x *PluginToolDetail) GetActions() []*PluginToolAction {
+	if x != nil {
+		return x.Actions
+	}
+	return nil
+}
+
+func (x *PluginToolDetail) GetCompactSduiTitle() string {
+	if x != nil {
+		return x.CompactSduiTitle
+	}
+	return ""
+}
+
+func (x *PluginToolDetail) GetCompactSduiJson() string {
+	if x != nil {
+		return x.CompactSduiJson
+	}
+	return ""
+}
+
+func (x *PluginToolDetail) GetHasLiveProgress() bool {
+	if x != nil {
+		return x.HasLiveProgress
+	}
+	return false
+}
+
+func (x *PluginToolDetail) GetCardSchemaVersion() uint32 {
+	if x != nil {
+		return x.CardSchemaVersion
+	}
+	return 0
 }
 
 // ToolInvocationMeta is the single authoritative typed projection attached to tool events,
@@ -1525,7 +1892,7 @@ type ToolInvocationMeta struct {
 
 func (x *ToolInvocationMeta) Reset() {
 	*x = ToolInvocationMeta{}
-	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1537,7 +1904,7 @@ func (x *ToolInvocationMeta) String() string {
 func (*ToolInvocationMeta) ProtoMessage() {}
 
 func (x *ToolInvocationMeta) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1550,7 +1917,7 @@ func (x *ToolInvocationMeta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolInvocationMeta.ProtoReflect.Descriptor instead.
 func (*ToolInvocationMeta) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{10}
+	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ToolInvocationMeta) GetOrigin() ToolOrigin {
@@ -1784,7 +2151,7 @@ type NativeToolUpdatedEvent struct {
 
 func (x *NativeToolUpdatedEvent) Reset() {
 	*x = NativeToolUpdatedEvent{}
-	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1796,7 +2163,7 @@ func (x *NativeToolUpdatedEvent) String() string {
 func (*NativeToolUpdatedEvent) ProtoMessage() {}
 
 func (x *NativeToolUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1809,7 +2176,7 @@ func (x *NativeToolUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NativeToolUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*NativeToolUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{11}
+	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *NativeToolUpdatedEvent) GetToolCallId() string {
@@ -1943,12 +2310,41 @@ const file_verdor_core_v1_native_tool_proto_rawDesc = "" +
 	"\rproposed_name\x18\x03 \x01(\tR\fproposedName\x12'\n" +
 	"\x0fworktree_action\x18\x04 \x01(\tR\x0eworktreeAction\x12\x1d\n" +
 	"\n" +
-	"sub_action\x18\x05 \x01(\tR\tsubAction\"\xa9\x01\n" +
+	"sub_action\x18\x05 \x01(\tR\tsubAction\";\n" +
+	"\x0fPluginToolBadge\x12\x14\n" +
+	"\x05label\x18\x01 \x01(\tR\x05label\x12\x12\n" +
+	"\x04tone\x18\x02 \x01(\tR\x04tone\"o\n" +
+	"\x0fPluginToolField\x12\x14\n" +
+	"\x05label\x18\x01 \x01(\tR\x05label\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\x12\x12\n" +
+	"\x04tone\x18\x03 \x01(\tR\x04tone\x12\x1c\n" +
+	"\tmonospace\x18\x04 \x01(\bR\tmonospace\"\x8f\x02\n" +
+	"\x10PluginToolAction\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x05label\x18\x02 \x01(\tR\x05label\x12\x12\n" +
+	"\x04icon\x18\x03 \x01(\tR\x04icon\x12\x12\n" +
+	"\x04tone\x18\x04 \x01(\tR\x04tone\x128\n" +
+	"\x04kind\x18\x05 \x01(\x0e2$.verdor.core.v1.PluginToolActionKindR\x04kind\x12\x1b\n" +
+	"\ttarget_id\x18\x06 \x01(\tR\btargetId\x12!\n" +
+	"\fpayload_json\x18\a \x01(\tR\vpayloadJson\x123\n" +
+	"\x15requires_confirmation\x18\b \x01(\bR\x14requiresConfirmation\"\xe7\x04\n" +
 	"\x10PluginToolDetail\x12\x1b\n" +
 	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12.\n" +
 	"\x13plugin_display_name\x18\x02 \x01(\tR\x11pluginDisplayName\x12\x1b\n" +
 	"\ttool_name\x18\x03 \x01(\tR\btoolName\x12+\n" +
-	"\x11requires_approval\x18\x04 \x01(\bR\x10requiresApproval\"\xaf\b\n" +
+	"\x11requires_approval\x18\x04 \x01(\bR\x10requiresApproval\x12\x14\n" +
+	"\x05title\x18\x05 \x01(\tR\x05title\x12\x1a\n" +
+	"\bsubtitle\x18\x06 \x01(\tR\bsubtitle\x12\x12\n" +
+	"\x04icon\x18\a \x01(\tR\x04icon\x12\x12\n" +
+	"\x04tone\x18\b \x01(\tR\x04tone\x127\n" +
+	"\x06badges\x18\t \x03(\v2\x1f.verdor.core.v1.PluginToolBadgeR\x06badges\x127\n" +
+	"\x06fields\x18\n" +
+	" \x03(\v2\x1f.verdor.core.v1.PluginToolFieldR\x06fields\x12:\n" +
+	"\aactions\x18\v \x03(\v2 .verdor.core.v1.PluginToolActionR\aactions\x12,\n" +
+	"\x12compact_sdui_title\x18\f \x01(\tR\x10compactSduiTitle\x12*\n" +
+	"\x11compact_sdui_json\x18\r \x01(\tR\x0fcompactSduiJson\x12*\n" +
+	"\x11has_live_progress\x18\x0e \x01(\bR\x0fhasLiveProgress\x12.\n" +
+	"\x13card_schema_version\x18\x0f \x01(\rR\x11cardSchemaVersion\"\xaf\b\n" +
 	"\x12ToolInvocationMeta\x122\n" +
 	"\x06origin\x18\x01 \x01(\x0e2\x1a.verdor.core.v1.ToolOriginR\x06origin\x12%\n" +
 	"\x0ecanonical_name\x18\x02 \x01(\tR\rcanonicalName\x12\x1b\n" +
@@ -2058,7 +2454,13 @@ const file_verdor_core_v1_native_tool_proto_rawDesc = "" +
 	"\x1dCOMPUTER_TOOL_ACTION_OPEN_APP\x10\x04\x12 \n" +
 	"\x1cCOMPUTER_TOOL_ACTION_OBSERVE\x10\x05\x12\x1c\n" +
 	"\x18COMPUTER_TOOL_ACTION_ACT\x10\x06\x12 \n" +
-	"\x1cCOMPUTER_TOOL_ACTION_RELEASE\x10\aB\xbb\x01\n" +
+	"\x1cCOMPUTER_TOOL_ACTION_RELEASE\x10\a*\xe7\x01\n" +
+	"\x14PluginToolActionKind\x12'\n" +
+	"#PLUGIN_TOOL_ACTION_KIND_UNSPECIFIED\x10\x00\x12%\n" +
+	"!PLUGIN_TOOL_ACTION_KIND_OPEN_VIEW\x10\x01\x12'\n" +
+	"#PLUGIN_TOOL_ACTION_KIND_OPEN_WINDOW\x10\x02\x12)\n" +
+	"%PLUGIN_TOOL_ACTION_KIND_INVOKE_ACTION\x10\x03\x12+\n" +
+	"'PLUGIN_TOOL_ACTION_KIND_NAVIGATE_TARGET\x10\x04B\xbb\x01\n" +
 	"\x12com.verdor.core.v1B\x0fNativeToolProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -2073,8 +2475,8 @@ func file_verdor_core_v1_native_tool_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_native_tool_proto_rawDescData
 }
 
-var file_verdor_core_v1_native_tool_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
-var file_verdor_core_v1_native_tool_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_verdor_core_v1_native_tool_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
+var file_verdor_core_v1_native_tool_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_verdor_core_v1_native_tool_proto_goTypes = []any{
 	(ToolOrigin)(0),                  // 0: verdor.core.v1.ToolOrigin
 	(NativeToolDomain)(0),            // 1: verdor.core.v1.NativeToolDomain
@@ -2083,45 +2485,53 @@ var file_verdor_core_v1_native_tool_proto_goTypes = []any{
 	(ArtifactToolAction)(0),          // 4: verdor.core.v1.ArtifactToolAction
 	(CommentToolAction)(0),           // 5: verdor.core.v1.CommentToolAction
 	(ComputerToolAction)(0),          // 6: verdor.core.v1.ComputerToolAction
-	(*BrowserToolDetail)(nil),        // 7: verdor.core.v1.BrowserToolDetail
-	(*ArtifactToolDetail)(nil),       // 8: verdor.core.v1.ArtifactToolDetail
-	(*CommentToolDetail)(nil),        // 9: verdor.core.v1.CommentToolDetail
-	(*ComputerToolDetail)(nil),       // 10: verdor.core.v1.ComputerToolDetail
-	(*SubsessionToolDetail)(nil),     // 11: verdor.core.v1.SubsessionToolDetail
-	(*WorkspaceMountToolDetail)(nil), // 12: verdor.core.v1.WorkspaceMountToolDetail
-	(*AutomationToolDetail)(nil),     // 13: verdor.core.v1.AutomationToolDetail
-	(*SkillToolDetail)(nil),          // 14: verdor.core.v1.SkillToolDetail
-	(*SessionMetaToolDetail)(nil),    // 15: verdor.core.v1.SessionMetaToolDetail
-	(*PluginToolDetail)(nil),         // 16: verdor.core.v1.PluginToolDetail
-	(*ToolInvocationMeta)(nil),       // 17: verdor.core.v1.ToolInvocationMeta
-	(*NativeToolUpdatedEvent)(nil),   // 18: verdor.core.v1.NativeToolUpdatedEvent
-	(BrowserControlState)(0),         // 19: verdor.core.v1.BrowserControlState
+	(PluginToolActionKind)(0),        // 7: verdor.core.v1.PluginToolActionKind
+	(*BrowserToolDetail)(nil),        // 8: verdor.core.v1.BrowserToolDetail
+	(*ArtifactToolDetail)(nil),       // 9: verdor.core.v1.ArtifactToolDetail
+	(*CommentToolDetail)(nil),        // 10: verdor.core.v1.CommentToolDetail
+	(*ComputerToolDetail)(nil),       // 11: verdor.core.v1.ComputerToolDetail
+	(*SubsessionToolDetail)(nil),     // 12: verdor.core.v1.SubsessionToolDetail
+	(*WorkspaceMountToolDetail)(nil), // 13: verdor.core.v1.WorkspaceMountToolDetail
+	(*AutomationToolDetail)(nil),     // 14: verdor.core.v1.AutomationToolDetail
+	(*SkillToolDetail)(nil),          // 15: verdor.core.v1.SkillToolDetail
+	(*SessionMetaToolDetail)(nil),    // 16: verdor.core.v1.SessionMetaToolDetail
+	(*PluginToolBadge)(nil),          // 17: verdor.core.v1.PluginToolBadge
+	(*PluginToolField)(nil),          // 18: verdor.core.v1.PluginToolField
+	(*PluginToolAction)(nil),         // 19: verdor.core.v1.PluginToolAction
+	(*PluginToolDetail)(nil),         // 20: verdor.core.v1.PluginToolDetail
+	(*ToolInvocationMeta)(nil),       // 21: verdor.core.v1.ToolInvocationMeta
+	(*NativeToolUpdatedEvent)(nil),   // 22: verdor.core.v1.NativeToolUpdatedEvent
+	(BrowserControlState)(0),         // 23: verdor.core.v1.BrowserControlState
 }
 var file_verdor_core_v1_native_tool_proto_depIdxs = []int32{
 	3,  // 0: verdor.core.v1.BrowserToolDetail.action:type_name -> verdor.core.v1.BrowserToolAction
-	19, // 1: verdor.core.v1.BrowserToolDetail.control_state:type_name -> verdor.core.v1.BrowserControlState
+	23, // 1: verdor.core.v1.BrowserToolDetail.control_state:type_name -> verdor.core.v1.BrowserControlState
 	4,  // 2: verdor.core.v1.ArtifactToolDetail.action:type_name -> verdor.core.v1.ArtifactToolAction
 	5,  // 3: verdor.core.v1.CommentToolDetail.action:type_name -> verdor.core.v1.CommentToolAction
 	6,  // 4: verdor.core.v1.ComputerToolDetail.action:type_name -> verdor.core.v1.ComputerToolAction
-	0,  // 5: verdor.core.v1.ToolInvocationMeta.origin:type_name -> verdor.core.v1.ToolOrigin
-	1,  // 6: verdor.core.v1.ToolInvocationMeta.native_domain:type_name -> verdor.core.v1.NativeToolDomain
-	2,  // 7: verdor.core.v1.ToolInvocationMeta.phase:type_name -> verdor.core.v1.NativeToolPhase
-	7,  // 8: verdor.core.v1.ToolInvocationMeta.browser:type_name -> verdor.core.v1.BrowserToolDetail
-	8,  // 9: verdor.core.v1.ToolInvocationMeta.artifact:type_name -> verdor.core.v1.ArtifactToolDetail
-	9,  // 10: verdor.core.v1.ToolInvocationMeta.comment:type_name -> verdor.core.v1.CommentToolDetail
-	10, // 11: verdor.core.v1.ToolInvocationMeta.computer:type_name -> verdor.core.v1.ComputerToolDetail
-	11, // 12: verdor.core.v1.ToolInvocationMeta.subsession:type_name -> verdor.core.v1.SubsessionToolDetail
-	12, // 13: verdor.core.v1.ToolInvocationMeta.workspace_mount:type_name -> verdor.core.v1.WorkspaceMountToolDetail
-	13, // 14: verdor.core.v1.ToolInvocationMeta.automation:type_name -> verdor.core.v1.AutomationToolDetail
-	14, // 15: verdor.core.v1.ToolInvocationMeta.skill:type_name -> verdor.core.v1.SkillToolDetail
-	15, // 16: verdor.core.v1.ToolInvocationMeta.session_meta:type_name -> verdor.core.v1.SessionMetaToolDetail
-	16, // 17: verdor.core.v1.ToolInvocationMeta.plugin:type_name -> verdor.core.v1.PluginToolDetail
-	17, // 18: verdor.core.v1.NativeToolUpdatedEvent.tool_meta:type_name -> verdor.core.v1.ToolInvocationMeta
-	19, // [19:19] is the sub-list for method output_type
-	19, // [19:19] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	7,  // 5: verdor.core.v1.PluginToolAction.kind:type_name -> verdor.core.v1.PluginToolActionKind
+	17, // 6: verdor.core.v1.PluginToolDetail.badges:type_name -> verdor.core.v1.PluginToolBadge
+	18, // 7: verdor.core.v1.PluginToolDetail.fields:type_name -> verdor.core.v1.PluginToolField
+	19, // 8: verdor.core.v1.PluginToolDetail.actions:type_name -> verdor.core.v1.PluginToolAction
+	0,  // 9: verdor.core.v1.ToolInvocationMeta.origin:type_name -> verdor.core.v1.ToolOrigin
+	1,  // 10: verdor.core.v1.ToolInvocationMeta.native_domain:type_name -> verdor.core.v1.NativeToolDomain
+	2,  // 11: verdor.core.v1.ToolInvocationMeta.phase:type_name -> verdor.core.v1.NativeToolPhase
+	8,  // 12: verdor.core.v1.ToolInvocationMeta.browser:type_name -> verdor.core.v1.BrowserToolDetail
+	9,  // 13: verdor.core.v1.ToolInvocationMeta.artifact:type_name -> verdor.core.v1.ArtifactToolDetail
+	10, // 14: verdor.core.v1.ToolInvocationMeta.comment:type_name -> verdor.core.v1.CommentToolDetail
+	11, // 15: verdor.core.v1.ToolInvocationMeta.computer:type_name -> verdor.core.v1.ComputerToolDetail
+	12, // 16: verdor.core.v1.ToolInvocationMeta.subsession:type_name -> verdor.core.v1.SubsessionToolDetail
+	13, // 17: verdor.core.v1.ToolInvocationMeta.workspace_mount:type_name -> verdor.core.v1.WorkspaceMountToolDetail
+	14, // 18: verdor.core.v1.ToolInvocationMeta.automation:type_name -> verdor.core.v1.AutomationToolDetail
+	15, // 19: verdor.core.v1.ToolInvocationMeta.skill:type_name -> verdor.core.v1.SkillToolDetail
+	16, // 20: verdor.core.v1.ToolInvocationMeta.session_meta:type_name -> verdor.core.v1.SessionMetaToolDetail
+	20, // 21: verdor.core.v1.ToolInvocationMeta.plugin:type_name -> verdor.core.v1.PluginToolDetail
+	21, // 22: verdor.core.v1.NativeToolUpdatedEvent.tool_meta:type_name -> verdor.core.v1.ToolInvocationMeta
+	23, // [23:23] is the sub-list for method output_type
+	23, // [23:23] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_native_tool_proto_init() }
@@ -2130,7 +2540,7 @@ func file_verdor_core_v1_native_tool_proto_init() {
 		return
 	}
 	file_verdor_core_v1_browser_proto_init()
-	file_verdor_core_v1_native_tool_proto_msgTypes[10].OneofWrappers = []any{
+	file_verdor_core_v1_native_tool_proto_msgTypes[13].OneofWrappers = []any{
 		(*ToolInvocationMeta_Browser)(nil),
 		(*ToolInvocationMeta_Artifact)(nil),
 		(*ToolInvocationMeta_Comment)(nil),
@@ -2147,8 +2557,8 @@ func file_verdor_core_v1_native_tool_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_native_tool_proto_rawDesc), len(file_verdor_core_v1_native_tool_proto_rawDesc)),
-			NumEnums:      7,
-			NumMessages:   12,
+			NumEnums:      8,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

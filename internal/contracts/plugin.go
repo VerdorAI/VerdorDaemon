@@ -293,13 +293,32 @@ type ExternalDiscoveryOverrideStore interface {
 
 // PluginToolSpec 描述由已授权插件暴露给 AI 调用的单个工具契约（限定名为 plugin__<id>__<tool>）。
 type PluginToolSpec struct {
-	PluginID          string // 所属插件 ID
-	PluginDisplayName string // 所属插件语言无关展示名（如 "GitHub"，供上下文构成明细使用，design/0095）
-	ToolName          string // 插件内部声明的原始工具名
-	QualifiedName     string // 全局限定名称，格式为 plugin__<id>__<tool>
-	Description       string // 提供给模型理解的工具功能描述
-	RequiresApproval  bool   // 标识调用该工具前是否必须触发 HITL 审批
-	InputSchemaJSON   string // 工具输入参数的 JSON Schema 文本
+	PluginID             string // 所属插件 ID
+	PluginDisplayName    string // 所属插件语言无关展示名（如 "GitHub"，供上下文构成明细使用，design/0095）
+	ToolName             string // 插件内部声明的原始工具名
+	QualifiedName        string // 全局限定名称，格式为 plugin__<id>__<tool>
+	Description          string // 提供给模型理解的工具功能描述
+	RequiresApproval     bool   // 标识调用该工具前是否必须触发 HITL 审批
+	InputSchemaJSON      string // 工具输入参数的 JSON Schema 文本
+	TimelineDefaultTitle string // 可选时间线预投影默认标题（已按 locale 本地化，design/0097）
+	TimelineIcon         string // 可选时间线预投影语义图标键（design/0097）
+}
+
+// PluginToolExecRequest 封装单次开放插件 AI 工具执行的完整上下文请求（design/0097）。
+type PluginToolExecRequest struct {
+	WorkspaceRoot string // 关联工作区根目录
+	SessionID     string // 关联受管会话 ID
+	TurnID        string // 关联活跃回合 ID（供实时进度回调填充）
+	ExecutionID   string // 上游 NativeToolChannel 签发的权威执行 ID（与 native_execution_id 同源）
+	QualifiedName string // 全局限定工具名（plugin__<id>__<tool>）
+	InputJSON     string // 工具入参 JSON
+}
+
+// PluginToolExecResult 封装开放插件 AI 工具执行结果与面向人类阅读的时间线卡片投影（design/0097）。
+type PluginToolExecResult struct {
+	Output          string                   // 返回给模型上下文的 JSON 或文本输出
+	TimelineCard    *corev1.PluginToolDetail // 已在插件边界完成动作权限预校验的时间线卡片载荷（待 nativetool 统一清洗裁剪）
+	HasLiveProgress bool                     // 标记本次执行期间插件曾成功上报实时进度
 }
 
 // PluginToolRuntime 使执行引擎驱动与 SessionActor 无需直接导入 internal/plugin 即可发现并执行已授权插件工具。
@@ -310,6 +329,23 @@ type PluginToolRuntime interface {
 	// ExecuteAITool 将限定名称（plugin__<id>__<tool>）的工具调用路由至对应插件运行时执行并返回结果文本或 JSON。
 	ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qualifiedName, inputJSON string) (string, error)
 }
+
+// PluginToolRichRuntime 为 [PluginToolRuntime] 的可选扩展接口，透传 execution_id 并带回强类型时间线动作卡（design/0097）。
+type PluginToolRichRuntime interface {
+	// ExecuteAIToolRich 执行指定插件 AI 工具并返回模型输出与可选结构化时间线卡片。
+	ExecuteAIToolRich(ctx context.Context, req PluginToolExecRequest) (PluginToolExecResult, error)
+}
+
+// PluginToolProgressPublisher 抽象纯内存插件工具实时进度广播通道（由 CallbackBus 实现，避免 internal/plugin 反向依赖 internal/daemon）。
+type PluginToolProgressPublisher interface {
+	// HasPluginToolProgressSubscribers 判断是否存在至少一个匹配的活跃回调流订阅者，供无订阅者零分配短路。
+	HasPluginToolProgressSubscribers(sessionID, pluginID string) bool
+	// PublishPluginToolProgress 向匹配的活跃回调订阅者扇出一条脱敏后的实时进度帧，返回实际入队的订阅端数。
+	PublishPluginToolProgress(sessionID, turnID string, timestampUnixMs int64, cb *corev1.PluginToolProgressCallback) uint32
+}
+
+// ToolCallSlotResolver 根据 (sessionID, executionID) 以无阻塞只读方式回查绑定的真实 tool_call_id（design/0097）。
+type ToolCallSlotResolver func(sessionID, executionID string) string
 
 // PluginToolApprovalChecker 为 [PluginToolRuntime] 的可选扩展接口，允许宿主针对通用多子命令插件工具
 // 按单次入参动态判定是否触发人工审批（YOLO 模式下仍由会话权限策略自动放行）。

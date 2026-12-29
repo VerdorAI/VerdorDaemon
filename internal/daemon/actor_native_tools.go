@@ -23,6 +23,61 @@ const (
 	maxNativeCorrelatorEntries = 256
 )
 
+// ResolveToolCallIDForExecution 以轻量读锁无阻塞 O(1) 回查指定 native_execution_id 绑定的真实 tool_call_id（design/0097）。
+// 本方法只读 execToolCallIDs 镜像表，严禁跨协程直接访问单协程 nativeToolCorrelator。
+func (a *SessionActor) ResolveToolCallIDForExecution(execID string) string {
+	if a == nil {
+		return ""
+	}
+	id := strings.TrimSpace(execID)
+	if id == "" {
+		return ""
+	}
+	a.execSlotMu.RLock()
+	tcID := a.execToolCallIDs[id]
+	a.execSlotMu.RUnlock()
+	return tcID
+}
+
+func (a *SessionActor) setExecToolCallIDMirror(execID, toolCallID string) {
+	if a == nil {
+		return
+	}
+	eid := strings.TrimSpace(execID)
+	tcid := strings.TrimSpace(toolCallID)
+	if eid == "" || tcid == "" {
+		return
+	}
+	a.execSlotMu.Lock()
+	if a.execToolCallIDs == nil {
+		a.execToolCallIDs = make(map[string]string)
+	}
+	a.execToolCallIDs[eid] = tcid
+	a.execSlotMu.Unlock()
+}
+
+func (a *SessionActor) deleteExecToolCallIDMirror(execID string) {
+	if a == nil {
+		return
+	}
+	eid := strings.TrimSpace(execID)
+	if eid == "" {
+		return
+	}
+	a.execSlotMu.Lock()
+	delete(a.execToolCallIDs, eid)
+	a.execSlotMu.Unlock()
+}
+
+func (a *SessionActor) resetExecToolCallIDMirror() {
+	if a == nil {
+		return
+	}
+	a.execSlotMu.Lock()
+	clear(a.execToolCallIDs)
+	a.execSlotMu.Unlock()
+}
+
 // EnqueueNativeToolEvent 以分级有界策略将执行现场旁路事件投入 Actor 私有邮箱：
 //   - [contracts.NativeToolEventUpdated] 纯非阻塞投递，队满时静默丢弃并记 Debug 日志；
 //   - [contracts.NativeToolEventStarted] 与 [contracts.NativeToolEventCompleted] 采用 250ms 限时投递并监听停机信号，
@@ -228,6 +283,22 @@ type nativeToolCorrelator struct {
 	earlyNative               map[l1MatchKey][]*nativeExecRecord
 	execOrder                 []string
 	subagentUnattributedTools map[string]bool
+	onMirrorBind              func(execID, toolCallID string)
+	onMirrorDelete            func(execID string)
+	onMirrorReset             func()
+}
+
+func (c *nativeToolCorrelator) setMirrorHooks(
+	onBind func(execID, toolCallID string),
+	onDelete func(execID string),
+	onReset func(),
+) {
+	if c == nil {
+		return
+	}
+	c.onMirrorBind = onBind
+	c.onMirrorDelete = onDelete
+	c.onMirrorReset = onReset
 }
 
 func newNativeToolCorrelator() *nativeToolCorrelator {
@@ -251,6 +322,9 @@ func (c *nativeToolCorrelator) Reset() {
 	clear(c.earlyNative)
 	c.execOrder = c.execOrder[:0]
 	clear(c.subagentUnattributedTools)
+	if c.onMirrorReset != nil {
+		c.onMirrorReset()
+	}
 }
 
 // HasInFlight 返回当前是否存在已受理但尚未收到 Completed 的执行现场调用，供休眠安全守卫检查。
@@ -481,7 +555,16 @@ func (c *nativeToolCorrelator) OnNativeEvent(ev contracts.NativeToolEvent) (*har
 		}
 		c.byExecID[execID] = rec
 		c.execOrder = append(c.execOrder, execID)
+		if rec.toolCallID != "" && c.onMirrorBind != nil {
+			c.onMirrorBind(rec.execID, rec.toolCallID)
+		}
 	} else {
+		if rec.toolCallID == "" && strings.TrimSpace(ev.ToolCallID) != "" {
+			rec.toolCallID = strings.TrimSpace(ev.ToolCallID)
+			if c.onMirrorBind != nil {
+				c.onMirrorBind(rec.execID, rec.toolCallID)
+			}
+		}
 		if rec.meta != nil {
 			prevPhase = rec.meta.GetPhase()
 		}
@@ -698,6 +781,9 @@ func (c *nativeToolCorrelator) bindPair(slot *harnessToolSlot, rec *nativeExecRe
 	if rec.meta != nil && canApplyMonotonicMeta(slot.meta, rec.meta) {
 		slot.meta = cloneNativeToolMeta(rec.meta)
 	}
+	if slot.toolCallID != "" && c.onMirrorBind != nil {
+		c.onMirrorBind(rec.execID, slot.toolCallID)
+	}
 }
 
 func (c *nativeToolCorrelator) ensurePendingSlot(slot *harnessToolSlot) {
@@ -768,6 +854,9 @@ func (c *nativeToolCorrelator) evictIfFull() {
 			}
 			delete(c.byExecID, execID)
 			c.execOrder = append(c.execOrder[:i], c.execOrder[i+1:]...)
+			if c.onMirrorDelete != nil {
+				c.onMirrorDelete(execID)
+			}
 			return
 		}
 	}
@@ -779,6 +868,9 @@ func (c *nativeToolCorrelator) evictIfFull() {
 		}
 		delete(c.byExecID, oldest)
 		c.execOrder = c.execOrder[1:]
+		if c.onMirrorDelete != nil {
+			c.onMirrorDelete(oldest)
+		}
 	}
 }
 

@@ -662,34 +662,218 @@ func (p *Plugin) toolGHProxy(ctx context.Context, host *pluginsdk.HostClient, se
 
 	cmd := strings.ToLower(strings.TrimSpace(parsed.Tokens[0]))
 	rest := parsed.Tokens[1:]
+	cmdSummary := truncateText(strings.Join(parsed.Tokens, " "), 80)
 
+	reportGitHubProgress(ctx, host, &pluginv1.ReportToolProgressRequest{
+		Headline:    localizedPair(loc, fmt.Sprintf("正在执行 %s", cmdSummary), fmt.Sprintf("Running %s", cmdSummary)),
+		Icon:        "terminal",
+		Tone:        "primary",
+		Percent:     int32Ptr(35),
+		CurrentStep: 1,
+		TotalSteps:  1,
+		Steps: []*pluginv1.PluginTimelineProgressStep{
+			{Id: "exec", Label: cmdSummary, Status: "running"},
+		},
+	})
+
+	var resp *pluginv1.CallToolResponse
+	var callErr error
 	switch cmd {
 	case "check", "checks":
-		return p.ghProxyChecks(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyChecks(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "auth":
-		return p.ghProxyAuth(ctx, host, rest)
+		resp, callErr = p.ghProxyAuth(ctx, host, rest)
 	case "status":
-		return p.ghProxyStatus(ctx, host, parsed.Owner, parsed.Repo)
+		resp, callErr = p.ghProxyStatus(ctx, host, parsed.Owner, parsed.Repo)
 	case "pr":
-		return p.ghProxyPR(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyPR(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "issue":
-		return p.ghProxyIssue(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyIssue(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "run":
-		return p.ghProxyRun(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyRun(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "workflow":
-		return p.ghProxyWorkflow(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyWorkflow(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "repo":
-		return p.ghProxyRepo(ctx, host, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyRepo(ctx, host, parsed.Owner, parsed.Repo, rest)
 	case "release":
-		return p.ghProxyRelease(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyRelease(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "commit", "commits":
-		return p.ghProxyCommit(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyCommit(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "search":
-		return p.ghProxySearch(ctx, host, rest)
+		resp, callErr = p.ghProxySearch(ctx, host, rest)
 	case "api":
-		return p.ghProxyAPI(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyAPI(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	default:
-		return toolErr(t(loc, "tools.err_gh_unsupported_cmd", map[string]string{"command": cmd})), nil
+		resp = toolErr(t(loc, "tools.err_gh_unsupported_cmd", map[string]string{"command": cmd}))
+	}
+	if resp != nil && resp.TimelineCard == nil {
+		resp.TimelineCard = buildGHProxyTimelineCard(loc, cmd, cmdSummary, resp)
+	}
+	return resp, callErr
+}
+
+func buildGHProxyTimelineCard(locale, cmd, cmdSummary string, resp *pluginv1.CallToolResponse) *pluginv1.PluginTimelineCard {
+	if resp == nil {
+		return nil
+	}
+	if !resp.GetOk() {
+		return buildGitHubTimelineCard(
+			localizedPair(locale, fmt.Sprintf("执行 gh %s 失败", cmdSummary), fmt.Sprintf("gh %s failed", cmdSummary)),
+			truncateText(resp.GetErrorMessage(), 160),
+			"x-circle",
+			"destructive",
+			[]*pluginv1.PluginTimelineBadge{{Label: localizedPair(locale, "失败", "Failed"), Tone: "destructive"}},
+			[]*pluginv1.PluginTimelineField{{Label: localizedPair(locale, "命令", "Command"), Value: "gh " + cmdSummary, Monospace: true}},
+			nil,
+			"",
+			nil,
+		)
+	}
+
+	var data map[string]any
+	if raw := strings.TrimSpace(resp.GetOutputJson()); raw != "" && strings.HasPrefix(raw, "{") {
+		_ = json.Unmarshal([]byte(raw), &data)
+	}
+
+	repoSlug := readJSONString(data, "repo")
+	prNum := readJSONInt(data, "pr_number")
+	num := readJSONInt(data, "number")
+	runID := readJSONInt(data, "run_id")
+	sha := readJSONString(data, "sha")
+	summaryText := readJSONString(data, "summary")
+	tone := firstNonEmpty(readJSONString(data, "tone"), "done")
+	if tone == "primary" {
+		tone = "done"
+	}
+
+	icon := "terminal"
+	switch cmd {
+	case "check", "checks":
+		icon = "activity"
+	case "pr":
+		icon = "git-pull-request"
+	case "issue":
+		icon = "circle-dot"
+	case "run", "workflow":
+		icon = "play"
+	case "commit", "commits":
+		icon = "git-commit-horizontal"
+	}
+
+	fields := []*pluginv1.PluginTimelineField{
+		{Label: localizedPair(locale, "命令", "Command"), Value: "gh " + cmdSummary, Monospace: true},
+	}
+	if repoSlug != "" {
+		fields = append(fields, &pluginv1.PluginTimelineField{Label: localizedPair(locale, "仓库", "Repository"), Value: repoSlug, Monospace: true})
+	}
+	if summaryText != "" {
+		fields = append(fields, &pluginv1.PluginTimelineField{Label: localizedPair(locale, "摘要", "Summary"), Value: truncateText(summaryText, 120)})
+	} else if cnt := readJSONInt(data, "count"); cnt > 0 {
+		fields = append(fields, &pluginv1.PluginTimelineField{Label: localizedPair(locale, "数量", "Count"), Value: strconv.Itoa(cnt), Monospace: true})
+	} else if total := readJSONInt(data, "total_count"); total > 0 {
+		fields = append(fields, &pluginv1.PluginTimelineField{Label: localizedPair(locale, "总数", "Total"), Value: strconv.Itoa(total), Monospace: true})
+	}
+
+	var actions []*pluginv1.PluginTimelineAction
+	if repoSlug != "" {
+		switch {
+		case (cmd == "check" || cmd == "checks") && prNum > 0:
+			actions = append(actions, &pluginv1.PluginTimelineAction{
+				Id:          "gh_open_pr_checks",
+				Label:       localizedPair(locale, "查看检查详情", "Open Checks"),
+				Icon:        "git-pull-request",
+				Tone:        "primary",
+				Kind:        "open_view",
+				TargetId:    formatPRViewID(repoSlug, prNum),
+				PayloadJson: `{"openSheet":true,"initialState":{"detail_tab":"checks"}}`,
+			})
+		case cmd == "pr" && (num > 0 || prNum > 0):
+			targetNum := num
+			if targetNum <= 0 {
+				targetNum = prNum
+			}
+			payload := `{"openSheet":true}`
+			if strings.Contains(strings.ToLower(cmdSummary), "check") {
+				payload = `{"openSheet":true,"initialState":{"detail_tab":"checks"}}`
+			}
+			actions = append(actions, &pluginv1.PluginTimelineAction{
+				Id:          "gh_open_pr",
+				Label:       localizedPair(locale, "打开 PR", "Open PR"),
+				Icon:        "git-pull-request",
+				Tone:        "primary",
+				Kind:        "open_view",
+				TargetId:    formatPRViewID(repoSlug, targetNum),
+				PayloadJson: payload,
+			})
+		case cmd == "issue" && num > 0:
+			actions = append(actions, &pluginv1.PluginTimelineAction{
+				Id:          "gh_open_issue",
+				Label:       localizedPair(locale, "打开 Issue", "Open Issue"),
+				Icon:        "circle-dot",
+				Tone:        "primary",
+				Kind:        "open_view",
+				TargetId:    formatIssueViewID(repoSlug, num),
+				PayloadJson: `{"openSheet":true}`,
+			})
+		case cmd == "run" && runID > 0:
+			actions = append(actions, &pluginv1.PluginTimelineAction{
+				Id:          "gh_open_run",
+				Label:       localizedPair(locale, "查看流水线", "Open Run"),
+				Icon:        "play",
+				Tone:        "primary",
+				Kind:        "open_view",
+				TargetId:    formatRunViewID(repoSlug, int64(runID)),
+				PayloadJson: `{"openSheet":true}`,
+			})
+		case (cmd == "commit" || cmd == "commits") && sha != "":
+			actions = append(actions, &pluginv1.PluginTimelineAction{
+				Id:          "gh_open_commit",
+				Label:       localizedPair(locale, "查看提交", "Open Commit"),
+				Icon:        "git-commit-horizontal",
+				Tone:        "primary",
+				Kind:        "open_view",
+				TargetId:    formatCommitViewID(repoSlug, sha),
+				PayloadJson: `{"openSheet":true}`,
+			})
+		}
+	}
+
+	return buildGitHubTimelineCard(
+		localizedPair(locale, fmt.Sprintf("已执行 gh %s", cmdSummary), fmt.Sprintf("Ran gh %s", cmdSummary)),
+		firstNonEmpty(summaryText, repoSlug),
+		icon,
+		tone,
+		nil,
+		fields,
+		actions,
+		"",
+		nil,
+	)
+}
+
+func readJSONString(m map[string]any, key string) string {
+	if len(m) == 0 {
+		return ""
+	}
+	if v, ok := m[key].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+func readJSONInt(m map[string]any, key string) int {
+	if len(m) == 0 {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	default:
+		return 0
 	}
 }
 

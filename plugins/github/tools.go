@@ -115,6 +115,7 @@ func (p *Plugin) Tools() []*pluginv1.ToolDefinition {
 // 当 10 个单实体工具在非空 `session_id` 下成功执行时，自动幂等登记至当前会话看板「状态」分组（design/0078 §8.2）。
 func (p *Plugin) CallTool(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
 	ctx, loc := withRequestLocale(ctx, req.GetLocale())
+	ctx = withToolExecutionID(ctx, req.GetExecutionId())
 	sid := strings.TrimSpace(req.GetSessionId())
 	input := req.GetInputJson()
 
@@ -539,6 +540,7 @@ func (p *Plugin) toolListIssues(ctx context.Context, host *pluginsdk.HostClient,
 }
 
 func (p *Plugin) toolGetPRChecks(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
+	loc := pluginsdk.LocaleFromContext(ctx)
 	var in struct {
 		Owner  string `json:"owner"`
 		Repo   string `json:"repo"`
@@ -546,6 +548,30 @@ func (p *Plugin) toolGetPRChecks(ctx context.Context, host *pluginsdk.HostClient
 		Ref    string `json:"ref"`
 	}
 	_ = json.Unmarshal([]byte(inputJSON), &in)
+
+	step1Headline := "正在定位目标分支与最新提交"
+	if in.Number > 0 {
+		step1Headline = fmt.Sprintf("正在定位 PR #%d 最新提交", in.Number)
+	}
+	if pluginsdk.NormalizeLocale(loc) == pluginsdk.LocaleEnUS {
+		step1Headline = "Resolving target branch and latest commit"
+		if in.Number > 0 {
+			step1Headline = fmt.Sprintf("Resolving latest commit for PR #%d", in.Number)
+		}
+	}
+	reportGitHubProgress(ctx, host, &pluginv1.ReportToolProgressRequest{
+		Headline:    step1Headline,
+		Icon:        "activity",
+		Tone:        "primary",
+		Percent:     int32Ptr(25),
+		CurrentStep: 1,
+		TotalSteps:  2,
+		Steps: []*pluginv1.PluginTimelineProgressStep{
+			{Id: "resolve", Label: step1Headline, Status: "running"},
+			{Id: "checks", Label: localizedPair(loc, "查询检查流水线状态", "Querying check runs"), Status: "pending"},
+		},
+	})
+
 	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
 	if err != nil {
 		return toolErr(err.Error()), nil
@@ -565,10 +591,24 @@ func (p *Plugin) toolGetPRChecks(ctx context.Context, host *pluginsdk.HostClient
 	if ref == "" {
 		ref = firstNonEmpty(strings.TrimSpace(target.HeadSHA), strings.TrimSpace(target.Branch))
 	}
-	loc := pluginsdk.LocaleFromContext(ctx)
 	if ref == "" {
 		return toolErr(t(loc, "tools.err_missing_ref", nil)), nil
 	}
+
+	step2Headline := localizedPair(loc, "正在查询检查流水线状态", "Querying CI check runs")
+	reportGitHubProgress(ctx, host, &pluginv1.ReportToolProgressRequest{
+		Headline:    step2Headline,
+		DetailText:  fmt.Sprintf("%s · %s", target.Slug(), shortGitRef(ref)),
+		Icon:        "activity",
+		Tone:        "primary",
+		Percent:     int32Ptr(65),
+		CurrentStep: 2,
+		TotalSteps:  2,
+		Steps: []*pluginv1.PluginTimelineProgressStep{
+			{Id: "resolve", Label: step1Headline, Status: "done", Detail: shortGitRef(ref)},
+			{Id: "checks", Label: step2Headline, Status: "running"},
+		},
+	})
 
 	runs, err := p.fetchCheckRuns(ctx, host, target.Owner, target.Repo, ref)
 	if err != nil {
@@ -581,14 +621,16 @@ func (p *Plugin) toolGetPRChecks(ctx context.Context, host *pluginsdk.HostClient
 		p.autoTrackMCPEntity(ctx, host, sessionID, buildCommitBoardTrack(target, ref, "", ""))
 	}
 
-	return toolJSON(map[string]any{
+	resp := toolJSON(map[string]any{
 		"repo":        target.Slug(),
 		"ref":         ref,
 		"total_count": runs.TotalCount,
 		"summary":     summary.Text,
 		"tone":        summary.Tone,
 		"checks":      runs.CheckRuns,
-	}), nil
+	})
+	resp.TimelineCard = buildPRChecksTimelineCard(loc, target.Slug(), in.Number, ref, runs.CheckRuns)
+	return resp, nil
 }
 
 func (p *Plugin) toolInspectRepoGit(ctx context.Context, host *pluginsdk.HostClient, inputJSON string) (*pluginv1.CallToolResponse, error) {
@@ -656,6 +698,15 @@ func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostC
 	if err != nil {
 		return toolErr(err.Error()), nil
 	}
+	reportGitHubProgress(ctx, host, &pluginv1.ReportToolProgressRequest{
+		Headline:    localizedPair(loc, "正在发表评论", "Posting comment"),
+		DetailText:  fmt.Sprintf("%s #%d", target.Slug(), in.Number),
+		Icon:        "message-square",
+		Tone:        "primary",
+		Percent:     int32Ptr(50),
+		CurrentStep: 1,
+		TotalSteps:  1,
+	})
 	var created struct {
 		ID      int64  `json:"id"`
 		HTMLURL string `json:"html_url"`
@@ -666,8 +717,9 @@ func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostC
 	}
 	p.invalidateHTTPCache()
 	p.trackCommentedIssueOrPRWithoutNotify(ctx, host, sessionID, target, in.Number, created.HTMLURL)
+	isPR := strings.Contains(created.HTMLURL, "/pull/")
 	targetViewID := formatIssueViewID(target.Slug(), in.Number)
-	if strings.Contains(created.HTMLURL, "/pull/") {
+	if isPR {
 		targetViewID = formatPRViewID(target.Slug(), in.Number)
 	}
 	p.emitMutationRefresh(ctx, host, sessionID, targetViewID, t(loc, "tools.toast_commented", map[string]string{
@@ -675,12 +727,43 @@ func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostC
 		"number": strconv.Itoa(in.Number),
 	}), true)
 
-	return toolJSON(map[string]any{
+	resp := toolJSON(map[string]any{
 		"repo":       target.Slug(),
 		"number":     in.Number,
 		"comment_id": created.ID,
 		"url":        created.HTMLURL,
-	}), nil
+	})
+	openIcon := "circle-dot"
+	openLabel := localizedPair(loc, "查看 Issue", "Open Issue")
+	if isPR {
+		openIcon = "git-pull-request"
+		openLabel = localizedPair(loc, "查看 PR", "Open PR")
+	}
+	resp.TimelineCard = buildGitHubTimelineCard(
+		localizedPair(loc, fmt.Sprintf("已在 #%d 发表评论", in.Number), fmt.Sprintf("Commented on #%d", in.Number)),
+		target.Slug(),
+		"message-square",
+		"done",
+		nil,
+		[]*pluginv1.PluginTimelineField{
+			{Label: localizedPair(loc, "仓库", "Repository"), Value: target.Slug(), Monospace: true},
+			{Label: localizedPair(loc, "编号", "Target"), Value: fmt.Sprintf("#%d", in.Number), Monospace: true},
+		},
+		[]*pluginv1.PluginTimelineAction{
+			{
+				Id:          "open_comment_target",
+				Label:       openLabel,
+				Icon:        openIcon,
+				Tone:        "primary",
+				Kind:        "open_view",
+				TargetId:    targetViewID,
+				PayloadJson: `{"openSheet":true}`,
+			},
+		},
+		"",
+		nil,
+	)
+	return resp, nil
 }
 
 func (p *Plugin) toolReviewPullRequestLine(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
@@ -709,6 +792,15 @@ func (p *Plugin) toolReviewPullRequestLine(ctx context.Context, host *pluginsdk.
 	if err != nil {
 		return toolErr(err.Error()), nil
 	}
+	reportGitHubProgress(ctx, host, &pluginv1.ReportToolProgressRequest{
+		Headline:    localizedPair(loc, "正在发表行内审阅评论", "Posting inline review comment"),
+		DetailText:  fmt.Sprintf("%s #%d", target.Slug(), in.Number),
+		Icon:        "message-square",
+		Tone:        "primary",
+		Percent:     int32Ptr(50),
+		CurrentStep: 1,
+		TotalSteps:  1,
+	})
 
 	var (
 		apiPath string
@@ -761,14 +853,63 @@ func (p *Plugin) toolReviewPullRequestLine(ctx context.Context, host *pluginsdk.
 		"number": strconv.Itoa(in.Number),
 	}), true)
 
-	return toolJSON(map[string]any{
+	resolvedPath := firstNonEmpty(created.Path, filePath)
+	resolvedLine := max(created.Line, in.Line)
+	resp := toolJSON(map[string]any{
 		"repo":       target.Slug(),
 		"number":     in.Number,
 		"comment_id": created.ID,
-		"path":       firstNonEmpty(created.Path, filePath),
-		"line":       max(created.Line, in.Line),
+		"path":       resolvedPath,
+		"line":       resolvedLine,
 		"url":        created.HTMLURL,
-	}), nil
+	})
+	fields := []*pluginv1.PluginTimelineField{
+		{Label: localizedPair(loc, "目标 PR", "PR"), Value: fmt.Sprintf("%s #%d", target.Slug(), in.Number), Monospace: true},
+	}
+	if resolvedPath != "" {
+		fields = append(fields, &pluginv1.PluginTimelineField{
+			Label:     localizedPair(loc, "文件", "File"),
+			Value:     resolvedPath,
+			Monospace: true,
+		})
+	}
+	if resolvedLine > 0 {
+		fields = append(fields, &pluginv1.PluginTimelineField{
+			Label:     localizedPair(loc, "行号", "Line"),
+			Value:     fmt.Sprintf("L%d", resolvedLine),
+			Monospace: true,
+		})
+	}
+	initState := map[string]any{"detail_tab": "changes"}
+	if resolvedPath != "" {
+		initState["active_file"] = resolvedPath
+	}
+	openPayload, _ := json.Marshal(map[string]any{
+		"openSheet":    true,
+		"initialState": initState,
+	})
+	resp.TimelineCard = buildGitHubTimelineCard(
+		localizedPair(loc, "已发表行内审阅评论", "Posted inline review comment"),
+		fmt.Sprintf("%s #%d", target.Slug(), in.Number),
+		"message-square",
+		"done",
+		nil,
+		fields,
+		[]*pluginv1.PluginTimelineAction{
+			{
+				Id:          "open_pr_changes",
+				Label:       localizedPair(loc, "查看变更", "View Changes"),
+				Icon:        "file-code",
+				Tone:        "primary",
+				Kind:        "open_view",
+				TargetId:    formatPRViewID(target.Slug(), in.Number),
+				PayloadJson: string(openPayload),
+			},
+		},
+		"",
+		nil,
+	)
+	return resp, nil
 }
 
 func (p *Plugin) toolCreateIssue(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
@@ -833,6 +974,19 @@ func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.Host
 	if err != nil {
 		return toolErr(err.Error()), nil
 	}
+	reportGitHubProgress(ctx, host, &pluginv1.ReportToolProgressRequest{
+		Headline:    localizedPair(loc, "正在校验目标分支", "Validating target branch"),
+		DetailText:  target.Slug(),
+		Icon:        "git-pull-request",
+		Tone:        "primary",
+		Percent:     int32Ptr(30),
+		CurrentStep: 1,
+		TotalSteps:  2,
+		Steps: []*pluginv1.PluginTimelineProgressStep{
+			{Id: "branch", Label: localizedPair(loc, "校验目标分支与模板", "Validating branch & template"), Status: "running"},
+			{Id: "create", Label: localizedPair(loc, "创建 Pull Request", "Creating Pull Request"), Status: "pending"},
+		},
+	})
 	head := firstNonEmpty(strings.TrimSpace(in.Head), strings.TrimSpace(target.Branch))
 	if head == "" {
 		return toolErr(t(loc, "tools.err_missing_head_branch", nil)), nil
@@ -849,6 +1003,20 @@ func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.Host
 			body = strings.TrimSpace(tplResp.GetContent())
 		}
 	}
+
+	reportGitHubProgress(ctx, host, &pluginv1.ReportToolProgressRequest{
+		Headline:    localizedPair(loc, "正在创建 Pull Request", "Creating Pull Request"),
+		DetailText:  fmt.Sprintf("%s → %s", head, base),
+		Icon:        "git-pull-request",
+		Tone:        "primary",
+		Percent:     int32Ptr(75),
+		CurrentStep: 2,
+		TotalSteps:  2,
+		Steps: []*pluginv1.PluginTimelineProgressStep{
+			{Id: "branch", Label: localizedPair(loc, "校验目标分支与模板", "Validating branch & template"), Status: "done", Detail: fmt.Sprintf("%s → %s", head, base)},
+			{Id: "create", Label: localizedPair(loc, "创建 Pull Request", "Creating Pull Request"), Status: "running"},
+		},
+	})
 
 	payload := map[string]any{
 		"title": strings.TrimSpace(in.Title),
@@ -867,18 +1035,48 @@ func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.Host
 	created.Draft = in.Draft || created.Draft
 	p.invalidateHTTPCache()
 	p.upsertMCPEntityTrackOnly(ctx, host, sessionID, buildPRBoardTrack(target, &created))
-	p.emitMutationRefresh(ctx, host, sessionID, formatPRViewID(target.Slug(), created.Number), t(loc, "tools.toast_pr_created", map[string]string{
+	prViewID := formatPRViewID(target.Slug(), created.Number)
+	p.emitMutationRefresh(ctx, host, sessionID, prViewID, t(loc, "tools.toast_pr_created", map[string]string{
 		"number": strconv.Itoa(created.Number),
 	}), true)
 
-	return toolJSON(map[string]any{
+	resp := toolJSON(map[string]any{
 		"repo":   target.Slug(),
 		"number": created.Number,
 		"title":  created.Title,
 		"head":   head,
 		"base":   base,
 		"url":    created.HTMLURL,
-	}), nil
+	})
+	stateBadge := &pluginv1.PluginTimelineBadge{Label: "Open", Tone: "done"}
+	if created.Draft {
+		stateBadge = &pluginv1.PluginTimelineBadge{Label: "Draft", Tone: "amber"}
+	}
+	resp.TimelineCard = buildGitHubTimelineCard(
+		localizedPair(loc, fmt.Sprintf("已创建 PR #%d", created.Number), fmt.Sprintf("Created PR #%d", created.Number)),
+		fmt.Sprintf("%s → %s", head, base),
+		"git-pull-request",
+		"done",
+		[]*pluginv1.PluginTimelineBadge{stateBadge},
+		[]*pluginv1.PluginTimelineField{
+			{Label: localizedPair(loc, "仓库", "Repository"), Value: target.Slug(), Monospace: true},
+			{Label: localizedPair(loc, "标题", "Title"), Value: created.Title},
+		},
+		[]*pluginv1.PluginTimelineAction{
+			{
+				Id:          "open_created_pr",
+				Label:       localizedPair(loc, "打开 PR", "Open PR"),
+				Icon:        "git-pull-request",
+				Tone:        "primary",
+				Kind:        "open_view",
+				TargetId:    prViewID,
+				PayloadJson: `{"openSheet":true}`,
+			},
+		},
+		"",
+		nil,
+	)
+	return resp, nil
 }
 
 // ==============================
@@ -1064,4 +1262,195 @@ func (p *Plugin) emitMutationRefresh(ctx context.Context, host *pluginsdk.HostCl
 
 func (p *Plugin) notifyViewRefresh(ctx context.Context, host *pluginsdk.HostClient, toast string) {
 	p.emitMutationRefresh(ctx, host, "", "main", toast, false)
+}
+
+// ==============================
+// 私有时间线实时进度与强类型动作卡构造辅助（design/0097 · 零特权消费公开 pluginsdk）
+// ==============================
+
+type toolExecutionIDCtxKey struct{}
+
+func withToolExecutionID(ctx context.Context, executionID string) context.Context {
+	id := strings.TrimSpace(executionID)
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, toolExecutionIDCtxKey{}, id)
+}
+
+func toolExecutionIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(toolExecutionIDCtxKey{}).(string)
+	return strings.TrimSpace(id)
+}
+
+func int32Ptr(v int32) *int32 {
+	return &v
+}
+
+func localizedPair(locale, zh, en string) string {
+	if pluginsdk.NormalizeLocale(locale) == pluginsdk.LocaleEnUS {
+		return en
+	}
+	return zh
+}
+
+func shortGitRef(ref string) string {
+	trimmed := strings.TrimSpace(ref)
+	if len(trimmed) > 12 && ghCommitSHARe.MatchString(trimmed) {
+		return trimmed[:7]
+	}
+	return trimmed
+}
+
+func reportGitHubProgress(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.ReportToolProgressRequest) {
+	if host == nil || req == nil {
+		return
+	}
+	execID := toolExecutionIDFromContext(ctx)
+	if execID == "" {
+		return
+	}
+	req.ExecutionId = execID
+	_, _ = host.ReportToolProgress(ctx, req)
+}
+
+func buildGitHubTimelineCard(
+	title string,
+	subtitle string,
+	icon string,
+	tone string,
+	badges []*pluginv1.PluginTimelineBadge,
+	fields []*pluginv1.PluginTimelineField,
+	actions []*pluginv1.PluginTimelineAction,
+	sduiTitle string,
+	sduiNodes []*pluginv1.ViewNode,
+) *pluginv1.PluginTimelineCard {
+	return &pluginv1.PluginTimelineCard{
+		Title:            title,
+		Subtitle:         subtitle,
+		Icon:             icon,
+		Tone:             tone,
+		Badges:           badges,
+		Fields:           fields,
+		Actions:          actions,
+		CompactSduiTitle: sduiTitle,
+		CompactSduiNodes: sduiNodes,
+	}
+}
+
+func buildPRChecksTimelineCard(locale, repoSlug string, prNumber int, ref string, runs []ghCheckRun) *pluginv1.PluginTimelineCard {
+	var passed, failed, pending int
+	failedNames := make([]string, 0)
+	for _, r := range runs {
+		if r.Status != "completed" {
+			pending++
+			continue
+		}
+		switch r.Conclusion {
+		case "success", "neutral", "skipped":
+			passed++
+		default:
+			failed++
+			if len(failedNames) < 12 && strings.TrimSpace(r.Name) != "" {
+				failedNames = append(failedNames, fmt.Sprintf("%s (%s)", r.Name, firstNonEmpty(r.Conclusion, r.Status)))
+			}
+		}
+	}
+
+	title := localizedPair(locale, fmt.Sprintf("已检查 %s 流水线", shortGitRef(ref)), fmt.Sprintf("Checked CI for %s", shortGitRef(ref)))
+	if prNumber > 0 {
+		title = localizedPair(locale, fmt.Sprintf("已检查 PR #%d 流水线", prNumber), fmt.Sprintf("Checked PR #%d Pipelines", prNumber))
+	}
+	icon := "check-circle"
+	tone := "done"
+	switch {
+	case failed > 0:
+		icon = "x-circle"
+		tone = "destructive"
+	case pending > 0:
+		icon = "clock"
+		tone = "amber"
+	case len(runs) == 0:
+		icon = "activity"
+		tone = "muted"
+	}
+
+	var badges []*pluginv1.PluginTimelineBadge
+	if passed > 0 {
+		badges = append(badges, &pluginv1.PluginTimelineBadge{
+			Label: localizedPair(locale, fmt.Sprintf("%d 通过", passed), fmt.Sprintf("%d passed", passed)),
+			Tone:  "done",
+		})
+	}
+	if failed > 0 {
+		badges = append(badges, &pluginv1.PluginTimelineBadge{
+			Label: localizedPair(locale, fmt.Sprintf("%d 失败", failed), fmt.Sprintf("%d failed", failed)),
+			Tone:  "destructive",
+		})
+	}
+	if pending > 0 {
+		badges = append(badges, &pluginv1.PluginTimelineBadge{
+			Label: localizedPair(locale, fmt.Sprintf("%d 进行中", pending), fmt.Sprintf("%d pending", pending)),
+			Tone:  "amber",
+		})
+	}
+	if len(badges) == 0 {
+		badges = append(badges, &pluginv1.PluginTimelineBadge{
+			Label: localizedPair(locale, "无检查项", "No checks"),
+			Tone:  "muted",
+		})
+	}
+
+	fields := []*pluginv1.PluginTimelineField{
+		{Label: localizedPair(locale, "仓库", "Repository"), Value: repoSlug, Monospace: true},
+		{Label: localizedPair(locale, "提交/引用", "Ref"), Value: shortGitRef(ref), Monospace: true},
+		{Label: localizedPair(locale, "检查总数", "Total"), Value: strconv.Itoa(len(runs)), Monospace: true},
+	}
+
+	var actions []*pluginv1.PluginTimelineAction
+	if prNumber > 0 && repoSlug != "" {
+		actions = append(actions, &pluginv1.PluginTimelineAction{
+			Id:          "open_pr_checks",
+			Label:       localizedPair(locale, "查看检查详情", "Open Checks"),
+			Icon:        "git-pull-request",
+			Tone:        "primary",
+			Kind:        "open_view",
+			TargetId:    formatPRViewID(repoSlug, prNumber),
+			PayloadJson: `{"openSheet":true,"initialState":{"detail_tab":"checks"}}`,
+		})
+	}
+
+	var sduiTitle string
+	var sduiNodes []*pluginv1.ViewNode
+	if len(failedNames) > 0 {
+		sduiTitle = localizedPair(locale, fmt.Sprintf("失败检查项 (%d)", len(failedNames)), fmt.Sprintf("Failed Checks (%d)", len(failedNames)))
+		items := make([]map[string]any, 0, len(failedNames))
+		for _, fn := range failedNames {
+			items = append(items, map[string]any{"title": fn, "tone": "destructive"})
+		}
+		propsBytes, _ := json.Marshal(map[string]any{"items": items})
+		sduiNodes = []*pluginv1.ViewNode{
+			{
+				Id:        "failed-checks-list",
+				Kind:      "list",
+				Tone:      "destructive",
+				PropsJson: string(propsBytes),
+			},
+		}
+	}
+
+	return buildGitHubTimelineCard(
+		title,
+		fmt.Sprintf("%s · %s", repoSlug, shortGitRef(ref)),
+		icon,
+		tone,
+		badges,
+		fields,
+		actions,
+		sduiTitle,
+		sduiNodes,
+	)
 }

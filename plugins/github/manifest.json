@@ -5,8 +5,44 @@
   "version": "0.2.0",
   "description": "连接 GitHub 仓库的 Pull Request、Issue、提交与 CI 检查，提供无框右侧工作台、两栏代码差异审阅、免装 gh 设备码授权、链接卡片直开、看板双向状态跟踪、斜杠指令、# 引用与受审批 AI 工具。",
   "i18n": {
+    "zh-CN": {
+      "toolTimelineTitles": {
+        "gh": "执行 GitHub 命令",
+        "get_pull_request": "读取 Pull Request",
+        "list_pull_requests": "列举 Pull Request",
+        "get_pull_request_files": "读取 PR 变更文件",
+        "get_pull_request_diff": "读取 PR 代码差异",
+        "get_commit_changes": "查看提交变更",
+        "list_repo_commits": "列举仓库提交",
+        "get_issue": "读取 Issue 详情",
+        "list_issues": "列举仓库 Issue",
+        "get_pr_checks": "查询 PR 检查流水线",
+        "inspect_repo_git": "检查仓库 Git 状态",
+        "comment_issue_or_pr": "发表评论",
+        "review_pull_request_line": "发表行内审阅评论",
+        "create_issue": "创建 Issue",
+        "create_pull_request": "创建 Pull Request"
+      }
+    },
     "en-US": {
       "description": "Connect GitHub Pull Requests, Issues, Commits, and CI checks with an edge-to-edge side workbench, two-column code diff review, OAuth Device Flow sign-in, direct link cards, session board status tracking, slash commands, # mentions, and approval-gated AI tools.",
+      "toolTimelineTitles": {
+        "gh": "Run GitHub Command",
+        "get_pull_request": "Fetch Pull Request",
+        "list_pull_requests": "List Pull Requests",
+        "get_pull_request_files": "List PR Changed Files",
+        "get_pull_request_diff": "Read PR Diff",
+        "get_commit_changes": "Inspect Commit Changes",
+        "list_repo_commits": "List Repository Commits",
+        "get_issue": "Fetch Issue Details",
+        "list_issues": "List Issues",
+        "get_pr_checks": "Check PR Pipelines",
+        "inspect_repo_git": "Inspect Repository Git",
+        "comment_issue_or_pr": "Post Comment",
+        "review_pull_request_line": "Post Inline Review",
+        "create_issue": "Create Issue",
+        "create_pull_request": "Create Pull Request"
+      },
       "tools": {
         "gh": "Built-in pure-Go GitHub CLI proxy requiring no host gh installation: pass subcommands without leading 'gh' (e.g. 'check', 'pr view 251', 'issue list', 'run list', 'api ...'). Read commands run directly; write commands follow session approval / YOLO policy. Call verdor_read_skill(\"verdor-github-help\") first for recommended GitHub workflows.",
         "get_pull_request": "Fetch title, status, review decision, checks summary, and merge details for a GitHub Pull Request (see skill verdor-github-help for workflow guidelines)",
@@ -255,6 +291,8 @@
       "name": "get_pull_request",
       "description": "获取指定或当前关联 GitHub 仓库 Pull Request 的标题、状态、评审裁决、检查汇总与合并信息（建议先通过 verdor_read_skill(\"verdor-github-help\") 查看推荐用法）",
       "requiresApproval": false,
+      "timelineDefaultTitle": "读取 Pull Request",
+      "timelineIcon": "git-pull-request",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -269,6 +307,8 @@
       "name": "list_pull_requests",
       "description": "列出指定或当前关联 GitHub 仓库的 Pull Request 列表（支持 state、author、head 与数量上限；建议先通过 verdor_read_skill(\"verdor-github-help\") 查看推荐用法）",
       "requiresApproval": false,
+      "timelineDefaultTitle": "列举 Pull Request",
+      "timelineIcon": "git-pull-request",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -285,6 +325,8 @@
       "name": "get_pull_request_files",
       "description": "读取指定 Pull Request 的全部变更文件清单、状态码与增删行统计",
       "requiresApproval": false,
+      "timelineDefaultTitle": "读取 PR 变更文件",
+      "timelineIcon": "file-code",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -300,6 +342,8 @@
       "name": "get_pull_request_diff",
       "description": "读取指定 Pull Request 整体或单个文件的标准 Unified Diff 补丁片段（含体积安全截断）",
       "requiresApproval": false,
+      "timelineDefaultTitle": "读取 PR 代码差异",
+      "timelineIcon": "file-code",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -316,6 +360,8 @@
       "name": "get_commit_changes",
       "description": "读取本地或远端指定 Commit（默认 HEAD）的提交元数据、变更文件列表与可选单文件 Unified Diff（优先走本地 Git 零网络读取）",
       "requiresApproval": false,
+      "timelineDefaultTitle": "查看提交变更",
+      "timelineIcon": "git-commit-horizontal",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -331,6 +377,8 @@
       "name": "list_repo_commits",
       "description": "读取当前仓库分支的近期提交历史（优先结合本地未推送标记，自动回退远端提交列表）",
       "requiresApproval": false,
+      "timelineDefaultTitle": "列举仓库提交",
+      "timelineIcon": "git-commit-horizontal",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -346,6 +394,8 @@
       "name": "get_issue",
       "description": "获取指定或当前关联 GitHub 仓库 Issue 的标题、正文摘要、标签与状态",
       "requiresApproval": false,
+      "timelineDefaultTitle": "读取 Issue 详情",
+      "timelineIcon": "circle-dot",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -360,6 +410,8 @@
       "name": "list_issues",
       "description": "列出指定或当前关联 GitHub 仓库的 Issue 列表（自动排除 Pull Request）",
       "requiresApproval": false,
+      "timelineDefaultTitle": "列举仓库 Issue",
+      "timelineIcon": "circle-dot",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -374,6 +426,8 @@
       "name": "get_pr_checks",
       "description": "查询指定 Pull Request 或分支/提交 SHA 的 GitHub Actions / Check Runs 检查结果（建议先通过 verdor_read_skill(\"verdor-github-help\") 查看推荐用法）",
       "requiresApproval": false,
+      "timelineDefaultTitle": "查询 PR 检查流水线",
+      "timelineIcon": "activity",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -388,6 +442,8 @@
       "name": "inspect_repo_git",
       "description": "结合当前授权仓库的 Git 状态与远端 GitHub 标识，汇总分支、变更文件、未推送提交与 Worktree 信息",
       "requiresApproval": false,
+      "timelineDefaultTitle": "检查仓库 Git 状态",
+      "timelineIcon": "git-branch",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -400,6 +456,8 @@
       "name": "comment_issue_or_pr",
       "description": "向指定 GitHub Issue 或 Pull Request 发表评论（须人工审批）",
       "requiresApproval": true,
+      "timelineDefaultTitle": "发表评论",
+      "timelineIcon": "message-square",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -415,6 +473,8 @@
       "name": "review_pull_request_line",
       "description": "在指定 Pull Request 的文件与行号上发表行内审阅评论，或回复既有审阅评论（须人工审批）",
       "requiresApproval": true,
+      "timelineDefaultTitle": "发表行内审阅评论",
+      "timelineIcon": "message-square",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -436,6 +496,8 @@
       "name": "create_issue",
       "description": "在指定或当前关联 GitHub 仓库创建新的 Issue（须人工审批）",
       "requiresApproval": true,
+      "timelineDefaultTitle": "创建 Issue",
+      "timelineIcon": "circle-dot",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -452,6 +514,8 @@
       "name": "create_pull_request",
       "description": "基于当前或指定分支在 GitHub 仓库创建 Pull Request（须人工审批）",
       "requiresApproval": true,
+      "timelineDefaultTitle": "创建 Pull Request",
+      "timelineIcon": "git-pull-request",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -470,6 +534,8 @@
       "name": "gh",
       "description": "免宿主机安装 gh CLI 的内置纯 Go GitHub CLI 代理执行工具：直接传入不带 gh 前缀的子命令（如 check、pr view 251、issue list、run list、api repos/{owner}/{repo}/pulls）；只读免审批，写操作按会话权限模式（普通审批 / YOLO 自动放行）执行（建议先调用 verdor_read_skill(\"verdor-github-help\") 查看完整指引）",
       "requiresApproval": false,
+      "timelineDefaultTitle": "执行 GitHub 命令",
+      "timelineIcon": "terminal",
       "inputSchema": {
         "type": "object",
         "properties": {

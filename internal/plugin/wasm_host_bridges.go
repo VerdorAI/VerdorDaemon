@@ -510,3 +510,16 @@ func (w *WasmRuntime) registerWave6WasmHostBridges(builder wazero.HostModuleBuil
 		},
 	)
 }
+
+func (w *WasmRuntime) registerToolProgressWasmHostBridge(builder wazero.HostModuleBuilder) {
+	// ai.tools@v1 执行期高频实时进度上报（第 61 项全 Unary 回调，design/0097）。
+	registerWasmHostBridge(w, builder, "host_report_tool_progress",
+		func() *pluginv1.ReportToolProgressRequest { return &pluginv1.ReportToolProgressRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.ReportToolProgressResponse {
+			return &pluginv1.ReportToolProgressResponse{Accepted: false, Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ReportToolProgressRequest) (*pluginv1.ReportToolProgressResponse, error) {
+			return w.callback.ReportToolProgressForAuth(ctx, auth, req)
+		},
+	)
+}

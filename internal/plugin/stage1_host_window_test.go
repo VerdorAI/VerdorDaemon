@@ -17,13 +17,13 @@ import (
 )
 
 // ==============================
-// Stage 1.3 host.window@v1 权限、冷却、配额、跨插件隔离与 60 RPC 测试
+// Stage 1.3 host.window@v1 权限、冷却、配额、跨插件隔离与 61 RPC 测试
 // ==============================
 
 func TestHostWindowPermissionsQuotaCooldownAndCrossPluginIsolation(t *testing.T) {
 	ctx := context.Background()
-	if got := len(pluginv1.HostCallbackService_ServiceDesc.Methods); got != 60 {
-		t.Fatalf("expected 60 open Unary HostCallbackService RPCs, got %d", got)
+	if got := len(pluginv1.HostCallbackService_ServiceDesc.Methods); got != 61 {
+		t.Fatalf("expected 61 open Unary HostCallbackService RPCs, got %d", got)
 	}
 
 	notices := &spyNoticePublisher{}

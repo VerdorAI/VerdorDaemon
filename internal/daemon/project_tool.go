@@ -1488,7 +1488,10 @@ type projectAwareToolRuntime struct {
 	subSessionDepth uint32
 }
 
-var _ contracts.PluginToolApprovalChecker = (*projectAwareToolRuntime)(nil)
+var (
+	_ contracts.PluginToolApprovalChecker = (*projectAwareToolRuntime)(nil)
+	_ contracts.PluginToolRichRuntime     = (*projectAwareToolRuntime)(nil)
+)
 
 // ToolRequiresApproval 实现 [contracts.PluginToolApprovalChecker]，将审批判定委托给底层插件工具运行时。
 func (r *projectAwareToolRuntime) ToolRequiresApproval(ctx context.Context, workspaceRoot, qualifiedName, inputJSON string) bool {
@@ -1540,8 +1543,34 @@ func (r *projectAwareToolRuntime) ExecuteAITool(ctx context.Context, workspaceRo
 		return "", fmt.Errorf("%w: tool %q not found", contracts.ErrNotFound, qualifiedName)
 	}
 	if strings.HasPrefix(qualifiedName, "plugin__") && r.pool != nil {
-		out, _, err := r.pool.executePluginToolWithPolicy(ctx, workspaceRoot, sessionID, qualifiedName, inputJSON)
-		return out, err
+		res, _, _, err := r.pool.executePluginToolWithPolicy(ctx, workspaceRoot, sessionID, qualifiedName, inputJSON)
+		return res.Output, err
 	}
 	return r.delegate.ExecuteAITool(ctx, workspaceRoot, sessionID, qualifiedName, inputJSON)
+}
+
+// ExecuteAIToolRich 实现 [contracts.PluginToolRichRuntime]，透传 execution_id 并保留强类型时间线动作卡投影（design/0097）。
+func (r *projectAwareToolRuntime) ExecuteAIToolRich(ctx context.Context, req contracts.PluginToolExecRequest) (contracts.PluginToolExecResult, error) {
+	switch req.QualifiedName {
+	case ToolNameListRegisteredRepos,
+		ToolNameRequestProjectMount,
+		ToolNameSpawnSubSession,
+		ToolNameListSubSessions,
+		ToolNameMessageSubSession,
+		ToolNameCancelSubSession:
+		out, err := r.ExecuteAITool(ctx, req.WorkspaceRoot, req.SessionID, req.QualifiedName, req.InputJSON)
+		return contracts.PluginToolExecResult{Output: out}, err
+	}
+	if r.delegate == nil {
+		return contracts.PluginToolExecResult{}, fmt.Errorf("%w: tool %q not found", contracts.ErrNotFound, req.QualifiedName)
+	}
+	if strings.HasPrefix(req.QualifiedName, "plugin__") && r.pool != nil {
+		res, _, _, err := r.pool.executePluginToolWithPolicyRich(ctx, req)
+		return res, err
+	}
+	if rich, ok := r.delegate.(contracts.PluginToolRichRuntime); ok {
+		return rich.ExecuteAIToolRich(ctx, req)
+	}
+	out, err := r.delegate.ExecuteAITool(ctx, req.WorkspaceRoot, req.SessionID, req.QualifiedName, req.InputJSON)
+	return contracts.PluginToolExecResult{Output: out}, err
 }

@@ -993,6 +993,7 @@ const (
 	HostCallbackService_UpdatePluginWindow_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/UpdatePluginWindow"
 	HostCallbackService_ClosePluginWindow_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/ClosePluginWindow"
 	HostCallbackService_ListPluginWindows_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/ListPluginWindows"
+	HostCallbackService_ReportToolProgress_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/ReportToolProgress"
 )
 
 // HostCallbackServiceClient is the client API for HostCallbackService service.
@@ -1076,6 +1077,8 @@ type HostCallbackServiceClient interface {
 	UpdatePluginWindow(ctx context.Context, in *UpdatePluginWindowRequest, opts ...grpc.CallOption) (*UpdatePluginWindowResponse, error)
 	ClosePluginWindow(ctx context.Context, in *ClosePluginWindowRequest, opts ...grpc.CallOption) (*ClosePluginWindowResponse, error)
 	ListPluginWindows(ctx context.Context, in *ListPluginWindowsRequest, opts ...grpc.CallOption) (*ListPluginWindowsResponse, error)
+	// Wave 7 (design/0097): strictly Unary live progress reporting bound to an active CallTool execution_id.
+	ReportToolProgress(ctx context.Context, in *ReportToolProgressRequest, opts ...grpc.CallOption) (*ReportToolProgressResponse, error)
 }
 
 type hostCallbackServiceClient struct {
@@ -1686,6 +1689,16 @@ func (c *hostCallbackServiceClient) ListPluginWindows(ctx context.Context, in *L
 	return out, nil
 }
 
+func (c *hostCallbackServiceClient) ReportToolProgress(ctx context.Context, in *ReportToolProgressRequest, opts ...grpc.CallOption) (*ReportToolProgressResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportToolProgressResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ReportToolProgress_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // HostCallbackServiceServer is the server API for HostCallbackService service.
 // All implementations must embed UnimplementedHostCallbackServiceServer
 // for forward compatibility.
@@ -1767,6 +1780,8 @@ type HostCallbackServiceServer interface {
 	UpdatePluginWindow(context.Context, *UpdatePluginWindowRequest) (*UpdatePluginWindowResponse, error)
 	ClosePluginWindow(context.Context, *ClosePluginWindowRequest) (*ClosePluginWindowResponse, error)
 	ListPluginWindows(context.Context, *ListPluginWindowsRequest) (*ListPluginWindowsResponse, error)
+	// Wave 7 (design/0097): strictly Unary live progress reporting bound to an active CallTool execution_id.
+	ReportToolProgress(context.Context, *ReportToolProgressRequest) (*ReportToolProgressResponse, error)
 	mustEmbedUnimplementedHostCallbackServiceServer()
 }
 
@@ -1956,6 +1971,9 @@ func (UnimplementedHostCallbackServiceServer) ClosePluginWindow(context.Context,
 }
 func (UnimplementedHostCallbackServiceServer) ListPluginWindows(context.Context, *ListPluginWindowsRequest) (*ListPluginWindowsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListPluginWindows not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ReportToolProgress(context.Context, *ReportToolProgressRequest) (*ReportToolProgressResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportToolProgress not implemented")
 }
 func (UnimplementedHostCallbackServiceServer) mustEmbedUnimplementedHostCallbackServiceServer() {}
 func (UnimplementedHostCallbackServiceServer) testEmbeddedByValue()                             {}
@@ -3058,6 +3076,24 @@ func _HostCallbackService_ListPluginWindows_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _HostCallbackService_ReportToolProgress_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportToolProgressRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ReportToolProgress(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ReportToolProgress_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ReportToolProgress(ctx, req.(*ReportToolProgressRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // HostCallbackService_ServiceDesc is the grpc.ServiceDesc for HostCallbackService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -3304,6 +3340,10 @@ var HostCallbackService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListPluginWindows",
 			Handler:    _HostCallbackService_ListPluginWindows_Handler,
+		},
+		{
+			MethodName: "ReportToolProgress",
+			Handler:    _HostCallbackService_ReportToolProgress_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -131,7 +131,7 @@ func (s *BambooSession) Events() <-chan contracts.CanonicalEvent {
 
 // ExposesMCPTools 实现 [contracts.ContextInventorySession]，内生 Bamboo 以本地进程内桥接方式直接装配技能与领域工具。
 func (s *BambooSession) ExposesMCPTools() bool {
-	return s != nil && (s.opts.SkillTools != nil || s.opts.ArtifactTools != nil || s.opts.BrowserTools != nil || len(s.opts.PluginTools) > 0)
+	return s != nil && (s.opts.SkillTools != nil || s.opts.ArtifactTools != nil || s.opts.BrowserTools != nil || s.opts.PluginToolRouter != nil || len(s.opts.PluginTools) > 0)
 }
 
 // ExposesSkillTools 实现 [contracts.SkillToolsExposingSession]，仅当实际装配了 SkillTools 时返回 true，

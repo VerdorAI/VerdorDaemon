@@ -187,6 +187,9 @@ func (c *HostClient) SendSessionPrompt(ctx context.Context, req *pluginv1.SendSe
 // ==============================
 
 func (c *HostClient) withToken(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if c == nil || c.token == "" {
 		return ctx
 	}

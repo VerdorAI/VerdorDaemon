@@ -14,6 +14,8 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -527,7 +529,7 @@ func (r *Router) executeWithObservation(
 		executionID = "nt_" + uuid.NewString()
 		preMeta := nativetool.BuildPreProjection(unwrapped, corev1.NativeToolPhase_NATIVE_TOOL_PHASE_RUNNING, executionID)
 		if preMeta != nil && preMeta.GetPlugin() != nil {
-			preMeta.GetPlugin().RequiresApproval = def.RequiresApproval
+			applyPluginToolDefPreProjection(preMeta.GetPlugin(), def)
 		}
 		handle = newRouterExecutionHandle(
 			executionID,
@@ -738,7 +740,11 @@ func finalizeNativeProjection(
 		switch {
 		case denied || errors.Is(execErr, contracts.ErrPermissionDenied) || errors.Is(execErr, contracts.ErrComputerDenied):
 			meta.Phase = corev1.NativeToolPhase_NATIVE_TOOL_PHASE_DENIED
-		case ctxErr != nil || errors.Is(execErr, context.Canceled) || errors.Is(execErr, context.DeadlineExceeded):
+		case ctxErr != nil ||
+			errors.Is(execErr, context.Canceled) ||
+			errors.Is(execErr, context.DeadlineExceeded) ||
+			status.Code(execErr) == codes.Canceled ||
+			status.Code(execErr) == codes.DeadlineExceeded:
 			meta.Phase = corev1.NativeToolPhase_NATIVE_TOOL_PHASE_CANCELLED
 		case execErr != nil || isError:
 			meta.Phase = corev1.NativeToolPhase_NATIVE_TOOL_PHASE_FAILED
@@ -774,8 +780,26 @@ func fillMetaEnvelope(
 		meta.NativeAction = unwrapped.Action
 	}
 	meta.NativeExecutionId = executionID
-	if p := meta.GetPlugin(); p != nil && def.RequiresApproval {
+	if p := meta.GetPlugin(); p != nil {
+		applyPluginToolDefPreProjection(p, def)
+	}
+}
+
+func applyPluginToolDefPreProjection(p *corev1.PluginToolDetail, def contracts.MCPToolDefinition) {
+	if p == nil {
+		return
+	}
+	if def.RequiresApproval {
 		p.RequiresApproval = true
+	}
+	if strings.TrimSpace(p.PluginDisplayName) == "" && strings.TrimSpace(def.DisplayName) != "" {
+		p.PluginDisplayName = strings.TrimSpace(def.DisplayName)
+	}
+	if strings.TrimSpace(p.Title) == "" && strings.TrimSpace(def.TimelineDefaultTitle) != "" {
+		p.Title = strings.TrimSpace(def.TimelineDefaultTitle)
+	}
+	if strings.TrimSpace(p.Icon) == "" && strings.TrimSpace(def.TimelineIcon) != "" {
+		p.Icon = strings.TrimSpace(def.TimelineIcon)
 	}
 }
 

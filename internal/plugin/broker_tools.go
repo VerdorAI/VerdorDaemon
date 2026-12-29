@@ -2,6 +2,8 @@ package plugin
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,11 +12,13 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc/codes"
@@ -366,13 +370,15 @@ func (b *Broker) ListAITools(ctx context.Context, workspaceRoot string) ([]contr
 		displayName := resolveLanguageNeutralPluginDisplayName(dp.manifest)
 		for _, t := range dp.manifest.Tools {
 			out = append(out, contracts.PluginToolSpec{
-				PluginID:          dp.manifest.ID,
-				PluginDisplayName: displayName,
-				ToolName:          t.Name,
-				QualifiedName:     QualifiedToolName(dp.manifest.ID, t.Name),
-				Description:       dp.manifest.LocalizedToolDescription(locale, t.Name, t.Description),
-				RequiresApproval:  t.RequiresApproval,
-				InputSchemaJSON:   string(t.InputSchema),
+				PluginID:             dp.manifest.ID,
+				PluginDisplayName:    displayName,
+				ToolName:             t.Name,
+				QualifiedName:        QualifiedToolName(dp.manifest.ID, t.Name),
+				Description:          dp.manifest.LocalizedToolDescription(locale, t.Name, t.Description),
+				RequiresApproval:     t.RequiresApproval,
+				InputSchemaJSON:      string(t.InputSchema),
+				TimelineDefaultTitle: dp.manifest.LocalizedToolTimelineTitle(locale, t.Name, t.TimelineDefaultTitle),
+				TimelineIcon:         nativetool.NormalizePluginTimelineIcon(t.TimelineIcon),
 			})
 		}
 	}
@@ -399,51 +405,129 @@ func resolveLanguageNeutralPluginDisplayName(m *Manifest) string {
 	return base
 }
 
-// ExecuteAITool 实现 [contracts.PluginToolRuntime]，解析 `plugin__<id>__<tool>` 限定名称，
+// ExecuteAITool 实现 [contracts.PluginToolRuntime]，委托 [Broker.ExecuteAIToolRich]
 // 在校验插件信任状态与 `ai.tools@v1` 能力后，以 30 秒超时路由至对应运行时执行并返回输出 JSON 或文本。
 func (b *Broker) ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qualifiedName, inputJSON string) (string, error) {
-	pluginID, toolName, ok := ParseQualifiedToolName(qualifiedName)
+	res, err := b.ExecuteAIToolRich(ctx, contracts.PluginToolExecRequest{
+		WorkspaceRoot: workspaceRoot,
+		SessionID:     sessionID,
+		QualifiedName: qualifiedName,
+		InputJSON:     inputJSON,
+	})
+	return res.Output, err
+}
+
+// ExecuteAIToolRich 实现 [contracts.PluginToolRichRuntime]（design/0097）：
+//   - 复用上游签发的 execution_id（空时签发 ptexec_<16hex>），在调用前登记并在 defer 中无条件注销 activeToolExecs 票据；
+//   - 将 execution_id 透传至 CallToolRequest 供 builtin / grpc / wasm 三运行时实时上报进度；
+//   - 无论 CallToolResponse.ok 真假，均提取 timeline_card 并在持有 PluginSessionAuth 的插件边界完成全部受控动作权限、
+//     通配蓝图与 ui:navigate 作用域预校验裁剪，并保留 has_live_progress 标记。
+func (b *Broker) ExecuteAIToolRich(ctx context.Context, req contracts.PluginToolExecRequest) (contracts.PluginToolExecResult, error) {
+	pluginID, toolName, ok := ParseQualifiedToolName(req.QualifiedName)
 	if !ok {
-		return "", fmt.Errorf("invalid qualified plugin tool name %q", qualifiedName)
+		return contracts.PluginToolExecResult{}, fmt.Errorf("invalid qualified plugin tool name %q", req.QualifiedName)
 	}
-	dp, err := b.findPlugin(ctx, workspaceRoot, pluginID)
+	dp, err := b.findPlugin(ctx, req.WorkspaceRoot, pluginID)
 	if err != nil {
-		return "", err
+		return contracts.PluginToolExecResult{}, err
 	}
 	if err := b.requireExecutable(dp); err != nil {
-		return "", err
+		return contracts.PluginToolExecResult{}, err
 	}
 	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityAITools) {
-		return "", fmt.Errorf("plugin %q does not provide ai.tools@v1", pluginID)
+		return contracts.PluginToolExecResult{}, fmt.Errorf("plugin %q does not provide ai.tools@v1", pluginID)
 	}
 	if err := b.precompileWasmPlugin(ctx, dp); err != nil {
-		return "", err
+		return contracts.PluginToolExecResult{}, err
+	}
+
+	execID := strings.TrimSpace(req.ExecutionID)
+	if execID == "" {
+		execID = generatePluginToolExecID()
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, toolCallTimeout)
 	defer cancel()
 
-	pResp, err := b.dispatchCallTool(callCtx, dp, &pluginv1.CallToolRequest{
-		ToolName:      toolName,
-		InputJson:     inputJSON,
-		SessionId:     sessionID,
-		WorkspaceRoot: workspaceRoot,
-		Locale:        resolvePluginLocale(ctx, ""),
-	})
-	if err != nil {
-		return "", err
+	loc := resolvePluginLocale(callCtx, "")
+	callCtx = withOutgoingPluginLocale(i18n.WithLocale(callCtx, loc), loc)
+	auth := b.resolveAuthForCall(callCtx, dp, req.WorkspaceRoot, req.SessionID)
+	displayName := resolveLanguageNeutralPluginDisplayName(dp.manifest)
+
+	var defaultIcon string
+	for _, t := range dp.manifest.Tools {
+		if t.Name == toolName {
+			defaultIcon = nativetool.NormalizePluginTimelineIcon(t.TimelineIcon)
+			break
+		}
 	}
+
+	unregistered := false
+	unregister := func() bool {
+		if b.callback == nil || unregistered {
+			return false
+		}
+		unregistered = true
+		return b.callback.UnregisterActiveToolExec(execID)
+	}
+	if b.callback != nil {
+		b.callback.RegisterActiveToolExec(ActiveToolExecRegistration{
+			ExecutionID:       execID,
+			PluginID:          dp.manifest.ID,
+			PluginDisplayName: displayName,
+			WorkspaceRoot:     auth.WorkspaceRoot,
+			ToolName:          toolName,
+			CanonicalName:     req.QualifiedName,
+			SessionID:         strings.TrimSpace(req.SessionID),
+			TurnID:            strings.TrimSpace(req.TurnID),
+			DefaultIcon:       defaultIcon,
+		})
+		defer func() { _ = unregister() }()
+	}
+
+	pResp, err := b.dispatchCallToolWithAuth(callCtx, dp, auth, &pluginv1.CallToolRequest{
+		ToolName:      toolName,
+		InputJson:     req.InputJSON,
+		SessionId:     req.SessionID,
+		WorkspaceRoot: req.WorkspaceRoot,
+		Locale:        loc,
+		ExecutionId:   execID,
+	})
+	hasLiveProgress := unregister()
+	if err != nil {
+		return contracts.PluginToolExecResult{
+			HasLiveProgress: hasLiveProgress,
+		}, err
+	}
+
+	var timelineCard *corev1.PluginToolDetail
+	if rawCard := pResp.GetTimelineCard(); rawCard != nil {
+		timelineCard = b.convertTimelineCard(callCtx, dp, auth, toolName, displayName, rawCard, hasLiveProgress)
+	}
+
 	if !pResp.GetOk() {
+		if timelineCard != nil {
+			timelineCard.Tone = "destructive"
+		}
 		msg := pResp.GetErrorMessage()
 		if msg == "" {
 			msg = "plugin tool execution failed"
 		}
-		return "", errors.New(msg)
+		return contracts.PluginToolExecResult{
+			TimelineCard:    timelineCard,
+			HasLiveProgress: hasLiveProgress,
+		}, errors.New(msg)
 	}
-	if pResp.GetOutputJson() != "" {
-		return pResp.GetOutputJson(), nil
+
+	out := pResp.GetOutputJson()
+	if out == "" {
+		out = pResp.GetOutputText()
 	}
-	return pResp.GetOutputText(), nil
+	return contracts.PluginToolExecResult{
+		Output:          out,
+		TimelineCard:    timelineCard,
+		HasLiveProgress: hasLiveProgress,
+	}, nil
 }
 
 // ToolRequiresApproval 实现 [contracts.PluginToolApprovalChecker]，结合清单静态声明与内置插件动态读写判定，
@@ -581,6 +665,10 @@ func (b *Broker) dispatchCallTool(ctx context.Context, dp *discoveredPlugin, req
 	req.Locale = loc
 	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	return b.dispatchCallToolWithAuth(ctx, dp, auth, req)
+}
+
+func (b *Broker) dispatchCallToolWithAuth(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
 	if dp.builtinServer != nil {
 		return dp.builtinServer.CallTool(b.withBuiltinHost(ctx, auth), req)
 	}
@@ -602,6 +690,303 @@ func (b *Broker) dispatchCallTool(ctx context.Context, dp *discoveredPlugin, req
 	default:
 		return nil, fmt.Errorf("unsupported runtime kind %q", dp.manifest.Runtime.Kind)
 	}
+}
+
+func generatePluginToolExecID() string {
+	var raw [8]byte
+	_, _ = rand.Read(raw[:])
+	return "ptexec_" + hex.EncodeToString(raw[:])
+}
+
+// convertTimelineCard 将南向插件返回的 PluginTimelineCard 转换为北向 PluginToolDetail，
+// 在持有 PluginSessionAuth 的边界现场执行动作权限、通配蓝图与 ui:navigate 预校验裁剪（design/0097 §2.3）。
+func (b *Broker) convertTimelineCard(
+	ctx context.Context,
+	dp *discoveredPlugin,
+	auth *PluginSessionAuth,
+	toolName string,
+	displayName string,
+	card *pluginv1.PluginTimelineCard,
+	hasLiveProgress bool,
+) *corev1.PluginToolDetail {
+	if dp == nil || dp.manifest == nil || card == nil {
+		return nil
+	}
+	detail := &corev1.PluginToolDetail{
+		PluginId:          dp.manifest.ID,
+		PluginDisplayName: displayName,
+		ToolName:          toolName,
+		Title:             card.GetTitle(),
+		Subtitle:          card.GetSubtitle(),
+		Icon:              card.GetIcon(),
+		Tone:              card.GetTone(),
+		CompactSduiTitle:  card.GetCompactSduiTitle(),
+		CompactSduiJson:   nativetool.SanitizeCompactTimelineSdui(card.GetCompactSduiNodes()),
+		HasLiveProgress:   hasLiveProgress,
+		CardSchemaVersion: 1,
+	}
+
+	for _, badge := range card.GetBadges() {
+		if badge == nil {
+			continue
+		}
+		detail.Badges = append(detail.Badges, &corev1.PluginToolBadge{
+			Label: badge.GetLabel(),
+			Tone:  badge.GetTone(),
+		})
+	}
+	for _, field := range card.GetFields() {
+		if field == nil {
+			continue
+		}
+		detail.Fields = append(detail.Fields, &corev1.PluginToolField{
+			Label:     field.GetLabel(),
+			Value:     field.GetValue(),
+			Tone:      field.GetTone(),
+			Monospace: field.GetMonospace(),
+		})
+	}
+	for _, rawAct := range card.GetActions() {
+		if len(detail.Actions) >= nativetool.MaxPluginToolActions {
+			break
+		}
+		if validated, ok := validateTimelineCardAction(ctx, dp.manifest, auth, rawAct); ok {
+			detail.Actions = append(detail.Actions, validated)
+		}
+	}
+
+	nativetool.SanitizePluginToolDetail(detail)
+	return detail
+}
+
+func validateTimelineCardAction(
+	ctx context.Context,
+	m *Manifest,
+	auth *PluginSessionAuth,
+	raw *pluginv1.PluginTimelineAction,
+) (*corev1.PluginToolAction, bool) {
+	if m == nil || raw == nil {
+		return nil, false
+	}
+	label := strings.TrimSpace(raw.GetLabel())
+	if label == "" {
+		return nil, false
+	}
+	targetID := strings.TrimSpace(raw.GetTargetId())
+	if utf8.RuneCountInString(targetID) > 128 {
+		return nil, false
+	}
+	payloadJSON := strings.TrimSpace(raw.GetPayloadJson())
+
+	var kind corev1.PluginToolActionKind
+	switch strings.ToLower(strings.TrimSpace(raw.GetKind())) {
+	case "open_view":
+		if !m.HasProvidedAbility(pluginsdk.AbilityUIRightSide) || !matchManifestRegisteredView(m.RightSide, targetID) {
+			return nil, false
+		}
+		kind = corev1.PluginToolActionKind_PLUGIN_TOOL_ACTION_KIND_OPEN_VIEW
+
+	case "open_window":
+		if !m.HasProvidedAbility(pluginsdk.AbilityUIWindow) || m.FindWindowBlueprint(targetID) == nil {
+			return nil, false
+		}
+		kind = corev1.PluginToolActionKind_PLUGIN_TOOL_ACTION_KIND_OPEN_WINDOW
+
+	case "invoke_action":
+		if !m.HasProvidedAbility(pluginsdk.AbilityUISDUI) || targetID == "" {
+			return nil, false
+		}
+		kind = corev1.PluginToolActionKind_PLUGIN_TOOL_ACTION_KIND_INVOKE_ACTION
+
+	case "navigate_target":
+		canonicalPayload, ok := validateTimelineNavigateActionPayload(ctx, auth, payloadJSON)
+		if !ok {
+			return nil, false
+		}
+		kind = corev1.PluginToolActionKind_PLUGIN_TOOL_ACTION_KIND_NAVIGATE_TARGET
+		payloadJSON = canonicalPayload
+
+	default:
+		return nil, false
+	}
+
+	return &corev1.PluginToolAction{
+		Id:                   strings.TrimSpace(raw.GetId()),
+		Label:                label,
+		Icon:                 raw.GetIcon(),
+		Tone:                 raw.GetTone(),
+		Kind:                 kind,
+		TargetId:             targetID,
+		PayloadJson:          payloadJSON,
+		RequiresConfirmation: raw.GetRequiresConfirmation(),
+	}, true
+}
+
+// matchManifestRegisteredView 按 design/0097 §2.3 校验目标 view_id 是否命中清单 RightSide.Views 蓝图：
+// 支持精确匹配、末尾 `*` 通配前缀与 `{param}` 模板；空表且 Register==true 时仅放行 "main"。
+func matchManifestRegisteredView(rs *RightSideConfig, targetViewID string) bool {
+	if rs == nil || !rs.Register {
+		return false
+	}
+	target := strings.TrimSpace(targetViewID)
+	if target == "" {
+		return false
+	}
+	if len(rs.Views) == 0 {
+		return target == "main"
+	}
+	for _, v := range rs.Views {
+		if matchPluginRegisteredViewPattern(v.ViewID, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchPluginRegisteredViewPattern 匹配精确视图 ID、末尾 `*` 通配前缀（如 `pr-*`）与 `{param}` 模板（如 `pr-{owner}/{repo}#{number}`）。
+func matchPluginRegisteredViewPattern(pattern, target string) bool {
+	p := strings.TrimSpace(pattern)
+	t := strings.TrimSpace(target)
+	if p == "" || t == "" {
+		return false
+	}
+	if p == t {
+		return true
+	}
+	type patToken struct {
+		wildcard bool
+		literal  string
+	}
+	var tokens []patToken
+	for i := 0; i < len(p); {
+		switch p[i] {
+		case '*':
+			tokens = append(tokens, patToken{wildcard: true})
+			i++
+		case '{':
+			end := strings.IndexByte(p[i+1:], '}')
+			if end > 0 {
+				tokens = append(tokens, patToken{wildcard: true})
+				i += end + 2
+				continue
+			}
+			// 非闭合 '{' 视为普通字面量。
+			tokens = append(tokens, patToken{literal: "{"})
+			i++
+		default:
+			j := i
+			for j < len(p) && p[j] != '*' && p[j] != '{' {
+				j++
+			}
+			tokens = append(tokens, patToken{literal: p[i:j]})
+			i = j
+		}
+	}
+	failed := make([][]bool, len(tokens))
+	markFailed := func(ti, pos int) {
+		if failed[ti] == nil {
+			failed[ti] = make([]bool, len(t)+1)
+		}
+		failed[ti][pos] = true
+	}
+	var match func(ti, pos int) bool
+	match = func(ti, pos int) bool {
+		if ti == len(tokens) {
+			return pos == len(t)
+		}
+		if failed[ti] != nil && failed[ti][pos] {
+			return false
+		}
+		tok := tokens[ti]
+		if !tok.wildcard {
+			if !strings.HasPrefix(t[pos:], tok.literal) {
+				markFailed(ti, pos)
+				return false
+			}
+			if match(ti+1, pos+len(tok.literal)) {
+				return true
+			}
+			markFailed(ti, pos)
+			return false
+		}
+		// 通配符（* 或 {param}）须至少匹配 1 个字符，禁止空后缀放行如 "pr-"。
+		if ti == len(tokens)-1 {
+			if pos < len(t) {
+				return true
+			}
+			markFailed(ti, pos)
+			return false
+		}
+		for nextPos := pos + 1; nextPos <= len(t); nextPos++ {
+			if match(ti+1, nextPos) {
+				return true
+			}
+		}
+		markFailed(ti, pos)
+		return false
+	}
+	return match(0, 0)
+}
+
+func validateTimelineNavigateActionPayload(ctx context.Context, auth *PluginSessionAuth, rawPayloadJSON string) (string, bool) {
+	if auth == nil || strings.TrimSpace(rawPayloadJSON) == "" {
+		return "", false
+	}
+	var in struct {
+		Module           string `json:"module"`
+		MountID          string `json:"mountId"`
+		MountIDSnake     string `json:"mount_id"`
+		RelativePath     string `json:"relativePath"`
+		RelativePathSnak string `json:"relative_path"`
+		Line             uint32 `json:"line"`
+		Staged           bool   `json:"staged"`
+	}
+	if err := json.Unmarshal([]byte(rawPayloadJSON), &in); err != nil {
+		return "", false
+	}
+	mountID := strings.TrimSpace(in.MountID)
+	if mountID == "" {
+		mountID = strings.TrimSpace(in.MountIDSnake)
+	}
+	if mountID == "" {
+		resolved, err := auth.resolveMountID("")
+		if err != nil {
+			return "", false
+		}
+		mountID = resolved
+	}
+	relPath := strings.TrimSpace(in.RelativePath)
+	if relPath == "" {
+		relPath = strings.TrimSpace(in.RelativePathSnak)
+	}
+	validated, err := validateAndConvertNavigateTarget(ctx, auth, &pluginv1.PluginUiNavigateTarget{
+		Module:       in.Module,
+		MountId:      mountID,
+		RelativePath: relPath,
+		Line:         in.Line,
+		Staged:       in.Staged,
+	}, false)
+	if err != nil || validated == nil || strings.TrimSpace(validated.GetMountId()) == "" {
+		return "", false
+	}
+	canonical := struct {
+		Module       string `json:"module"`
+		MountID      string `json:"mountId"`
+		RelativePath string `json:"relativePath,omitempty"`
+		Line         uint32 `json:"line,omitempty"`
+		Staged       bool   `json:"staged,omitempty"`
+	}{
+		Module:       validated.GetModule(),
+		MountID:      validated.GetMountId(),
+		RelativePath: validated.GetRelativePath(),
+		Line:         validated.GetLine(),
+		Staged:       validated.GetStaged(),
+	}
+	b, err := json.Marshal(canonical)
+	if err != nil || len(b) > nativetool.MaxPluginActionPayloadBytes {
+		return "", false
+	}
+	return string(b), true
 }
 
 // parseArtifactViewID 解析形如 "artifact:<art_id>@v<ver>" 或 "artifact:<art_id>" 的产物视图标识。

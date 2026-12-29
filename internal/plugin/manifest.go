@@ -326,10 +326,11 @@ type ArtifactTypeViewerConfig struct {
 
 // ManifestI18n 描述插件清单按 BCP-47 语言标签提供的可选本地化展示文本覆盖（保持老格式 100% 兼容）。
 type ManifestI18n struct {
-	DisplayName    string            `json:"displayName,omitempty"`    // 可选：本地化展示名
-	Description    string            `json:"description,omitempty"`    // 可选：本地化功能简介
-	RightSideTitle string            `json:"rightSideTitle,omitempty"` // 可选：本地化右侧栏页签标题
-	Tools          map[string]string `json:"tools,omitempty"`          // 可选：按工具名映射的本地化工具描述
+	DisplayName        string            `json:"displayName,omitempty"`        // 可选：本地化展示名
+	Description        string            `json:"description,omitempty"`        // 可选：本地化功能简介
+	RightSideTitle     string            `json:"rightSideTitle,omitempty"`     // 可选：本地化右侧栏页签标题
+	Tools              map[string]string `json:"tools,omitempty"`              // 可选：按工具名映射的本地化工具描述
+	ToolTimelineTitles map[string]string `json:"toolTimelineTitles,omitempty"` // 可选：按工具名映射的本地化时间线预投影默认标题（design/0097）
 }
 
 // lookupI18n 按归一化 BCP-47 语言标签在 manifest.i18n 中查找匹配的本地化覆写块。
@@ -396,6 +397,19 @@ func (m *Manifest) LocalizedToolDescription(locale, toolName, fallback string) s
 		}
 	}
 	return fallback
+}
+
+// LocalizedToolTimelineTitle 返回按 locale 投影后的工具时间线预投影默认标题（未声明覆盖时回落 fallback，design/0097）。
+func (m *Manifest) LocalizedToolTimelineTitle(locale, toolName, fallback string) string {
+	if m == nil {
+		return strings.TrimSpace(fallback)
+	}
+	if entry, ok := m.lookupI18n(locale); ok && len(entry.ToolTimelineTitles) > 0 {
+		if title := strings.TrimSpace(entry.ToolTimelineTitles[toolName]); title != "" {
+			return title
+		}
+	}
+	return strings.TrimSpace(fallback)
 }
 
 // PluginMcpServerConfig 描述随插件绑定并交由宿主 ExternalMCPPool 托管的外部 MCP 服务器条目。
@@ -570,10 +584,12 @@ func (m *Manifest) FindWindowBlueprint(windowKey string) *PluginWindowBlueprint 
 
 // ToolConfig 声明由插件暴露给 AI 模型调用的单个静态工具契约。
 type ToolConfig struct {
-	Name             string          `json:"name"`                       // 工具原始名称（需匹配 ^[a-z][a-z0-9_-]{0,63}$）
-	Description      string          `json:"description"`                // 面向模型理解的工具用途描述
-	RequiresApproval bool            `json:"requiresApproval,omitempty"` // 标识模型调用前是否必须触发 HITL 审批
-	InputSchema      json.RawMessage `json:"inputSchema,omitempty"`      // 工具输入参数的 JSON Schema 原文
+	Name                 string          `json:"name"`                           // 工具原始名称（需匹配 ^[a-z][a-z0-9_-]{0,63}$）
+	Description          string          `json:"description"`                    // 面向模型理解的工具用途描述
+	RequiresApproval     bool            `json:"requiresApproval,omitempty"`     // 标识模型调用前是否必须触发 HITL 审批
+	InputSchema          json.RawMessage `json:"inputSchema,omitempty"`          // 工具输入参数的 JSON Schema 原文
+	TimelineDefaultTitle string          `json:"timelineDefaultTitle,omitempty"` // 可选时间线预投影默认标题（design/0097）
+	TimelineIcon         string          `json:"timelineIcon,omitempty"`         // 可选时间线预投影语义图标键（design/0097）
 }
 
 // ==============================
@@ -1125,10 +1141,13 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 		return err
 	}
 
-	for _, tool := range m.Tools {
+	for i := range m.Tools {
+		tool := &m.Tools[i]
 		if !toolNameRegex.MatchString(tool.Name) {
 			return fmt.Errorf("invalid tool name %q", tool.Name)
 		}
+		tool.TimelineDefaultTitle = strings.TrimSpace(tool.TimelineDefaultTitle)
+		tool.TimelineIcon = strings.TrimSpace(tool.TimelineIcon)
 	}
 	return nil
 }

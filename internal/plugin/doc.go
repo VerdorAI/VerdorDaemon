@@ -17,8 +17,8 @@
 //   - [GrantManager]：安全授权管理器（由 [NewGrantManager] 构造），借助持久化存储或内存回退
 //     依据 Default-Deny 与清单哈希锁定策略执行 [GrantManager.Evaluate] 并输出 [TrustEvaluation]；
 //   - [HostCallbackHub]：宿主机能力反向代理（由 [NewHostCallbackHub] 构造），在本地 UDS
-//     上为 gRPC 子进程提供带随机令牌鉴权的 60 项全 Unary HostCallbackService RPC，
-//     并与 [WasmRuntime]（60 项 `"verdor"` 模块 Host Functions）及 `inProcessHostCallbackClient`
+//     上为 gRPC 子进程提供带随机令牌鉴权的 61 项全 Unary HostCallbackService RPC，
+//     并与 [WasmRuntime]（61 项 `"verdor"` 模块 Host Functions）及 `inProcessHostCallbackClient`
 //     复用同一套 `*ForAuth` 权限检查实现；
 //   - [SystemGHCLIAuthProvider]：宿主内部专用于 `verdor-github`（须获授 `secret:github_token` 与 `auth:account`）的
 //     本机 `gh` 登录态只读探测回落实现（非对外开放 Ability，绝不向第三方插件暴露命令执行）；

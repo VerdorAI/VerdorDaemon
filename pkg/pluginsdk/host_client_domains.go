@@ -3,8 +3,11 @@ package pluginsdk
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // ==============================
@@ -46,6 +49,27 @@ func (c *HostClient) Auth() *AuthClient { return &AuthClient{host: c} }
 
 // Window 返回 `host.window@v1` 独立自由面板与悬浮挂件窗口动态生命周期领域客户端。
 func (c *HostClient) Window() *WindowClient { return &WindowClient{host: c} }
+
+// ReportToolProgress 在活跃 CallTool 执行窗口内向当前会话推送结构化实时进度与子步骤轨迹（design/0097）。
+//
+// 对 nil 接收器、未连接桩、空 execution_id 或旧宿主返回的 codes.Unimplemented 均以非致命方式静默降级，
+// 返回 Accepted=false 且 err=nil，保障旧宿主与离线单测环境下工具主业务结果不受影响。
+func (c *HostClient) ReportToolProgress(ctx context.Context, req *pluginv1.ReportToolProgressRequest) (*pluginv1.ReportToolProgressResponse, error) {
+	if c == nil || c.client == nil || req == nil || strings.TrimSpace(req.GetExecutionId()) == "" {
+		return &pluginv1.ReportToolProgressResponse{Accepted: false}, nil
+	}
+	resp, err := c.client.ReportToolProgress(c.withToken(ctx), req)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return &pluginv1.ReportToolProgressResponse{Accepted: false}, nil
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return &pluginv1.ReportToolProgressResponse{Accepted: false}, nil
+	}
+	return resp, nil
+}
 
 // ==============================
 // StorageClient（host.storage@v1）

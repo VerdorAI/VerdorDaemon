@@ -11,7 +11,10 @@ import (
 	"testing"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
+	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
 
 // TestReferenceDualModePluginsEndToEnd 编译两款参考示例插件（demo-grpc-plugin 与 demo-wasm-plugin），
@@ -190,4 +193,70 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 	if err != nil || !cardWasm.Ok || cardWasm.PluginId != "demo-wasm-plugin" || !strings.Contains(cardWasm.Card.Title, "99") {
 		t.Fatalf("demo-wasm-plugin LinkCard failed: %+v err=%v", cardWasm, err)
 	}
+
+	// --- 验证三运行时（builtin / grpc / wasm）经 ExecuteAIToolRich 一致执行（design/0097） ---
+	progressSpy := &spyToolProgressPublisher{subscribers: true}
+	broker.CallbackHub().SetToolProgressPublisher(progressSpy)
+	builtinEnabled := true
+	builtinManifest := &Manifest{
+		SchemaVersion: 1,
+		ID:            "verdor-ref-builtin",
+		DisplayName:   "RefBuiltin",
+		Version:       "0.1.0",
+		Runtime:       RuntimeConfig{Kind: "builtin"},
+		Builtin:       &BuiltinManifestConfig{Stage: BuiltinStageStable, DefaultEnabled: &builtinEnabled},
+		Abilities:     AbilitiesConfig{Provides: []string{pluginsdk.AbilityAITools}},
+		Tools:         []ToolConfig{{Name: "ping", Description: "ping", TimelineDefaultTitle: "内置探针", TimelineIcon: "sparkles"}},
+	}
+	if err := broker.RegisterBuiltin(BuiltinPluginEntry{
+		Manifest: builtinManifest,
+		Server:   &refBuiltinProgressServer{},
+	}); err != nil {
+		t.Fatalf("RegisterBuiltin failed: %v", err)
+	}
+
+	bRes, err := broker.ExecuteAIToolRich(ctx, contracts.PluginToolExecRequest{
+		SessionID: "sess-e2e", TurnID: "turn-e2e", ExecutionID: "nt_ref_builtin",
+		QualifiedName: "plugin__verdor-ref-builtin__ping", InputJSON: `{}`,
+	})
+	if err != nil || !bRes.HasLiveProgress || bRes.TimelineCard == nil || bRes.TimelineCard.GetTitle() != "内置卡片" || len(progressSpy.frames) != 1 {
+		t.Fatalf("builtin ExecuteAIToolRich failed: res=%+v err=%v frames=%d", bRes, err, len(progressSpy.frames))
+	}
+	gRes, err := broker.ExecuteAIToolRich(ctx, contracts.PluginToolExecRequest{
+		SessionID: "sess-e2e", ExecutionID: "nt_ref_grpc",
+		QualifiedName: "plugin__demo-grpc-plugin__list_tasks", InputJSON: `{}`,
+	})
+	if err != nil || !strings.Contains(gRes.Output, "TASK-") {
+		t.Fatalf("grpc ExecuteAIToolRich failed: res=%+v err=%v", gRes, err)
+	}
+	wRes, err := broker.ExecuteAIToolRich(ctx, contracts.PluginToolExecRequest{
+		SessionID: "sess-e2e", ExecutionID: "nt_ref_wasm",
+		QualifiedName: "plugin__demo-wasm-plugin__summarize_text", InputJSON: `{"text":"one two"}`,
+	})
+	if err != nil || !strings.Contains(wRes.Output, `"words":2`) {
+		t.Fatalf("wasm ExecuteAIToolRich failed: res=%+v err=%v", wRes, err)
+	}
+}
+
+type refBuiltinProgressServer struct {
+	pluginv1.UnimplementedVerdorPluginServiceServer
+}
+
+func (*refBuiltinProgressServer) CallTool(ctx context.Context, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
+	if host := pluginsdk.HostClientFromContext(ctx); host != nil {
+		_, _ = host.ReportToolProgress(ctx, &pluginv1.ReportToolProgressRequest{
+			ExecutionId: req.GetExecutionId(),
+			Headline:    "内置进度",
+			Icon:        "sparkles",
+		})
+	}
+	return &pluginv1.CallToolResponse{
+		Ok:         true,
+		OutputJson: `{"pong":true}`,
+		TimelineCard: &pluginv1.PluginTimelineCard{
+			Title: "内置卡片",
+			Icon:  "sparkles",
+			Tone:  "done",
+		},
+	}, nil
 }

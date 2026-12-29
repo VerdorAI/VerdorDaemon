@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // ==============================
@@ -164,13 +166,15 @@ func (a *DaemonMCPToolAdapter) ListTools(ctx context.Context, sessionID string) 
 				schema = `{"type":"object","properties":{}}`
 			}
 			defs = append(defs, contracts.MCPToolDefinition{
-				Name:             qName,
-				Description:      pt.Description,
-				InputSchemaJSON:  schema,
-				RequiresApproval: pt.RequiresApproval,
-				Source:           "plugin",
-				SourceID:         pt.PluginID,
-				DisplayName:      pt.PluginDisplayName,
+				Name:                 qName,
+				Description:          pt.Description,
+				InputSchemaJSON:      schema,
+				RequiresApproval:     pt.RequiresApproval,
+				Source:               "plugin",
+				SourceID:             pt.PluginID,
+				DisplayName:          pt.PluginDisplayName,
+				TimelineDefaultTitle: pt.TimelineDefaultTitle,
+				TimelineIcon:         pt.TimelineIcon,
 			})
 		}
 	}
@@ -332,17 +336,22 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 		if err != nil {
 			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 		}
-		out, projSpec, err := a.pool.executePluginToolWithPolicy(ctx, workspaceRoot, sessionID, toolName, req.ArgumentsJSON)
+		execRes, projSpec, userDenied, err := a.pool.executePluginToolWithPolicy(ctx, workspaceRoot, sessionID, toolName, req.ArgumentsJSON)
 		if err != nil {
-			msg := out
+			msg := execRes.Output
 			if strings.TrimSpace(msg) == "" {
 				msg = err.Error()
 			}
-			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
+			canceled := isPluginToolCanceled(ctx, err)
+			return contracts.MCPToolCallResult{
+				Content:          msg,
+				IsError:          true,
+				NativeProjection: buildPluginToolProjection(toolName, projSpec, execRes, true, userDenied, canceled),
+			}, err
 		}
 		return contracts.MCPToolCallResult{
-			Content:          out,
-			NativeProjection: buildPluginToolProjection(toolName, projSpec),
+			Content:          execRes.Output,
+			NativeProjection: buildPluginToolProjection(toolName, projSpec, execRes, false, false, false),
 		}, nil
 	}
 
@@ -350,8 +359,9 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 	return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 }
 
-// executePluginToolWithPolicy 是插件 AI 工具的单一权威审批与执行入口（供外部 MCP 网关与内生 Bamboo 共同复用，BUG 0193）：
+// executePluginToolWithPolicy 是插件 AI 工具的单一权威审批与执行入口（供外部 MCP 网关与内生 Bamboo 共同复用，BUG 0193 · design/0097）：
 //   - 先解析工具清单与动态审批评估器（PluginToolApprovalChecker）确定 needsApproval；
+//   - 自动提取上游 execution_id 与活跃 SessionActor.ActiveTurnID() 作为 turnID；
 //   - 需要审批时：空 sessionID Fail-Closed 拒绝；YOLO 模式记录审计日志后放行；普通模式走 ApprovalBroker 人工审批。
 func (p *DaemonCorePool) executePluginToolWithPolicy(
 	ctx context.Context,
@@ -359,17 +369,33 @@ func (p *DaemonCorePool) executePluginToolWithPolicy(
 	sessionID string,
 	toolName string,
 	inputJSON string,
-) (string, contracts.PluginToolSpec, error) {
+) (contracts.PluginToolExecResult, contracts.PluginToolSpec, bool, error) {
+	return p.executePluginToolWithPolicyRich(ctx, contracts.PluginToolExecRequest{
+		WorkspaceRoot: workspaceRoot,
+		SessionID:     sessionID,
+		QualifiedName: toolName,
+		InputJSON:     inputJSON,
+	})
+}
+
+func (p *DaemonCorePool) executePluginToolWithPolicyRich(
+	ctx context.Context,
+	req contracts.PluginToolExecRequest,
+) (contracts.PluginToolExecResult, contracts.PluginToolSpec, bool, error) {
 	if p == nil {
-		return "", contracts.PluginToolSpec{}, fmt.Errorf("%w: daemon pool unavailable", contracts.ErrPreconditionFailed)
+		return contracts.PluginToolExecResult{}, contracts.PluginToolSpec{}, false, fmt.Errorf("%w: daemon pool unavailable", contracts.ErrPreconditionFailed)
 	}
 	pluginRT := p.pluginRuntime()
 	if pluginRT == nil {
-		return "", contracts.PluginToolSpec{}, fmt.Errorf("%w: plugin runtime unavailable", contracts.ErrPreconditionFailed)
+		return contracts.PluginToolExecResult{}, contracts.PluginToolSpec{}, false, fmt.Errorf("%w: plugin runtime unavailable", contracts.ErrPreconditionFailed)
 	}
+	toolName := strings.TrimSpace(req.QualifiedName)
+	workspaceRoot := req.WorkspaceRoot
+	inputJSON := req.InputJSON
+
 	pluginTools, listErr := pluginRT.ListAITools(ctx, workspaceRoot)
 	if listErr != nil {
-		return "", contracts.PluginToolSpec{}, listErr
+		return contracts.PluginToolExecResult{}, contracts.PluginToolSpec{}, false, listErr
 	}
 	var matched *contracts.PluginToolSpec
 	for i := range pluginTools {
@@ -380,7 +406,7 @@ func (p *DaemonCorePool) executePluginToolWithPolicy(
 		}
 	}
 	if matched == nil {
-		return "", contracts.PluginToolSpec{}, fmt.Errorf("%w: plugin tool %q is not authorized or not found", contracts.ErrNotFound, toolName)
+		return contracts.PluginToolExecResult{}, contracts.PluginToolSpec{}, false, fmt.Errorf("%w: plugin tool %q is not authorized or not found", contracts.ErrNotFound, toolName)
 	}
 
 	needsApproval := matched.RequiresApproval
@@ -390,33 +416,82 @@ func (p *DaemonCorePool) executePluginToolWithPolicy(
 		}
 	}
 
-	sid := strings.TrimSpace(sessionID)
+	sid := strings.TrimSpace(req.SessionID)
+	execID := strings.TrimSpace(req.ExecutionID)
+	if execID == "" {
+		if h := contracts.NativeToolExecutionHandleFromContext(ctx); h != nil {
+			execID = strings.TrimSpace(h.ExecutionID())
+		}
+	}
+	turnID := strings.TrimSpace(req.TurnID)
+	if turnID == "" {
+		if auth, ok := contracts.MCPCallAuthFromContext(ctx); ok && strings.TrimSpace(auth.TurnID) != "" {
+			turnID = strings.TrimSpace(auth.TurnID)
+		}
+	}
+	if turnID == "" && sid != "" {
+		p.mu.RLock()
+		actor := p.actors[sid]
+		p.mu.RUnlock()
+		if actor != nil {
+			turnID = strings.TrimSpace(actor.ActiveTurnID())
+		}
+	}
+
+	execReq := contracts.PluginToolExecRequest{
+		WorkspaceRoot: workspaceRoot,
+		SessionID:     sid,
+		TurnID:        turnID,
+		ExecutionID:   execID,
+		QualifiedName: toolName,
+		InputJSON:     inputJSON,
+	}
+
+	if ctx != nil && ctx.Err() != nil {
+		projSpec := *matched
+		projSpec.RequiresApproval = needsApproval
+		return contracts.PluginToolExecResult{}, projSpec, false, mapDomainError(ctx.Err())
+	}
+
 	var (
-		out string
-		err error
+		res        contracts.PluginToolExecResult
+		userDenied bool
+		err        error
 	)
 	if needsApproval {
 		if sid == "" {
-			return "", *matched, fmt.Errorf("%w: authenticated session_id is required for approval-gated plugin tool %q", contracts.ErrInvalidArgument, toolName)
+			return contracts.PluginToolExecResult{}, *matched, false, fmt.Errorf("%w: authenticated session_id is required for approval-gated plugin tool %q", contracts.ErrInvalidArgument, toolName)
 		}
 		if !p.isSessionYOLOPermissionMode(ctx, sid) {
 			effectiveSpec := *matched
 			effectiveSpec.RequiresApproval = true
-			out, err = p.executePluginToolWithApproval(ctx, sid, workspaceRoot, effectiveSpec, inputJSON)
+			res, userDenied, err = p.executePluginToolWithApproval(ctx, sid, turnID, execID, workspaceRoot, effectiveSpec, inputJSON)
 		} else {
 			slog.Info("plugin tool auto-approved in YOLO permission mode",
 				"session_id", sid,
 				"tool_name", toolName,
 			)
-			out, err = pluginRT.ExecuteAITool(ctx, workspaceRoot, sid, toolName, inputJSON)
+			res, err = invokePluginToolRuntime(ctx, pluginRT, execReq)
 		}
 	} else {
-		out, err = pluginRT.ExecuteAITool(ctx, workspaceRoot, sid, toolName, inputJSON)
+		res, err = invokePluginToolRuntime(ctx, pluginRT, execReq)
 	}
 
 	projSpec := *matched
 	projSpec.RequiresApproval = needsApproval
-	return out, projSpec, err
+	return res, projSpec, userDenied, err
+}
+
+func invokePluginToolRuntime(
+	ctx context.Context,
+	pluginRT contracts.PluginToolRuntime,
+	req contracts.PluginToolExecRequest,
+) (contracts.PluginToolExecResult, error) {
+	if richRT, ok := pluginRT.(contracts.PluginToolRichRuntime); ok {
+		return richRT.ExecuteAIToolRich(ctx, req)
+	}
+	out, err := pluginRT.ExecuteAITool(ctx, req.WorkspaceRoot, req.SessionID, req.QualifiedName, req.InputJSON)
+	return contracts.PluginToolExecResult{Output: out}, err
 }
 
 // AuthorizeExternalMCPTool 为经 MCP Bridge 触发的托管外部 MCP 工具调用执行权限判定与审批闭环。
@@ -681,17 +756,18 @@ func (p *DaemonCorePool) AuthorizeBrowserTool(
 // ==============================
 
 type pendingPluginToolApproval struct {
-	approvalID    string
-	sessionID     string
-	workspaceRoot string
-	spec          contracts.PluginToolSpec
-	inputJSON     string
-	resultCh      chan pluginToolApprovalResult
+	approvalID string
+	sessionID  string
+	spec       contracts.PluginToolSpec
+	execHandle contracts.NativeToolExecutionHandle
+	resultCh   chan pluginToolApprovalResult
 }
 
 type pluginToolApprovalResult struct {
-	output string
-	err    error
+	approved bool
+	result   contracts.PluginToolExecResult
+	denied   bool
+	err      error
 }
 
 type pendingExternalMCPApproval struct {
@@ -757,12 +833,20 @@ func (p *DaemonCorePool) resolveExternalToolApproval(
 func (p *DaemonCorePool) executePluginToolWithApproval(
 	ctx context.Context,
 	sessionID string,
+	turnID string,
+	executionID string,
 	workspaceRoot string,
 	spec contracts.PluginToolSpec,
 	inputJSON string,
-) (string, error) {
+) (contracts.PluginToolExecResult, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return contracts.PluginToolExecResult{}, false, mapDomainError(err)
+	}
+	if p.approvals == nil {
+		return contracts.PluginToolExecResult{}, false, status.Error(codes.FailedPrecondition, "approval broker unavailable")
 	}
 	qualifiedName := normalizePluginToolQualifiedName(spec)
 	toolCallID := "tc_plg_" + uuid.NewString()
@@ -776,6 +860,7 @@ func (p *DaemonCorePool) executePluginToolWithApproval(
 	rec := &contracts.ApprovalRecord{
 		ApprovalID:      approvalID,
 		SessionID:       sessionID,
+		TurnID:          turnID,
 		ToolCallID:      toolCallID,
 		ToolName:        qualifiedName,
 		InputJSON:       inputJSON,
@@ -788,22 +873,20 @@ func (p *DaemonCorePool) executePluginToolWithApproval(
 	p.mu.RLock()
 	actor := p.actors[sessionID]
 	p.mu.RUnlock()
-	if actor != nil {
+	if actor != nil && strings.TrimSpace(rec.TurnID) == "" {
 		rec.TurnID = actor.ActiveTurnID()
 	}
 	execHandle := attachNativeExecutionToApproval(ctx, rec)
-
-	pending := &pendingPluginToolApproval{
-		approvalID:    approvalID,
-		sessionID:     sessionID,
-		workspaceRoot: workspaceRoot,
-		spec:          spec,
-		inputJSON:     inputJSON,
-		resultCh:      make(chan pluginToolApprovalResult, 1),
+	if strings.TrimSpace(executionID) == "" && execHandle != nil {
+		executionID = strings.TrimSpace(execHandle.ExecutionID())
 	}
 
-	if p.approvals == nil {
-		return "", status.Error(codes.FailedPrecondition, "approval broker unavailable")
+	pending := &pendingPluginToolApproval{
+		approvalID: approvalID,
+		sessionID:  sessionID,
+		spec:       spec,
+		execHandle: execHandle,
+		resultCh:   make(chan pluginToolApprovalResult, 1),
 	}
 
 	p.externalApprovals.RegisterWithYOLOPolicy(
@@ -829,32 +912,54 @@ func (p *DaemonCorePool) executePluginToolWithApproval(
 		Summary:    summary,
 	})
 	if regErr != nil {
-		notifyNativeExecutionApprovalOutcome(execHandle, false)
+		if !isPluginToolCanceled(ctx, regErr) {
+			notifyNativeExecutionApprovalOutcome(execHandle, false)
+		}
 		p.externalApprovals.Remove(approvalID)
-		return "", mapDomainError(regErr)
+		return contracts.PluginToolExecResult{}, false, mapDomainError(regErr)
 	}
 
 	select {
 	case res := <-pending.resultCh:
-		notifyNativeExecutionApprovalOutcome(execHandle, res.err == nil)
-		return res.output, res.err
+		if !res.approved {
+			return res.result, res.denied, res.err
+		}
+		if err := ctx.Err(); err != nil {
+			return contracts.PluginToolExecResult{}, false, mapDomainError(err)
+		}
+		// 用户批准后在原调用协程内先切入 RUNNING，再使用原调用方 ctx（保留取消链与 i18n Locale）
+		// 执行插件工具，绝不占用 SessionActor 单线程审批 worker（design/0097）。
+		notifyNativeExecutionApprovalOutcome(execHandle, true)
+		pluginRT := p.pluginRuntime()
+		if pluginRT == nil {
+			return contracts.PluginToolExecResult{}, false, status.Error(codes.FailedPrecondition, "plugin runtime unavailable")
+		}
+		execRes, execErr := invokePluginToolRuntime(ctx, pluginRT, contracts.PluginToolExecRequest{
+			WorkspaceRoot: workspaceRoot,
+			SessionID:     sessionID,
+			TurnID:        strings.TrimSpace(rec.TurnID),
+			ExecutionID:   strings.TrimSpace(executionID),
+			QualifiedName: qualifiedName,
+			InputJSON:     inputJSON,
+		})
+		return execRes, false, execErr
 	case <-ctx.Done():
-		notifyNativeExecutionApprovalOutcome(execHandle, false)
 		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(sessionID, approvalID, "plugin tool request canceled")
 		}
-		return "", mapDomainError(ctx.Err())
+		return contracts.PluginToolExecResult{}, false, mapDomainError(ctx.Err())
 	}
 }
 
 func (p *DaemonCorePool) resolvePluginToolApprovalEntry(
-	ctx context.Context,
+	_ context.Context,
 	pending *pendingPluginToolApproval,
 	decision contracts.ApprovalDecision,
 ) error {
 	qualifiedName := normalizePluginToolQualifiedName(pending.spec)
 	if decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW &&
 		decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS {
+		notifyNativeExecutionApprovalOutcome(pending.execHandle, false)
 		msg := fmt.Sprintf("plugin tool %s denied by user", qualifiedName)
 		if strings.TrimSpace(decision.Reason) != "" {
 			msg = fmt.Sprintf("%s: %s", msg, strings.TrimSpace(decision.Reason))
@@ -865,26 +970,14 @@ func (p *DaemonCorePool) resolvePluginToolApprovalEntry(
 			"message":  msg,
 		})
 		pending.resultCh <- pluginToolApprovalResult{
-			output: string(outBytes),
+			result: contracts.PluginToolExecResult{Output: string(outBytes)},
+			denied: true,
 			err:    status.Error(codes.PermissionDenied, msg),
 		}
 		return nil
 	}
 
-	pluginRT := p.pluginRuntime()
-	if pluginRT == nil {
-		err := status.Error(codes.FailedPrecondition, "plugin runtime unavailable")
-		pending.resultCh <- pluginToolApprovalResult{err: err}
-		return err
-	}
-
-	out, execErr := pluginRT.ExecuteAITool(ctx, pending.workspaceRoot, pending.sessionID, qualifiedName, pending.inputJSON)
-	if execErr != nil {
-		mapped := mapDomainError(execErr)
-		pending.resultCh <- pluginToolApprovalResult{output: out, err: mapped}
-		return mapped
-	}
-	pending.resultCh <- pluginToolApprovalResult{output: out}
+	pending.resultCh <- pluginToolApprovalResult{approved: true}
 	return nil
 }
 
@@ -1135,9 +1228,45 @@ func buildSubsessionProjection(canonicalName, action, argsJSON, outputJSON strin
 	})
 }
 
-func buildPluginToolProjection(qualifiedName string, spec contracts.PluginToolSpec) *corev1.ToolInvocationMeta {
+func isPluginToolCanceled(ctx context.Context, err error) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		status.Code(err) == codes.Canceled ||
+		status.Code(err) == codes.DeadlineExceeded
+}
+
+func buildPluginToolProjection(
+	qualifiedName string,
+	spec contracts.PluginToolSpec,
+	execRes contracts.PluginToolExecResult,
+	failed bool,
+	denied bool,
+	canceled bool,
+) *corev1.ToolInvocationMeta {
+	var detail *corev1.PluginToolDetail
+	if execRes.TimelineCard != nil {
+		if cloned, ok := proto.Clone(execRes.TimelineCard).(*corev1.PluginToolDetail); ok && cloned != nil {
+			detail = cloned
+		}
+	}
+	if detail == nil {
+		detail = &corev1.PluginToolDetail{}
+	}
+
 	pid := strings.TrimSpace(spec.PluginID)
+	if pid == "" {
+		pid = strings.TrimSpace(detail.PluginId)
+	}
 	tname := strings.TrimSpace(spec.ToolName)
+	if tname == "" {
+		tname = strings.TrimSpace(detail.ToolName)
+	}
 	if pid == "" || tname == "" {
 		u := nativetool.Unwrap(qualifiedName, "")
 		if pid == "" {
@@ -1147,18 +1276,46 @@ func buildPluginToolProjection(qualifiedName string, spec contracts.PluginToolSp
 			tname = u.PluginToolName
 		}
 	}
+	displayName := strings.TrimSpace(detail.PluginDisplayName)
+	if displayName == "" {
+		displayName = strings.TrimSpace(spec.PluginDisplayName)
+	}
+	if displayName == "" {
+		displayName = pid
+	}
+
+	detail.PluginId = pid
+	detail.PluginDisplayName = displayName
+	detail.ToolName = tname
+	detail.RequiresApproval = spec.RequiresApproval || detail.RequiresApproval
+	if strings.TrimSpace(detail.Title) == "" && strings.TrimSpace(spec.TimelineDefaultTitle) != "" {
+		detail.Title = strings.TrimSpace(spec.TimelineDefaultTitle)
+	}
+	if strings.TrimSpace(detail.Icon) == "" && strings.TrimSpace(spec.TimelineIcon) != "" {
+		detail.Icon = strings.TrimSpace(spec.TimelineIcon)
+	}
+	detail.HasLiveProgress = detail.HasLiveProgress || execRes.HasLiveProgress
+
+	phase := corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED
+	switch {
+	case denied:
+		phase = corev1.NativeToolPhase_NATIVE_TOOL_PHASE_DENIED
+	case canceled:
+		phase = corev1.NativeToolPhase_NATIVE_TOOL_PHASE_CANCELLED
+	case failed:
+		// 无论插件是否返回 timeline_card，执行失败或 ok=false 时宿主均强制锁定 FAILED 与 destructive 色阶，杜绝失败伪装成功（design/0097）。
+		phase = corev1.NativeToolPhase_NATIVE_TOOL_PHASE_FAILED
+		detail.Tone = "destructive"
+	}
+
 	return nativetool.SanitizeAndBoundMeta(&corev1.ToolInvocationMeta{
 		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_PLUGIN,
 		CanonicalName: qualifiedName,
 		ServerId:      pid,
 		NativeAction:  tname,
-		Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+		Phase:         phase,
 		Detail: &corev1.ToolInvocationMeta_Plugin{
-			Plugin: &corev1.PluginToolDetail{
-				PluginId:         pid,
-				ToolName:         tname,
-				RequiresApproval: spec.RequiresApproval,
-			},
+			Plugin: detail,
 		},
 	})
 }

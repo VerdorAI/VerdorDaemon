@@ -12,7 +12,7 @@ import (
 // 进程内零网络宿主回调直通适配器
 // ==============================
 
-// 编译期守卫：严禁匿名嵌入 HostCallbackServiceClient，强制确保 60 个开放 RPC 零漏接。
+// 编译期守卫：严禁匿名嵌入 HostCallbackServiceClient，强制确保 61 个开放 RPC 零漏接。
 var _ pluginv1.HostCallbackServiceClient = (*inProcessHostCallbackClient)(nil)
 
 // inProcessHostCallbackClient 将进程内官方内置插件的 HostCallbackService 请求
@@ -331,4 +331,9 @@ func (c *inProcessHostCallbackClient) ClosePluginWindow(ctx context.Context, in 
 // ListPluginWindows 直通转发至 [HostCallbackHub.ListPluginWindowsForAuth]。
 func (c *inProcessHostCallbackClient) ListPluginWindows(ctx context.Context, in *pluginv1.ListPluginWindowsRequest, _ ...grpc.CallOption) (*pluginv1.ListPluginWindowsResponse, error) {
 	return c.hub.ListPluginWindowsForAuth(ctx, c.auth, in)
+}
+
+// ReportToolProgress 直通转发至 [HostCallbackHub.ReportToolProgressForAuth]。
+func (c *inProcessHostCallbackClient) ReportToolProgress(ctx context.Context, in *pluginv1.ReportToolProgressRequest, _ ...grpc.CallOption) (*pluginv1.ReportToolProgressResponse, error) {
+	return c.hub.ReportToolProgressForAuth(ctx, c.auth, in)
 }

@@ -42,6 +42,7 @@ type mockHostClient struct {
 	compareResp        *pluginv1.CompareGitRefsResponse
 	httpHandler        func(req *pluginv1.HttpFetchRequest) *pluginv1.HttpFetchResponse
 	uiEffects          []*pluginv1.EmitUiEffectRequest
+	progressReports    []*pluginv1.ReportToolProgressRequest
 	subscribed         []string
 	prTemplate         string
 	loggedEvents       []string
@@ -245,6 +246,13 @@ func (m *mockHostClient) UpdateEventSubscription(_ context.Context, in *pluginv1
 	defer m.mu.Unlock()
 	m.subscribed = append([]string(nil), in.GetDomains()...)
 	return &pluginv1.UpdateEventSubscriptionResponse{Ok: true, ActiveDomains: in.GetDomains()}, nil
+}
+
+func (m *mockHostClient) ReportToolProgress(_ context.Context, in *pluginv1.ReportToolProgressRequest, _ ...grpc.CallOption) (*pluginv1.ReportToolProgressResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.progressReports = append(m.progressReports, in)
+	return &pluginv1.ReportToolProgressResponse{Accepted: true, DeliveredSubscribers: 1}, nil
 }
 
 func newTestMockHost(token string) *mockHostClient {

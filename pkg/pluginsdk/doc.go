@@ -59,18 +59,18 @@
 // VerdorDaemon 启动子进程时注入 [EnvProtocolVersion]、[EnvDataDir]、[EnvSocketDir] 与 [EnvTransport]，
 // 并通过 [ParseHandshakeLine] 解析首行握手串。当前协议版本常量 [ProtocolVersion] 为 1。
 //
-// # 宿主回调（60 RPC）、12 领域子客户端与 Token 鉴权
+// # 宿主回调（61 RPC）、12 领域子客户端与 Token 鉴权
 //
 // 当 [Server.Handshake] 收到非空宿主回调端点时，[Server] 自动调用 [DialHostCallback] 建立反向
 // [HostClient]，并在每次出站 RPC 的 gRPC metadata 中自动附加键名为 [MetadataPluginToken] 的会话令牌；
 // 进程内调用链亦可通过 [WithCallHostClient] 与 [HostClientFromContext] 按次注入并发隔离的 [HostClient]。
 //
-// [HostClient] 提供 5 个基础回调方法（[HostClient.HttpFetch]、[HostClient.GetSecret]、[HostClient.GetSetting]、
-// [HostClient.EmitUiEffect]、[HostClient.SendSessionPrompt]）及 12 个强类型领域子客户端访问器：
+// [HostClient] 提供 6 个基础/通用回调方法（[HostClient.HttpFetch]、[HostClient.GetSecret]、[HostClient.GetSetting]、
+// [HostClient.EmitUiEffect]、[HostClient.SendSessionPrompt]、[HostClient.ReportToolProgress]）及 12 个强类型领域子客户端访问器：
 // [HostClient.Storage]、[HostClient.Session]、[HostClient.Delivery]、[HostClient.Workspace]、
 // [HostClient.Git]、[HostClient.Project]、[HostClient.Usage]、[HostClient.Catalog]、
 // [HostClient.Events]、[HostClient.Artifact]、[HostClient.Auth] 与 [HostClient.Window]，
-// 完整覆盖 [pluginv1.HostCallbackServiceClient] 全部 60 个全 Unary RPC。
+// 完整覆盖 [pluginv1.HostCallbackServiceClient] 全部 61 个全 Unary RPC。
 // 注意：[HostClient.GetSecret] 与 [HostClient.Auth] 读写本插件隔离目录中 0600 权限保护的常规 JSON 文件（拒符号链接），
 // 并非密文加密存储；单元测试可直接通过 [NewHostClient] 包装自定义桩实现。
 //

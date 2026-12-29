@@ -28,6 +28,7 @@ const (
 	CallbackTopic_CALLBACK_TOPIC_UNSPECIFIED            CallbackTopic = 0
 	CallbackTopic_CALLBACK_TOPIC_TOOL_EDIT_PROGRESS     CallbackTopic = 1
 	CallbackTopic_CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED CallbackTopic = 2
+	CallbackTopic_CALLBACK_TOPIC_PLUGIN_TOOL_PROGRESS   CallbackTopic = 3
 )
 
 // Enum value maps for CallbackTopic.
@@ -36,11 +37,13 @@ var (
 		0: "CALLBACK_TOPIC_UNSPECIFIED",
 		1: "CALLBACK_TOPIC_TOOL_EDIT_PROGRESS",
 		2: "CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED",
+		3: "CALLBACK_TOPIC_PLUGIN_TOOL_PROGRESS",
 	}
 	CallbackTopic_value = map[string]int32{
 		"CALLBACK_TOPIC_UNSPECIFIED":            0,
 		"CALLBACK_TOPIC_TOOL_EDIT_PROGRESS":     1,
 		"CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED": 2,
+		"CALLBACK_TOPIC_PLUGIN_TOOL_PROGRESS":   3,
 	}
 )
 
@@ -71,6 +74,62 @@ func (CallbackTopic) EnumDescriptor() ([]byte, []int) {
 	return file_verdor_core_v1_callback_proto_rawDescGZIP(), []int{0}
 }
 
+// PluginToolStepStatus enumerates execution states for sub-steps reported during a plugin AI tool run.
+type PluginToolStepStatus int32
+
+const (
+	PluginToolStepStatus_PLUGIN_TOOL_STEP_STATUS_UNSPECIFIED PluginToolStepStatus = 0
+	PluginToolStepStatus_PLUGIN_TOOL_STEP_STATUS_PENDING     PluginToolStepStatus = 1
+	PluginToolStepStatus_PLUGIN_TOOL_STEP_STATUS_RUNNING     PluginToolStepStatus = 2
+	PluginToolStepStatus_PLUGIN_TOOL_STEP_STATUS_DONE        PluginToolStepStatus = 3
+	PluginToolStepStatus_PLUGIN_TOOL_STEP_STATUS_FAILED      PluginToolStepStatus = 4
+)
+
+// Enum value maps for PluginToolStepStatus.
+var (
+	PluginToolStepStatus_name = map[int32]string{
+		0: "PLUGIN_TOOL_STEP_STATUS_UNSPECIFIED",
+		1: "PLUGIN_TOOL_STEP_STATUS_PENDING",
+		2: "PLUGIN_TOOL_STEP_STATUS_RUNNING",
+		3: "PLUGIN_TOOL_STEP_STATUS_DONE",
+		4: "PLUGIN_TOOL_STEP_STATUS_FAILED",
+	}
+	PluginToolStepStatus_value = map[string]int32{
+		"PLUGIN_TOOL_STEP_STATUS_UNSPECIFIED": 0,
+		"PLUGIN_TOOL_STEP_STATUS_PENDING":     1,
+		"PLUGIN_TOOL_STEP_STATUS_RUNNING":     2,
+		"PLUGIN_TOOL_STEP_STATUS_DONE":        3,
+		"PLUGIN_TOOL_STEP_STATUS_FAILED":      4,
+	}
+)
+
+func (x PluginToolStepStatus) Enum() *PluginToolStepStatus {
+	p := new(PluginToolStepStatus)
+	*p = x
+	return p
+}
+
+func (x PluginToolStepStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PluginToolStepStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_callback_proto_enumTypes[1].Descriptor()
+}
+
+func (PluginToolStepStatus) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_callback_proto_enumTypes[1]
+}
+
+func (x PluginToolStepStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PluginToolStepStatus.Descriptor instead.
+func (PluginToolStepStatus) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_callback_proto_rawDescGZIP(), []int{1}
+}
+
 type SubscribeCallbacksRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Optional session scope filter; empty subscribes to callbacks across all sessions on this node.
@@ -81,8 +140,10 @@ type SubscribeCallbacksRequest struct {
 	ClientId string `protobuf:"bytes,3,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
 	// Optional workspace root allowlist for workspace-scoped callback topics; empty subscribes to all workspaces.
 	WorkspaceRoots []string `protobuf:"bytes,4,rep,name=workspace_roots,json=workspaceRoots,proto3" json:"workspace_roots,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Optional plugin ID allowlist for CALLBACK_TOPIC_PLUGIN_TOOL_PROGRESS; empty subscribes to all plugins.
+	PluginIds     []string `protobuf:"bytes,5,rep,name=plugin_ids,json=pluginIds,proto3" json:"plugin_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SubscribeCallbacksRequest) Reset() {
@@ -143,6 +204,13 @@ func (x *SubscribeCallbacksRequest) GetWorkspaceRoots() []string {
 	return nil
 }
 
+func (x *SubscribeCallbacksRequest) GetPluginIds() []string {
+	if x != nil {
+		return x.PluginIds
+	}
+	return nil
+}
+
 type CallbackFrame struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	CallbackId      uint64                 `protobuf:"varint,1,opt,name=callback_id,json=callbackId,proto3" json:"callback_id,omitempty"`
@@ -155,6 +223,7 @@ type CallbackFrame struct {
 	//	*CallbackFrame_Heartbeat
 	//	*CallbackFrame_ToolEditProgress
 	//	*CallbackFrame_WorkspaceDiffChanged
+	//	*CallbackFrame_PluginToolProgress
 	Payload       isCallbackFrame_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -259,6 +328,15 @@ func (x *CallbackFrame) GetWorkspaceDiffChanged() *WorkspaceDiffChangedCallback 
 	return nil
 }
 
+func (x *CallbackFrame) GetPluginToolProgress() *PluginToolProgressCallback {
+	if x != nil {
+		if x, ok := x.Payload.(*CallbackFrame_PluginToolProgress); ok {
+			return x.PluginToolProgress
+		}
+	}
+	return nil
+}
+
 type isCallbackFrame_Payload interface {
 	isCallbackFrame_Payload()
 }
@@ -275,11 +353,17 @@ type CallbackFrame_WorkspaceDiffChanged struct {
 	WorkspaceDiffChanged *WorkspaceDiffChangedCallback `protobuf:"bytes,12,opt,name=workspace_diff_changed,json=workspaceDiffChanged,proto3,oneof"`
 }
 
+type CallbackFrame_PluginToolProgress struct {
+	PluginToolProgress *PluginToolProgressCallback `protobuf:"bytes,13,opt,name=plugin_tool_progress,json=pluginToolProgress,proto3,oneof"`
+}
+
 func (*CallbackFrame_Heartbeat) isCallbackFrame_Payload() {}
 
 func (*CallbackFrame_ToolEditProgress) isCallbackFrame_Payload() {}
 
 func (*CallbackFrame_WorkspaceDiffChanged) isCallbackFrame_Payload() {}
+
+func (*CallbackFrame_PluginToolProgress) isCallbackFrame_Payload() {}
 
 type CallbackHeartbeat struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -670,17 +754,262 @@ func (x *WorkspaceDiffChangedCallback) GetHasGitSummary() bool {
 	return false
 }
 
+// PluginToolProgressStep describes one bounded transient sub-action line reported by an active plugin tool.
+type PluginToolProgressStep struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Label         string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	Status        PluginToolStepStatus   `protobuf:"varint,3,opt,name=status,proto3,enum=verdor.core.v1.PluginToolStepStatus" json:"status,omitempty"`
+	Detail        string                 `protobuf:"bytes,4,opt,name=detail,proto3" json:"detail,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PluginToolProgressStep) Reset() {
+	*x = PluginToolProgressStep{}
+	mi := &file_verdor_core_v1_callback_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginToolProgressStep) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginToolProgressStep) ProtoMessage() {}
+
+func (x *PluginToolProgressStep) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_callback_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginToolProgressStep.ProtoReflect.Descriptor instead.
+func (*PluginToolProgressStep) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_callback_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *PluginToolProgressStep) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *PluginToolProgressStep) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *PluginToolProgressStep) GetStatus() PluginToolStepStatus {
+	if x != nil {
+		return x.Status
+	}
+	return PluginToolStepStatus_PLUGIN_TOOL_STEP_STATUS_UNSPECIFIED
+}
+
+func (x *PluginToolProgressStep) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+// PluginToolProgressCallback carries throttled, in-memory live progress frames for an active
+// plugin AI tool execution (<= 8 KiB sanitized, never persisted to SQLite, design/0097).
+type PluginToolProgressCallback struct {
+	state             protoimpl.MessageState    `protogen:"open.v1"`
+	ExecutionId       string                    `protobuf:"bytes,1,opt,name=execution_id,json=executionId,proto3" json:"execution_id,omitempty"`
+	ToolCallId        string                    `protobuf:"bytes,2,opt,name=tool_call_id,json=toolCallId,proto3" json:"tool_call_id,omitempty"`
+	PluginId          string                    `protobuf:"bytes,3,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	PluginDisplayName string                    `protobuf:"bytes,4,opt,name=plugin_display_name,json=pluginDisplayName,proto3" json:"plugin_display_name,omitempty"`
+	ToolName          string                    `protobuf:"bytes,5,opt,name=tool_name,json=toolName,proto3" json:"tool_name,omitempty"`
+	Seq               uint64                    `protobuf:"varint,6,opt,name=seq,proto3" json:"seq,omitempty"`
+	Phase             NativeToolPhase           `protobuf:"varint,7,opt,name=phase,proto3,enum=verdor.core.v1.NativeToolPhase" json:"phase,omitempty"`
+	Headline          string                    `protobuf:"bytes,8,opt,name=headline,proto3" json:"headline,omitempty"`
+	DetailText        string                    `protobuf:"bytes,9,opt,name=detail_text,json=detailText,proto3" json:"detail_text,omitempty"`
+	Icon              string                    `protobuf:"bytes,10,opt,name=icon,proto3" json:"icon,omitempty"`
+	Tone              string                    `protobuf:"bytes,11,opt,name=tone,proto3" json:"tone,omitempty"`
+	Percent           *int32                    `protobuf:"varint,12,opt,name=percent,proto3,oneof" json:"percent,omitempty"`
+	CurrentStep       uint32                    `protobuf:"varint,13,opt,name=current_step,json=currentStep,proto3" json:"current_step,omitempty"`
+	TotalSteps        uint32                    `protobuf:"varint,14,opt,name=total_steps,json=totalSteps,proto3" json:"total_steps,omitempty"`
+	Badges            []*PluginToolBadge        `protobuf:"bytes,15,rep,name=badges,proto3" json:"badges,omitempty"`
+	Steps             []*PluginToolProgressStep `protobuf:"bytes,16,rep,name=steps,proto3" json:"steps,omitempty"`
+	TtlMs             uint32                    `protobuf:"varint,17,opt,name=ttl_ms,json=ttlMs,proto3" json:"ttl_ms,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *PluginToolProgressCallback) Reset() {
+	*x = PluginToolProgressCallback{}
+	mi := &file_verdor_core_v1_callback_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginToolProgressCallback) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginToolProgressCallback) ProtoMessage() {}
+
+func (x *PluginToolProgressCallback) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_callback_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginToolProgressCallback.ProtoReflect.Descriptor instead.
+func (*PluginToolProgressCallback) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_callback_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *PluginToolProgressCallback) GetExecutionId() string {
+	if x != nil {
+		return x.ExecutionId
+	}
+	return ""
+}
+
+func (x *PluginToolProgressCallback) GetToolCallId() string {
+	if x != nil {
+		return x.ToolCallId
+	}
+	return ""
+}
+
+func (x *PluginToolProgressCallback) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
+}
+
+func (x *PluginToolProgressCallback) GetPluginDisplayName() string {
+	if x != nil {
+		return x.PluginDisplayName
+	}
+	return ""
+}
+
+func (x *PluginToolProgressCallback) GetToolName() string {
+	if x != nil {
+		return x.ToolName
+	}
+	return ""
+}
+
+func (x *PluginToolProgressCallback) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *PluginToolProgressCallback) GetPhase() NativeToolPhase {
+	if x != nil {
+		return x.Phase
+	}
+	return NativeToolPhase_NATIVE_TOOL_PHASE_UNSPECIFIED
+}
+
+func (x *PluginToolProgressCallback) GetHeadline() string {
+	if x != nil {
+		return x.Headline
+	}
+	return ""
+}
+
+func (x *PluginToolProgressCallback) GetDetailText() string {
+	if x != nil {
+		return x.DetailText
+	}
+	return ""
+}
+
+func (x *PluginToolProgressCallback) GetIcon() string {
+	if x != nil {
+		return x.Icon
+	}
+	return ""
+}
+
+func (x *PluginToolProgressCallback) GetTone() string {
+	if x != nil {
+		return x.Tone
+	}
+	return ""
+}
+
+func (x *PluginToolProgressCallback) GetPercent() int32 {
+	if x != nil && x.Percent != nil {
+		return *x.Percent
+	}
+	return 0
+}
+
+func (x *PluginToolProgressCallback) GetCurrentStep() uint32 {
+	if x != nil {
+		return x.CurrentStep
+	}
+	return 0
+}
+
+func (x *PluginToolProgressCallback) GetTotalSteps() uint32 {
+	if x != nil {
+		return x.TotalSteps
+	}
+	return 0
+}
+
+func (x *PluginToolProgressCallback) GetBadges() []*PluginToolBadge {
+	if x != nil {
+		return x.Badges
+	}
+	return nil
+}
+
+func (x *PluginToolProgressCallback) GetSteps() []*PluginToolProgressStep {
+	if x != nil {
+		return x.Steps
+	}
+	return nil
+}
+
+func (x *PluginToolProgressCallback) GetTtlMs() uint32 {
+	if x != nil {
+		return x.TtlMs
+	}
+	return 0
+}
+
 var File_verdor_core_v1_callback_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_callback_proto_rawDesc = "" +
 	"\n" +
-	"\x1dverdor/core/v1/callback.proto\x12\x0everdor.core.v1\x1a\x1everdor/core/v1/workspace.proto\"\xb7\x01\n" +
+	"\x1dverdor/core/v1/callback.proto\x12\x0everdor.core.v1\x1a verdor/core/v1/native_tool.proto\x1a\x1everdor/core/v1/workspace.proto\"\xd6\x01\n" +
 	"\x19SubscribeCallbacksRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x125\n" +
 	"\x06topics\x18\x02 \x03(\x0e2\x1d.verdor.core.v1.CallbackTopicR\x06topics\x12\x1b\n" +
 	"\tclient_id\x18\x03 \x01(\tR\bclientId\x12'\n" +
-	"\x0fworkspace_roots\x18\x04 \x03(\tR\x0eworkspaceRoots\"\xd7\x03\n" +
+	"\x0fworkspace_roots\x18\x04 \x03(\tR\x0eworkspaceRoots\x12\x1d\n" +
+	"\n" +
+	"plugin_ids\x18\x05 \x03(\tR\tpluginIds\"\xb7\x04\n" +
 	"\rCallbackFrame\x12\x1f\n" +
 	"\vcallback_id\x18\x01 \x01(\x04R\n" +
 	"callbackId\x12*\n" +
@@ -692,7 +1021,8 @@ const file_verdor_core_v1_callback_proto_rawDesc = "" +
 	"\theartbeat\x18\n" +
 	" \x01(\v2!.verdor.core.v1.CallbackHeartbeatH\x00R\theartbeat\x12X\n" +
 	"\x12tool_edit_progress\x18\v \x01(\v2(.verdor.core.v1.ToolEditProgressCallbackH\x00R\x10toolEditProgress\x12d\n" +
-	"\x16workspace_diff_changed\x18\f \x01(\v2,.verdor.core.v1.WorkspaceDiffChangedCallbackH\x00R\x14workspaceDiffChangedB\t\n" +
+	"\x16workspace_diff_changed\x18\f \x01(\v2,.verdor.core.v1.WorkspaceDiffChangedCallbackH\x00R\x14workspaceDiffChanged\x12^\n" +
+	"\x14plugin_tool_progress\x18\r \x01(\v2*.verdor.core.v1.PluginToolProgressCallbackH\x00R\x12pluginToolProgressB\t\n" +
 	"\apayload\"6\n" +
 	"\x11CallbackHeartbeat\x12!\n" +
 	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\"\xfd\x02\n" +
@@ -733,11 +1063,47 @@ const file_verdor_core_v1_callback_proto_rawDesc = "" +
 	"\x05ahead\x18\t \x01(\x05R\x05ahead\x12\x16\n" +
 	"\x06behind\x18\n" +
 	" \x01(\x05R\x06behind\x12&\n" +
-	"\x0fhas_git_summary\x18\v \x01(\bR\rhasGitSummary*\x81\x01\n" +
+	"\x0fhas_git_summary\x18\v \x01(\bR\rhasGitSummary\"\x94\x01\n" +
+	"\x16PluginToolProgressStep\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x05label\x18\x02 \x01(\tR\x05label\x12<\n" +
+	"\x06status\x18\x03 \x01(\x0e2$.verdor.core.v1.PluginToolStepStatusR\x06status\x12\x16\n" +
+	"\x06detail\x18\x04 \x01(\tR\x06detail\"\xf6\x04\n" +
+	"\x1aPluginToolProgressCallback\x12!\n" +
+	"\fexecution_id\x18\x01 \x01(\tR\vexecutionId\x12 \n" +
+	"\ftool_call_id\x18\x02 \x01(\tR\n" +
+	"toolCallId\x12\x1b\n" +
+	"\tplugin_id\x18\x03 \x01(\tR\bpluginId\x12.\n" +
+	"\x13plugin_display_name\x18\x04 \x01(\tR\x11pluginDisplayName\x12\x1b\n" +
+	"\ttool_name\x18\x05 \x01(\tR\btoolName\x12\x10\n" +
+	"\x03seq\x18\x06 \x01(\x04R\x03seq\x125\n" +
+	"\x05phase\x18\a \x01(\x0e2\x1f.verdor.core.v1.NativeToolPhaseR\x05phase\x12\x1a\n" +
+	"\bheadline\x18\b \x01(\tR\bheadline\x12\x1f\n" +
+	"\vdetail_text\x18\t \x01(\tR\n" +
+	"detailText\x12\x12\n" +
+	"\x04icon\x18\n" +
+	" \x01(\tR\x04icon\x12\x12\n" +
+	"\x04tone\x18\v \x01(\tR\x04tone\x12\x1d\n" +
+	"\apercent\x18\f \x01(\x05H\x00R\apercent\x88\x01\x01\x12!\n" +
+	"\fcurrent_step\x18\r \x01(\rR\vcurrentStep\x12\x1f\n" +
+	"\vtotal_steps\x18\x0e \x01(\rR\n" +
+	"totalSteps\x127\n" +
+	"\x06badges\x18\x0f \x03(\v2\x1f.verdor.core.v1.PluginToolBadgeR\x06badges\x12<\n" +
+	"\x05steps\x18\x10 \x03(\v2&.verdor.core.v1.PluginToolProgressStepR\x05steps\x12\x15\n" +
+	"\x06ttl_ms\x18\x11 \x01(\rR\x05ttlMsB\n" +
+	"\n" +
+	"\b_percent*\xaa\x01\n" +
 	"\rCallbackTopic\x12\x1e\n" +
 	"\x1aCALLBACK_TOPIC_UNSPECIFIED\x10\x00\x12%\n" +
 	"!CALLBACK_TOPIC_TOOL_EDIT_PROGRESS\x10\x01\x12)\n" +
-	"%CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED\x10\x022s\n" +
+	"%CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED\x10\x02\x12'\n" +
+	"#CALLBACK_TOPIC_PLUGIN_TOOL_PROGRESS\x10\x03*\xcf\x01\n" +
+	"\x14PluginToolStepStatus\x12'\n" +
+	"#PLUGIN_TOOL_STEP_STATUS_UNSPECIFIED\x10\x00\x12#\n" +
+	"\x1fPLUGIN_TOOL_STEP_STATUS_PENDING\x10\x01\x12#\n" +
+	"\x1fPLUGIN_TOOL_STEP_STATUS_RUNNING\x10\x02\x12 \n" +
+	"\x1cPLUGIN_TOOL_STEP_STATUS_DONE\x10\x03\x12\"\n" +
+	"\x1ePLUGIN_TOOL_STEP_STATUS_FAILED\x10\x042s\n" +
 	"\x0fCallbackService\x12`\n" +
 	"\x12SubscribeCallbacks\x12).verdor.core.v1.SubscribeCallbacksRequest\x1a\x1d.verdor.core.v1.CallbackFrame0\x01B\xb9\x01\n" +
 	"\x12com.verdor.core.v1B\rCallbackProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
@@ -754,35 +1120,45 @@ func file_verdor_core_v1_callback_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_callback_proto_rawDescData
 }
 
-var file_verdor_core_v1_callback_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_verdor_core_v1_callback_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_verdor_core_v1_callback_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_verdor_core_v1_callback_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_verdor_core_v1_callback_proto_goTypes = []any{
 	(CallbackTopic)(0),                   // 0: verdor.core.v1.CallbackTopic
-	(*SubscribeCallbacksRequest)(nil),    // 1: verdor.core.v1.SubscribeCallbacksRequest
-	(*CallbackFrame)(nil),                // 2: verdor.core.v1.CallbackFrame
-	(*CallbackHeartbeat)(nil),            // 3: verdor.core.v1.CallbackHeartbeat
-	(*ToolEditProgressCallback)(nil),     // 4: verdor.core.v1.ToolEditProgressCallback
-	(*WorkspaceDiffFileUpdate)(nil),      // 5: verdor.core.v1.WorkspaceDiffFileUpdate
-	(*WorkspaceDiffChangedCallback)(nil), // 6: verdor.core.v1.WorkspaceDiffChangedCallback
-	(*GitFileChange)(nil),                // 7: verdor.core.v1.GitFileChange
-	(*GetFileDiffResponse)(nil),          // 8: verdor.core.v1.GetFileDiffResponse
+	(PluginToolStepStatus)(0),            // 1: verdor.core.v1.PluginToolStepStatus
+	(*SubscribeCallbacksRequest)(nil),    // 2: verdor.core.v1.SubscribeCallbacksRequest
+	(*CallbackFrame)(nil),                // 3: verdor.core.v1.CallbackFrame
+	(*CallbackHeartbeat)(nil),            // 4: verdor.core.v1.CallbackHeartbeat
+	(*ToolEditProgressCallback)(nil),     // 5: verdor.core.v1.ToolEditProgressCallback
+	(*WorkspaceDiffFileUpdate)(nil),      // 6: verdor.core.v1.WorkspaceDiffFileUpdate
+	(*WorkspaceDiffChangedCallback)(nil), // 7: verdor.core.v1.WorkspaceDiffChangedCallback
+	(*PluginToolProgressStep)(nil),       // 8: verdor.core.v1.PluginToolProgressStep
+	(*PluginToolProgressCallback)(nil),   // 9: verdor.core.v1.PluginToolProgressCallback
+	(*GitFileChange)(nil),                // 10: verdor.core.v1.GitFileChange
+	(*GetFileDiffResponse)(nil),          // 11: verdor.core.v1.GetFileDiffResponse
+	(NativeToolPhase)(0),                 // 12: verdor.core.v1.NativeToolPhase
+	(*PluginToolBadge)(nil),              // 13: verdor.core.v1.PluginToolBadge
 }
 var file_verdor_core_v1_callback_proto_depIdxs = []int32{
-	0, // 0: verdor.core.v1.SubscribeCallbacksRequest.topics:type_name -> verdor.core.v1.CallbackTopic
-	0, // 1: verdor.core.v1.CallbackFrame.topic:type_name -> verdor.core.v1.CallbackTopic
-	3, // 2: verdor.core.v1.CallbackFrame.heartbeat:type_name -> verdor.core.v1.CallbackHeartbeat
-	4, // 3: verdor.core.v1.CallbackFrame.tool_edit_progress:type_name -> verdor.core.v1.ToolEditProgressCallback
-	6, // 4: verdor.core.v1.CallbackFrame.workspace_diff_changed:type_name -> verdor.core.v1.WorkspaceDiffChangedCallback
-	7, // 5: verdor.core.v1.WorkspaceDiffFileUpdate.change:type_name -> verdor.core.v1.GitFileChange
-	8, // 6: verdor.core.v1.WorkspaceDiffFileUpdate.diff:type_name -> verdor.core.v1.GetFileDiffResponse
-	5, // 7: verdor.core.v1.WorkspaceDiffChangedCallback.file_updates:type_name -> verdor.core.v1.WorkspaceDiffFileUpdate
-	1, // 8: verdor.core.v1.CallbackService.SubscribeCallbacks:input_type -> verdor.core.v1.SubscribeCallbacksRequest
-	2, // 9: verdor.core.v1.CallbackService.SubscribeCallbacks:output_type -> verdor.core.v1.CallbackFrame
-	9, // [9:10] is the sub-list for method output_type
-	8, // [8:9] is the sub-list for method input_type
-	8, // [8:8] is the sub-list for extension type_name
-	8, // [8:8] is the sub-list for extension extendee
-	0, // [0:8] is the sub-list for field type_name
+	0,  // 0: verdor.core.v1.SubscribeCallbacksRequest.topics:type_name -> verdor.core.v1.CallbackTopic
+	0,  // 1: verdor.core.v1.CallbackFrame.topic:type_name -> verdor.core.v1.CallbackTopic
+	4,  // 2: verdor.core.v1.CallbackFrame.heartbeat:type_name -> verdor.core.v1.CallbackHeartbeat
+	5,  // 3: verdor.core.v1.CallbackFrame.tool_edit_progress:type_name -> verdor.core.v1.ToolEditProgressCallback
+	7,  // 4: verdor.core.v1.CallbackFrame.workspace_diff_changed:type_name -> verdor.core.v1.WorkspaceDiffChangedCallback
+	9,  // 5: verdor.core.v1.CallbackFrame.plugin_tool_progress:type_name -> verdor.core.v1.PluginToolProgressCallback
+	10, // 6: verdor.core.v1.WorkspaceDiffFileUpdate.change:type_name -> verdor.core.v1.GitFileChange
+	11, // 7: verdor.core.v1.WorkspaceDiffFileUpdate.diff:type_name -> verdor.core.v1.GetFileDiffResponse
+	6,  // 8: verdor.core.v1.WorkspaceDiffChangedCallback.file_updates:type_name -> verdor.core.v1.WorkspaceDiffFileUpdate
+	1,  // 9: verdor.core.v1.PluginToolProgressStep.status:type_name -> verdor.core.v1.PluginToolStepStatus
+	12, // 10: verdor.core.v1.PluginToolProgressCallback.phase:type_name -> verdor.core.v1.NativeToolPhase
+	13, // 11: verdor.core.v1.PluginToolProgressCallback.badges:type_name -> verdor.core.v1.PluginToolBadge
+	8,  // 12: verdor.core.v1.PluginToolProgressCallback.steps:type_name -> verdor.core.v1.PluginToolProgressStep
+	2,  // 13: verdor.core.v1.CallbackService.SubscribeCallbacks:input_type -> verdor.core.v1.SubscribeCallbacksRequest
+	3,  // 14: verdor.core.v1.CallbackService.SubscribeCallbacks:output_type -> verdor.core.v1.CallbackFrame
+	14, // [14:15] is the sub-list for method output_type
+	13, // [13:14] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_callback_proto_init() }
@@ -790,19 +1166,22 @@ func file_verdor_core_v1_callback_proto_init() {
 	if File_verdor_core_v1_callback_proto != nil {
 		return
 	}
+	file_verdor_core_v1_native_tool_proto_init()
 	file_verdor_core_v1_workspace_proto_init()
 	file_verdor_core_v1_callback_proto_msgTypes[1].OneofWrappers = []any{
 		(*CallbackFrame_Heartbeat)(nil),
 		(*CallbackFrame_ToolEditProgress)(nil),
 		(*CallbackFrame_WorkspaceDiffChanged)(nil),
+		(*CallbackFrame_PluginToolProgress)(nil),
 	}
+	file_verdor_core_v1_callback_proto_msgTypes[7].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_callback_proto_rawDesc), len(file_verdor_core_v1_callback_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   6,
+			NumEnums:      2,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

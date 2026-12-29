@@ -1228,19 +1228,25 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			return fmt.Errorf("app: prepare plugin socket dir: %w", sockDirErr)
 		}
 		marketSources, _ := r.deps.Config.(contracts.MarketSourceManager)
+		var toolSlotResolver contracts.ToolCallSlotResolver
+		if r.corePool != nil {
+			toolSlotResolver = r.corePool.ResolveToolCallIDForExecution
+		}
 		broker := plugin.NewBroker(plugin.BrokerConfig{
-			ConfigManager: r.deps.Config,
-			MarketSources: marketSources,
-			Store:         r.deps.Store,
-			Notices:       r.noticeBus,
-			PromptSink:    r.corePool,
-			SocketDir:     pluginSocketDir,
-			HomeDir:       paths.HomeDir,
-			StagingDir:    filepath.Join(paths.StateDir, "plugin-import-staging"),
-			HostVersion:   r.deps.DaemonVersion,
-			NetworkProxy:  r.proxyMgr,
-			GHCLIAuth:     plugin.NewSystemGHCLIAuthProvider(effectiveHome),
-			Domains:       r.buildPluginDomainProviders(projectMgr, usageMgr, modelCatalog),
+			ConfigManager:         r.deps.Config,
+			MarketSources:         marketSources,
+			Store:                 r.deps.Store,
+			Notices:               r.noticeBus,
+			PromptSink:            r.corePool,
+			SocketDir:             pluginSocketDir,
+			HomeDir:               paths.HomeDir,
+			StagingDir:            filepath.Join(paths.StateDir, "plugin-import-staging"),
+			HostVersion:           r.deps.DaemonVersion,
+			NetworkProxy:          r.proxyMgr,
+			GHCLIAuth:             plugin.NewSystemGHCLIAuthProvider(effectiveHome),
+			Domains:               r.buildPluginDomainProviders(projectMgr, usageMgr, modelCatalog),
+			ToolProgressPublisher: r.callbackBus,
+			ToolCallSlotResolver:  toolSlotResolver,
 			OnPluginsChanged: func() {
 				r.mu.RLock()
 				skillsReg := r.skills
@@ -1823,6 +1829,17 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 			Executor: r.mcpToolAdapter,
 		}); err != nil {
 			return nil, nil, err
+		}
+		if r.corePool != nil {
+			scopedPlugins, spErr := mcpbridge.NewScopedNativeRouter(mcpbridge.ScopedNativeRouterOptions{
+				Router:          router,
+				ProviderName:    "daemon",
+				AllowedPrefixes: []string{"plugin__"},
+			})
+			if spErr != nil {
+				return nil, nil, spErr
+			}
+			r.corePool.SetPluginToolRouter(scopedPlugins)
 		}
 	}
 

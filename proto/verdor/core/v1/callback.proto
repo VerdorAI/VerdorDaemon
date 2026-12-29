@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package verdor.core.v1;
 
+import "verdor/core/v1/native_tool.proto";
 import "verdor/core/v1/workspace.proto";
 
 option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
@@ -21,6 +22,7 @@ enum CallbackTopic {
   CALLBACK_TOPIC_UNSPECIFIED = 0;
   CALLBACK_TOPIC_TOOL_EDIT_PROGRESS = 1;
   CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED = 2;
+  CALLBACK_TOPIC_PLUGIN_TOOL_PROGRESS = 3;
 }
 
 message SubscribeCallbacksRequest {
@@ -32,6 +34,8 @@ message SubscribeCallbacksRequest {
   string client_id = 3;
   // Optional workspace root allowlist for workspace-scoped callback topics; empty subscribes to all workspaces.
   repeated string workspace_roots = 4;
+  // Optional plugin ID allowlist for CALLBACK_TOPIC_PLUGIN_TOOL_PROGRESS; empty subscribes to all plugins.
+  repeated string plugin_ids = 5;
 }
 
 message CallbackFrame {
@@ -44,6 +48,7 @@ message CallbackFrame {
     CallbackHeartbeat heartbeat = 10;
     ToolEditProgressCallback tool_edit_progress = 11;
     WorkspaceDiffChangedCallback workspace_diff_changed = 12;
+    PluginToolProgressCallback plugin_tool_progress = 13;
   }
 }
 
@@ -106,4 +111,43 @@ message WorkspaceDiffChangedCallback {
   int32 ahead = 9;
   int32 behind = 10;
   bool has_git_summary = 11;
+}
+
+// PluginToolStepStatus enumerates execution states for sub-steps reported during a plugin AI tool run.
+enum PluginToolStepStatus {
+  PLUGIN_TOOL_STEP_STATUS_UNSPECIFIED = 0;
+  PLUGIN_TOOL_STEP_STATUS_PENDING = 1;
+  PLUGIN_TOOL_STEP_STATUS_RUNNING = 2;
+  PLUGIN_TOOL_STEP_STATUS_DONE = 3;
+  PLUGIN_TOOL_STEP_STATUS_FAILED = 4;
+}
+
+// PluginToolProgressStep describes one bounded transient sub-action line reported by an active plugin tool.
+message PluginToolProgressStep {
+  string id = 1;
+  string label = 2;
+  PluginToolStepStatus status = 3;
+  string detail = 4;
+}
+
+// PluginToolProgressCallback carries throttled, in-memory live progress frames for an active
+// plugin AI tool execution (<= 8 KiB sanitized, never persisted to SQLite, design/0097).
+message PluginToolProgressCallback {
+  string execution_id = 1;
+  string tool_call_id = 2;
+  string plugin_id = 3;
+  string plugin_display_name = 4;
+  string tool_name = 5;
+  uint64 seq = 6;
+  NativeToolPhase phase = 7;
+  string headline = 8;
+  string detail_text = 9;
+  string icon = 10;
+  string tone = 11;
+  optional int32 percent = 12;
+  uint32 current_step = 13;
+  uint32 total_steps = 14;
+  repeated PluginToolBadge badges = 15;
+  repeated PluginToolProgressStep steps = 16;
+  uint32 ttl_ms = 17;
 }

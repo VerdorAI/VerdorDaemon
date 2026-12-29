@@ -206,11 +206,57 @@ message SessionMetaToolDetail {
   string sub_action = 5;
 }
 
+// PluginToolActionKind enumerates governed declarative actions allowed on a plugin timeline card (design/0097).
+enum PluginToolActionKind {
+  PLUGIN_TOOL_ACTION_KIND_UNSPECIFIED = 0;
+  PLUGIN_TOOL_ACTION_KIND_OPEN_VIEW = 1;
+  PLUGIN_TOOL_ACTION_KIND_OPEN_WINDOW = 2;
+  PLUGIN_TOOL_ACTION_KIND_INVOKE_ACTION = 3;
+  PLUGIN_TOOL_ACTION_KIND_NAVIGATE_TARGET = 4;
+}
+
+// PluginToolBadge represents one compact semantic status badge on a plugin timeline card or progress frame.
+message PluginToolBadge {
+  string label = 1;
+  string tone = 2;
+}
+
+// PluginToolField represents one compact key-value summary item rendered inside a plugin timeline card.
+message PluginToolField {
+  string label = 1;
+  string value = 2;
+  string tone = 3;
+  bool monospace = 4;
+}
+
+// PluginToolAction defines one governed interactive button on a plugin timeline card.
+message PluginToolAction {
+  string id = 1;
+  string label = 2;
+  string icon = 3;
+  string tone = 4;
+  PluginToolActionKind kind = 5;
+  string target_id = 6;
+  string payload_json = 7;
+  bool requires_confirmation = 8;
+}
+
 message PluginToolDetail {
   string plugin_id = 1;
   string plugin_display_name = 2;
   string tool_name = 3;
   bool requires_approval = 4;
+  string title = 5;
+  string subtitle = 6;
+  string icon = 7;
+  string tone = 8;
+  repeated PluginToolBadge badges = 9;
+  repeated PluginToolField fields = 10;
+  repeated PluginToolAction actions = 11;
+  string compact_sdui_title = 12;
+  string compact_sdui_json = 13;
+  bool has_live_progress = 14;
+  uint32 card_schema_version = 15;
 }
 
 // ToolInvocationMeta is the single authoritative typed projection attached to tool events,

@@ -293,6 +293,8 @@ type SessionActor struct {
 	extApprovalResolvedCh  chan externalApprovalResolvedReq // 外部工具审批断线取消后向 Actor 写回结束帧的通道
 	nativeToolCh           chan contracts.NativeToolEvent   // mcpbridge.Router 执行现场无锁异步旁路事件通道（容量 256，design/0093）
 	nativeTools            *nativeToolCorrelator            // 单回合有界的父主线与外部子代理统一双平面归并池（仅由 Actor 主循环读写）
+	execSlotMu             sync.RWMutex                     // 轻量保护 execToolCallIDs 只读镜像（供跨协程 O(1) 无阻塞回查 tool_call_id，design/0097）
+	execToolCallIDs        map[string]string                // native_execution_id -> 绑定的真实 tool_call_id（仅由 Actor.loop() 维护）
 	turnEndArchiveCh       chan scheduleTurnEndArchiveReq   // 串行登记回合结束自动归档预约的通道（design/0042 §6）
 	sysNoticeCh            chan systemNoticeReq             // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
 	subStateCh             chan subSessionStateSyncReq      // 串行同步更新子会话私有状态与镜像的通道
@@ -532,6 +534,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		extApprovalResolvedCh:               make(chan externalApprovalResolvedReq, 32),
 		nativeToolCh:                        make(chan contracts.NativeToolEvent, nativeToolChannelCapacity),
 		nativeTools:                         newNativeToolCorrelator(),
+		execToolCallIDs:                     make(map[string]string),
 		turnEndArchiveCh:                    make(chan scheduleTurnEndArchiveReq, 8),
 		sysNoticeCh:                         make(chan systemNoticeReq, 32),
 		subStateCh:                          make(chan subSessionStateSyncReq, 32),
@@ -558,6 +561,11 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		stopCh:                              make(chan struct{}),
 		doneCh:                              make(chan struct{}),
 	}
+	actor.nativeTools.setMirrorHooks(
+		actor.setExecToolCallIDMirror,
+		actor.deleteExecToolCallIDMirror,
+		actor.resetExecToolCallIDMirror,
+	)
 	if cfg.InitialOpenContinuation != nil {
 		op := cfg.InitialOpenContinuation
 		actor.continuationOp = &inFlightContinuation{

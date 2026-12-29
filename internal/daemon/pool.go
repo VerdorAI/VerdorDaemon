@@ -153,6 +153,7 @@ type DaemonCorePool struct {
 	automationObserver        contracts.AutomationSessionTurnObserver // 可选自动化运行回合终态观测器（受 mu 保护）
 	automationRepo            contracts.AutomationRepository          // 可选自动化仓储（受 mu 保护，用于识别自动化起源会话）
 	skillTools                contracts.MCPToolRouter                 // 经 ScopedNativeRouter 包装的内置 Skill 工具路由器，供内生 Bamboo 注入（受 mu 保护，design/0095）
+	pluginToolRouter          contracts.MCPToolRouter                 // 经 ScopedNativeRouter 包装的开放插件 AI 工具路由器，供内生 Bamboo 注入（受 mu 保护，design/0097）
 	artifactTools             contracts.MCPToolRouter                 // 产物与统一评论 13 工具路由器，供内生 Bamboo 注入（受 mu 保护）
 	browserTools              contracts.MCPToolRouter                 // 内置 Browser Use 工具路由器，供内生 Bamboo 注入（受 mu 保护）
 	computerTools             contracts.MCPToolRouter                 // 受控 Computer Use 进程内受观测工具路由器，供内生 Bamboo 直通（受 mu 保护）
@@ -642,6 +643,46 @@ func (p *DaemonCorePool) skillToolRouter() contracts.MCPToolRouter {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.skillTools
+}
+
+// SetPluginToolRouter 注入经 ScopedNativeRouter 包装的开放插件 AI 工具路由器，
+// 供所有新开/恢复/续接会话传入 OpenSessionOptions，使内生 Bamboo 100% 复用真 L0 与富卡片观测通道（design/0097）。
+func (p *DaemonCorePool) SetPluginToolRouter(router contracts.MCPToolRouter) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.pluginToolRouter = router
+	p.mu.Unlock()
+}
+
+func (p *DaemonCorePool) pluginToolRouterForSession() contracts.MCPToolRouter {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.pluginToolRouter
+}
+
+// ResolveToolCallIDForExecution 以短读锁 O(1) 无阻塞查询目标活跃会话中指定 executionID 绑定的真实 tool_call_id（design/0097）。
+// 会话未驻留或未绑定时返回空串，严禁触发懒唤醒或反向回查单协程 Actor。
+func (p *DaemonCorePool) ResolveToolCallIDForExecution(sessionID, execID string) string {
+	if p == nil {
+		return ""
+	}
+	sid := strings.TrimSpace(sessionID)
+	eid := strings.TrimSpace(execID)
+	if sid == "" || eid == "" {
+		return ""
+	}
+	p.mu.RLock()
+	actor := p.actors[sid]
+	p.mu.RUnlock()
+	if actor == nil {
+		return ""
+	}
+	return actor.ResolveToolCallIDForExecution(eid)
 }
 
 // SetArtifactTools 注入产物与统一评论 13 工具路由器，供所有新开/恢复/续接会话传入 OpenSessionOptions（内生 Bamboo 直连）。
@@ -2123,6 +2164,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		SandboxAllowedPaths:    sandboxPaths,
 		PluginTools:            pluginTools,
 		PluginRuntime:          pluginRT,
+		PluginToolRouter:       p.pluginToolRouterForSession(),
 		NativeExternalPlugins:  nativePlugins,
 		IsolationMode:          isolationMode,
 		MCPBridge:              mcpSpec,

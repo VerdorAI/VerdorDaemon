@@ -24,6 +24,7 @@ import (
 var (
 	_ preview.PluginLinkCardResolver = (*Broker)(nil)
 	_ contracts.PluginToolRuntime    = (*Broker)(nil)
+	_ contracts.PluginToolRichRuntime = (*Broker)(nil)
 )
 
 // ==============================
@@ -63,8 +64,10 @@ type BrokerConfig struct {
 	MarketHTTPClient     *http.Client                  // 可选：市场目录与更新接口 HTTP 客户端（便于测试注入）
 	MarketDownloadClient *http.Client                  // 可选：市场包体下载 HTTP 客户端（便于测试注入）
 	NetworkProxy         *netproxy.Manager             // 可选：全链路网络代理中枢（下发至回调、gRPC 监督器、市场与导入器）
-	GHCLIAuth            GHCLIAuthProvider             // 可选：宿主机已登录 gh CLI 凭据只读探测器（仅限内置 verdor-github 使用，BUG 0193）
-	Domains              HostDomainProviders           // 可选：由 internal/app 装配的窄领域读写与事件监听适配接口
+	GHCLIAuth             GHCLIAuthProvider                     // 可选：宿主机已登录 gh CLI 凭据只读探测器（仅限内置 verdor-github 使用，BUG 0193）
+	Domains               HostDomainProviders                   // 可选：由 internal/app 装配的窄领域读写与事件监听适配接口
+	ToolProgressPublisher contracts.PluginToolProgressPublisher // 可选：纯内存插件工具实时进度广播器（CallbackBus，design/0097）
+	ToolCallSlotResolver  contracts.ToolCallSlotResolver        // 可选：无阻塞 tool_call_id 只读回查回调（design/0097）
 }
 
 // Broker 是 VerdorDaemon 的中央插件注册表、信任守卫与多运行时能力调度器，
@@ -113,6 +116,12 @@ func NewBroker(cfg BrokerConfig) *Broker {
 	cbOpts := append([]HostCallbackOption(nil), cfg.CallbackOptions...)
 	if cfg.GHCLIAuth != nil {
 		cbOpts = append(cbOpts, WithCallbackGHCLIAuth(cfg.GHCLIAuth))
+	}
+	if cfg.ToolProgressPublisher != nil {
+		cbOpts = append(cbOpts, WithCallbackToolProgressPublisher(cfg.ToolProgressPublisher))
+	}
+	if cfg.ToolCallSlotResolver != nil {
+		cbOpts = append(cbOpts, WithCallbackToolCallSlotResolver(cfg.ToolCallSlotResolver))
 	}
 	callback := NewHostCallbackHub(cfg.Notices, cfg.PromptSink, cbOpts...)
 	callback.SetActionApprovalBroker(approvals)

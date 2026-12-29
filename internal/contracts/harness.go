@@ -126,6 +126,7 @@ type OpenSessionOptions struct {
 	HarnessOptions         map[string]string             // 来自配置与请求合并后的引擎特定扩展选项
 	PluginTools            []PluginToolSpec              // 当前工作区下对 AI 暴露的已授权插件工具清单
 	PluginRuntime          PluginToolRuntime             // 用于执行插件工具回调的运行时接口（未启用或无插件时可为 nil）
+	PluginToolRouter       MCPToolRouter                 // 经 ScopedNativeRouter 包装的插件工具路由器，供内生 Bamboo 复用真 L0 与富卡片通道（design/0097）
 	NativeExternalPlugins  []NativeExternalPlugin        // 已信任启用的完整 Claude Code / Codex 插件包目录，供原生引擎优先挂载
 	IsolationMode          string                        // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
 	MCPBridge              *MCPBridgeSpec                // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）

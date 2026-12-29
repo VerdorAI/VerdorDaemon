@@ -72,6 +72,8 @@ type MCPToolDefinition struct {
 	Source           string // 工具来源分类："builtin" | "plugin" | "external_mcp"
 	SourceID         string // 可选来源唯一标识（如 pluginID 或 external serverID，design/0095）
 	DisplayName      string // 可选语言无关来源专有名词（如 "GitHub" / "stitch"，design/0095）
+	TimelineDefaultTitle string // 可选时间线预投影默认标题（已按 locale 本地化，design/0097）
+	TimelineIcon         string // 可选时间线预投影语义图标键（design/0097）
 	OriginEcosystem  string // 外部自动发现工具归属生态（供 passthrough 会话级同生态抑制，design/0087）
 	OriginScope      string // "global" | "workspace"（design/0087）
 	ReadonlyExternal bool   // 标记来自外部标准目录的只读自动发现工具（design/0087）
