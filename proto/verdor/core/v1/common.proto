@@ -356,3 +356,14 @@ message MarketplaceLiveMetrics {
   uint32 suppressed_duplicates = 6;
   int64 last_scanned_unix_ms = 7;
 }
+
+// SessionEditDiffSummary carries session-scoped uncommitted net line diff totals
+// against each edited file's first-edit-before baseline inside Git workspaces (design/0098).
+// Settled sessions zero out additions/deletions/files_changed while retaining updated_unix_ms
+// so clients can merge across streams monotonically without resurrecting settled diffs.
+message SessionEditDiffSummary {
+  uint32 additions = 1;
+  uint32 deletions = 2;
+  uint32 files_changed = 3;
+  int64 updated_unix_ms = 4;
+}

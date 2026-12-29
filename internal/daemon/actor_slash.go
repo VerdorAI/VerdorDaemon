@@ -334,6 +334,7 @@ func (a *SessionActor) commitStartedSlashTurn(
 	a.acc.reset(turnID)
 	a.turnUsageEmitted = false
 	a.activeToolCalls = make(map[string]struct{})
+	a.beginEditDiffTurnTracking(ctx, nowMs)
 	a.harnessApprovalIDs = make(map[string]struct{})
 	a.pendingExternalApprovalIDs = make(map[string]struct{})
 	a.resetTurnForegroundTracking(nowMs, true)

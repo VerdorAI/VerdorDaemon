@@ -831,6 +831,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnIssueAutonomousComputerTurn: p.issueAutonomousComputerTurn,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
+		EditDiffTracker:               p.editDiff,
 		DeliverySettings:              p.deliverySettings,
 		OnResolveMaxCheckpoints: func() int {
 			p.mu.RLock()
@@ -1623,6 +1624,18 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 	}
 
 	// 4. 主线、检查点和 redo 销毁任务与本地删行一起提交。快路径在提交后执行。
+	var trackedEditRepos []string
+	if p.editDiff != nil {
+		trackedEditRepos = p.editDiff.ListSessionTrackedRepos(ctx, sessionID)
+		if rec != nil {
+			if strings.TrimSpace(rec.WorktreePath) != "" {
+				trackedEditRepos = append(trackedEditRepos, rec.WorktreePath)
+			}
+			if strings.TrimSpace(rec.WorkspaceRoot) != "" {
+				trackedEditRepos = append(trackedEditRepos, rec.WorkspaceRoot)
+			}
+		}
+	}
 	if p.store != nil {
 		if p.rollbackFactory != nil {
 			p.rollbackFactory.PruneWorkspaceCheckpoints(ctx, p.store, rec, p.workspaceCheckpointer)
@@ -1644,6 +1657,9 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		}
 		if err != nil {
 			return killedTasks, worktreeRemoved, mapDomainError(err)
+		}
+		if p.editDiff != nil {
+			p.editDiff.PruneSessionRefsOnDelete(context.WithoutCancel(ctx), sessionID, trackedEditRepos)
 		}
 		p.recaps.deleteSession(sessionID)
 		p.autoTagger.cancel(sessionID)

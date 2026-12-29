@@ -166,6 +166,7 @@ type DaemonCorePool struct {
 	approvals                 *ApprovalBroker                         // 跨端工具审批 First-Decision-Wins 仲裁器
 	rollbackFactory           contracts.RollbackCoordinatorFactory    // 跨层注入的回退薄封装协调器工厂
 	workspaceCheckpointer     contracts.WorkspaceCheckpointer         // 跨层注入的宿主工作区文件检查点引擎
+	editDiff                  *SessionEditDiffTracker                 // 会话级已编辑内容差异追踪、防 GC 钉扎与活跃仓守望协调器（design/0098）
 	purgeWorker               contracts.ExternalPurgeRunner           // 后台消费 pending_external_purges 发件箱的无锁外部快照销毁工作器
 	recaps                    *recapScheduler
 	autoTagger                *autoTagScheduler
@@ -316,11 +317,19 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if pool.purgeWorker != nil {
 		pool.purgeWorker.Start(reapCtx)
 	}
+	pool.editDiff = NewSessionEditDiffTracker(SessionEditDiffTrackerConfig{
+		Store:           cfg.Store,
+		NoticeBus:       noticeBus,
+		OnTotalsChanged: pool.syncActorEditDiffTotals,
+	})
 	// 仅持有宿主机排他 daemon.lock 的常驻实例才执行全库启动期崩溃收敛，
 	// 严禁 --ephemeral 共享库边车节点误杀常驻 Daemon 正在运行的活回合与在途接续（BUG 0181）。
 	if !cfg.SkipStartupRecovery {
 		pool.recoverOpenContinuationsOnStartup(reapCtx)
 		pool.reconcileStaleActiveTurnsOnStartup(reapCtx)
+		if pool.editDiff != nil {
+			pool.editDiff.StartStartupReconcile(reapCtx)
+		}
 	}
 	pool.archiveDoneCh = make(chan struct{})
 	go pool.archiveMaintenanceLoop(reapCtx)
@@ -1253,6 +1262,87 @@ func (p *DaemonCorePool) NotifyProjectTopologyChanged(projectID, summary string)
 	if latest != nil && p.store != nil {
 		p.refreshStoredSessionsForProject(context.Background(), projectID, latest)
 	}
+	if latest != nil && p.editDiff != nil {
+		p.reconcileEditDiffOnProjectTopologyChanged(context.Background(), projectID, latest, actors)
+	}
+}
+
+// ScheduleEditDiffReconcileRepo 排入指定物理 Git 仓库的会话编辑差异防抖核销（供本地写钩子与 Watcher 扇出调用）。
+func (p *DaemonCorePool) ScheduleEditDiffReconcileRepo(repoRoot string, delay time.Duration) {
+	if p == nil || p.editDiff == nil {
+		return
+	}
+	p.editDiff.ScheduleReconcileRepo(repoRoot, delay)
+}
+
+// ScheduleEditDiffReconcileSession 排入指定会话的跨仓编辑差异防抖核销。
+func (p *DaemonCorePool) ScheduleEditDiffReconcileSession(sessionID string, delay time.Duration) {
+	if p == nil || p.editDiff == nil {
+		return
+	}
+	p.editDiff.ScheduleReconcileSession(sessionID, delay)
+}
+
+// EditDiffTracker 返回池级会话编辑差异追踪协调器（存储未实现可选接口时返回 nil）。
+func (p *DaemonCorePool) EditDiffTracker() *SessionEditDiffTracker {
+	if p == nil {
+		return nil
+	}
+	return p.editDiff
+}
+
+func (p *DaemonCorePool) syncActorEditDiffTotals(sessionID string, totals contracts.SessionEditDiffTotals) {
+	if p == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	p.mu.RLock()
+	a := p.actors[sessionID]
+	p.mu.RUnlock()
+	if a != nil {
+		a.SyncEditDiffTotals(totals)
+	}
+}
+
+func (p *DaemonCorePool) reconcileEditDiffOnProjectTopologyChanged(
+	ctx context.Context,
+	projectID string,
+	latest *contracts.ProjectDetails,
+	liveActors []*SessionActor,
+) {
+	if p == nil || p.editDiff == nil || latest == nil {
+		return
+	}
+	activeRoots := make(map[string]struct{}, len(latest.Mounts))
+	for _, m := range latest.Mounts {
+		if m == nil || m.Status == contracts.MountStatusDetached || strings.TrimSpace(m.ActiveTargetPath) == "" {
+			continue
+		}
+		if norm := normalizeRepoKeyFast(m.ActiveTargetPath); norm != "" {
+			activeRoots[norm] = struct{}{}
+		}
+	}
+	seenSessions := make(map[string]struct{}, len(liveActors))
+	for _, a := range liveActors {
+		if a == nil || a.sessionID == "" {
+			continue
+		}
+		seenSessions[a.sessionID] = struct{}{}
+		p.editDiff.SettleDetachedProjectRepos(ctx, a.sessionID, activeRoots)
+	}
+	if p.store != nil {
+		if stored, _, err := p.store.ListSessionsByProject(ctx, projectID, 0, 0); err == nil {
+			for _, rec := range stored {
+				if rec == nil || rec.SessionID == "" {
+					continue
+				}
+				if _, done := seenSessions[rec.SessionID]; done {
+					continue
+				}
+				seenSessions[rec.SessionID] = struct{}{}
+				p.editDiff.SettleDetachedProjectRepos(ctx, rec.SessionID, activeRoots)
+			}
+		}
+	}
 }
 
 // SendPluginSessionPrompt 代表已授权插件向指定会话投递一条提示词回合或 UI 引用提示。
@@ -1367,6 +1457,9 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 		if err := p.background.KillAll(); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if p.editDiff != nil {
+		p.editDiff.Close()
 	}
 	if p.noticeBus != nil {
 		p.noticeBus.Close()
@@ -1854,6 +1947,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		OnIssueAutonomousComputerTurn:    p.issueAutonomousComputerTurn,
 		RollbackFactory:                  p.rollbackFactory,
 		WorkspaceCheckpointer:            p.workspaceCheckpointer,
+		EditDiffTracker:                  p.editDiff,
 		DeliverySettings:                 p.deliverySettings,
 		OnResolveMaxCheckpoints: func() int {
 			p.mu.RLock()

@@ -73,6 +73,7 @@ type SessionActorConfig struct {
 	OnIssueAutonomousComputerTurn       func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool) // 顶层 Bamboo 回合在总开关开启时按需签发自主 Computer Use 逐轮凭据的回调
 	RollbackFactory                     contracts.RollbackCoordinatorFactory                                                          // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
 	WorkspaceCheckpointer               contracts.WorkspaceCheckpointer                                                               // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
+	EditDiffTracker                     *SessionEditDiffTracker                                                                       // 可选会话级已编辑内容差异追踪与核销协调器（design/0098）
 	OnResolveMaxCheckpoints             func() int                                                                                    // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
 	OnResolveHeavyPreForkMaxCheckpoints func() int                                                                                    // 可选：独立解析重型预分叉对话轨的保留上限（BUG 0197 双轨配额解耦）
 	OnPurgeQueued                       func()                                                                                        // 异步外部快照销毁发件箱写入新任务时的无锁唤醒回调
@@ -165,6 +166,15 @@ type SessionActor struct {
 	workspaceCheckpointer               contracts.WorkspaceCheckpointer
 	rollbackFactory                     contracts.RollbackCoordinatorFactory
 	rollback                            contracts.SessionRollbackCoordinator
+	editDiff                            *SessionEditDiffTracker             // 会话级已编辑内容差异追踪协调器（design/0098）
+	pendingWriteToolCalls               map[string]*trackedWriteToolCall    // 当前轮次写文件工具 Started -> Completed 缓存表（仅主循环读写）
+	erroredWriteToolCalls               map[string]bool                     // 当前轮次报错结束的写工具槽位（拦截 BUG 0130 迟到回填）
+	pendingWriteSampleBytes             int64                               // 当前轮次内存 pre_tool 预采样已占字节数（硬上限 8 MiB）
+	turnEditStartMs                     int64                               // 当前轮次用于重叠时间窗判定的启动时间戳
+	turnEditRepos                       []string                            // 当前轮次关联的物理 Git 仓库列表
+	turnEditWG                          sync.WaitGroup                      // 等待本轮异步工具编辑落库在 TurnSettled 前收敛
+	turnEditTouchedMu                   sync.Mutex                          // 保护 turnTouchedEditPaths 跨协程并发写入
+	turnTouchedEditPaths                map[string]struct{}                 // 本轮由实时写工具触碰的物理文件键集（用于同仓并发抗污染）
 	firstUserPromptFired                bool                     // 标记当前 Actor 是否已触发首轮用户消息回调（仅由 Actor 主循环独占读写）
 	firstPromptTitle                    string                   // 与桌面首轮预览完全匹配的临时标题，仅供 Harness 接管
 	harness                             contracts.HarnessSession // 底层执行引擎会话驱动（由主循环写入，经 metaMu 同步供跨协程安全读取）
@@ -247,6 +257,7 @@ type SessionActor struct {
 	projectStateDirty          bool                               // 标记 SyncProjectState/QueueTopologyUpdate 已更新项目绑定（含解绑清空）
 	topoEpoch                  uint64                             // 单调递增的挂载/项目拓扑快照代次，供懒唤醒挂入句柄前校验撤权竞态
 	activeTurnIDMirror         string                             // 当前活跃回合 ID 镜像（供 HasActiveWriteOnProject 无阻塞查询）
+	editDiffMirror             contracts.SessionEditDiffTotals    // 会话编辑差异汇总只读镜像（供跨协程核销后安全同步至 Actor）
 	subSessionState            string                             // 子会话运行态镜像
 	controlModeMirror          corev1.SessionControlMode          // 会话控制权状态镜像（供跨协程无竞态查询）
 	permissionModeMirror       string                             // 当前会话权限模式镜像（如 bypassPermissions / yolo / default，供池级免阻塞判定 YOLO 状态）
@@ -479,6 +490,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		observedTasks:                       make(map[string]observedTaskTrack),
 		workspaceCheckpointer:               cfg.WorkspaceCheckpointer,
 		rollbackFactory:                     cfg.RollbackFactory,
+		editDiff:                            cfg.EditDiffTracker,
 		harness:                             cfg.Harness,
 		activeMCPToken:                      cfg.InitialMCPToken,
 		session:                             rec,
@@ -511,6 +523,12 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		effectiveCWD:                        strings.TrimSpace(rec.EffectiveCWD),
 		projectionDir:                       projDir,
 		activeTurnIDMirror:                  rec.ActiveTurnID,
+		editDiffMirror: contracts.SessionEditDiffTotals{
+			Additions:     rec.EditDiffAdditions,
+			Deletions:     rec.EditDiffDeletions,
+			FilesChanged:  rec.EditDiffFiles,
+			UpdatedUnixMs: rec.EditDiffUpdatedUnixMs,
+		},
 		subSessionState:                     rec.SubSessionState,
 		controlModeMirror:                   rec.ControlMode,
 		permissionModeMirror:                contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions),
@@ -1232,6 +1250,8 @@ func (a *SessionActor) settleActiveTurnOnShutdown() {
 	a.setActiveTurnID("")
 	a.session.TurnStatus = failedStatus
 	a.session.UpdatedUnixMs = nowMs
+	a.turnEditWG.Wait()
+	a.endEditDiffTurnTracking(nowMs)
 
 	// 同步收敛子会话运行态与悬挂待审批单，防止重启后产生僵尸 running 子会话或幽灵审批卡。
 	if (a.parentSessionID != "" || a.session.SubSessionDepth > 0) &&

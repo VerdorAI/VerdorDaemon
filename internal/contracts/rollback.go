@@ -316,9 +316,10 @@ type MountTreeSnapshot struct {
 	PostTurnWorktreeTreeSHA string              `json:"post_turn_worktree_tree_sha,omitempty"` // 本轮结束结算时的工作树 SHA（用于外部手改偏移检测）
 	PinnedRef               string              `json:"pinned_ref"`                            // refs/verdor/checkpoints/<sid>/<tid>/<mkey>
 	TurnFilesChanged        uint32              `json:"turn_files_changed,omitempty"`          // 本轮内产生的变更文件数
-	TurnAdditions           uint32              `json:"turn_additions,omitempty"`              // 本轮新增行数
-	TurnDeletions           uint32              `json:"turn_deletions,omitempty"`              // 本轮删除行数
-	SkippedLargeFiles       []string            `json:"skipped_large_files,omitempty"`         // 因单文件 >2MiB 跳过入库的未追踪大文件相对路径
+	TurnAdditions           uint32                `json:"turn_additions,omitempty"`              // 本轮新增行数
+	TurnDeletions           uint32                `json:"turn_deletions,omitempty"`              // 本轮删除行数
+	SkippedLargeFiles       []string              `json:"skipped_large_files,omitempty"`         // 因单文件 >2MiB 跳过入库的未追踪大文件相对路径
+	TurnChanges             []TurnMountFileChange `json:"-"`                                     // 瞬态本轮双树逐文件变更明细（不落入 workspace_snapshot_json，design/0098）
 }
 
 // WorkspaceTurnSnapshot 聚合单轮关联的全部挂载点快照（序列化于 session_turn_checkpoints.workspace_snapshot_json）。

@@ -2529,6 +2529,78 @@ func (x *MarketplaceLiveMetrics) GetLastScannedUnixMs() int64 {
 	return 0
 }
 
+// SessionEditDiffSummary carries session-scoped uncommitted net line diff totals
+// against each edited file's first-edit-before baseline inside Git workspaces (design/0098).
+// Settled sessions zero out additions/deletions/files_changed while retaining updated_unix_ms
+// so clients can merge across streams monotonically without resurrecting settled diffs.
+type SessionEditDiffSummary struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Additions     uint32                 `protobuf:"varint,1,opt,name=additions,proto3" json:"additions,omitempty"`
+	Deletions     uint32                 `protobuf:"varint,2,opt,name=deletions,proto3" json:"deletions,omitempty"`
+	FilesChanged  uint32                 `protobuf:"varint,3,opt,name=files_changed,json=filesChanged,proto3" json:"files_changed,omitempty"`
+	UpdatedUnixMs int64                  `protobuf:"varint,4,opt,name=updated_unix_ms,json=updatedUnixMs,proto3" json:"updated_unix_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionEditDiffSummary) Reset() {
+	*x = SessionEditDiffSummary{}
+	mi := &file_verdor_core_v1_common_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionEditDiffSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionEditDiffSummary) ProtoMessage() {}
+
+func (x *SessionEditDiffSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_common_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionEditDiffSummary.ProtoReflect.Descriptor instead.
+func (*SessionEditDiffSummary) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *SessionEditDiffSummary) GetAdditions() uint32 {
+	if x != nil {
+		return x.Additions
+	}
+	return 0
+}
+
+func (x *SessionEditDiffSummary) GetDeletions() uint32 {
+	if x != nil {
+		return x.Deletions
+	}
+	return 0
+}
+
+func (x *SessionEditDiffSummary) GetFilesChanged() uint32 {
+	if x != nil {
+		return x.FilesChanged
+	}
+	return 0
+}
+
+func (x *SessionEditDiffSummary) GetUpdatedUnixMs() int64 {
+	if x != nil {
+		return x.UpdatedUnixMs
+	}
+	return 0
+}
+
 var File_verdor_core_v1_common_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_common_proto_rawDesc = "" +
@@ -2674,7 +2746,12 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\x0eactive_markets\x18\x04 \x01(\rR\ractiveMarkets\x12+\n" +
 	"\x11pending_approvals\x18\x05 \x01(\rR\x10pendingApprovals\x123\n" +
 	"\x15suppressed_duplicates\x18\x06 \x01(\rR\x14suppressedDuplicates\x12/\n" +
-	"\x14last_scanned_unix_ms\x18\a \x01(\x03R\x11lastScannedUnixMs*\xc3\x01\n" +
+	"\x14last_scanned_unix_ms\x18\a \x01(\x03R\x11lastScannedUnixMs\"\xa1\x01\n" +
+	"\x16SessionEditDiffSummary\x12\x1c\n" +
+	"\tadditions\x18\x01 \x01(\rR\tadditions\x12\x1c\n" +
+	"\tdeletions\x18\x02 \x01(\rR\tdeletions\x12#\n" +
+	"\rfiles_changed\x18\x03 \x01(\rR\ffilesChanged\x12&\n" +
+	"\x0fupdated_unix_ms\x18\x04 \x01(\x03R\rupdatedUnixMs*\xc3\x01\n" +
 	"\vHarnessKind\x12\x1c\n" +
 	"\x18HARNESS_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13HARNESS_KIND_BAMBOO\x10\x01\x12\x14\n" +
@@ -2812,7 +2889,7 @@ func file_verdor_core_v1_common_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 20)
-var file_verdor_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_verdor_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_verdor_core_v1_common_proto_goTypes = []any{
 	(HarnessKind)(0),                // 0: verdor.core.v1.HarnessKind
 	(HarnessIsolationMode)(0),       // 1: verdor.core.v1.HarnessIsolationMode
@@ -2846,6 +2923,7 @@ var file_verdor_core_v1_common_proto_goTypes = []any{
 	(*SlashCommandInfo)(nil),        // 29: verdor.core.v1.SlashCommandInfo
 	(*StreamRecoveryInfo)(nil),      // 30: verdor.core.v1.StreamRecoveryInfo
 	(*MarketplaceLiveMetrics)(nil),  // 31: verdor.core.v1.MarketplaceLiveMetrics
+	(*SessionEditDiffSummary)(nil),  // 32: verdor.core.v1.SessionEditDiffSummary
 }
 var file_verdor_core_v1_common_proto_depIdxs = []int32{
 	2,  // 0: verdor.core.v1.HarnessCapabilities.steer_capability:type_name -> verdor.core.v1.SteerCapability
@@ -2882,7 +2960,7 @@ func file_verdor_core_v1_common_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_common_proto_rawDesc), len(file_verdor_core_v1_common_proto_rawDesc)),
 			NumEnums:      20,
-			NumMessages:   12,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

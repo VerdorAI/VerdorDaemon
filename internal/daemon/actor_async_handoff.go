@@ -665,7 +665,7 @@ func (a *SessionActor) commitAsyncWaitTurnHandoff(
 		a.session.ExternalSessionID = extSessionID
 	}
 
-	a.finalizeRollbackAfterTurn(persistCtx, oldTurnID, false)
+	handoffEditDiff := a.finalizeRollbackAfterTurn(persistCtx, oldTurnID, false)
 	a.stagePendingRedoStackBeforeCommit(persistCtx)
 	a.lastSettledTurnID = oldTurnID
 	a.endComputerTurn(persistCtx, oldTurnID, "turn_handoff_"+newTurnID)
@@ -697,6 +697,7 @@ func (a *SessionActor) commitAsyncWaitTurnHandoff(
 	a.acc.reset(newTurnID)
 	a.turnUsageEmitted = false
 	a.activeToolCalls = make(map[string]struct{})
+	a.beginEditDiffTurnTracking(persistCtx, nowMs)
 	a.toolStartUnixMs = make(map[string]int64)
 	a.toolStartSeq = 0
 	a.mainToolStartOrder = nil
@@ -744,6 +745,7 @@ func (a *SessionActor) commitAsyncWaitTurnHandoff(
 			TurnStatus:      a.session.TurnStatus,
 			LatestSeq:       commitSeq,
 			ForegroundPhase: a.foregroundPhase,
+			EditDiff:        handoffEditDiff,
 		})
 	}
 	if a.onAutomationTurnSettled != nil && oldTurnID != "" {

@@ -10,6 +10,7 @@ func ToolPathKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
 	case "path", "file_path", "filepath", "target_file", "targetfile",
 		"absolute_path", "absolutepath", "target_path", "targetpath",
+		"notebook_path", "notebookpath",
 		"file", "filename", "uri":
 		return true
 	}

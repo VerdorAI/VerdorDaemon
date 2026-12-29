@@ -327,6 +327,7 @@ func (m *Manager) WriteWorkspaceFile(
 		ChangedPaths:  []string{rel},
 		GitChanged:    true,
 	})
+	m.notifyLocalMutation(root.Name())
 
 	sum := sha256.Sum256(payload)
 	return &corev1.WriteWorkspaceFileResponse{

@@ -183,6 +183,13 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 			if resp.RecoveredWorktreePath == "" {
 				resp.RecoveredWorktreePath = path
 			}
+			if p.editDiff != nil {
+				if mode == corev1.ArchiveRecoveryMode_ARCHIVE_RECOVERY_MODE_ATTACH_MAIN_BRANCH_DIRECTLY || (m.IsWorktree && sameCleanPath(path, m.OriginRootPath)) {
+					_ = p.editDiff.SettleSessionRepo(ctx, r.SessionID, m.CapturedTargetPath, m.OriginRootPath)
+				} else if path != "" && !sameCleanPath(m.CapturedTargetPath, path) {
+					_ = p.editDiff.MigrateSessionRepoRoot(ctx, r.SessionID, m.CapturedTargetPath, path)
+				}
+			}
 			resp.AppliedRecoveryMode = mode
 			changed = true
 		}
@@ -224,6 +231,7 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 	}
 	for _, r := range batch {
 		p.archiveNotice(r, "unarchived")
+		p.ScheduleEditDiffReconcileSession(r.SessionID, 0)
 	}
 	current, err := p.store.GetSession(ctx, id)
 	if err != nil {

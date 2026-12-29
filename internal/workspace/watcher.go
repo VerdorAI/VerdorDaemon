@@ -546,8 +546,9 @@ func resolveGitMetaWatchSpecs(root *os.Root) []gitMetaWatchSpec {
 	}
 
 	if info.IsDir() {
-		// 普通仓库的主 watcher 已监听 .git 根目录；此处补齐 refs/heads 以捕获分支提交与切换。
+		// 普通仓库的主 watcher 已监听 .git 根目录；此处补齐 refs/heads 与 logs（design/0098：捕获嵌套斜杠分支提交）。
 		addDir(filepath.Join(root.Name(), ".git", "refs", "heads"), false)
+		addDir(filepath.Join(root.Name(), ".git", "logs"), true)
 		return specs
 	}
 
@@ -560,6 +561,7 @@ func resolveGitMetaWatchSpecs(root *os.Root) []gitMetaWatchSpec {
 	}
 	addDir(gitDir, true)
 	addDir(filepath.Join(gitDir, "refs", "heads"), false)
+	addDir(filepath.Join(gitDir, "logs"), true)
 
 	// Git Worktree 通过 <gitdir>/commondir 指向主仓库共享 .git 目录，其 refs/heads 承接分支更新。
 	if commonRaw, cerr := readBoundedFile(filepath.Join(gitDir, "commondir"), maxGitPointerSize); cerr == nil {
@@ -706,7 +708,7 @@ func isRelevantGitMetaFile(rel string) bool {
 		return true
 	}
 	switch path.Base(cleaned) {
-	case "index", "HEAD", "MERGE_HEAD", "ORIG_HEAD", "packed-refs":
+	case "index", "HEAD", "MERGE_HEAD", "ORIG_HEAD", "COMMIT_EDITMSG", "packed-refs":
 		return true
 	default:
 		return false
@@ -887,7 +889,7 @@ func collectWatchEvent(
 			switch path.Base(rel) {
 			case "index":
 				git = true
-			case "HEAD", "MERGE_HEAD", "ORIG_HEAD", "packed-refs":
+			case "HEAD", "MERGE_HEAD", "ORIG_HEAD", "COMMIT_EDITMSG", "packed-refs":
 				git = true
 				gitMeta = true
 			}

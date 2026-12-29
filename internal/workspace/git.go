@@ -701,6 +701,7 @@ func (m *Manager) StageWorkspaceFiles(ctx context.Context, workspaceRoot string,
 		GitChanged:     true,
 		GitMetaChanged: len(changedPaths) == 0,
 	})
+	m.notifyLocalMutation(root.Name())
 	return status, nil
 }
 
@@ -793,6 +794,7 @@ func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot strin
 		ChangedPaths:  files,
 		GitChanged:    true,
 	})
+	m.notifyLocalMutation(root.Name())
 	return nextStatus, nil
 }
 
@@ -836,6 +838,7 @@ func (m *Manager) CommitWorkspaceChanges(ctx context.Context, workspaceRoot, mes
 		GitChanged:     true,
 		GitMetaChanged: true,
 	})
+	m.notifyLocalMutation(root.Name())
 	return status.GetHeadCommit(), status, nil
 }
 

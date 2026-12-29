@@ -1409,6 +1409,71 @@ CREATE INDEX IF NOT EXISTS idx_external_discovery_overrides_kind
 			return nil
 		},
 	},
+	{
+		// design/0098 & spec/0006：新增 session_edited_files 会话级已编辑内容差异追踪明细表，
+		// 并在 sessions 主表幂等追加 4 个聚合缓存列以保持 ListSessions 零 JOIN 读路径。
+		version: 38,
+		name:    "session_edited_files_and_diff_summary",
+		sql: `
+CREATE TABLE IF NOT EXISTS session_edited_files (
+	session_id             TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	repo_root              TEXT NOT NULL,
+	rel_path               TEXT NOT NULL,
+	mount_key              TEXT NOT NULL DEFAULT '',
+	status                 TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'settled')),
+	base_source            TEXT NOT NULL DEFAULT 'pre_turn' CHECK (base_source IN ('pre_turn', 'pre_tool', 'head_fallback')),
+	base_head_sha          TEXT NOT NULL DEFAULT '',
+	base_head_blob_sha     TEXT NOT NULL DEFAULT '',
+	base_blob_sha          TEXT NOT NULL DEFAULT '',
+	base_pinned_ref        TEXT NOT NULL DEFAULT '',
+	last_edited_blob_sha   TEXT NOT NULL DEFAULT '',
+	last_verified_blob_sha TEXT NOT NULL DEFAULT '',
+	last_additions         INTEGER NOT NULL DEFAULT 0,
+	last_deletions         INTEGER NOT NULL DEFAULT 0,
+	is_binary              INTEGER NOT NULL DEFAULT 0,
+	first_edited_unix_ms   INTEGER NOT NULL,
+	last_edited_unix_ms    INTEGER NOT NULL,
+	last_turn_id           TEXT NOT NULL DEFAULT '',
+	settled_unix_ms        INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (session_id, repo_root, rel_path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_edited_files_repo_status
+	ON session_edited_files(repo_root, status);
+
+CREATE INDEX IF NOT EXISTS idx_session_edited_files_session_status
+	ON session_edited_files(session_id, status);
+`,
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			cols := []struct {
+				name string
+				ddl  string
+			}{
+				{
+					name: "edit_diff_additions",
+					ddl:  `ALTER TABLE sessions ADD COLUMN edit_diff_additions INTEGER NOT NULL DEFAULT 0`,
+				},
+				{
+					name: "edit_diff_deletions",
+					ddl:  `ALTER TABLE sessions ADD COLUMN edit_diff_deletions INTEGER NOT NULL DEFAULT 0`,
+				},
+				{
+					name: "edit_diff_files",
+					ddl:  `ALTER TABLE sessions ADD COLUMN edit_diff_files INTEGER NOT NULL DEFAULT 0`,
+				},
+				{
+					name: "edit_diff_updated_unix_ms",
+					ddl:  `ALTER TABLE sessions ADD COLUMN edit_diff_updated_unix_ms INTEGER NOT NULL DEFAULT 0`,
+				},
+			}
+			for _, c := range cols {
+				if err := ensureTableColumn(ctx, tx, "sessions", c.name, c.ddl); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================

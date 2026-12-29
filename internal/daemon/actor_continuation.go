@@ -657,6 +657,9 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 	a.acc.reset(req.targetTurnID)
 	a.turnUsageEmitted = false
 	a.activeToolCalls = make(map[string]struct{})
+	if req.targetTurnID != "" {
+		a.beginEditDiffTurnTracking(context.Background(), time.Now().UnixMilli())
+	}
 	a.boundApprovalToolCallIDs = make(map[string]string)
 	a.harnessApprovalIDs = make(map[string]struct{})
 	a.pendingExternalApprovalIDs = make(map[string]struct{})

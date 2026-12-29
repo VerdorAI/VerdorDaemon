@@ -420,11 +420,19 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 
 	r.noticeBus = daemon.NewNoticeBus(r.daemonEpoch, r.deps.HeartbeatInterval)
 	r.callbackBus = daemon.NewCallbackBus(r.daemonEpoch, r.deps.HeartbeatInterval)
+	var editDiffPool atomic.Pointer[daemon.DaemonCorePool]
 	if workspace, ok := r.deps.Workspace.(interface {
 		SetNoticePublisher(func(*corev1.WorkspaceFsChangedNotice))
 		io.Closer
 	}); ok {
-		workspace.SetNoticePublisher(r.noticeBus.PublishWorkspaceFsChanged)
+		workspace.SetNoticePublisher(func(notice *corev1.WorkspaceFsChangedNotice) {
+			r.noticeBus.PublishWorkspaceFsChanged(notice)
+			if notice != nil && notice.GetGitChanged() {
+				if pool := editDiffPool.Load(); pool != nil {
+					pool.ScheduleEditDiffReconcileRepo(notice.GetWorkspaceRoot(), 450*time.Millisecond)
+				}
+			}
+		})
 		defer func() {
 			if err := workspace.Close(); err != nil {
 				runErr = errors.Join(runErr, fmt.Errorf("app: close workspace watches: %w", err))
@@ -736,6 +744,16 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		SkipStartupRecovery:   r.deps.Ephemeral,
 		SubscriberBufSize:     r.deps.SubscriberBufSize,
 	}, poolOpts...)
+	editDiffPool.Store(r.corePool)
+	if wsMut, ok := r.deps.Workspace.(interface {
+		SetLocalMutationHook(func(string))
+	}); ok {
+		wsMut.SetLocalMutationHook(func(repoRoot string) {
+			if pool := editDiffPool.Load(); pool != nil {
+				pool.ScheduleEditDiffReconcileRepo(repoRoot, 0)
+			}
+		})
+	}
 	r.mcpToolAdapter = daemon.NewDaemonMCPToolAdapter(r.corePool)
 	if reg, ok := r.deps.Harnesses.(*harness.Registry); ok && reg != nil {
 		if drv, ok := reg.DriverByProviderID("bamboo"); ok {

@@ -559,10 +559,20 @@ func (c *RollbackCoordinator) PrepareTurnWithWorkspaceSnapshot(
 	return nil
 }
 
+var _ contracts.TurnChangesRollbackCoordinator = (*RollbackCoordinator)(nil)
+
 // FinalizeTurn 在回合结束结算时记录工作区 PostTurn 树哈希及本轮文件增删统计（design/0043）。
 func (c *RollbackCoordinator) FinalizeTurn(ctx context.Context, turnID string) error {
+	_, err := c.FinalizeTurnWithChanges(ctx, turnID)
+	return err
+}
+
+// FinalizeTurnWithChanges 在回合结束结算时记录工作区 PostTurn 树哈希及本轮文件增删统计，
+// 并零额外进程返回各 Git 挂载（仅 MountCheckpointGitCommon）的双树逐文件变更明细（design/0098 §5.1）。
+// 当工作区检查点未启用或 maxCheckpoints == 0 时返回 nil 切片与 nil 错误。
+func (c *RollbackCoordinator) FinalizeTurnWithChanges(ctx context.Context, turnID string) ([]contracts.TurnMountFileChange, error) {
 	if c == nil || c.store == nil || strings.TrimSpace(turnID) == "" {
-		return nil
+		return nil, nil
 	}
 	c.mu.RLock()
 	ws := c.wsCheckpointer
@@ -571,11 +581,11 @@ func (c *RollbackCoordinator) FinalizeTurn(ctx context.Context, turnID string) e
 	c.mu.RUnlock()
 
 	if ws == nil || !wsOK {
-		return nil
+		return nil, nil
 	}
 	activeCPs, err := c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusActive)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, cp := range activeCPs {
 		if cp.TurnID != turnID {
@@ -583,16 +593,22 @@ func (c *RollbackCoordinator) FinalizeTurn(ctx context.Context, turnID string) e
 		}
 		preSnap := decodeWorkspaceSnapshot(cp.WorkspaceSnapshotJSON)
 		if preSnap == nil || len(preSnap.Mounts) == 0 {
-			return nil
+			return nil, nil
 		}
 		settled, sErr := ws.FinalizeTurnEnd(ctx, wsScope, preSnap)
 		if sErr != nil || settled == nil {
-			return sErr
+			return nil, sErr
+		}
+		var allChanges []contracts.TurnMountFileChange
+		for _, ms := range settled.Mounts {
+			if ms.Kind == contracts.MountCheckpointGitCommon && len(ms.TurnChanges) > 0 {
+				allChanges = append(allChanges, ms.TurnChanges...)
+			}
 		}
 		cp.WorkspaceSnapshotJSON = encodeWorkspaceSnapshot(settled)
-		return c.store.SaveTurnCheckpoint(ctx, cp)
+		return allChanges, c.store.SaveTurnCheckpoint(ctx, cp)
 	}
-	return nil
+	return nil, nil
 }
 
 // ScheduleIdlePreFork 仅在回合正常完成且即将进入用户阅读/打字空闲窗口时触发后台异步预分叉（BUG 0197），

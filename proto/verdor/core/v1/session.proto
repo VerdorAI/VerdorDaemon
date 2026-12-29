@@ -229,6 +229,7 @@ message SessionSummary {
   string workspace_id = 46;
   bool waiting_for_decision = 47;
   SessionForegroundPhase foreground_phase = 48;
+  SessionEditDiffSummary edit_diff = 49;
 }
 
 message CreateSessionRequest {

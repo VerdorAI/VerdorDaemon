@@ -63,8 +63,39 @@ type Manager struct {
 	fileWrites    keyedWriteLocks          // 按规范化物理目标路径串行化文件原子写回的进程内互斥锁表
 	daemonDir     string                   // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
 	homeDir       string                   // 可选用户主目录覆盖项（为空时回退至 os.UserHomeDir）
-	pmMu          sync.RWMutex             // 保护虚拟项目管理器的并发读取与动态替换
-	projects      contracts.ProjectManager // 可选虚拟项目管理器（用于独立真根 os.OpenRoot 鉴权）
+	pmMu            sync.RWMutex             // 保护虚拟项目管理器的并发读取与动态替换
+	projects        contracts.ProjectManager // 可选虚拟项目管理器（用于独立真根 os.OpenRoot 鉴权）
+	localMutationMu sync.RWMutex             // 保护本地写操作统一变更钩子的并发读取与替换
+	onLocalMutation func(repoRoot string)    // 本地 Git/文件写操作或检查点还原成功后的统一通知钩子（design/0098）
+}
+
+// SetLocalMutationHook 注册本地 Git 写操作（暂存/丢弃/提交）、文件保存或检查点还原成功后的统一回调，
+// 供上层即时触发会话编辑差异核销（零防抖，design/0098 §5.4）。
+func (m *Manager) SetLocalMutationHook(fn func(repoRoot string)) {
+	if m == nil {
+		return
+	}
+	m.localMutationMu.Lock()
+	m.onLocalMutation = fn
+	m.localMutationMu.Unlock()
+}
+
+func (m *Manager) notifyLocalMutation(roots ...string) {
+	if m == nil || len(roots) == 0 {
+		return
+	}
+	m.localMutationMu.RLock()
+	fn := m.onLocalMutation
+	m.localMutationMu.RUnlock()
+	if fn == nil {
+		return
+	}
+	for _, r := range roots {
+		trimmed := strings.TrimSpace(r)
+		if trimmed != "" {
+			fn(trimmed)
+		}
+	}
 }
 
 // SetProjectManager 在运行时动态挂载或替换虚拟项目管理器。
@@ -96,6 +127,7 @@ func (m *Manager) NotifyExternalGitChange(roots ...string) {
 			GitChanged:     true,
 			GitMetaChanged: true,
 		})
+		m.notifyLocalMutation(clean)
 	}
 }
 

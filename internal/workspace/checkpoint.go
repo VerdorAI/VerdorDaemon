@@ -257,11 +257,14 @@ func (m *CheckpointManager) FinalizeTurnEnd(
 				ms.TurnDeletions = 0
 				return
 			}
-			files, add, del, err := m.diffTreesSummary(ctx, ms.GitCommonDir, ms.TargetPath, ms.WorktreeTreeSHA, curTree, ms.MountKey, ms.MountAlias)
+			files, turnChanges, add, del, err := m.diffTreesSummaryWithRaw(ctx, ms.GitCommonDir, ms.TargetPath, ms.WorktreeTreeSHA, curTree, ms.MountKey, ms.MountAlias)
 			if err == nil {
 				ms.TurnFilesChanged = uint32(len(files))
 				ms.TurnAdditions = add
 				ms.TurnDeletions = del
+				if ms.Kind == contracts.MountCheckpointGitCommon {
+					ms.TurnChanges = turnChanges
+				}
 			}
 		}()
 	}
@@ -1215,21 +1218,52 @@ func (m *CheckpointManager) diffTreesSummary(
 	mountKey string,
 	mountAlias string,
 ) ([]*corev1.CheckpointFileChange, uint32, uint32, error) {
-	statusOut, _, err := m.runScopedGit(ctx, gitDir, workTree, "", nil, "diff-tree", "-r", "-M", "--name-status", "-z", fromTree, toTree)
+	files, _, add, del, err := m.diffTreesSummaryWithRaw(ctx, gitDir, workTree, fromTree, toTree, mountKey, mountAlias)
+	return files, add, del, err
+}
+
+func (m *CheckpointManager) diffTreesSummaryWithRaw(
+	ctx context.Context,
+	gitDir string,
+	workTree string,
+	fromTree string,
+	toTree string,
+	mountKey string,
+	mountAlias string,
+) ([]*corev1.CheckpointFileChange, []contracts.TurnMountFileChange, uint32, uint32, error) {
+	rawOut, _, err := m.runScopedGit(ctx, gitDir, workTree, "", nil, "--no-optional-locks", "diff-tree", "--raw", "-r", "-M", "-z", "--no-abbrev", fromTree, toTree)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
-	numstatOut, _, _ := m.runScopedGit(ctx, gitDir, workTree, "", nil, "diff-tree", "-r", "-M", "--numstat", "-z", fromTree, toTree)
+	numstatOut, _, _ := m.runScopedGit(ctx, gitDir, workTree, "", nil, "--no-optional-locks", "diff-tree", "-r", "-M", "--numstat", "-z", fromTree, toTree)
 	statsByPath := parseGitNumstatZ(numstatOut, "")
 
+	cleanRepoRoot := workTree
+	if resolved, ok := normalizeRealDirectory(workTree); ok {
+		cleanRepoRoot = resolved
+	}
+
 	var (
-		changes  []*corev1.CheckpointFileChange
-		totalAdd uint32
-		totalDel uint32
+		changes     []*corev1.CheckpointFileChange
+		turnChanges []contracts.TurnMountFileChange
+		totalAdd    uint32
+		totalDel    uint32
 	)
-	tokens := strings.Split(statusOut, "\x00")
+	tokens := strings.Split(rawOut, "\x00")
 	for i := 0; i < len(tokens); i++ {
-		st := strings.TrimSpace(tokens[i])
+		meta := strings.TrimSpace(tokens[i])
+		if meta == "" {
+			continue
+		}
+		meta = strings.TrimPrefix(meta, ":")
+		fields := strings.Fields(meta)
+		if len(fields) < 5 {
+			continue
+		}
+		oldMode, newMode := fields[0], fields[1]
+		preSHA := normalizeDiffTreeBlobSHA(fields[2])
+		postSHA := normalizeDiffTreeBlobSHA(fields[3])
+		st := fields[4]
 		if st == "" {
 			continue
 		}
@@ -1255,6 +1289,17 @@ func (m *CheckpointManager) diffTreesSummary(
 				Deletions:  stEntry.deletions,
 				IsBinary:   stEntry.isBinary,
 			})
+			turnChanges = append(turnChanges, contracts.TurnMountFileChange{
+				MountKey:    mountKey,
+				RepoRoot:    cleanRepoRoot,
+				Status:      code,
+				RelPath:     newPath,
+				OldPath:     oldPath,
+				OldMode:     oldMode,
+				NewMode:     newMode,
+				PreBlobSHA:  preSHA,
+				PostBlobSHA: postSHA,
+			})
 		default:
 			if i+1 >= len(tokens) {
 				break
@@ -1273,9 +1318,27 @@ func (m *CheckpointManager) diffTreesSummary(
 				Deletions:  stEntry.deletions,
 				IsBinary:   stEntry.isBinary,
 			})
+			turnChanges = append(turnChanges, contracts.TurnMountFileChange{
+				MountKey:    mountKey,
+				RepoRoot:    cleanRepoRoot,
+				Status:      code,
+				RelPath:     filePath,
+				OldMode:     oldMode,
+				NewMode:     newMode,
+				PreBlobSHA:  preSHA,
+				PostBlobSHA: postSHA,
+			})
 		}
 	}
-	return changes, totalAdd, totalDel, nil
+	return changes, turnChanges, totalAdd, totalDel, nil
+}
+
+func normalizeDiffTreeBlobSHA(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.Trim(s, "0") == "" {
+		return ""
+	}
+	return s
 }
 
 func (m *CheckpointManager) readTreeBlobText(

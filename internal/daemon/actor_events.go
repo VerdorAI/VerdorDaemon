@@ -264,6 +264,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 		}
 		if ev.ToolCallID != "" && a.acc.finished[slot] {
+			a.onEditDiffToolCallStarted(ctx, turnID, slot, ev.ToolName, unwrapped, nowMs, true)
 			correlatorMeta, newlyBound := a.nativeTools.OnHarnessToolStarted(slot, ev.ToolCallID, ev.SubagentID, subTitle, unwrapped, true)
 			if ev.SubagentID == "" && correlatorMeta != nil {
 				a.syncAccBlockToolMeta(ev.ToolCallID, correlatorMeta)
@@ -404,6 +405,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			return
 		}
 
+		a.onEditDiffToolCallStarted(ctx, turnID, slot, ev.ToolName, unwrapped, nowMs, false)
 		toolMeta, _ := a.nativeTools.OnHarnessToolStarted(slot, ev.ToolCallID, ev.SubagentID, subTitle, unwrapped, false)
 		inputJSON := rawInputJSON
 		if isComputer {
@@ -590,6 +592,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			ev.IsError = false
 		}
 		toolMeta := a.nativeTools.OnHarnessToolCompleted(slot, unwrapped, ev.IsError)
+		a.onEditDiffToolCallCompleted(ctx, turnID, slot, ev.ToolName, unwrapped, ev.Output, ev.IsError, nowMs)
 		durationMs := ev.DurationMs
 		if ev.ToolCallID != "" {
 			if startMs, ok := a.toolStartUnixMs[slot]; ok && startMs > 0 && nowMs >= startMs {
@@ -1044,7 +1047,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				a.recaps.enqueueWithContext(recapCtx, a.sessionID, turnID, seq)
 			}
 		}
-		a.finalizeRollbackAfterTurn(ctx, turnID, false)
+		settledEditDiff := a.finalizeRollbackAfterTurn(ctx, turnID, false)
 		if finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && turnID != "" {
 			a.lastSettledTurnID = turnID
 		} else {
@@ -1133,6 +1136,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				ErrorSummary:       errorSummary,
 				WaitingForDecision: waitingDecision,
 				ForegroundPhase:    a.foregroundPhase,
+				EditDiff:           settledEditDiff,
 			})
 		}
 		if a.onAutomationTurnSettled != nil && turnID != "" {

@@ -1033,17 +1033,18 @@ func (x *NoticeGapEvent) GetRecovery() *StreamRecoveryInfo {
 }
 
 type SessionChangedNotice struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	SessionId          string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Action             string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"` // "created" | "updated" | "archived" | "unarchived" | "deleted" | "turn_settled" | "runtime_phase_changed"
-	Title              string                 `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
-	TurnStatus         TurnStatus             `protobuf:"varint,4,opt,name=turn_status,json=turnStatus,proto3,enum=verdor.core.v1.TurnStatus" json:"turn_status,omitempty"`
-	LatestSeq          uint64                 `protobuf:"varint,5,opt,name=latest_seq,json=latestSeq,proto3" json:"latest_seq,omitempty"`
-	SpawnedBySessionId string                 `protobuf:"bytes,6,opt,name=spawned_by_session_id,json=spawnedBySessionId,proto3" json:"spawned_by_session_id,omitempty"`
-	PreviewSummary     string                 `protobuf:"bytes,7,opt,name=preview_summary,json=previewSummary,proto3" json:"preview_summary,omitempty"`
-	ErrorSummary       string                 `protobuf:"bytes,8,opt,name=error_summary,json=errorSummary,proto3" json:"error_summary,omitempty"`
-	WaitingForDecision bool                   `protobuf:"varint,9,opt,name=waiting_for_decision,json=waitingForDecision,proto3" json:"waiting_for_decision,omitempty"`
-	ForegroundPhase    SessionForegroundPhase `protobuf:"varint,10,opt,name=foreground_phase,json=foregroundPhase,proto3,enum=verdor.core.v1.SessionForegroundPhase" json:"foreground_phase,omitempty"`
+	state              protoimpl.MessageState  `protogen:"open.v1"`
+	SessionId          string                  `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Action             string                  `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"` // "created" | "updated" | "archived" | "unarchived" | "deleted" | "turn_settled" | "runtime_phase_changed" | "edit_diff_changed"
+	Title              string                  `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
+	TurnStatus         TurnStatus              `protobuf:"varint,4,opt,name=turn_status,json=turnStatus,proto3,enum=verdor.core.v1.TurnStatus" json:"turn_status,omitempty"`
+	LatestSeq          uint64                  `protobuf:"varint,5,opt,name=latest_seq,json=latestSeq,proto3" json:"latest_seq,omitempty"`
+	SpawnedBySessionId string                  `protobuf:"bytes,6,opt,name=spawned_by_session_id,json=spawnedBySessionId,proto3" json:"spawned_by_session_id,omitempty"`
+	PreviewSummary     string                  `protobuf:"bytes,7,opt,name=preview_summary,json=previewSummary,proto3" json:"preview_summary,omitempty"`
+	ErrorSummary       string                  `protobuf:"bytes,8,opt,name=error_summary,json=errorSummary,proto3" json:"error_summary,omitempty"`
+	WaitingForDecision bool                    `protobuf:"varint,9,opt,name=waiting_for_decision,json=waitingForDecision,proto3" json:"waiting_for_decision,omitempty"`
+	ForegroundPhase    SessionForegroundPhase  `protobuf:"varint,10,opt,name=foreground_phase,json=foregroundPhase,proto3,enum=verdor.core.v1.SessionForegroundPhase" json:"foreground_phase,omitempty"`
+	EditDiff           *SessionEditDiffSummary `protobuf:"bytes,11,opt,name=edit_diff,json=editDiff,proto3" json:"edit_diff,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1146,6 +1147,13 @@ func (x *SessionChangedNotice) GetForegroundPhase() SessionForegroundPhase {
 		return x.ForegroundPhase
 	}
 	return SessionForegroundPhase_SESSION_FOREGROUND_PHASE_UNSPECIFIED
+}
+
+func (x *SessionChangedNotice) GetEditDiff() *SessionEditDiffSummary {
+	if x != nil {
+		return x.EditDiff
+	}
+	return nil
 }
 
 type SessionRightSideChangedNotice struct {
@@ -3127,7 +3135,7 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\x10latest_notice_id\x18\x03 \x01(\x04R\x0elatestNoticeId\x12\x16\n" +
 	"\x06reason\x18\x04 \x01(\tR\x06reason\x126\n" +
 	"\x17required_resync_domains\x18\x05 \x03(\tR\x15requiredResyncDomains\x12>\n" +
-	"\brecovery\x18\x06 \x01(\v2\".verdor.core.v1.StreamRecoveryInfoR\brecovery\"\xc5\x03\n" +
+	"\brecovery\x18\x06 \x01(\v2\".verdor.core.v1.StreamRecoveryInfoR\brecovery\"\x8a\x04\n" +
 	"\x14SessionChangedNotice\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x16\n" +
@@ -3142,7 +3150,8 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\rerror_summary\x18\b \x01(\tR\ferrorSummary\x120\n" +
 	"\x14waiting_for_decision\x18\t \x01(\bR\x12waitingForDecision\x12Q\n" +
 	"\x10foreground_phase\x18\n" +
-	" \x01(\x0e2&.verdor.core.v1.SessionForegroundPhaseR\x0fforegroundPhase\"\xb3\x01\n" +
+	" \x01(\x0e2&.verdor.core.v1.SessionForegroundPhaseR\x0fforegroundPhase\x12C\n" +
+	"\tedit_diff\x18\v \x01(\v2&.verdor.core.v1.SessionEditDiffSummaryR\beditDiff\"\xb3\x01\n" +
 	"\x1dSessionRightSideChangedNotice\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1a\n" +
@@ -3409,20 +3418,21 @@ var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*StreamRecoveryInfo)(nil),            // 32: verdor.core.v1.StreamRecoveryInfo
 	(TurnStatus)(0),                       // 33: verdor.core.v1.TurnStatus
 	(SessionForegroundPhase)(0),           // 34: verdor.core.v1.SessionForegroundPhase
-	(HarnessKind)(0),                      // 35: verdor.core.v1.HarnessKind
-	(ApprovalDecisionKind)(0),             // 36: verdor.core.v1.ApprovalDecisionKind
-	(TaskScope)(0),                        // 37: verdor.core.v1.TaskScope
-	(TaskStatus)(0),                       // 38: verdor.core.v1.TaskStatus
-	(PluginLifecycleState)(0),             // 39: verdor.core.v1.PluginLifecycleState
-	(*PluginActionApprovalInfo)(nil),      // 40: verdor.core.v1.PluginActionApprovalInfo
-	(*PluginUiNavigateTarget)(nil),        // 41: verdor.core.v1.PluginUiNavigateTarget
-	(*PluginViewPatch)(nil),               // 42: verdor.core.v1.PluginViewPatch
-	(SessionControlMode)(0),               // 43: verdor.core.v1.SessionControlMode
-	(DaemonUpdateStage)(0),                // 44: verdor.core.v1.DaemonUpdateStage
-	(BrowserControlState)(0),              // 45: verdor.core.v1.BrowserControlState
-	(ComputerControlState)(0),             // 46: verdor.core.v1.ComputerControlState
-	(*DirectEndpointInfo)(nil),            // 47: verdor.core.v1.DirectEndpointInfo
-	(*PluginWindowSummary)(nil),           // 48: verdor.core.v1.PluginWindowSummary
+	(*SessionEditDiffSummary)(nil),        // 35: verdor.core.v1.SessionEditDiffSummary
+	(HarnessKind)(0),                      // 36: verdor.core.v1.HarnessKind
+	(ApprovalDecisionKind)(0),             // 37: verdor.core.v1.ApprovalDecisionKind
+	(TaskScope)(0),                        // 38: verdor.core.v1.TaskScope
+	(TaskStatus)(0),                       // 39: verdor.core.v1.TaskStatus
+	(PluginLifecycleState)(0),             // 40: verdor.core.v1.PluginLifecycleState
+	(*PluginActionApprovalInfo)(nil),      // 41: verdor.core.v1.PluginActionApprovalInfo
+	(*PluginUiNavigateTarget)(nil),        // 42: verdor.core.v1.PluginUiNavigateTarget
+	(*PluginViewPatch)(nil),               // 43: verdor.core.v1.PluginViewPatch
+	(SessionControlMode)(0),               // 44: verdor.core.v1.SessionControlMode
+	(DaemonUpdateStage)(0),                // 45: verdor.core.v1.DaemonUpdateStage
+	(BrowserControlState)(0),              // 46: verdor.core.v1.BrowserControlState
+	(ComputerControlState)(0),             // 47: verdor.core.v1.ComputerControlState
+	(*DirectEndpointInfo)(nil),            // 48: verdor.core.v1.DirectEndpointInfo
+	(*PluginWindowSummary)(nil),           // 49: verdor.core.v1.PluginWindowSummary
 }
 var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	7,  // 0: verdor.core.v1.NoticeFrame.heartbeat:type_name -> verdor.core.v1.NoticeHeartbeat
@@ -3457,30 +3467,31 @@ var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	32, // 29: verdor.core.v1.NoticeGapEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
 	33, // 30: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
 	34, // 31: verdor.core.v1.SessionChangedNotice.foreground_phase:type_name -> verdor.core.v1.SessionForegroundPhase
-	35, // 32: verdor.core.v1.ApprovalPendingNotice.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	36, // 33: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
-	37, // 34: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
-	38, // 35: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
-	30, // 36: verdor.core.v1.DaemonStatusNotice.error_metadata:type_name -> verdor.core.v1.DaemonStatusNotice.ErrorMetadataEntry
-	39, // 37: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
-	31, // 38: verdor.core.v1.PluginStateChangedNotice.error_metadata:type_name -> verdor.core.v1.PluginStateChangedNotice.ErrorMetadataEntry
-	40, // 39: verdor.core.v1.PluginActionApprovalNotice.approval:type_name -> verdor.core.v1.PluginActionApprovalInfo
-	41, // 40: verdor.core.v1.PluginUiEffectNotice.navigate_target:type_name -> verdor.core.v1.PluginUiNavigateTarget
-	42, // 41: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
-	43, // 42: verdor.core.v1.SubSessionChangedNotice.control_mode:type_name -> verdor.core.v1.SessionControlMode
-	35, // 43: verdor.core.v1.SubSessionChangedNotice.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	44, // 44: verdor.core.v1.DaemonUpdateNotice.stage:type_name -> verdor.core.v1.DaemonUpdateStage
-	45, // 45: verdor.core.v1.BrowserControlStateNotice.control_state:type_name -> verdor.core.v1.BrowserControlState
-	46, // 46: verdor.core.v1.ComputerControlStateNotice.state:type_name -> verdor.core.v1.ComputerControlState
-	47, // 47: verdor.core.v1.DirectEndpointsChangedNotice.direct_endpoints:type_name -> verdor.core.v1.DirectEndpointInfo
-	48, // 48: verdor.core.v1.PluginWindowCommandNotice.summary:type_name -> verdor.core.v1.PluginWindowSummary
-	0,  // 49: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
-	1,  // 50: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
-	50, // [50:51] is the sub-list for method output_type
-	49, // [49:50] is the sub-list for method input_type
-	49, // [49:49] is the sub-list for extension type_name
-	49, // [49:49] is the sub-list for extension extendee
-	0,  // [0:49] is the sub-list for field type_name
+	35, // 32: verdor.core.v1.SessionChangedNotice.edit_diff:type_name -> verdor.core.v1.SessionEditDiffSummary
+	36, // 33: verdor.core.v1.ApprovalPendingNotice.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	37, // 34: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
+	38, // 35: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
+	39, // 36: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
+	30, // 37: verdor.core.v1.DaemonStatusNotice.error_metadata:type_name -> verdor.core.v1.DaemonStatusNotice.ErrorMetadataEntry
+	40, // 38: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
+	31, // 39: verdor.core.v1.PluginStateChangedNotice.error_metadata:type_name -> verdor.core.v1.PluginStateChangedNotice.ErrorMetadataEntry
+	41, // 40: verdor.core.v1.PluginActionApprovalNotice.approval:type_name -> verdor.core.v1.PluginActionApprovalInfo
+	42, // 41: verdor.core.v1.PluginUiEffectNotice.navigate_target:type_name -> verdor.core.v1.PluginUiNavigateTarget
+	43, // 42: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
+	44, // 43: verdor.core.v1.SubSessionChangedNotice.control_mode:type_name -> verdor.core.v1.SessionControlMode
+	36, // 44: verdor.core.v1.SubSessionChangedNotice.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	45, // 45: verdor.core.v1.DaemonUpdateNotice.stage:type_name -> verdor.core.v1.DaemonUpdateStage
+	46, // 46: verdor.core.v1.BrowserControlStateNotice.control_state:type_name -> verdor.core.v1.BrowserControlState
+	47, // 47: verdor.core.v1.ComputerControlStateNotice.state:type_name -> verdor.core.v1.ComputerControlState
+	48, // 48: verdor.core.v1.DirectEndpointsChangedNotice.direct_endpoints:type_name -> verdor.core.v1.DirectEndpointInfo
+	49, // 49: verdor.core.v1.PluginWindowCommandNotice.summary:type_name -> verdor.core.v1.PluginWindowSummary
+	0,  // 50: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
+	1,  // 51: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
+	51, // [51:52] is the sub-list for method output_type
+	50, // [50:51] is the sub-list for method input_type
+	50, // [50:50] is the sub-list for extension type_name
+	50, // [50:50] is the sub-list for extension extendee
+	0,  // [0:50] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_notice_proto_init() }

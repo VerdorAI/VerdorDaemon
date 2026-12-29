@@ -741,7 +741,8 @@ const selectSessionColumns = `SELECT
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
 	last_read_seq, pinned, user_renamed, title_source, title_is_preview, compacted_through_seq, compaction_summary, auto_tag_state,
 	created_unix_ms, updated_unix_ms, archived_unix_ms,
-	(SELECT worktree_state FROM session_archive_snapshots a WHERE a.session_id=sessions.session_id)`
+	(SELECT worktree_state FROM session_archive_snapshots a WHERE a.session_id=sessions.session_id),
+	edit_diff_additions, edit_diff_deletions, edit_diff_files, edit_diff_updated_unix_ms`
 
 // capabilitiesJSON 定义持久化在 sessions.harness_capabilities_json 列中的扁平 JSON 架构。
 type capabilitiesJSON struct {
@@ -805,6 +806,10 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		userRenamedInt      int64
 		titleIsPreviewInt   int64
 		compactedThroughSeq int64
+		editDiffAdditions   int64
+		editDiffDeletions   int64
+		editDiffFiles       int64
+		editDiffUpdatedMs   int64
 	)
 	err := s.Scan(
 		&rec.SessionID, &rec.ProjectID, &rec.WorkspaceID, &rec.ParentSessionID, &rec.ForkedFromSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
@@ -816,6 +821,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		&usageIn, &usageOut, &usageCacheRead, &usageCacheWrite, &usageThought, &rec.Usage.CostUSD,
 		&lastReadSeq, &pinnedInt, &userRenamedInt, &rec.TitleSource, &titleIsPreviewInt, &compactedThroughSeq, &rec.CompactionSummary, &rec.AutoTagState,
 		&rec.CreatedUnixMs, &rec.UpdatedUnixMs, &rec.ArchivedUnixMs, &archiveState,
+		&editDiffAdditions, &editDiffDeletions, &editDiffFiles, &editDiffUpdatedMs,
 	)
 	if err != nil {
 		return nil, err
@@ -853,6 +859,18 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 	rec.TitleIsPreview = titleIsPreviewInt != 0
 	if compactedThroughSeq > 0 {
 		rec.CompactedThroughSeq = uint64(compactedThroughSeq)
+	}
+	if editDiffAdditions > 0 {
+		rec.EditDiffAdditions = uint32(editDiffAdditions)
+	}
+	if editDiffDeletions > 0 {
+		rec.EditDiffDeletions = uint32(editDiffDeletions)
+	}
+	if editDiffFiles > 0 {
+		rec.EditDiffFiles = uint32(editDiffFiles)
+	}
+	if editDiffUpdatedMs > 0 {
+		rec.EditDiffUpdatedUnixMs = editDiffUpdatedMs
 	}
 
 	caps, err := unmarshalCapabilities(capsJSON)

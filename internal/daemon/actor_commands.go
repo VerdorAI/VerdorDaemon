@@ -783,6 +783,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.acc.reset(turnID)
 	a.turnUsageEmitted = false
 	a.activeToolCalls = make(map[string]struct{})
+	a.beginEditDiffTurnTracking(ctx, nowMs)
 	a.toolStartSeq = 0
 	a.mainToolStartOrder = nil
 	a.waitingDecisionToolStartSeq = 0

@@ -397,15 +397,29 @@ type SessionRecord struct {
 	SegmentCount             uint32                        // 当前会话累计运行段数量（未切段为 0 或 1，>1 表示发生过跨渠道接续）
 	PendingContinuationID    string                        // 当前未收敛接续操作 ID（空闲为空）
 	ContinuationState        corev1.ContinuationPhase      // 当前未收敛接续阶段（空闲为 UNSPECIFIED）
+	EditDiffAdditions        uint32                        // 本会话全部活跃追踪文件的未提交净新增行数（design/0098）
+	EditDiffDeletions        uint32                        // 本会话全部活跃追踪文件的未提交净删除行数（design/0098）
+	EditDiffFiles            uint32                        // 本会话当前仍有未提交差异的活跃追踪文件总数（design/0098）
+	EditDiffUpdatedUnixMs    int64                         // 最近一次核销或回写差异汇总的 Unix 毫秒时间戳（归零态保留非零戳防前端复活）
 	CreatedUnixMs            int64                         // 会话创建时的 Unix 毫秒时间戳
 	UpdatedUnixMs            int64                         // 会话最近变更时的 Unix 毫秒时间戳
 }
 
 // ToSummary 将 SessionRecord 投影为线协议摘要 *corev1.SessionSummary。
-// 若接收器 r 为 nil，则直接返回 nil；其中全局指令会经由 [InstructionSnapshot.Meta] 剥离正文。
+// 若接收器 r 为 nil，则直接返回 nil；其中全局指令会经由 [InstructionSnapshot.Meta] 剥离正文；
+// 当编辑差异四项统计中任意一项非零时填充 EditDiff（核销归零后仍保留非零 UpdatedUnixMs）。
 func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 	if r == nil {
 		return nil
+	}
+	var editDiff *corev1.SessionEditDiffSummary
+	if r.EditDiffAdditions > 0 || r.EditDiffDeletions > 0 || r.EditDiffFiles > 0 || r.EditDiffUpdatedUnixMs > 0 {
+		editDiff = &corev1.SessionEditDiffSummary{
+			Additions:     r.EditDiffAdditions,
+			Deletions:     r.EditDiffDeletions,
+			FilesChanged:  r.EditDiffFiles,
+			UpdatedUnixMs: r.EditDiffUpdatedUnixMs,
+		}
 	}
 	return &corev1.SessionSummary{
 		SessionId:                r.SessionID,
@@ -452,6 +466,7 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		SegmentCount:             r.SegmentCount,
 		PendingContinuationId:    r.PendingContinuationID,
 		ContinuationState:        r.ContinuationState,
+		EditDiff:                 editDiff,
 	}
 }
 

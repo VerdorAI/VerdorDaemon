@@ -577,6 +577,7 @@ func (p *DaemonCorePool) applyPostArchiveWorktreeActions(
 				slog.Warn("archive kept worktree", "session_id", rec.SessionID, "mount", m.MountKey, "error", err)
 				continue
 			}
+			p.settleArchivedRemovedWorktreeEditDiff(ctx, rec.SessionID, m.CapturedTargetPath, m.OriginRootPath)
 			freedCount++
 
 		case corev1.ArchiveWorktreeAction_ARCHIVE_WORKTREE_ACTION_FORCE_REMOVE_WITHOUT_SNAPSHOT:
@@ -608,6 +609,7 @@ func (p *DaemonCorePool) applyPostArchiveWorktreeActions(
 				slog.Warn("archive force remove worktree failed", "session_id", rec.SessionID, "mount", m.MountKey, "error", err)
 				continue
 			}
+			p.settleArchivedRemovedWorktreeEditDiff(ctx, rec.SessionID, m.CapturedTargetPath, m.OriginRootPath)
 			freedCount++
 		}
 	}
@@ -811,6 +813,7 @@ func (p *DaemonCorePool) reclaimArchive(ctx context.Context, store contracts.Ses
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
+		p.settleArchivedRemovedWorktreeEditDiff(ctx, r.SessionID, m.CapturedTargetPath, m.OriginRootPath)
 		resp.FreedWorktreeCount++
 	}
 	if resp.FreedWorktreeCount > 0 {
@@ -824,6 +827,24 @@ func (p *DaemonCorePool) reclaimArchive(ctx context.Context, store contracts.Ses
 		p.archiveNotice(r, "updated")
 	}
 	return resp, nil
+}
+
+// settleArchivedRemovedWorktreeEditDiff 在受管工作树被物理移除后，核销该目录对应的活跃编辑差异并摘除隐藏基线引用（design/0098 §4.2）。
+func (p *DaemonCorePool) settleArchivedRemovedWorktreeEditDiff(ctx context.Context, sessionID, removedWorktreePath, originRootPath string) {
+	if p == nil || p.editDiff == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	settleCtx := context.WithoutCancel(ctx)
+	_ = p.editDiff.SettleSessionRepo(settleCtx, sessionID, removedWorktreePath, originRootPath)
+	if p.store != nil {
+		if children, err := p.store.ListChildSessions(settleCtx, sessionID); err == nil {
+			for _, child := range children {
+				if child != nil && child.SessionID != "" {
+					_ = p.editDiff.SettleSessionRepo(settleCtx, child.SessionID, removedWorktreePath, originRootPath)
+				}
+			}
+		}
+	}
 }
 
 // verifyWorktreeManagedAndRepoRedLines 校验四道不可豁免安全红线中的前三条：

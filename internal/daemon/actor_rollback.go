@@ -428,14 +428,52 @@ func (a *SessionActor) prepareRollbackForHandoffTurn(
 	_ = a.rollback.PrepareTurn(ctx, turnIndex, turnID, turnSeq)
 }
 
-func (a *SessionActor) finalizeRollbackAfterTurn(ctx context.Context, turnID string, allowIdlePreFork bool) {
-	if a == nil || a.rollback == nil || strings.TrimSpace(turnID) == "" {
-		return
+func (a *SessionActor) finalizeRollbackAfterTurn(ctx context.Context, turnID string, allowIdlePreFork bool) *corev1.SessionEditDiffSummary {
+	if a == nil {
+		return nil
 	}
-	_ = a.rollback.FinalizeTurn(ctx, turnID)
-	if allowIdlePreFork {
-		a.rollback.ScheduleIdlePreFork(ctx, turnID)
+	// 先等待本轮已触发的实时写工具编辑记录落库，再做双树权威对账，消除高速回合竞态。
+	a.turnEditWG.Wait()
+
+	var turnChanges []contracts.TurnMountFileChange
+	if a.rollback != nil && strings.TrimSpace(turnID) != "" {
+		if withChanges, ok := a.rollback.(contracts.TurnChangesRollbackCoordinator); ok && withChanges != nil {
+			if chs, err := withChanges.FinalizeTurnWithChanges(ctx, turnID); err == nil {
+				turnChanges = chs
+			}
+		} else {
+			_ = a.rollback.FinalizeTurn(ctx, turnID)
+		}
+		if allowIdlePreFork {
+			a.rollback.ScheduleIdlePreFork(ctx, turnID)
+		}
 	}
+
+	nowMs := time.Now().UnixMilli()
+	var editDiffSummary *corev1.SessionEditDiffSummary
+	if a.editDiff != nil {
+		totals, ok := a.editDiff.RecordTurnSettledFileChanges(ctx, TurnSettledFileChangesInput{
+			SessionID:        a.sessionID,
+			TurnID:           turnID,
+			TurnStartMs:      a.turnEditStartMs,
+			TurnEndMs:        nowMs,
+			Changes:          turnChanges,
+			ToolTouchedPaths: a.snapshotTurnTouchedEditPaths(),
+		})
+		if ok {
+			a.applyEditDiffTotalsToSessionLocked(totals)
+			editDiffSummary = totals.ToProto()
+		} else {
+			a.hydrateSessionEditDiffFromMirrorLocked()
+			editDiffSummary = a.session.ToSummary().GetEditDiff()
+		}
+	} else {
+		a.hydrateSessionEditDiffFromMirrorLocked()
+		editDiffSummary = a.session.ToSummary().GetEditDiff()
+	}
+
+	a.endEditDiffTurnTracking(nowMs)
+	return editDiffSummary
 }
 
 func (a *SessionActor) ensureRollbackPreconditions(ctx context.Context, requireHarness bool) error {
@@ -530,6 +568,7 @@ func (a *SessionActor) handleRollbackSession(ctx context.Context, req *corev1.Ro
 		a.rebuildContextAfterTimelineMutation(ctx, tsMs)
 	}
 	a.pauseDeliveries()
+	a.reconcileEditDiffInActor(ctx)
 	a.publishSessionRollbackNotice("session_rolled_back")
 
 	summary := a.session.ToSummary()
@@ -591,6 +630,7 @@ func (a *SessionActor) handleRedoSession(ctx context.Context, req *corev1.RedoSe
 		a.rebuildContextAfterTimelineMutation(ctx, a.session.UpdatedUnixMs)
 	}
 	a.pauseDeliveries()
+	a.reconcileEditDiffInActor(ctx)
 	a.publishSessionRollbackNotice("session_redone")
 
 	summary := a.session.ToSummary()
@@ -742,6 +782,7 @@ func (a *SessionActor) publishSessionRollbackNotice(action string) {
 		TurnStatus:         a.session.TurnStatus,
 		LatestSeq:          a.session.LatestSeq,
 		WaitingForDecision: a.waitingForDecision,
+		EditDiff:           a.session.ToSummary().GetEditDiff(),
 	})
 }
 
