@@ -358,7 +358,7 @@ func TestManifestV2SyncAndLocaleCatalogSymmetry(t *testing.T) {
 	if !slices.Contains(m.Abilities.Uses, pluginsdk.AbilityHostAuth) || len(m.Abilities.Uses) != 10 {
 		t.Fatalf("expected 10 used abilities including host.auth@v1, got %v", m.Abilities.Uses)
 	}
-	if m.RightSide.ChromeMode != "edge" || !m.RightSide.KeepAlive || len(m.RightSide.Views) != 4 {
+	if m.RightSide.ChromeMode != "edge" || !m.RightSide.KeepAlive || len(m.RightSide.Views) != 6 {
 		t.Fatalf("unexpected rightSide v2 config: %+v", m.RightSide)
 	}
 	for _, lr := range m.Links {

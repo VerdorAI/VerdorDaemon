@@ -245,17 +245,22 @@ func detectSafeAvatarMIME(raw []byte, headerContentType string) (string, bool) {
 	}
 	if ct := strings.TrimSpace(headerContentType); ct != "" {
 		mediaType, _, err := mime.ParseMediaType(ct)
-		if err == nil {
-			lower := strings.ToLower(strings.TrimSpace(mediaType))
-			if lower == "image/svg+xml" || lower == "image/gif" {
+		if err != nil {
+			return "", false
+		}
+		lower := strings.ToLower(strings.TrimSpace(mediaType))
+		if lower == "image/jpg" {
+			lower = "image/jpeg"
+		}
+		switch lower {
+		case "image/png", "image/jpeg", "image/webp":
+			if lower != magicMIME {
 				return "", false
 			}
-			if strings.HasPrefix(lower, "image/") && lower != magicMIME {
-				// 兼容极少数服务端把 image/jpeg 返回为 image/jpg。
-				if !(lower == "image/jpg" && magicMIME == "image/jpeg") {
-					return "", false
-				}
-			}
+		case "application/octet-stream":
+			// 仅在字节魔数与 http.DetectContentType 双重确认安全图片后放行二进制通用头。
+		default:
+			return "", false
 		}
 	}
 	return magicMIME, true
@@ -379,28 +384,33 @@ func (p *Plugin) fetchAvatarDataURL(ctx context.Context, host *pluginsdk.HostCli
 	p.avatars.inFlight[normURL] = call
 	p.avatars.mu.Unlock()
 
-	// 为实际网络拉取绑定单次 3s 上限，且继承调用方取消信号。
-	fetchCtx, cancel := context.WithTimeout(ctx, time.Duration(avatarFetchTimeoutMs)*time.Millisecond)
-	dataURL, fetched := p.doFetchSingleAvatar(fetchCtx, host, normURL)
-	cancel()
+	// 共享 in-flight 拉取与单个短预算调用方（如 800ms LinkCard）的取消信号解耦，
+	// 仅受独立 3s 上限约束，避免短预算超时连带取消并发 avatars:resolve 并确保缓存顺利预热。
+	go func() {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(avatarFetchTimeoutMs)*time.Millisecond)
+		dataURL, fetched := p.doFetchSingleAvatar(fetchCtx, host, normURL)
+		cancel()
 
-	// 仅在非外部取消情况下写入缓存（避免短暂 LinkCard 超时污染 5 分钟负缓存）。
-	if ctx.Err() == nil {
 		if fetched {
 			p.avatars.put(normURL, dataURL, false, avatarPositiveTTL, time.Now())
 		} else {
 			p.avatars.put(normURL, "", true, avatarNegativeTTL, time.Now())
 		}
+
+		p.avatars.mu.Lock()
+		call.dataURL = dataURL
+		call.ok = fetched
+		delete(p.avatars.inFlight, normURL)
+		close(call.done)
+		p.avatars.mu.Unlock()
+	}()
+
+	select {
+	case <-call.done:
+		return call.dataURL, call.ok
+	case <-ctx.Done():
+		return "", false
 	}
-
-	p.avatars.mu.Lock()
-	call.dataURL = dataURL
-	call.ok = fetched
-	delete(p.avatars.inFlight, normURL)
-	close(call.done)
-	p.avatars.mu.Unlock()
-
-	return dataURL, fetched
 }
 
 // doFetchSingleAvatar 执行单次无凭据头像拉取（严禁附带 Authorization / Cookie / Proxy-Authorization），

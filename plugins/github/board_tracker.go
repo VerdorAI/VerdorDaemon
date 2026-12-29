@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
@@ -31,13 +32,19 @@ type storedBoardSessionState struct {
 
 type storedBoardTrack struct {
 	ItemID        string `json:"itemId"`
-	Kind          string `json:"kind"` // "pr" | "issue" | "commit"
+	Kind          string `json:"kind"` // "pr" | "issue" | "commit" | "run"
 	Owner         string `json:"owner"`
 	Repo          string `json:"repo"`
 	Number        int    `json:"number,omitempty"`
+	RunID         int64  `json:"runId,omitempty"`
 	SHA           string `json:"sha,omitempty"`
 	Title         string `json:"title"`
+	Author        string `json:"author,omitempty"`
 	State         string `json:"state"`
+	StateReason   string `json:"stateReason,omitempty"`
+	CIState       string `json:"ciState,omitempty"` // "success" | "failure" | "pending" | ""
+	CIPassed      int    `json:"ciPassed,omitempty"`
+	CITotal       int    `json:"ciTotal,omitempty"`
 	Lifecycle     string `json:"lifecycle"`   // "active" | "completed"
 	TrackSource   string `json:"trackSource"` // "manual" | "mcp"
 	CanonicalURL  string `json:"canonicalUrl"`
@@ -46,7 +53,8 @@ type storedBoardTrack struct {
 }
 
 // GetBoardStatus 输出当前会话或工作区的 v2 看板状态条目：
-//   - 若会话已登记 `manual` / `mcp` 跟踪项，按 `manual` 在前 → `mcp` 在后、更新时间倒序输出完整 `BoardStatusItem`；
+//   - 若会话已登记 `manual` / `mcp` 跟踪项，并发刷新元数据（含 PR 自愈升格、作者与 CI 检查状态）、
+//     按升级后 `ItemID` 合并去重并持久化自愈结果，再按 `manual` 在前 → `mcp` 在后、更新时间倒序输出；
 //   - 若请求携带具体 `session_id` 且尚无登记项，返回空切片（严守 `design/0011` 空闲零占位）；
 //   - 若未传 `session_id`（工作区级环境查询）且无登记项，回落输出仓库与令牌环境摘要。
 func (p *Plugin) GetBoardStatus(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.GetBoardStatusRequest) (*pluginv1.GetBoardStatusResponse, error) {
@@ -56,10 +64,68 @@ func (p *Plugin) GetBoardStatus(ctx context.Context, host *pluginsdk.HostClient,
 
 	if len(state.Tracks) > 0 {
 		sortBoardTracks(state.Tracks)
-		items := make([]*pluginv1.BoardStatusItem, 0, len(state.Tracks))
-		for i := range state.Tracks {
-			p.refreshTrackSnapshotBestEffort(ctx, host, &state.Tracks[i])
-			items = append(items, p.renderBoardStatusItem(loc, state.Tracks[i]))
+		refreshed := make([]storedBoardTrack, len(state.Tracks))
+		copy(refreshed, state.Tracks)
+
+		sem := make(chan struct{}, 5)
+		var wg sync.WaitGroup
+		for i := range refreshed {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				p.refreshTrackSnapshotBestEffort(withoutHTTPProbeTracker(ctx), host, &refreshed[idx])
+			}(i)
+		}
+		wg.Wait()
+
+		// 合并自愈升格（如旧 issue:slug#607 -> pr:slug#607）与原位重复项，保留 manual 优先级与最新快照。
+		deduped := make([]storedBoardTrack, 0, len(refreshed))
+		idxByID := make(map[string]int, len(refreshed))
+		needsPersist := false
+		for i, tr := range refreshed {
+			orig := state.Tracks[i]
+			if tr.ItemID != orig.ItemID || tr.Kind != orig.Kind || tr.Author != orig.Author ||
+				tr.State != orig.State || tr.Title != orig.Title || tr.CIState != orig.CIState ||
+				tr.CIPassed != orig.CIPassed || tr.CITotal != orig.CITotal {
+				needsPersist = true
+			}
+			k := strings.ToLower(strings.TrimSpace(tr.ItemID))
+			if prevIdx, exists := idxByID[k]; exists && k != "" {
+				needsPersist = true
+				cur := &deduped[prevIdx]
+				if tr.TrackSource == "manual" && cur.TrackSource != "manual" {
+					cur.TrackSource = "manual"
+				}
+				if tr.UpdatedUnixMs > cur.UpdatedUnixMs {
+					cur.UpdatedUnixMs = tr.UpdatedUnixMs
+				}
+				if cur.Author == "" && tr.Author != "" {
+					cur.Author = tr.Author
+				}
+				if cur.CITotal == 0 && tr.CITotal > 0 {
+					cur.CIState, cur.CIPassed, cur.CITotal = tr.CIState, tr.CIPassed, tr.CITotal
+				}
+				continue
+			}
+			if k != "" {
+				idxByID[k] = len(deduped)
+			}
+			deduped = append(deduped, tr)
+		}
+		sortBoardTracks(deduped)
+		if needsPersist && host != nil {
+			latest := p.loadBoardSessionState(withoutHTTPProbeTracker(ctx), host, sessionID)
+			if len(latest.Tracks) == len(state.Tracks) {
+				latest.Tracks = deduped
+				_ = p.saveBoardSessionState(withoutHTTPProbeTracker(ctx), host, sessionID, latest)
+			}
+		}
+
+		items := make([]*pluginv1.BoardStatusItem, 0, len(deduped))
+		for _, tr := range deduped {
+			items = append(items, p.renderBoardStatusItem(loc, tr))
 		}
 		return &pluginv1.GetBoardStatusResponse{Items: items}, nil
 	}
@@ -100,7 +166,9 @@ func (p *Plugin) TrackBoardStatus(ctx context.Context, host *pluginsdk.HostClien
 		return &pluginv1.TrackBoardStatusResponse{Ok: false, ErrorMessage: err.Error()}, nil
 	}
 
+	p.bumpDataRev()
 	_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
+		RefreshView:        true,
 		RefreshBoardStatus: true,
 		SessionId:          sessionID,
 	})
@@ -147,7 +215,9 @@ func (p *Plugin) UntrackBoardStatus(ctx context.Context, host *pluginsdk.HostCli
 		if err := p.saveBoardSessionState(ctx, host, sessionID, state); err != nil {
 			return &pluginv1.UntrackBoardStatusResponse{Ok: false, ErrorMessage: err.Error()}, nil
 		}
+		p.bumpDataRev()
 		_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
+			RefreshView:        true,
 			RefreshBoardStatus: true,
 			SessionId:          sessionID,
 		})
@@ -171,7 +241,9 @@ func (p *Plugin) autoTrackMCPEntity(ctx context.Context, host *pluginsdk.HostCli
 		return
 	}
 	sid := strings.TrimSpace(sessionID)
+	p.bumpDataRev()
 	_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
+		RefreshView:        true,
 		RefreshBoardStatus: true,
 		SessionId:          sid,
 	})
@@ -260,6 +332,12 @@ func upsertBoardTrack(existing []storedBoardTrack, incoming storedBoardTrack, al
 		if merged.Title == "" {
 			merged.Title = cur.Title
 		}
+		if merged.Author == "" {
+			merged.Author = cur.Author
+		}
+		if merged.CITotal == 0 && cur.CITotal > 0 {
+			merged.CIState, merged.CIPassed, merged.CITotal = cur.CIState, cur.CIPassed, cur.CITotal
+		}
 		if merged.CanonicalURL == "" {
 			merged.CanonicalURL = cur.CanonicalURL
 		}
@@ -300,7 +378,7 @@ func boardSourceRank(source string) int {
 
 func lifecycleForEntityState(state string) string {
 	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "merged", "closed":
+	case "merged", "closed", "completed", "success", "failure", "cancelled", "skipped", "timed_out", "neutral":
 		return "completed"
 	default:
 		return "active"
@@ -379,19 +457,51 @@ func buildCommitBoardTrack(target resolvedRepo, sha, subject, htmlURL string) st
 	}
 }
 
+func buildRunBoardTrack(target resolvedRepo, run *ghWorkflowRun) storedBoardTrack {
+	slug := target.Slug()
+	state := workflowRunDisplayState(run)
+	url := strings.TrimSpace(run.HTMLURL)
+	if url == "" && slug != "" {
+		url = fmt.Sprintf("https://%s/%s/actions/runs/%d", target.WebHost(), slug, run.ID)
+	}
+	title := firstNonEmpty(strings.TrimSpace(run.DisplayTitle), strings.TrimSpace(run.Name))
+	if title == "" {
+		title = fmt.Sprintf("Action #%d", run.RunNumber)
+	}
+	return storedBoardTrack{
+		ItemID:       fmt.Sprintf("run:%s#%d", slug, run.ID),
+		Kind:         "run",
+		Owner:        target.Owner,
+		Repo:         target.Repo,
+		Number:       run.RunNumber,
+		RunID:        run.ID,
+		SHA:          strings.TrimSpace(run.HeadSHA),
+		Title:        title,
+		State:        state,
+		Lifecycle:    lifecycleForEntityState(state),
+		CanonicalURL: url,
+		OpenViewID:   formatRunViewID(slug, run.ID),
+	}
+}
+
 func (p *Plugin) parseIncomingBoardTrack(ctx context.Context, host *pluginsdk.HostClient, loc string, req *pluginv1.TrackBoardStatusRequest) (storedBoardTrack, error) {
 	ghHost := p.resolveGitHubHost(ctx, host)
 	if parsed, ok := parseGitHubEntityURL(req.GetCanonicalUrl(), ghHost); ok {
+		initState := "open"
+		if parsed.Kind == "run" {
+			initState = "in_progress"
+		}
 		return storedBoardTrack{
 			ItemID:       parsed.ItemID,
 			Kind:         parsed.Kind,
 			Owner:        parsed.Owner,
 			Repo:         parsed.Repo,
 			Number:       parsed.Number,
+			RunID:        parsed.RunID,
 			SHA:          parsed.SHA,
 			Title:        strings.TrimSpace(req.GetDisplayHint()),
-			State:        "open",
-			Lifecycle:    "active",
+			State:        initState,
+			Lifecycle:    lifecycleForEntityState(initState),
 			CanonicalURL: parsed.CanonicalURL,
 			OpenViewID:   parsed.OpenViewID,
 		}, nil
@@ -401,11 +511,12 @@ func (p *Plugin) parseIncomingBoardTrack(ctx context.Context, host *pluginsdk.Ho
 	owner := strings.TrimSpace(params["owner"])
 	repo := strings.TrimSpace(params["repo"])
 	numStr := strings.TrimSpace(params["number"])
+	runIDStr := strings.TrimSpace(params["runId"])
 	sha := strings.TrimSpace(params["sha"])
 	ruleID := strings.ToLower(strings.TrimSpace(req.GetRuleId()))
 	tk := strings.TrimSpace(req.GetTargetKey())
 
-	// 解析 target_key（如 "pr:owner/repo#251"、"issue:owner/repo#42"、"commit:owner/repo@951e094" 或 "owner/repo#251"）。
+	// 解析 target_key（如 "pr:owner/repo#251"、"issue:owner/repo#42"、"run:owner/repo#9001"、"commit:owner/repo@951e094"）。
 	kind := ""
 	if strings.HasPrefix(tk, "pr:") || strings.HasPrefix(tk, "pr-") {
 		kind = "pr"
@@ -413,12 +524,17 @@ func (p *Plugin) parseIncomingBoardTrack(ctx context.Context, host *pluginsdk.Ho
 	} else if strings.HasPrefix(tk, "issue:") || strings.HasPrefix(tk, "issue-") {
 		kind = "issue"
 		tk = tk[6:]
+	} else if strings.HasPrefix(tk, "run:") || strings.HasPrefix(tk, "run-") {
+		kind = "run"
+		tk = tk[4:]
 	} else if strings.HasPrefix(tk, "commit:") || strings.HasPrefix(tk, "commit-") {
 		kind = "commit"
 		tk = tk[7:]
 	}
 	if kind == "" {
 		switch {
+		case strings.Contains(ruleID, "run") || strings.Contains(ruleID, "action") || runIDStr != "":
+			kind = "run"
 		case strings.Contains(ruleID, "issue"):
 			kind = "issue"
 		case strings.Contains(ruleID, "commit") || sha != "" || strings.Contains(tk, "@"):
@@ -434,7 +550,11 @@ func (p *Plugin) parseIncomingBoardTrack(ctx context.Context, host *pluginsdk.Ho
 			if ok {
 				owner, repo = o, r
 			}
-			if numStr == "" {
+			if kind == "run" {
+				if runIDStr == "" {
+					runIDStr = tk[hashIdx+1:]
+				}
+			} else if numStr == "" {
 				numStr = tk[hashIdx+1:]
 			}
 		} else if atIdx := strings.IndexByte(tk, '@'); atIdx > 0 {
@@ -455,6 +575,27 @@ func (p *Plugin) parseIncomingBoardTrack(ctx context.Context, host *pluginsdk.Ho
 	slug := target.Slug()
 
 	switch kind {
+	case "run":
+		if runIDStr == "" {
+			runIDStr = numStr
+		}
+		runID, convErr := strconv.ParseInt(strings.TrimSpace(runIDStr), 10, 64)
+		if convErr != nil || runID <= 0 {
+			return storedBoardTrack{}, errors.New(t(loc, "board.err_invalid_track_target", nil))
+		}
+		return storedBoardTrack{
+			ItemID:       fmt.Sprintf("run:%s#%d", slug, runID),
+			Kind:         "run",
+			Owner:        target.Owner,
+			Repo:         target.Repo,
+			RunID:        runID,
+			Title:        strings.TrimSpace(req.GetDisplayHint()),
+			State:        "in_progress",
+			Lifecycle:    "active",
+			CanonicalURL: fmt.Sprintf("https://%s/%s/actions/runs/%d", target.WebHost(), slug, runID),
+			OpenViewID:   formatRunViewID(slug, runID),
+		}, nil
+
 	case "commit":
 		if sha == "" {
 			sha = tk
@@ -502,6 +643,68 @@ func (p *Plugin) parseIncomingBoardTrack(ctx context.Context, host *pluginsdk.Ho
 	}
 }
 
+func (p *Plugin) populateTrackCheckStatusBestEffort(ctx context.Context, host *pluginsdk.HostClient, tr *storedBoardTrack, ref string) {
+	if tr == nil || host == nil || strings.TrimSpace(ref) == "" {
+		return
+	}
+	runs, err := p.fetchCheckRuns(withoutHTTPProbeTracker(ctx), host, tr.Owner, tr.Repo, ref)
+	if err != nil || runs == nil {
+		return
+	}
+	if len(runs.CheckRuns) == 0 {
+		tr.CIState, tr.CIPassed, tr.CITotal = "", 0, 0
+		return
+	}
+	var passed, failed, active int
+	for _, cr := range runs.CheckRuns {
+		st := strings.ToLower(strings.TrimSpace(cr.Status))
+		concl := strings.ToLower(strings.TrimSpace(cr.Conclusion))
+		if st != "completed" {
+			active++
+			continue
+		}
+		switch concl {
+		case "success", "neutral", "skipped":
+			passed++
+		case "failure", "timed_out", "cancelled", "action_required", "startup_failure":
+			failed++
+		default:
+			passed++
+		}
+	}
+	tr.CIPassed = passed
+	tr.CITotal = len(runs.CheckRuns)
+	switch {
+	case failed > 0:
+		tr.CIState = "failure"
+	case active > 0:
+		tr.CIState = "pending"
+	default:
+		tr.CIState = "success"
+	}
+}
+
+func (p *Plugin) applyPRSnapshotToTrack(ctx context.Context, host *pluginsdk.HostClient, tr *storedBoardTrack, pr *ghPullRequest) {
+	if tr == nil || pr == nil {
+		return
+	}
+	if strings.TrimSpace(pr.Title) != "" {
+		tr.Title = pr.Title
+	}
+	if login := strings.TrimSpace(pr.User.Login); login != "" {
+		tr.Author = login
+	}
+	tr.State = prDisplayState(pr)
+	tr.Lifecycle = lifecycleForEntityState(tr.State)
+	if pr.HTMLURL != "" {
+		tr.CanonicalURL = pr.HTMLURL
+	}
+	if sha := strings.TrimSpace(pr.Head.SHA); sha != "" {
+		tr.SHA = sha
+		p.populateTrackCheckStatusBestEffort(ctx, host, tr, sha)
+	}
+}
+
 func (p *Plugin) refreshTrackSnapshotBestEffort(ctx context.Context, host *pluginsdk.HostClient, tr *storedBoardTrack) {
 	if tr == nil || host == nil || tr.Owner == "" || tr.Repo == "" {
 		return
@@ -510,38 +713,94 @@ func (p *Plugin) refreshTrackSnapshotBestEffort(ctx context.Context, host *plugi
 	case "pr":
 		if tr.Number > 0 {
 			if pr, err := p.fetchPullRequest(ctx, host, tr.Owner, tr.Repo, tr.Number); err == nil && pr != nil {
-				if strings.TrimSpace(pr.Title) != "" {
-					tr.Title = pr.Title
-				}
-				tr.State = prDisplayState(pr)
-				tr.Lifecycle = lifecycleForEntityState(tr.State)
-				if pr.HTMLURL != "" {
-					tr.CanonicalURL = pr.HTMLURL
-				}
+				p.applyPRSnapshotToTrack(ctx, host, tr, pr)
 			}
 		}
 	case "issue":
 		if tr.Number > 0 {
 			if issue, err := p.fetchIssue(ctx, host, tr.Owner, tr.Repo, tr.Number); err == nil && issue != nil {
+				// GitHub 中 PR 与 Issue 共用编号体系；若短链或 `/issues/{n}` 实际指向 PR，自动升格为 PR 登记。
+				if issue.PullRequest != nil {
+					slug := tr.Owner + "/" + tr.Repo
+					tr.Kind = "pr"
+					tr.OpenViewID = formatPRViewID(slug, tr.Number)
+					if strings.HasPrefix(tr.ItemID, "issue:") {
+						tr.ItemID = fmt.Sprintf("pr:%s#%d", slug, tr.Number)
+					}
+					if pr, pErr := p.fetchPullRequest(ctx, host, tr.Owner, tr.Repo, tr.Number); pErr == nil && pr != nil {
+						p.applyPRSnapshotToTrack(ctx, host, tr, pr)
+						return
+					}
+				}
 				if strings.TrimSpace(issue.Title) != "" {
 					tr.Title = issue.Title
 				}
+				if login := strings.TrimSpace(issue.User.Login); login != "" {
+					tr.Author = login
+				}
 				tr.State = strings.ToLower(strings.TrimSpace(issue.State))
+				tr.StateReason = strings.ToLower(strings.TrimSpace(issue.StateReason))
 				tr.Lifecycle = lifecycleForEntityState(tr.State)
 				if issue.HTMLURL != "" {
 					tr.CanonicalURL = issue.HTMLURL
 				}
 			}
 		}
+	case "run":
+		if tr.RunID > 0 {
+			if run, err := p.fetchSingleWorkflowRun(ctx, host, tr.Owner, tr.Repo, tr.RunID); err == nil && run != nil {
+				if title := firstNonEmpty(strings.TrimSpace(run.DisplayTitle), strings.TrimSpace(run.Name)); title != "" {
+					tr.Title = title
+				}
+				if actor := firstNonEmpty(strings.TrimSpace(run.Actor.Login), strings.TrimSpace(run.TriggeringActor.Login)); actor != "" {
+					tr.Author = actor
+				}
+				if run.RunNumber > 0 {
+					tr.Number = run.RunNumber
+				}
+				if strings.TrimSpace(run.HeadSHA) != "" {
+					tr.SHA = strings.TrimSpace(run.HeadSHA)
+				}
+				tr.State = workflowRunDisplayState(run)
+				tr.Lifecycle = lifecycleForEntityState(tr.State)
+				if run.HTMLURL != "" {
+					tr.CanonicalURL = run.HTMLURL
+				}
+			}
+		}
 	case "commit":
-		if tr.SHA != "" && tr.Title == "" {
+		if tr.SHA != "" && (tr.Title == "" || tr.Author == "") {
 			if c, err := p.fetchCommit(ctx, host, tr.Owner, tr.Repo, tr.SHA); err == nil && c != nil {
-				tr.Title = firstLine(c.Commit.Message)
+				if tr.Title == "" {
+					tr.Title = firstLine(c.Commit.Message)
+				}
+				if author := firstNonEmpty(strings.TrimSpace(c.Author.Login), strings.TrimSpace(c.Commit.Author.Name)); author != "" {
+					tr.Author = author
+				}
 				if c.HTMLURL != "" {
 					tr.CanonicalURL = c.HTMLURL
 				}
 			}
 		}
+		if tr.SHA != "" {
+			p.populateTrackCheckStatusBestEffort(ctx, host, tr, tr.SHA)
+		}
+	}
+}
+
+func formatTrackCompactCIValue(tr storedBoardTrack) (string, string) {
+	if tr.CITotal <= 0 || tr.CIState == "" {
+		return "", ""
+	}
+	switch tr.CIState {
+	case "success":
+		return fmt.Sprintf("✓ %d/%d", tr.CIPassed, tr.CITotal), "primary"
+	case "failure":
+		return fmt.Sprintf("✕ %d/%d", tr.CIPassed, tr.CITotal), "destructive"
+	case "pending":
+		return fmt.Sprintf("◌ %d/%d", tr.CIPassed, tr.CITotal), "amber"
+	default:
+		return "", ""
 	}
 }
 
@@ -550,34 +809,73 @@ func (p *Plugin) renderBoardStatusItem(loc string, tr storedBoardTrack) *pluginv
 	if tr.Owner != "" && tr.Repo != "" {
 		slug = tr.Owner + "/" + tr.Repo
 	}
+	detailParts := make([]string, 0, 3)
+	if slug != "" {
+		detailParts = append(detailParts, slug)
+	}
+	if author := strings.TrimSpace(tr.Author); author != "" {
+		if strings.HasPrefix(author, "@") {
+			detailParts = append(detailParts, author)
+		} else {
+			detailParts = append(detailParts, "@"+author)
+		}
+	}
 	sourceText := t(loc, "board.source_mcp", nil)
 	if tr.TrackSource == "manual" {
 		sourceText = t(loc, "board.source_manual", nil)
 	}
-	detail := sourceText
-	if slug != "" {
-		detail = slug + " · " + sourceText
-	}
+	detailParts = append(detailParts, sourceText)
+	detail := strings.Join(detailParts, " · ")
 
 	label := tr.Title
-	value := t(loc, "view.state_open", nil)
+	// 前置彩色图标已清晰表达开放/草稿/已合并/已关闭/运行状态，右侧不再重复堆砌文字状态胶囊；
+	// 仅在 PR / Commit 存在 CI 检查时展示精炼的 CI 图标与通过率（✓/✕/◌）。
+	value := ""
 	tone := "primary"
-	icon := "git-pull-request"
+	icon := "pr-open"
 
 	switch tr.Kind {
 	case "issue":
-		icon = "circle-dot"
+		icon = "issue-open"
 		if label == "" {
 			label = fmt.Sprintf("Issue #%d", tr.Number)
 		} else {
 			label = fmt.Sprintf("#%d %s", tr.Number, label)
 		}
 		if tr.Lifecycle == "completed" {
-			icon = "circle-check"
-			value = t(loc, "view.state_closed", nil)
-			tone = "default"
+			if tr.StateReason == "not_planned" || tr.StateReason == "duplicate" {
+				icon = "issue-not-planned"
+				tone = "muted"
+			} else {
+				icon = "issue-closed"
+				tone = "default"
+			}
 		} else {
 			tone = "primary"
+		}
+	case "run":
+		if label == "" {
+			if tr.Number > 0 {
+				label = fmt.Sprintf("Action #%d", tr.Number)
+			} else {
+				label = fmt.Sprintf("Action #%d", tr.RunID)
+			}
+		} else if tr.Number > 0 {
+			label = fmt.Sprintf("#%d %s", tr.Number, label)
+		}
+		switch strings.ToLower(strings.TrimSpace(tr.State)) {
+		case "success":
+			icon = "action-success"
+			tone = "default"
+		case "failure", "timed_out", "startup_failure":
+			icon = "action-failure"
+			tone = "destructive"
+		case "cancelled", "skipped", "neutral":
+			icon = "action-cancelled"
+			tone = "muted"
+		default:
+			icon = "action-running"
+			tone = "amber"
 		}
 	case "commit":
 		icon = "git-commit-horizontal"
@@ -587,8 +885,11 @@ func (p *Plugin) renderBoardStatusItem(loc string, tr storedBoardTrack) *pluginv
 		} else {
 			label = fmt.Sprintf("@%s %s", short, label)
 		}
-		value = t(loc, "board.value_commit", nil)
 		tone = "muted"
+		if ciVal, ciTone := formatTrackCompactCIValue(tr); ciVal != "" {
+			value = ciVal
+			tone = ciTone
+		}
 	default:
 		if label == "" {
 			label = fmt.Sprintf("PR #%d", tr.Number)
@@ -597,21 +898,21 @@ func (p *Plugin) renderBoardStatusItem(loc string, tr storedBoardTrack) *pluginv
 		}
 		switch tr.State {
 		case "merged":
-			icon = "git-merge"
-			value = t(loc, "view.state_merged", nil)
+			icon = "pr-merged"
 			tone = "default"
 		case "closed":
-			icon = "git-pull-request-closed"
-			value = t(loc, "view.state_closed", nil)
+			icon = "pr-closed"
 			tone = "destructive"
 		case "draft":
-			icon = "git-pull-request-draft"
-			value = t(loc, "view.state_draft", nil)
+			icon = "pr-draft"
 			tone = "muted"
 		default:
-			icon = "git-pull-request"
-			value = t(loc, "view.state_open", nil)
+			icon = "pr-open"
 			tone = "primary"
+		}
+		if ciVal, ciTone := formatTrackCompactCIValue(tr); ciVal != "" {
+			value = ciVal
+			tone = ciTone
 		}
 	}
 

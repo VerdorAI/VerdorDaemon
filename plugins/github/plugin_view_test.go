@@ -72,24 +72,56 @@ func TestEdgeRootViewCurrentBranchPinningAndTwoColumnSheets(t *testing.T) {
 	}
 	if tabs := findViewNode(mainDoc.GetRoot(), "gh-root-tabs"); tabs == nil || tabs.GetKind() != "segmented" || !tabs.GetClientOnly() {
 		t.Fatalf("expected clientOnly segmented root_tab node, got %+v", tabs)
+	} else {
+		var rootTabProps struct {
+			Options []struct {
+				Value string `json:"value"`
+				Label string `json:"label"`
+			} `json:"options"`
+		}
+		if err := json.Unmarshal([]byte(tabs.GetPropsJson()), &rootTabProps); err != nil {
+			t.Fatalf("unmarshal root_tab props: %v", err)
+		}
+		wantVals := []string{"prs", "issues", "stacks", "actions"}
+		if len(rootTabProps.Options) != len(wantVals) {
+			t.Fatalf("expected 4 root tabs %v, got %+v", wantVals, rootTabProps.Options)
+		}
+		for i, w := range wantVals {
+			if rootTabProps.Options[i].Value != w {
+				t.Fatalf("expected root tab[%d]=%q, got %+v", i, w, rootTabProps.Options[i])
+			}
+		}
+	}
+	if findViewNode(mainDoc.GetRoot(), "gh-commit-list") != nil {
+		t.Fatal("root view must replace commit tab with stack and action tabs")
+	}
+	if findViewNode(mainDoc.GetRoot(), "gh-stack-list") == nil || findViewNode(mainDoc.GetRoot(), "gh-action-list") == nil {
+		t.Fatal("expected gh-stack-list and gh-action-list in main root view")
 	}
 
-	// 验证根列表零网络阻塞返回 DataKey: "repo:prs" 蓝图，且 QueryData("repo:prs") 将当前分支（feat/251）关联 PR #251 置顶到 #240 之前。
+	// 验证根列表零网络阻塞返回 DataKey: "repo:prs" 蓝图，且 QueryData("repo:prs", q="is:open") 将当前分支（feat/251）关联 PR #251 置顶到 #240 之前。
 	prList := findViewNode(mainDoc.GetRoot(), "gh-pr-list")
 	if prList == nil || prList.GetKind() != "compact_list" || prList.GetDataKey() != "repo:prs" || !prList.GetClientOnly() {
 		t.Fatalf("expected clientOnly compact_list with DataKey=repo:prs for PRs, got %+v", prList)
 	}
+	if stateFilter := findViewNode(mainDoc.GetRoot(), "gh-state-filter"); stateFilter != nil {
+		t.Fatalf("gh-state-filter must be removed in favor of GitHub qualifier search, got %+v", stateFilter)
+	}
 	var prListProps struct {
-		FilterStateKey     string `json:"filterStateKey"`
-		SecondaryFilterKey string `json:"secondaryFilterKey"`
+		FilterStateKey       string `json:"filterStateKey"`
+		RemoteSearchParamKey string `json:"remoteSearchParamKey"`
+		SecondaryFilterKey   string `json:"secondaryFilterKey"`
 	}
 	if err := json.Unmarshal([]byte(prList.GetPropsJson()), &prListProps); err != nil {
 		t.Fatalf("unmarshal prList props: %v", err)
 	}
-	if prListProps.FilterStateKey != "search_query" || prListProps.SecondaryFilterKey != "state_filter" {
+	if prListProps.FilterStateKey != "search_query" || prListProps.RemoteSearchParamKey != "q" || prListProps.SecondaryFilterKey != "" {
 		t.Fatalf("unexpected compact_list props: %+v", prListProps)
 	}
-	prSliceResp, err := p.Server().QueryData(ctx, &pluginv1.QueryDataRequest{DataKey: "repo:prs"})
+	prSliceResp, err := p.Server().QueryData(ctx, &pluginv1.QueryDataRequest{
+		DataKey:    "repo:prs",
+		ParamsJson: `{"q":"is:open"}`,
+	})
 	if err != nil || prSliceResp.GetErrorMessage() != "" {
 		t.Fatalf("QueryData(repo:prs) failed: %+v err=%v", prSliceResp, err)
 	}

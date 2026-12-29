@@ -48,9 +48,17 @@ func TestAvatarProxySecurityFormatSizeAndCredentials(t *testing.T) {
 		}
 	}
 
-	// 2. 格式白名单：仅 png/jpeg/webp 放行，SVG/GIF/超 64KiB/伪造头全部拒绝。
+	// 2. 格式白名单：仅 png/jpeg/webp 放行，SVG/GIF/非 image MIME/畸形头/超 64KiB/伪造头全部拒绝。
+	validTinyJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xD9}
+	validTinyWebP := []byte{'R', 'I', 'F', 'F', 0x1A, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' ', 0x0E, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00, 0x9D, 0x01, 0x2A, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00}
 	if mimeT, ok := detectSafeAvatarMIME(validTinyPNG, "image/png"); !ok || mimeT != "image/png" {
 		t.Fatalf("expected valid PNG accepted, got mime=%q ok=%v", mimeT, ok)
+	}
+	if mimeT, ok := detectSafeAvatarMIME(validTinyJPEG, "image/jpeg"); !ok || mimeT != "image/jpeg" {
+		t.Fatalf("expected valid JPEG accepted, got mime=%q ok=%v", mimeT, ok)
+	}
+	if mimeT, ok := detectSafeAvatarMIME(validTinyWebP, "image/webp"); !ok || mimeT != "image/webp" {
+		t.Fatalf("expected valid WebP accepted, got mime=%q ok=%v", mimeT, ok)
 	}
 	oversized := append(append([]byte(nil), validTinyPNG...), bytes.Repeat([]byte{0x00}, avatarMaxImageBytes)...)
 	for _, tc := range []struct {
@@ -61,6 +69,9 @@ func TestAvatarProxySecurityFormatSizeAndCredentials(t *testing.T) {
 		{"svg", validTinySVG, "image/svg+xml"},
 		{"svg_spoofed_png", validTinySVG, "image/png"},
 		{"gif", validTinyGIF, "image/gif"},
+		{"html_header_with_png_bytes", validTinyPNG, "text/html; charset=utf-8"},
+		{"js_header_with_png_bytes", validTinyPNG, "application/javascript"},
+		{"malformed_content_type", validTinyPNG, "image/png; bad==="},
 		{"oversized_64k", oversized, "image/png"},
 	} {
 		if _, ok := detectSafeAvatarMIME(tc.raw, tc.ct); ok {

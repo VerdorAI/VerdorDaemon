@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,8 +24,9 @@ import (
 
 const (
 	maxPRFilesCount     = 300
-	maxDiffSliceBytes   = 256 * 1024
-	maxInlinePatchBytes = 64 * 1024
+	maxDiffSliceBytes   = 2 * 1024 * 1024 // 单文件主动按需加载上限（2 MiB）
+	maxInlinePatchBytes = 256 * 1024      // 单文件列表默认自动展示阈值（256 KiB，超出则延迟待人工点击加载）
+	maxToolDiffBytes    = 256 * 1024      // AI 工具单次读取差异预算上限（256 KiB，防止撑爆模型上下文）
 	defaultSliceStaleMs = 30000
 	commitSliceStaleMs  = 60000
 )
@@ -54,11 +54,13 @@ type sliceFileChangeItem struct {
 	Status       string                 `json:"status"`
 	Additions    int                    `json:"additions"`
 	Deletions    int                    `json:"deletions"`
-	IsBinary     bool                   `json:"isBinary"`
-	UnifiedDiff  string                 `json:"unifiedDiff,omitempty"`
-	Patch        string                 `json:"patch,omitempty"`
-	PatchDataKey string                 `json:"patchDataKey,omitempty"`
-	Truncated    bool                   `json:"truncated"`
+	IsBinary          bool                   `json:"isBinary"`
+	UnifiedDiff       string                 `json:"unifiedDiff,omitempty"`
+	Patch             string                 `json:"patch,omitempty"`
+	PatchDataKey      string                 `json:"patchDataKey,omitempty"`
+	DeferredLargeDiff bool                   `json:"deferredLargeDiff,omitempty"`
+	PatchBytes        int                    `json:"patchBytes,omitempty"`
+	Truncated         bool                   `json:"truncated"`
 	CommentCount int                    `json:"commentCount,omitempty"`
 	Comments     []sliceFileCommentItem `json:"comments,omitempty"`
 	DiffRef      map[string]any         `json:"diffRef,omitempty"`
@@ -139,29 +141,46 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 	}
 
 	repoHint := extractStringField(req.GetParamsJson(), "repo", "slug")
+	searchQuery := extractStringField(req.GetParamsJson(), "q", "query", "search_query")
+	sessionID := firstNonEmpty(strings.TrimSpace(req.GetSessionId()), extractStringField(req.GetParamsJson(), "_sid"))
 	knownETag := strings.TrimSpace(req.GetKnownEtag())
 	rawTok, hasTok := p.readToken(ctx, host)
 	tokenFP := tokenCacheFingerprint(rawTok, hasTok)
 	ghHost := p.resolveGitHubHost(ctx, host)
 
-	if isConditionalRevalidateRequest(req.GetParamsJson()) && knownETag != "" {
+	conditionalReq := isConditionalRevalidateRequest(req.GetParamsJson())
+	if conditionalReq && knownETag != "" {
 		if resp, handled, cErr := p.tryConditionalSliceRevalidate(ctx, host, loc, key, repoHint, knownETag, tokenFP, hasTok, staleMs); cErr != nil {
-			return &pluginv1.QueryDataResponse{ErrorMessage: cErr.Error()}, nil
+			return p.buildQueryErrorResponse(ghHost, tokenFP, key, cErr), nil
 		} else if handled {
 			return resp, nil
 		}
 	}
 
-	queryCtx, tracker := withHTTPProbeTracker(ctx)
+	baseCtx := ctx
+	if conditionalReq {
+		baseCtx = withConditionalRevalidate(baseCtx)
+	}
+	queryCtx, tracker := withHTTPProbeTracker(baseCtx)
 	var snapHint *cachedSliceSnapshot
 
 	switch {
 	case strings.HasPrefix(key, "repo:"):
-		payload, err = p.queryRepoListSlice(queryCtx, host, loc, strings.TrimPrefix(key, "repo:"), repoHint)
+		sub := strings.TrimPrefix(key, "repo:")
+		if strings.HasSuffix(sub, ":metadata_options") {
+			staleMs = commitSliceStaleMs
+			payload, err = p.queryRepoMetadataOptionsSlice(queryCtx, host, loc, strings.TrimSuffix(sub, ":metadata_options"), repoHint)
+		} else {
+			payload, err = p.queryRepoListSlice(queryCtx, host, loc, sub, repoHint, sessionID, searchQuery)
+		}
 	case strings.HasPrefix(key, "pr:"):
 		payload, snapHint, err = p.queryPRSlice(queryCtx, host, loc, strings.TrimPrefix(key, "pr:"), repoHint)
 	case strings.HasPrefix(key, "issue:"):
 		payload, snapHint, err = p.queryIssueSlice(queryCtx, host, loc, strings.TrimPrefix(key, "issue:"), repoHint)
+	case strings.HasPrefix(key, "stack:"):
+		payload, err = p.queryStackSlice(queryCtx, host, loc, strings.TrimPrefix(key, "stack:"), repoHint)
+	case strings.HasPrefix(key, "run:"):
+		payload, snapHint, err = p.queryRunSlice(queryCtx, host, loc, strings.TrimPrefix(key, "run:"), repoHint)
 	case strings.HasPrefix(key, "commit:"):
 		staleMs = commitSliceStaleMs
 		payload, err = p.queryCommitSlice(queryCtx, host, loc, strings.TrimPrefix(key, "commit:"), repoHint)
@@ -176,7 +195,7 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 	}
 
 	if err != nil {
-		return &pluginv1.QueryDataResponse{ErrorMessage: err.Error()}, nil
+		return p.buildQueryErrorResponse(ghHost, tokenFP, key, err), nil
 	}
 	skipCache := false
 	if uc, ok := payload.(uncacheableSlicePayload); ok {
@@ -214,6 +233,9 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 	}
 
 	if hasPollMeta {
+		if (strings.Contains(key, ":check_log:") || strings.Contains(key, ":job_log:")) && !pollMeta.Stopped {
+			staleMs = activeJobLogPollMs
+		}
 		snapKey := p.sliceSnapshotKey(tokenFP, key, repoHint)
 		nextSnap := cachedSliceSnapshot{
 			SliceETag: etag,
@@ -231,6 +253,8 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 			nextSnap.PRReviewCount = snapHint.PRReviewCount
 			nextSnap.PRLastReviewID = snapHint.PRLastReviewID
 			nextSnap.PRLastReviewState = snapHint.PRLastReviewState
+			nextSnap.PRMergeable = snapHint.PRMergeable
+			nextSnap.PRMergeStateStatus = snapHint.PRMergeStateStatus
 			nextSnap.IssueTimelineDegraded = snapHint.IssueTimelineDegraded
 		}
 		if deps, complete := tracker.depsMap(); complete && nextSnap.LastFullGraphQLAt.IsZero() {
@@ -270,6 +294,10 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 		targetPart = rest[:idx]
 		subKind = "diff"
 		filePath = strings.TrimSpace(rest[idx+len(":diff:"):])
+	} else if idx := strings.Index(rest, ":check_log:"); idx > 0 {
+		targetPart = rest[:idx]
+		subKind = "check_log"
+		filePath = strings.TrimSpace(rest[idx+len(":check_log:"):])
 	} else if idx := strings.LastIndexByte(rest, ':'); idx > 0 {
 		targetPart = rest[:idx]
 		subKind = rest[idx+1:]
@@ -394,7 +422,28 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 		attachReviewInlineComments(rawItems, bundle.ReviewComments)
 		backfillReviewDismissals(rawItems, bundle.Reviews)
 		timelineEntries := compactTimelineEntries(rawItems)
-		reviewsSummary := buildReviewsSummary(loc, pr, bundle.OpinionatedReviews, bundle.Reviews, bundle.RequestedReviewers, timelineEntries)
+		codeOwnerRules := parseCodeOwnersFile(bundle.CodeOwnersRaw)
+		codeOwnerLookup, codeOwnerEntries := matchCodeOwners(codeOwnerRules, bundle.ChangedPaths)
+		if len(bundle.RequestedReviewers) > 0 {
+			seenCO := make(map[string]bool, len(codeOwnerEntries))
+			for _, ent := range codeOwnerEntries {
+				seenCO[codeOwnerLookupKey(ent.Login, ent.IsTeam)] = true
+			}
+			for _, rr := range bundle.RequestedReviewers {
+				if !rr.AsCodeOwner || strings.TrimSpace(rr.Login) == "" {
+					continue
+				}
+				k := codeOwnerLookupKey(rr.Login, rr.IsTeam)
+				if !seenCO[k] {
+					seenCO[k] = true
+					codeOwnerEntries = append(codeOwnerEntries, sliceCodeOwnerEntry{
+						Login:  rr.Login,
+						IsTeam: rr.IsTeam,
+					})
+				}
+			}
+		}
+		reviewsSummary := buildReviewsSummaryWithCodeOwners(loc, pr, bundle.OpinionatedReviews, bundle.Reviews, bundle.RequestedReviewers, timelineEntries, codeOwnerLookup)
 
 		effectiveDecision := firstNonEmpty(strings.TrimSpace(reviewsSummary.Decision), strings.TrimSpace(pr.ReviewDecision))
 		timelineSource := "rest"
@@ -449,6 +498,7 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 			"entityKind":          "pr",
 			"repo":                target.Slug(),
 			"number":              pr.Number,
+			"viewerLogin":         p.resolveAuthenticatedLogin(ctx, host),
 			"url":                 firstNonEmpty(pr.HTMLURL, fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), target.Slug(), pr.Number)),
 			"state":               prDisplayState(pr),
 			"stateLabel":          prLocalizedStateLabel(loc, pr),
@@ -465,6 +515,7 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 			"bodyCreatedAt":       shortISODate(firstNonEmpty(pr.CreatedAt, pr.UpdatedAt)),
 			"bodyUpdatedAt":       shortISODate(pr.UpdatedAt),
 			"bodyMarkdown":        bodyMD,
+			"bodyRaw":             pr.Body,
 			"labels":              buildLabelSliceItems(pr.Labels),
 			"assignees":           buildUserSliceItems(pr.Assignees),
 			"milestone":           buildMilestoneSliceItem(pr.Milestone),
@@ -473,12 +524,36 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 			"reviewsSummary":      reviewsSummary,
 			"timelineMeta":        timelineMeta,
 		}
+		if pr.User.Status != nil && (pr.User.Status.IndicatesLimitedAvailability || strings.TrimSpace(pr.User.Status.Message) != "" || strings.TrimSpace(pr.User.Status.Emoji) != "") {
+			res["bodyAuthorStatus"] = pr.User.Status
+		}
+		if len(codeOwnerEntries) > 0 {
+			res["codeOwners"] = codeOwnerEntries
+		}
+		if len(bundle.Projects) > 0 {
+			res["projects"] = bundle.Projects
+		}
+		if len(bundle.LinkedIssues) > 0 {
+			res["linkedIssues"] = bundle.LinkedIssues
+		}
+		if len(bundle.Deployments) > 0 {
+			res["deployments"] = bundle.Deployments
+		}
+		if bundle.Lifecycle != nil {
+			res["lifecycle"] = bundle.Lifecycle
+		}
 		if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
 			res["avatarMap"] = avatarMap
 		}
 		commentCount := len(bundle.IssueComments)
 		if pr.Comments > commentCount {
 			commentCount = pr.Comments
+		}
+		prMergeable := ""
+		prMergeState := ""
+		if bundle.Lifecycle != nil {
+			prMergeable = strings.ToUpper(strings.TrimSpace(bundle.Lifecycle.Mergeable))
+			prMergeState = strings.ToUpper(strings.TrimSpace(bundle.Lifecycle.MergeStateStatus))
 		}
 		hint := &cachedSliceSnapshot{
 			HasSnapshotBaseline:   true,
@@ -491,6 +566,8 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 			PRReviewCount:         bundle.RawReviewTotalCount,
 			PRLastReviewID:        bundle.RawLastReviewID,
 			PRLastReviewState:     bundle.RawLastReviewState,
+			PRMergeable:           prMergeable,
+			PRMergeStateStatus:    prMergeState,
 			IssueTimelineDegraded: bundle.TimelineDegraded,
 		}
 		if bundle.ViaGraphQL {
@@ -499,52 +576,17 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 		return res, hint, nil
 
 	case "checks":
-		pr, pErr := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num)
-		if pErr != nil {
-			return nil, nil, pErr
-		}
-		ref := strings.TrimSpace(pr.Head.SHA)
-		if ref == "" {
-			ref = strings.TrimSpace(pr.Head.Ref)
-		}
-		var (
-			checks         []ghCheckRun
-			checksDegraded bool
-		)
-		if ref != "" {
-			runs, rErr := p.fetchCheckRuns(ctx, host, target.Owner, target.Repo, ref)
-			if rErr != nil {
-				var apiErr *githubAPIError
-				if errors.As(rErr, &apiErr) && apiErr.StatusCode == http.StatusForbidden && apiErr.RateLimit != "0" {
-					checksDegraded = true
-				} else {
-					return nil, nil, rErr
-				}
-			} else if runs != nil {
-				checks = runs.CheckRuns
-			}
-		}
-		cs := summarizeCheckRuns(checks, loc)
-		res := map[string]any{
-			"repo":    target.Slug(),
-			"number":  num,
-			"state":   prDisplayState(pr),
-			"ref":     ref,
-			"summary": cs.Text,
-			"tone":    cs.Tone,
-			"checks":  checks,
-		}
-		if checksDegraded {
-			return uncacheableSlicePayload{payload: res}, nil, nil
-		}
-		return res, &cachedSliceSnapshot{HeadSHA: ref, PRState: prDisplayState(pr)}, nil
+		return p.queryPRChecksRichSlice(ctx, host, loc, target, num)
+
+	case "check_log":
+		return p.queryPRCheckLogSlice(ctx, host, loc, target, num, filePath)
 
 	default:
 		return nil, nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "pr:" + rest}))
 	}
 }
 
-func (p *Plugin) queryRepoListSlice(ctx context.Context, host *pluginsdk.HostClient, loc, subKind, repoHint string) (any, error) {
+func (p *Plugin) queryRepoListSlice(ctx context.Context, host *pluginsdk.HostClient, loc, subKind, repoHint, sessionID, rawQuery string) (any, error) {
 	ownerHint, repoNameHint, _ := splitRepoSlug(repoHint)
 	target, err := p.resolveTargetRepo(ctx, host, ownerHint, repoNameHint, "")
 	if err != nil {
@@ -552,65 +594,19 @@ func (p *Plugin) queryRepoListSlice(ctx context.Context, host *pluginsdk.HostCli
 	}
 	switch strings.TrimSpace(subKind) {
 	case "prs":
-		prs, pErr := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, "all", 25)
-		if pErr != nil {
-			return nil, pErr
-		}
-		ordered := prioritizeCurrentBranchPRs(prs, target.Branch, target.HeadSHA)
-		avatarURLs := make([]string, 0, len(ordered))
-		for _, pr := range ordered {
-			if pr.User.AvatarURL != "" {
-				avatarURLs = append(avatarURLs, pr.User.AvatarURL)
-			}
-		}
-		res := map[string]any{
-			"repo":  target.Slug(),
-			"items": buildPRCompactItems(loc, target, ordered),
-		}
-		if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
-			res["avatarMap"] = avatarMap
-		}
-		return res, nil
+		return p.queryRepoPRsWithSearch(ctx, host, loc, target, sessionID, rawQuery)
 
 	case "issues":
-		issues, iErr := p.fetchIssues(ctx, host, target.Owner, target.Repo, "all", 25)
-		if iErr != nil {
-			return nil, iErr
-		}
-		avatarURLs := make([]string, 0, len(issues))
-		for _, it := range issues {
-			if it.User.AvatarURL != "" {
-				avatarURLs = append(avatarURLs, it.User.AvatarURL)
-			}
-		}
-		res := map[string]any{
-			"repo":  target.Slug(),
-			"items": buildIssueCompactItems(loc, target, issues),
-		}
-		if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
-			res["avatarMap"] = avatarMap
-		}
-		return res, nil
+		return p.queryRepoIssuesWithSearch(ctx, host, loc, target, sessionID, rawQuery)
+
+	case "stacks":
+		return p.queryRepoStacksWithSearch(ctx, host, loc, target, sessionID, rawQuery)
+
+	case "actions":
+		return p.queryRepoActionsWithSearch(ctx, host, loc, target, sessionID, rawQuery)
 
 	case "commits":
-		commits, cErr := p.listUnifiedCommits(ctx, host, target, target.Branch, 20)
-		if cErr != nil && len(commits) == 0 {
-			return nil, cErr
-		}
-		avatarURLs := make([]string, 0, len(commits))
-		for _, c := range commits {
-			if c.AuthorAvatar != "" {
-				avatarURLs = append(avatarURLs, c.AuthorAvatar)
-			}
-		}
-		res := map[string]any{
-			"repo":  target.Slug(),
-			"items": buildCommitCompactItems(loc, target, commits),
-		}
-		if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
-			res["avatarMap"] = avatarMap
-		}
-		return res, nil
+		return p.queryRepoCommitsWithSearch(ctx, host, loc, target, sessionID, rawQuery)
 
 	default:
 		return nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "repo:" + subKind}))
@@ -727,6 +723,7 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 		"entityKind":       "issue",
 		"repo":             target.Slug(),
 		"number":           issue.Number,
+		"viewerLogin":      p.resolveAuthenticatedLogin(ctx, host),
 		"url":              firstNonEmpty(issue.HTMLURL, fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), target.Slug(), issue.Number)),
 		"state":            stateKey,
 		"stateLabel":       stateLabel,
@@ -739,6 +736,7 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 		"bodyCreatedAt":    shortISODate(firstNonEmpty(issue.CreatedAt, issue.UpdatedAt)),
 		"bodyUpdatedAt":    shortISODate(issue.UpdatedAt),
 		"bodyMarkdown":     bodyMD,
+		"bodyRaw":          issue.Body,
 		"labels":           buildLabelSliceItems(issue.Labels),
 		"assignees":        buildUserSliceItems(issue.Assignees),
 		"milestone":        buildMilestoneSliceItem(issue.Milestone),
@@ -784,16 +782,30 @@ func buildLabelSliceItems(labels []ghLabel) []map[string]string {
 	return out
 }
 
-func buildUserSliceItems(users []ghUser) []map[string]string {
-	out := make([]map[string]string, 0, len(users))
+func buildUserSliceItems(users []ghUser) []map[string]any {
+	out := make([]map[string]any, 0, len(users))
 	for _, u := range users {
 		login := strings.TrimSpace(u.Login)
 		if login == "" {
 			continue
 		}
-		item := map[string]string{"login": login}
+		item := map[string]any{"login": login}
 		if u.AvatarURL != "" {
 			item["avatarUrl"] = u.AvatarURL
+		}
+		if name := strings.TrimSpace(u.Name); name != "" {
+			item["name"] = name
+		}
+		if u.Status != nil {
+			if u.Status.IndicatesLimitedAvailability {
+				item["statusBusy"] = true
+			}
+			if emoji := strings.TrimSpace(u.Status.Emoji); emoji != "" {
+				item["statusEmoji"] = emoji
+			}
+			if msg := strings.TrimSpace(u.Status.Message); msg != "" {
+				item["statusMessage"] = msg
+			}
 		}
 		out = append(out, item)
 	}
@@ -804,12 +816,16 @@ func buildMilestoneSliceItem(ms *ghMilestone) map[string]any {
 	if ms == nil || strings.TrimSpace(ms.Title) == "" {
 		return nil
 	}
-	return map[string]any{
+	out := map[string]any{
 		"title":        strings.TrimSpace(ms.Title),
 		"state":        strings.TrimSpace(ms.State),
 		"openIssues":   ms.OpenIssues,
 		"closedIssues": ms.ClosedIssues,
 	}
+	if ms.Number > 0 {
+		out["number"] = ms.Number
+	}
+	return out
 }
 
 func buildThreadCommentSliceItems(comments []ghIssueComment) []map[string]any {
@@ -858,6 +874,7 @@ func (p *Plugin) buildSinglePRFileDiffPayload(ctx context.Context, host *plugins
 		}
 	}
 	unified := ensureUnifiedDiffHeader(matched.PreviousFilename, matched.Filename, normStatus, rawPatch)
+	totalBytes := len(unified)
 	unified, truncated := clampUnifiedDiffBytes(unified, maxDiffSliceBytes)
 
 	return map[string]any{
@@ -871,6 +888,8 @@ func (p *Plugin) buildSinglePRFileDiffPayload(ctx context.Context, host *plugins
 		"isBinary":     isBinary,
 		"unifiedDiff":  unified,
 		"patch":        unified,
+		"patchBytes":   totalBytes,
+		"maxDiffBytes": maxDiffSliceBytes,
 		"truncated":    truncated,
 	}, nil
 }
@@ -1309,7 +1328,7 @@ func (p *Plugin) resolveCommitChanges(ctx context.Context, host *pluginsdk.HostC
 						"relativePath": f.GetRelativePath(),
 					},
 				}
-				// 仅对前 3 个非二进制文件预填本地轻量补丁（与前端首帧锚点+邻近窗口 1:1 对齐），其余文件滚入视口再按需拉取。
+				// 仅对前 3 个非二进制文件预填本地轻量补丁（与前端首帧锚点+邻近窗口 1:1 对齐）；超过默认自动展示阈值则交由人工点击加载。
 				if i < 3 && !f.GetIsBinary() {
 					if dResp, dErr := host.Git().GetCommitFileDiff(ctx, &pluginv1.GetGitCommitFileDiffRequest{
 						MountId:      target.MountID,
@@ -1317,9 +1336,13 @@ func (p *Plugin) resolveCommitChanges(ctx context.Context, host *pluginsdk.HostC
 						RelativePath: f.GetRelativePath(),
 						MaxBytes:     maxInlinePatchBytes,
 					}); dErr == nil && dResp != nil && dResp.GetError() == nil && dResp.GetUnifiedDiff() != "" {
-						item.UnifiedDiff = dResp.GetUnifiedDiff()
-						item.Patch = dResp.GetUnifiedDiff()
-						item.Truncated = dResp.GetTruncated()
+						if dResp.GetTruncated() {
+							item.DeferredLargeDiff = true
+						} else {
+							item.UnifiedDiff = dResp.GetUnifiedDiff()
+							item.Patch = dResp.GetUnifiedDiff()
+							item.PatchBytes = len(dResp.GetUnifiedDiff())
+						}
 					}
 				}
 				files = append(files, item)
@@ -1344,19 +1367,25 @@ func (p *Plugin) resolveCommitChanges(ctx context.Context, host *pluginsdk.HostC
 		normStatus := normalizeGitFileStatus(f.Status)
 		isBin := f.Patch == "" && f.Additions == 0 && f.Deletions == 0 && f.Changes == 0 && normStatus != "A" && normStatus != "D" && normStatus != "R"
 		unified := ensureUnifiedDiffHeader(f.PreviousFilename, f.Filename, normStatus, f.Patch)
-		clamped, trunc := clampUnifiedDiffBytes(unified, maxInlinePatchBytes)
+		deferred := !isBin && (len(unified) > maxInlinePatchBytes || (f.Patch == "" && (f.Additions > 0 || f.Deletions > 0)))
+		inlinePatch := unified
+		if deferred {
+			inlinePatch = ""
+		}
 		files = append(files, sliceFileChangeItem{
-			ID:           f.Filename,
-			Path:         f.Filename,
-			PreviousPath: f.PreviousFilename,
-			Status:       normStatus,
-			Additions:    f.Additions,
-			Deletions:    f.Deletions,
-			IsBinary:     isBin,
-			UnifiedDiff:  clamped,
-			Patch:        clamped,
-			PatchDataKey: fmt.Sprintf("commit:%s@%s:diff:%s", slug, meta.Hash, f.Filename),
-			Truncated:    trunc || (f.Patch == "" && !isBin && (f.Additions > 0 || f.Deletions > 0)),
+			ID:                f.Filename,
+			Path:              f.Filename,
+			PreviousPath:      f.PreviousFilename,
+			Status:            normStatus,
+			Additions:         f.Additions,
+			Deletions:         f.Deletions,
+			IsBinary:          isBin,
+			UnifiedDiff:       inlinePatch,
+			Patch:             inlinePatch,
+			PatchDataKey:      fmt.Sprintf("commit:%s@%s:diff:%s", slug, meta.Hash, f.Filename),
+			DeferredLargeDiff: deferred,
+			PatchBytes:        len(unified),
+			Truncated:         false,
 		})
 	}
 	return meta, files, len(remote.Files) >= maxPRFilesCount, nil
@@ -1403,7 +1432,15 @@ func (p *Plugin) resolveCommitSingleFileDiff(ctx context.Context, host *pluginsd
 	for _, f := range remote.Files {
 		if f.Filename == filePath {
 			normStatus := normalizeGitFileStatus(f.Status)
-			unified := ensureUnifiedDiffHeader(f.PreviousFilename, f.Filename, normStatus, f.Patch)
+			isBin := f.Patch == "" && f.Additions == 0 && f.Deletions == 0
+			rawPatch := f.Patch
+			if rawPatch == "" && !isBin {
+				if fullDiff, dErr := p.fetchCommitRawDiff(ctx, host, target.Owner, target.Repo, commitSHA); dErr == nil && fullDiff != "" {
+					rawPatch = extractSingleFileFromUnifiedDiff(fullDiff, filePath)
+				}
+			}
+			unified := ensureUnifiedDiffHeader(f.PreviousFilename, f.Filename, normStatus, rawPatch)
+			totalBytes := len(unified)
 			unified, trunc := clampUnifiedDiffBytes(unified, maxDiffSliceBytes)
 			return map[string]any{
 				"repo":         target.Slug(),
@@ -1414,9 +1451,11 @@ func (p *Plugin) resolveCommitSingleFileDiff(ctx context.Context, host *pluginsd
 				"status":       normStatus,
 				"additions":    f.Additions,
 				"deletions":    f.Deletions,
-				"isBinary":     f.Patch == "" && f.Additions == 0 && f.Deletions == 0,
+				"isBinary":     isBin,
 				"unifiedDiff":  unified,
 				"patch":        unified,
+				"patchBytes":   totalBytes,
+				"maxDiffBytes": maxDiffSliceBytes,
 				"truncated":    trunc,
 			}, nil
 		}
@@ -1527,22 +1566,28 @@ func buildPRFileSliceItem(repoSlug string, num int, f ghPRFile, comments []slice
 	normStatus := normalizeGitFileStatus(f.Status)
 	isBin := f.Patch == "" && f.Additions == 0 && f.Deletions == 0 && f.Changes == 0 && normStatus != "A" && normStatus != "D" && normStatus != "R"
 	unified := ensureUnifiedDiffHeader(f.PreviousFilename, f.Filename, normStatus, f.Patch)
-	inlinePatch, clamped := clampUnifiedDiffBytes(unified, maxInlinePatchBytes)
-	truncated := clamped || (f.Patch == "" && !isBin && (f.Additions > 0 || f.Deletions > 0))
+	// 单文件超过默认自动展示阈值（256 KiB）或 GitHub 省略 patch 时，不再直接截断前段，而是标记为延迟大文件待人工点击加载完整差异（上限 2 MiB）。
+	deferred := !isBin && (len(unified) > maxInlinePatchBytes || (f.Patch == "" && (f.Additions > 0 || f.Deletions > 0)))
+	inlinePatch := unified
+	if deferred {
+		inlinePatch = ""
+	}
 	return sliceFileChangeItem{
-		ID:           f.Filename,
-		Path:         f.Filename,
-		PreviousPath: f.PreviousFilename,
-		Status:       normStatus,
-		Additions:    f.Additions,
-		Deletions:    f.Deletions,
-		IsBinary:     isBin,
-		UnifiedDiff:  inlinePatch,
-		Patch:        inlinePatch,
-		PatchDataKey: fmt.Sprintf("pr:%s#%d:diff:%s", repoSlug, num, f.Filename),
-		Truncated:    truncated,
-		CommentCount: len(comments),
-		Comments:     comments,
+		ID:                f.Filename,
+		Path:              f.Filename,
+		PreviousPath:      f.PreviousFilename,
+		Status:            normStatus,
+		Additions:         f.Additions,
+		Deletions:         f.Deletions,
+		IsBinary:          isBin,
+		UnifiedDiff:       inlinePatch,
+		Patch:             inlinePatch,
+		PatchDataKey:      fmt.Sprintf("pr:%s#%d:diff:%s", repoSlug, num, f.Filename),
+		DeferredLargeDiff: deferred,
+		PatchBytes:        len(unified),
+		Truncated:         false,
+		CommentCount:      len(comments),
+		Comments:          comments,
 	}
 }
 

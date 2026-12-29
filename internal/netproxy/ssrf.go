@@ -248,9 +248,16 @@ func ValidatePublicWebURL(rawURL string, allowNonStandardPorts bool) (*url.URL, 
 	if isAllDigitsOrHex(tld) {
 		return nil, ErrSSRFIPLiteralNotAllowed
 	}
-	_, icann := publicsuffix.PublicSuffix(host)
+	suffix, icann := publicsuffix.PublicSuffix(host)
 	if !icann {
-		return nil, ErrSSRFNonICANNHost
+		// Mozilla PSL 的 PRIVATE 段包含 githubusercontent.com、github.io、pages.dev 等合法公网多租户域名：
+		// 其公共后缀含点且根顶级域属于 ICANN，与 `.internal`/`.corp`/`.k8s` 等非 ICANN 内网后缀严格区分。
+		if !strings.Contains(suffix, ".") {
+			return nil, ErrSSRFNonICANNHost
+		}
+		if _, tldICANN := publicsuffix.PublicSuffix(tld); !tldICANN {
+			return nil, ErrSSRFNonICANNHost
+		}
 	}
 	if etld1, err := publicsuffix.EffectiveTLDPlusOne(host); err != nil || etld1 == "" {
 		return nil, ErrSSRFNonICANNHost

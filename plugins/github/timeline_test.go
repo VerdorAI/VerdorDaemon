@@ -154,7 +154,7 @@ func TestRESTTimelineSlidingTailWindowHeterogeneousJSONAndDegradation(t *testing
 		return raw
 	}
 
-	// 1. 101 条（lastPage==2）：零额外请求拼接 page1+page2 截尾 100 条（不塌缩为 1 条），且解析 committed Git 作者与安全 URL。
+	// 1. 101 条（lastPage==2）：完整拼接 page1+page2 全部 101 条（不截断丢弃早期历史），且解析 committed Git 作者与安全 URL。
 	p := NewPlugin()
 	var calls101 atomic.Int32
 	mock := newTestMockHost("")
@@ -171,14 +171,14 @@ func TestRESTTimelineSlidingTailWindowHeterogeneousJSONAndDegradation(t *testing
 	hc := pluginsdk.NewHostClient(mock, "")
 	ctx := pluginsdk.WithCallHostClient(context.Background(), hc)
 	tl101, err := p.fetchIssueTimeline(ctx, hc, "o", "r", 1)
-	if err != nil || tl101.TotalCount != 101 || tl101.RawShownCount != 100 || !tl101.Truncated || calls101.Load() != 2 {
-		t.Fatalf("101-event tail mismatch: res=%+v calls=%d err=%v", tl101, calls101.Load(), err)
+	if err != nil || tl101.TotalCount != 101 || tl101.RawShownCount != 101 || tl101.Truncated || calls101.Load() != 2 {
+		t.Fatalf("101-event full pagination mismatch: res=%+v calls=%d err=%v", tl101, calls101.Load(), err)
 	}
 	if last := tl101.Items[len(tl101.Items)-1]; last.CommitItem == nil || last.CommitItem.Author != "Git Author" || strings.Contains(last.CommitItem.URL, "api.github.com") {
 		t.Fatalf("committed git author/url mismatch: %+v", last)
 	}
 
-	// 2. lastPage==3 尾页 10 条（<40）：补拉 page=2，硬上限 3 次请求。
+	// 2. lastPage==3（共 210 条）：完整拉取 3 页全部 210 条动态，不截断。
 	p.invalidateHTTPCache()
 	var calls3 atomic.Int32
 	mock.httpHandler = func(req *pluginv1.HttpFetchRequest) *pluginv1.HttpFetchResponse {
@@ -193,8 +193,8 @@ func TestRESTTimelineSlidingTailWindowHeterogeneousJSONAndDegradation(t *testing
 		}
 	}
 	tl210, err := p.fetchIssueTimeline(ctx, hc, "o", "r", 2)
-	if err != nil || tl210.TotalCount != 210 || tl210.RawShownCount != 100 || !tl210.Truncated || calls3.Load() != 3 {
-		t.Fatalf("lastPage=3 backfill mismatch: res=%+v calls=%d err=%v", tl210, calls3.Load(), err)
+	if err != nil || tl210.TotalCount != 210 || tl210.RawShownCount != 210 || tl210.Truncated || calls3.Load() != 3 {
+		t.Fatalf("lastPage=3 full pagination mismatch: res=%+v calls=%d err=%v", tl210, calls3.Load(), err)
 	}
 
 	// 3. commit_url API 地址转网页 URL + cross-referenced merged + REST review_dismissed 回填 + 403 降级保 CommentsErr==nil。

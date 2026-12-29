@@ -335,8 +335,8 @@ func (p *Plugin) toolGetPullRequestDiff(ctx context.Context, host *pluginsdk.Hos
 		return toolErr(err.Error()), nil
 	}
 	maxBytes := in.MaxBytes
-	if maxBytes <= 0 || maxBytes > maxDiffSliceBytes {
-		maxBytes = maxDiffSliceBytes
+	if maxBytes <= 0 || maxBytes > maxToolDiffBytes {
+		maxBytes = maxToolDiffBytes
 	}
 
 	filePath := strings.TrimSpace(in.Path)
@@ -956,25 +956,6 @@ func (p *Plugin) trackPRByNumberBestEffort(ctx context.Context, host *pluginsdk.
 		return
 	}
 	p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, &ghPullRequest{Number: num, State: "open"}))
-}
-
-func (p *Plugin) trackCommentedIssueOrPR(ctx context.Context, host *pluginsdk.HostClient, sessionID string, target resolvedRepo, num int, commentURL string) {
-	if strings.TrimSpace(sessionID) == "" || num <= 0 {
-		return
-	}
-	if strings.Contains(commentURL, "/pull/") {
-		p.trackPRByNumberBestEffort(ctx, host, sessionID, target, num)
-		return
-	}
-	if pr, err := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num); err == nil && pr != nil && pr.Number == num {
-		p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, pr))
-		return
-	}
-	if issue, err := p.fetchIssue(ctx, host, target.Owner, target.Repo, num); err == nil && issue != nil {
-		p.autoTrackMCPEntity(ctx, host, sessionID, buildIssueBoardTrack(target, issue))
-		return
-	}
-	p.autoTrackMCPEntity(ctx, host, sessionID, buildIssueBoardTrack(target, &ghIssue{Number: num, State: "open"}))
 }
 
 func firstNonEmpty(vals ...string) string {

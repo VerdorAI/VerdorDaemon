@@ -512,6 +512,22 @@ func (a *PluginSessionAuth) hasAbilityAndPermission(ability, perm string) bool {
 	return a.Manifest.HasPermission(perm) && slices.Contains(a.GrantedPermissions, perm)
 }
 
+// hasNetworkHostPermission 校验插件是否声明并获授允许访问 targetHost 的 `network:<host>` 或受限子域通配 `network:*.<domain>` 权限。
+func (a *PluginSessionAuth) hasNetworkHostPermission(targetHost string) bool {
+	if a == nil || a.Manifest == nil {
+		return false
+	}
+	if !a.Manifest.HasUsedAbility(pluginsdk.AbilityHostHTTP) {
+		return false
+	}
+	for _, perm := range a.Manifest.Permissions {
+		if MatchNetworkHostPermission(perm, targetHost) && slices.Contains(a.GrantedPermissions, perm) {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveSessionID 按 InvocationScope 校验或回退目标 session_id；跨绑定会话访问返回 SCOPE_MISMATCH。
 func (a *PluginSessionAuth) resolveSessionID(requested string) (string, error) {
 	reqID := strings.TrimSpace(requested)

@@ -40,10 +40,11 @@ const (
 var githubUserAgent = "VerdorDaemon-BuiltinGitHub/" + PluginVersion
 
 type ghUser struct {
-	Login     string `json:"login"`
-	Name      string `json:"name,omitempty"`
-	AvatarURL string `json:"avatar_url,omitempty"`
-	HTMLURL   string `json:"html_url,omitempty"`
+	Login     string        `json:"login"`
+	Name      string        `json:"name,omitempty"`
+	AvatarURL string        `json:"avatar_url,omitempty"`
+	HTMLURL   string        `json:"html_url,omitempty"`
+	Status    *ghUserStatus `json:"status,omitempty"`
 }
 
 type ghLabel struct {
@@ -53,6 +54,7 @@ type ghLabel struct {
 }
 
 type ghMilestone struct {
+	Number       int    `json:"number,omitempty"`
 	Title        string `json:"title"`
 	State        string `json:"state"`
 	OpenIssues   int    `json:"open_issues"`
@@ -60,11 +62,15 @@ type ghMilestone struct {
 }
 
 type ghBranchRef struct {
-	Ref string `json:"ref"`
-	SHA string `json:"sha"`
+	Ref  string `json:"ref"`
+	SHA  string `json:"sha"`
+	Repo *struct {
+		FullName string `json:"full_name,omitempty"`
+	} `json:"repo,omitempty"`
 }
 
 type ghPullRequest struct {
+	NodeID             string       `json:"node_id,omitempty"`
 	Number             int          `json:"number"`
 	Title              string       `json:"title"`
 	Body               string       `json:"body"`
@@ -72,6 +78,8 @@ type ghPullRequest struct {
 	Draft              bool         `json:"draft"`
 	Merged             bool         `json:"merged"`
 	MergedAt           string       `json:"merged_at"`
+	Mergeable          *bool        `json:"mergeable,omitempty"`
+	MergeableState     string       `json:"mergeable_state,omitempty"`
 	HTMLURL            string       `json:"html_url"`
 	User               ghUser       `json:"user"`
 	Head               ghBranchRef  `json:"head"`
@@ -151,10 +159,27 @@ type ghIssue struct {
 }
 
 type ghCheckRun struct {
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	HTMLURL    string `json:"html_url"`
+	ID          int64  `json:"id,omitempty"`
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	Conclusion  string `json:"conclusion"`
+	HTMLURL     string `json:"html_url"`
+	DetailsURL  string `json:"details_url,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	CompletedAt string `json:"completed_at,omitempty"`
+	CheckSuite  *struct {
+		ID int64 `json:"id"`
+	} `json:"check_suite,omitempty"`
+	App *struct {
+		Name string `json:"name"`
+		Slug string `json:"slug"`
+	} `json:"app,omitempty"`
+	Output *struct {
+		Title            string `json:"title,omitempty"`
+		Summary          string `json:"summary,omitempty"`
+		Text             string `json:"text,omitempty"`
+		AnnotationsCount int    `json:"annotations_count,omitempty"`
+	} `json:"output,omitempty"`
 }
 
 type ghCheckRunsResp struct {
@@ -199,6 +224,12 @@ type ghPullRequestBundle struct {
 	TimelineRawShownCount int
 	TimelineTruncated     bool
 	TimelineDegraded      bool
+	Lifecycle             *ghPRLifecycleInfo
+	Projects              []ghProjectV2Item
+	LinkedIssues          []ghLinkedIssueRef
+	Deployments           []ghDeploymentItem
+	ChangedPaths          []string
+	CodeOwnersRaw         string
 	ViaGraphQL            bool
 	Partial               bool
 	ChecksErr             error
@@ -338,11 +369,14 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}
 	}
 
-	headers := make(map[string]string, len(req.Header)+1)
+	headers := make(map[string]string, len(req.Header)+2)
 	for k, vals := range req.Header {
 		if len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
 			headers[k] = vals[0]
 		}
+	}
+	if len(reqBody) > 0 && headers["Content-Type"] == "" {
+		headers["Content-Type"] = "application/json"
 	}
 	if isGet && hasCached && cached.etag != "" && headers["If-None-Match"] == "" {
 		headers["If-None-Match"] = cached.etag
@@ -762,11 +796,19 @@ func (p *Plugin) githubRequestPath(ctx context.Context, host *pluginsdk.HostClie
 		return err
 	}
 	if out == nil {
-		var discard any
-		err = client.DoWithContext(ctx, upperMethod, strings.TrimPrefix(apiPath, "/"), bodyReader, &discard)
-	} else {
-		err = client.DoWithContext(ctx, upperMethod, strings.TrimPrefix(apiPath, "/"), bodyReader, out)
+		// 对不关心响应体的写接口（如返回 201/202 空体的 rerun_workflow_run），
+		// 直接经 RequestWithContext 发包并排空 Body，避免 go-gh DoWithContext 对 0 字节响应执行 json.Unmarshal 报 EOF。
+		resp, reqErr := client.RequestWithContext(ctx, upperMethod, strings.TrimPrefix(apiPath, "/"), bodyReader)
+		if reqErr != nil {
+			return wrapGitHubClientError(loc, reqErr)
+		}
+		if resp != nil && resp.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+		}
+		return nil
 	}
+	err = client.DoWithContext(ctx, upperMethod, strings.TrimPrefix(apiPath, "/"), bodyReader, out)
 	return wrapGitHubClientError(loc, err)
 }
 
@@ -922,7 +964,38 @@ func (p *Plugin) fetchAuthenticatedUserWithToken(ctx context.Context, host *plug
 const prOverviewGraphQLQuery = `
 query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
+    codeownersGithub: object(expression: "HEAD:.github/CODEOWNERS") {
+      __typename
+      ... on Blob { text }
+    }
+    codeownersRoot: object(expression: "HEAD:CODEOWNERS") {
+      __typename
+      ... on Blob { text }
+    }
+    codeownersDocs: object(expression: "HEAD:docs/CODEOWNERS") {
+      __typename
+      ... on Blob { text }
+    }
+    deployments(first: 20, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes {
+        commitOid
+        environment
+        state
+        description
+        updatedAt
+        ref { name }
+        creator { login }
+        latestStatus {
+          state
+          environmentUrl
+          logUrl
+          description
+          updatedAt
+        }
+      }
+    }
     pullRequest(number: $number) {
+      id
       number
       title
       body
@@ -930,6 +1003,12 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
       isDraft
       merged
       mergedAt
+      isCrossRepository
+      headRepository { nameWithOwner }
+      mergeable
+      mergeStateStatus
+      viewerCanUpdateBranch
+      autoMergeRequest { mergeMethod }
       url
       createdAt
       updatedAt
@@ -942,16 +1021,56 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
       headRefOid
       baseRefName
       baseRefOid
-      author { login avatarUrl }
+      author {
+        login
+        avatarUrl
+        ... on User {
+          status { emoji message indicatesLimitedAvailability }
+        }
+      }
       labels(first: 20) { nodes { name color description } }
-      assignees(first: 10) { nodes { login avatarUrl } }
+      assignees(first: 10) {
+        nodes {
+          login
+          avatarUrl
+          status { emoji message indicatesLimitedAvailability }
+        }
+      }
       milestone {
+        number
         title
         state
         openIssues: issues(states: OPEN) { totalCount }
         closedIssues: issues(states: CLOSED) { totalCount }
       }
-      comments(last: 30) {
+      files(first: 100) {
+        nodes { path }
+      }
+      closingIssuesReferences(first: 20) {
+        nodes {
+          number
+          title
+          state
+          stateReason
+          url
+          repository { nameWithOwner }
+        }
+      }
+      projectItems(first: 10) {
+        nodes {
+          id
+          project {
+            id
+            number
+            title
+            url
+          }
+          fieldValueByName(name: "Status") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+        }
+      }
+      comments(last: 100) {
         totalCount
         nodes {
           databaseId
@@ -962,27 +1081,44 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
           author { login avatarUrl }
         }
       }
-      latestOpinionatedReviews(first: 20) {
+      latestOpinionatedReviews(first: 50) {
         nodes {
           databaseId
           state
           submittedAt
-          author { login avatarUrl }
+          author {
+            login
+            avatarUrl
+            ... on User {
+              status { emoji message indicatesLimitedAvailability }
+            }
+          }
         }
       }
-      latestReviews(first: 20) {
+      latestReviews(first: 50) {
         nodes {
           databaseId
           state
           submittedAt
-          author { login avatarUrl }
+          author {
+            login
+            avatarUrl
+            ... on User {
+              status { emoji message indicatesLimitedAvailability }
+            }
+          }
         }
       }
-      reviewRequests(first: 15) {
+      reviewRequests(first: 25) {
         nodes {
+          asCodeOwner
           requestedReviewer {
             __typename
-            ... on User { login avatarUrl }
+            ... on User {
+              login
+              avatarUrl
+              status { emoji message indicatesLimitedAvailability }
+            }
             ... on Team { name slug combinedSlug }
             ... on Bot { login avatarUrl }
             ... on Mannequin { login avatarUrl }
@@ -996,7 +1132,7 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
           state
         }
       }
-      timelineItems(last: 80, itemTypes: [
+      timelineItems(first: 100, itemTypes: [
         ISSUE_COMMENT,
         PULL_REQUEST_REVIEW,
         PULL_REQUEST_COMMIT,
@@ -1027,6 +1163,10 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
         UNPINNED_EVENT
       ]) {
         totalCount
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
         nodes {
           __typename
           ... on IssueComment {
@@ -1254,7 +1394,7 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
           }
         }
       }
-      reviewThreads(first: 40) {
+      reviewThreads(first: 100) {
         nodes {
           id
           isResolved
@@ -1263,7 +1403,7 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
           line
           startLine
           diffSide
-          comments(first: 15) {
+          comments(first: 50) {
             nodes {
               databaseId
               body
@@ -1439,7 +1579,8 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 		}
 	}
 	for _, tm := range pr.RequestedTeams {
-		if name := firstNonEmpty(strings.TrimSpace(tm.CombinedSlug), strings.TrimSpace(tm.Slug), strings.TrimSpace(tm.Name)); name != "" {
+		name := normalizeRESTTeamDisplaySlug(owner, tm)
+		if name != "" {
 			bundle.RequestedReviewers = append(bundle.RequestedReviewers, ghReviewRequest{
 				Login:  name,
 				IsTeam: true,
@@ -1453,6 +1594,30 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 		if derived := deriveReviewDecisionFromReviews(pr.User.Login, nil, bundle.Reviews, bundle.RequestedReviewers); derived != "" {
 			pr.ReviewDecision = derived
 		}
+	}
+	restMergeable := ""
+	if pr.Mergeable != nil {
+		if *pr.Mergeable {
+			restMergeable = "MERGEABLE"
+		} else {
+			restMergeable = "CONFLICTING"
+		}
+	}
+	headRepoSlug := ""
+	if pr.Head.Repo != nil {
+		headRepoSlug = strings.TrimSpace(pr.Head.Repo.FullName)
+	}
+	targetSlug := owner + "/" + repo
+	isCrossRepo := headRepoSlug != "" && !strings.EqualFold(headRepoSlug, targetSlug)
+	bundle.Lifecycle = &ghPRLifecycleInfo{
+		NodeID:            strings.TrimSpace(pr.NodeID),
+		IsDraft:           pr.Draft,
+		IsCrossRepository: isCrossRepo,
+		HeadRepo:          headRepoSlug,
+		Mergeable:         restMergeable,
+		MergeStateStatus:  strings.ToUpper(strings.TrimSpace(pr.MergeableState)),
+		HeadRef:           strings.TrimSpace(pr.Head.Ref),
+		BaseRef:           strings.TrimSpace(pr.Base.Ref),
 	}
 
 	if checksErr != nil {
@@ -1488,14 +1653,59 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	}
 	var resp struct {
 		Repository *struct {
+			CodeownersGithub *struct {
+				Typename string `json:"__typename"`
+				Text     string `json:"text"`
+			} `json:"codeownersGithub"`
+			CodeownersRoot *struct {
+				Typename string `json:"__typename"`
+				Text     string `json:"text"`
+			} `json:"codeownersRoot"`
+			CodeownersDocs *struct {
+				Typename string `json:"__typename"`
+				Text     string `json:"text"`
+			} `json:"codeownersDocs"`
+			Deployments struct {
+				Nodes []struct {
+					CommitOID   string `json:"commitOid"`
+					Environment string `json:"environment"`
+					State       string `json:"state"`
+					Description string `json:"description"`
+					UpdatedAt   string `json:"updatedAt"`
+					Ref         *struct {
+						Name string `json:"name"`
+					} `json:"ref"`
+					Creator *struct {
+						Login string `json:"login"`
+					} `json:"creator"`
+					LatestStatus *struct {
+						State          string `json:"state"`
+						EnvironmentURL string `json:"environmentUrl"`
+						LogURL         string `json:"logUrl"`
+						Description    string `json:"description"`
+						UpdatedAt      string `json:"updatedAt"`
+					} `json:"latestStatus"`
+				} `json:"nodes"`
+			} `json:"deployments"`
 			PullRequest *struct {
-				Number            int    `json:"number"`
-				Title             string `json:"title"`
-				Body              string `json:"body"`
-				State             string `json:"state"`
-				IsDraft           bool   `json:"isDraft"`
-				Merged            bool   `json:"merged"`
-				MergedAt          string `json:"mergedAt"`
+				ID                    string `json:"id"`
+				Number                int    `json:"number"`
+				Title                 string `json:"title"`
+				Body                  string `json:"body"`
+				State                 string `json:"state"`
+				IsDraft               bool   `json:"isDraft"`
+				Merged                bool   `json:"merged"`
+				MergedAt              string `json:"mergedAt"`
+				IsCrossRepository     bool   `json:"isCrossRepository"`
+				HeadRepository        *struct {
+					NameWithOwner string `json:"nameWithOwner"`
+				} `json:"headRepository"`
+				Mergeable             string `json:"mergeable"`
+				MergeStateStatus      string `json:"mergeStateStatus"`
+				ViewerCanUpdateBranch bool   `json:"viewerCanUpdateBranch"`
+				AutoMergeRequest      *struct {
+					MergeMethod string `json:"mergeMethod"`
+				} `json:"autoMergeRequest"`
 				URL               string `json:"url"`
 				CreatedAt         string `json:"createdAt"`
 				UpdatedAt         string `json:"updatedAt"`
@@ -1509,19 +1719,22 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 				BaseRefName       string `json:"baseRefName"`
 				BaseRefOid        string `json:"baseRefOid"`
 				Author            *struct {
-					Login     string `json:"login"`
-					AvatarURL string `json:"avatarUrl"`
+					Login     string        `json:"login"`
+					AvatarURL string        `json:"avatarUrl"`
+					Status    *ghUserStatus `json:"status"`
 				} `json:"author"`
 				Labels struct {
 					Nodes []ghLabel `json:"nodes"`
 				} `json:"labels"`
 				Assignees struct {
 					Nodes []struct {
-						Login     string `json:"login"`
-						AvatarURL string `json:"avatarUrl"`
+						Login     string        `json:"login"`
+						AvatarURL string        `json:"avatarUrl"`
+						Status    *ghUserStatus `json:"status"`
 					} `json:"nodes"`
 				} `json:"assignees"`
 				Milestone *struct {
+					Number     int    `json:"number"`
 					Title      string `json:"title"`
 					State      string `json:"state"`
 					OpenIssues struct {
@@ -1531,6 +1744,37 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 						TotalCount int `json:"totalCount"`
 					} `json:"closedIssues"`
 				} `json:"milestone"`
+				Files struct {
+					Nodes []struct {
+						Path string `json:"path"`
+					} `json:"nodes"`
+				} `json:"files"`
+				ClosingIssuesReferences struct {
+					Nodes []struct {
+						Number      int    `json:"number"`
+						Title       string `json:"title"`
+						State       string `json:"state"`
+						StateReason string `json:"stateReason"`
+						URL         string `json:"url"`
+						Repository  *struct {
+							NameWithOwner string `json:"nameWithOwner"`
+						} `json:"repository"`
+					} `json:"nodes"`
+				} `json:"closingIssuesReferences"`
+				ProjectItems struct {
+					Nodes []struct {
+						ID      string `json:"id"`
+						Project *struct {
+							ID     string `json:"id"`
+							Number int    `json:"number"`
+							Title  string `json:"title"`
+							URL    string `json:"url"`
+						} `json:"project"`
+						FieldValueByName *struct {
+							Name string `json:"name"`
+						} `json:"fieldValueByName"`
+					} `json:"nodes"`
+				} `json:"projectItems"`
 				Comments struct {
 					TotalCount int `json:"totalCount"`
 					Nodes      []struct {
@@ -1551,8 +1795,9 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 						State       string `json:"state"`
 						SubmittedAt string `json:"submittedAt"`
 						Author      *struct {
-							Login     string `json:"login"`
-							AvatarURL string `json:"avatarUrl"`
+							Login     string        `json:"login"`
+							AvatarURL string        `json:"avatarUrl"`
+							Status    *ghUserStatus `json:"status"`
 						} `json:"author"`
 					} `json:"nodes"`
 				} `json:"latestOpinionatedReviews"`
@@ -1562,13 +1807,15 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 						State       string `json:"state"`
 						SubmittedAt string `json:"submittedAt"`
 						Author      *struct {
-							Login     string `json:"login"`
-							AvatarURL string `json:"avatarUrl"`
+							Login     string        `json:"login"`
+							AvatarURL string        `json:"avatarUrl"`
+							Status    *ghUserStatus `json:"status"`
 						} `json:"author"`
 					} `json:"nodes"`
 				} `json:"latestReviews"`
 				ReviewRequests struct {
 					Nodes []struct {
+						AsCodeOwner       bool          `json:"asCodeOwner"`
 						RequestedReviewer *gqlActorNode `json:"requestedReviewer"`
 					} `json:"nodes"`
 				} `json:"reviewRequests"`
@@ -1580,8 +1827,12 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 					} `json:"nodes"`
 				} `json:"reviews"`
 				TimelineItems struct {
-					TotalCount int                   `json:"totalCount"`
-					Nodes      []gqlTimelineItemNode `json:"nodes"`
+					TotalCount int `json:"totalCount"`
+					PageInfo   struct {
+						HasNextPage bool   `json:"hasNextPage"`
+						EndCursor   string `json:"endCursor"`
+					} `json:"pageInfo"`
+					Nodes []gqlTimelineItemNode `json:"nodes"`
 				} `json:"timelineItems"`
 				ReviewThreads struct {
 					Nodes []struct {
@@ -1635,7 +1886,11 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 
 	vars := map[string]any{"owner": owner, "repo": repo, "number": number}
 	if err := gql.DoWithContext(ctx, prOverviewGraphQLQuery, vars, &resp); err != nil {
-		return nil, err
+		// 若仅可选扩展字段（如缺少 read:project 导致 projectItems 报 INSUFFICIENT_SCOPES）返回局部错误，
+		// 保留已完整解析的 pullRequest 主体，避免因此降级多发 REST 请求。
+		if resp.Repository == nil || resp.Repository.PullRequest == nil || !isIgnorablePartialGraphQLError(err) {
+			return nil, err
+		}
 	}
 	if resp.Repository == nil || resp.Repository.PullRequest == nil {
 		return nil, errors.New("pull request not found in graphql response")
@@ -1647,18 +1902,19 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	}
 	var author ghUser
 	if node.Author != nil {
-		author = ghUser{Login: node.Author.Login, AvatarURL: node.Author.AvatarURL}
+		author = ghUser{Login: node.Author.Login, AvatarURL: node.Author.AvatarURL, Status: node.Author.Status}
 	}
 	var assignees []ghUser
 	for _, a := range node.Assignees.Nodes {
 		if strings.TrimSpace(a.Login) == "" {
 			continue
 		}
-		assignees = append(assignees, ghUser{Login: a.Login, AvatarURL: a.AvatarURL})
+		assignees = append(assignees, ghUser{Login: a.Login, AvatarURL: a.AvatarURL, Status: a.Status})
 	}
 	var milestone *ghMilestone
 	if node.Milestone != nil && strings.TrimSpace(node.Milestone.Title) != "" {
 		milestone = &ghMilestone{
+			Number:       node.Milestone.Number,
 			Title:        node.Milestone.Title,
 			State:        strings.ToLower(strings.TrimSpace(node.Milestone.State)),
 			OpenIssues:   node.Milestone.OpenIssues.TotalCount,
@@ -1670,6 +1926,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 		totalComments = len(node.Comments.Nodes)
 	}
 	pr := &ghPullRequest{
+		NodeID:            strings.TrimSpace(node.ID),
 		Number:            node.Number,
 		Title:             node.Title,
 		Body:              node.Body,
@@ -1743,7 +2000,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	for _, r := range node.LatestOpinionatedReviews.Nodes {
 		var ru ghUser
 		if r.Author != nil {
-			ru = ghUser{Login: r.Author.Login, AvatarURL: r.Author.AvatarURL}
+			ru = ghUser{Login: r.Author.Login, AvatarURL: r.Author.AvatarURL, Status: r.Author.Status}
 		}
 		opinionatedReviews = append(opinionatedReviews, ghPullRequestReview{
 			ID:          r.DatabaseID,
@@ -1756,7 +2013,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	for _, r := range node.LatestReviews.Nodes {
 		var ru ghUser
 		if r.Author != nil {
-			ru = ghUser{Login: r.Author.Login, AvatarURL: r.Author.AvatarURL}
+			ru = ghUser{Login: r.Author.Login, AvatarURL: r.Author.AvatarURL, Status: r.Author.Status}
 		}
 		latestReviews = append(latestReviews, ghPullRequestReview{
 			ID:          r.DatabaseID,
@@ -1768,6 +2025,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	var requestedReviewers []ghReviewRequest
 	for _, rr := range node.ReviewRequests.Nodes {
 		if reqItem, ok := gqlActorToReviewRequest(rr.RequestedReviewer); ok {
+			reqItem.AsCodeOwner = rr.AsCodeOwner
 			requestedReviewers = append(requestedReviewers, reqItem)
 		}
 	}
@@ -1784,13 +2042,28 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 
 	ghHost := p.resolveGitHubHost(ctx, host)
 	loc := pluginsdk.LocaleFromContext(ctx)
-	timelineItems := parseGraphQLTimelineItems(node.TimelineItems.Nodes, ghHost, owner, repo, loc)
-	rawShown := len(node.TimelineItems.Nodes)
-	rawTotal := node.TimelineItems.TotalCount
-	if rawTotal < rawShown {
-		rawTotal = rawShown
+
+	allTimelineNodes := append([]gqlTimelineItemNode(nil), node.TimelineItems.Nodes...)
+	hasNextTimelinePage := node.TimelineItems.PageInfo.HasNextPage
+	nextTimelineCursor := strings.TrimSpace(node.TimelineItems.PageInfo.EndCursor)
+	timelinePageFailed := false
+	for page := 1; hasNextTimelinePage && nextTimelineCursor != "" && page < maxTimelinePages; page++ {
+		moreNodes, moreHasNext, moreCursor, pageErr := p.fetchPRTimelinePageGraphQL(ctx, gql, owner, repo, number, nextTimelineCursor)
+		if pageErr != nil {
+			timelinePageFailed = true
+			break
+		}
+		allTimelineNodes = append(allTimelineNodes, moreNodes...)
+		hasNextTimelinePage = moreHasNext
+		nextTimelineCursor = strings.TrimSpace(moreCursor)
 	}
-	timelineTruncated := rawTotal > rawShown
+
+	timelineItems := parseGraphQLTimelineItems(allTimelineNodes, ghHost, owner, repo, loc)
+	rawShown := len(allTimelineNodes)
+	rawTotal := max(node.TimelineItems.TotalCount, rawShown)
+	// 仅在真正超过多页抓取上限（hasNextPage 仍为 true）时才标记截断，
+	// 避免 GitHub 因跨仓权限隐匿单个节点导致 totalCount > len(nodes) 时误报截断横幅。
+	timelineTruncated := hasNextTimelinePage
 	if rawShown == 0 && node.TimelineItems.TotalCount == 0 && len(issueComments) > 0 {
 		timelineItems = issueCommentsToRawTimeline(issueComments)
 		rawShown = len(issueComments)
@@ -1830,6 +2103,130 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 		}
 	}
 
+	var changedPaths []string
+	for _, f := range node.Files.Nodes {
+		if fp := strings.TrimSpace(f.Path); fp != "" {
+			changedPaths = append(changedPaths, fp)
+		}
+	}
+	// 遵循 GitHub CODEOWNERS 优先级：.github/CODEOWNERS > CODEOWNERS > docs/CODEOWNERS；
+	// 只要高优先级文件作为 Blob 存在（哪怕为空或纯注释），立即锁定不再穿透低优先级文件。
+	codeOwnersRaw := ""
+	switch {
+	case resp.Repository.CodeownersGithub != nil && (resp.Repository.CodeownersGithub.Typename == "Blob" || strings.TrimSpace(resp.Repository.CodeownersGithub.Text) != ""):
+		codeOwnersRaw = resp.Repository.CodeownersGithub.Text
+	case resp.Repository.CodeownersRoot != nil && (resp.Repository.CodeownersRoot.Typename == "Blob" || strings.TrimSpace(resp.Repository.CodeownersRoot.Text) != ""):
+		codeOwnersRaw = resp.Repository.CodeownersRoot.Text
+	case resp.Repository.CodeownersDocs != nil && (resp.Repository.CodeownersDocs.Typename == "Blob" || strings.TrimSpace(resp.Repository.CodeownersDocs.Text) != ""):
+		codeOwnersRaw = resp.Repository.CodeownersDocs.Text
+	}
+
+	var linkedIssues []ghLinkedIssueRef
+	defaultSlug := owner + "/" + repo
+	for _, ci := range node.ClosingIssuesReferences.Nodes {
+		if ci.Number <= 0 {
+			continue
+		}
+		issueRepo := defaultSlug
+		if ci.Repository != nil && strings.TrimSpace(ci.Repository.NameWithOwner) != "" {
+			issueRepo = strings.TrimSpace(ci.Repository.NameWithOwner)
+		}
+		linkedIssues = append(linkedIssues, ghLinkedIssueRef{
+			Repo:        issueRepo,
+			Number:      ci.Number,
+			Title:       strings.TrimSpace(ci.Title),
+			State:       strings.ToLower(strings.TrimSpace(ci.State)),
+			StateReason: strings.ToLower(strings.TrimSpace(ci.StateReason)),
+			URL:         safeWebHTTPURL(ci.URL),
+			OpenViewID:  formatIssueViewID(issueRepo, ci.Number),
+		})
+	}
+
+	var projectItems []ghProjectV2Item
+	for _, pi := range node.ProjectItems.Nodes {
+		if pi.Project == nil || strings.TrimSpace(pi.Project.Title) == "" {
+			continue
+		}
+		statusVal := ""
+		if pi.FieldValueByName != nil {
+			statusVal = strings.TrimSpace(pi.FieldValueByName.Name)
+		}
+		projectItems = append(projectItems, ghProjectV2Item{
+			ID:           strings.TrimSpace(pi.ID),
+			ProjectID:    strings.TrimSpace(pi.Project.ID),
+			ProjectTitle: strings.TrimSpace(pi.Project.Title),
+			ProjectURL:   safeWebHTTPURL(pi.Project.URL),
+			Status:       statusVal,
+			Number:       pi.Project.Number,
+		})
+	}
+
+	var deployments []ghDeploymentItem
+	seenEnv := make(map[string]bool)
+	for _, dep := range resp.Repository.Deployments.Nodes {
+		envName := strings.TrimSpace(dep.Environment)
+		if envName == "" {
+			continue
+		}
+		// 跨 Fork PR 严禁按裸分支名（如 fork:main）回退匹配上游主仓同名分支部署；仅允许精确命中 headRefOid。
+		matchesHead := (node.HeadRefOid != "" && strings.EqualFold(strings.TrimSpace(dep.CommitOID), strings.TrimSpace(node.HeadRefOid))) ||
+			(!node.IsCrossRepository && dep.Ref != nil && node.HeadRefName != "" && strings.EqualFold(strings.TrimSpace(dep.Ref.Name), strings.TrimSpace(node.HeadRefName)))
+		if !matchesHead {
+			continue
+		}
+		envKey := strings.ToLower(envName)
+		if seenEnv[envKey] {
+			continue
+		}
+		seenEnv[envKey] = true
+		depState := strings.ToLower(strings.TrimSpace(dep.State))
+		depDesc := strings.TrimSpace(dep.Description)
+		depUpdated := strings.TrimSpace(dep.UpdatedAt)
+		depTargetURL := ""
+		if dep.LatestStatus != nil {
+			if st := strings.ToLower(strings.TrimSpace(dep.LatestStatus.State)); st != "" {
+				depState = st
+			}
+			depDesc = firstNonEmpty(strings.TrimSpace(dep.LatestStatus.Description), depDesc)
+			depUpdated = firstNonEmpty(strings.TrimSpace(dep.LatestStatus.UpdatedAt), depUpdated)
+			depTargetURL = safeWebHTTPURL(firstNonEmpty(dep.LatestStatus.EnvironmentURL, dep.LatestStatus.LogURL))
+		}
+		creator := ""
+		if dep.Creator != nil {
+			creator = strings.TrimSpace(dep.Creator.Login)
+		}
+		ts, tsOK := parseRFC3339Time(depUpdated)
+		deployments = append(deployments, ghDeploymentItem{
+			Environment: envName,
+			State:       depState,
+			Description: depDesc,
+			UpdatedAt:   formatTimelineDisplayTime(depUpdated, ts, tsOK),
+			TargetURL:   depTargetURL,
+			Creator:     creator,
+		})
+	}
+
+	autoMergeMethod := ""
+	if node.AutoMergeRequest != nil {
+		autoMergeMethod = strings.ToLower(strings.TrimSpace(node.AutoMergeRequest.MergeMethod))
+	}
+	headRepoSlug := ""
+	if node.HeadRepository != nil {
+		headRepoSlug = strings.TrimSpace(node.HeadRepository.NameWithOwner)
+	}
+	lifecycle := &ghPRLifecycleInfo{
+		NodeID:                strings.TrimSpace(node.ID),
+		IsDraft:               node.IsDraft,
+		IsCrossRepository:     node.IsCrossRepository,
+		HeadRepo:              headRepoSlug,
+		Mergeable:             strings.ToUpper(strings.TrimSpace(node.Mergeable)),
+		MergeStateStatus:      strings.ToUpper(strings.TrimSpace(node.MergeStateStatus)),
+		ViewerCanUpdateBranch: node.ViewerCanUpdateBranch,
+		AutoMergeMethod:       autoMergeMethod,
+		HeadRef:               strings.TrimSpace(node.HeadRefName),
+		BaseRef:               strings.TrimSpace(node.BaseRefName),
+	}
+
 	return &ghPullRequestBundle{
 		PR:                    pr,
 		Checks:                checks,
@@ -1845,8 +2242,72 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 		TimelineTotalCount:    rawTotal,
 		TimelineRawShownCount: rawShown,
 		TimelineTruncated:     timelineTruncated,
+		Lifecycle:             lifecycle,
+		Projects:              projectItems,
+		LinkedIssues:          linkedIssues,
+		Deployments:           deployments,
+		ChangedPaths:          changedPaths,
+		CodeOwnersRaw:         codeOwnersRaw,
 		ViaGraphQL:            true,
+		Partial:               timelinePageFailed,
 	}, nil
+}
+
+// prTimelineContinuationGraphQLQuery 复用与主 bundle 查询相同的 timelineItems 节点选择集，按游标续拉全部历史时间线。
+var prTimelineContinuationGraphQLQuery = buildPRTimelineContinuationGraphQLQuery()
+
+func buildPRTimelineContinuationGraphQLQuery() string {
+	const marker = "timelineItems(first: 100,"
+	const endMarker = "\n      reviewThreads("
+	startIdx := strings.Index(prOverviewGraphQLQuery, marker)
+	endIdx := strings.Index(prOverviewGraphQLQuery, endMarker)
+	if startIdx < 0 || endIdx <= startIdx {
+		return ""
+	}
+	block := strings.Replace(prOverviewGraphQLQuery[startIdx:endIdx], "timelineItems(first: 100,", "timelineItems(first: 100, after: $cursor,", 1)
+	return "query($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {\n  repository(owner: $owner, name: $repo) {\n    pullRequest(number: $number) {\n      " + block + "\n    }\n  }\n}"
+}
+
+func (p *Plugin) fetchPRTimelinePageGraphQL(
+	ctx context.Context,
+	gqlClient *api.GraphQLClient,
+	owner, repo string,
+	number int,
+	cursor string,
+) ([]gqlTimelineItemNode, bool, string, error) {
+	if gqlClient == nil || prTimelineContinuationGraphQLQuery == "" || strings.TrimSpace(cursor) == "" {
+		return nil, false, "", nil
+	}
+	var resp struct {
+		Repository *struct {
+			PullRequest *struct {
+				TimelineItems struct {
+					PageInfo struct {
+						HasNextPage bool   `json:"hasNextPage"`
+						EndCursor   string `json:"endCursor"`
+					} `json:"pageInfo"`
+					Nodes []gqlTimelineItemNode `json:"nodes"`
+				} `json:"timelineItems"`
+			} `json:"pullRequest"`
+		} `json:"repository"`
+	}
+	vars := map[string]any{
+		"owner":  owner,
+		"repo":   repo,
+		"number": number,
+		"cursor": cursor,
+	}
+	if err := gqlClient.DoWithContext(ctx, prTimelineContinuationGraphQLQuery, vars, &resp); err != nil {
+		// 续页中若仅单条跨私有仓 CrossReferencedEvent 节点受限，而本页 timelineItems.nodes 仍有有效数据，保留本页节点继续翻页。
+		if resp.Repository == nil || resp.Repository.PullRequest == nil || len(resp.Repository.PullRequest.TimelineItems.Nodes) == 0 {
+			return nil, false, "", err
+		}
+	}
+	if resp.Repository == nil || resp.Repository.PullRequest == nil {
+		return nil, false, "", nil
+	}
+	ti := resp.Repository.PullRequest.TimelineItems
+	return ti.Nodes, ti.PageInfo.HasNextPage, ti.PageInfo.EndCursor, nil
 }
 
 func (p *Plugin) fetchPullRequest(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) (*ghPullRequest, error) {
@@ -1911,7 +2372,7 @@ func (p *Plugin) fetchPullRequestFiles(ctx context.Context, host *pluginsdk.Host
 
 func (p *Plugin) fetchPullRequestRawDiff(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) (string, error) {
 	loc := pluginsdk.LocaleFromContext(ctx)
-	client, _, err := p.newRESTClient(ctx, host, "application/vnd.github.v3.diff", 12000)
+	client, _, err := p.newRESTClient(ctx, host, "application/vnd.github.v3.diff", 15000)
 	if err != nil {
 		return "", err
 	}
@@ -1920,7 +2381,25 @@ func (p *Plugin) fetchPullRequestRawDiff(ctx context.Context, host *pluginsdk.Ho
 		return "", wrapGitHubClientError(loc, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024+1))
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func (p *Plugin) fetchCommitRawDiff(ctx context.Context, host *pluginsdk.HostClient, owner, repo, sha string) (string, error) {
+	loc := pluginsdk.LocaleFromContext(ctx)
+	client, _, err := p.newRESTClient(ctx, host, "application/vnd.github.v3.diff", 15000)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.RequestWithContext(ctx, http.MethodGet, buildRepoPath(owner, repo, "/commits/"+url.PathEscape(sha), nil), nil)
+	if err != nil {
+		return "", wrapGitHubClientError(loc, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024+1))
 	if err != nil {
 		return "", err
 	}
@@ -2004,10 +2483,8 @@ func (p *Plugin) fetchIssueTimelinePage(ctx context.Context, host *pluginsdk.Hos
 	return rawEvents, cloneHTTPHeader(tr.lastHeaders), nil
 }
 
-// fetchIssueTimeline 拉取 PR / Issue 统一 REST 时间线并实现滑动尾窗回溯（design/0078 §10.2）：
-//   - lastPage <= 1：直接返回第 1 页；
-//   - lastPage == 2：零额外请求拼接 page1 + page2 并截取尾 100 条（根治 101 条悬崖塌缩）；
-//   - lastPage >= 3：拉取尾页，若尾页 < 40 条再补拉 page=lastPage-1（硬上限 3 次 HTTP 请求），截取尾 100 条。
+// fetchIssueTimeline 拉取 PR / Issue 完整 REST 时间线（按需并行续拉全部页，最高 10 页 / 1000 条），
+// 完整保留从首条动态到最新动态的全部历史记录，无需再跳转 GitHub 网页版查看。
 func (p *Plugin) fetchIssueTimeline(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) (*ghTimelineResult, error) {
 	page1, hdr1, err := p.fetchIssueTimelinePage(ctx, host, owner, repo, number, 1)
 	if err != nil {
@@ -2020,56 +2497,49 @@ func (p *Plugin) fetchIssueTimeline(ctx context.Context, host *pluginsdk.HostCli
 		totalCount int
 		truncated  bool
 	)
-	switch {
-	case lastPage <= 1:
+	if lastPage <= 1 {
 		window = page1
 		totalCount = len(page1)
 		truncated = false
-
-	case lastPage == 2:
-		page2, _, err2 := p.fetchIssueTimelinePage(ctx, host, owner, repo, number, 2)
-		if err2 != nil {
-			return nil, err2
+	} else {
+		fetchLimit := min(lastPage, maxTimelinePages)
+		extraPages := make([][]json.RawMessage, fetchLimit-1)
+		extraErrs := make([]error, fetchLimit-1)
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for pg := 2; pg <= fetchLimit; pg++ {
+			wg.Add(1)
+			go func(pageNum int) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				raw, _, pErr := p.fetchIssueTimelinePage(ctx, host, owner, repo, number, pageNum)
+				extraPages[pageNum-2] = raw
+				extraErrs[pageNum-2] = pErr
+			}(pg)
 		}
-		combined := make([]json.RawMessage, 0, len(page1)+len(page2))
+		wg.Wait()
+
+		totalLen := len(page1)
+		for i, pErr := range extraErrs {
+			if pErr != nil {
+				return nil, pErr
+			}
+			totalLen += len(extraPages[i])
+		}
+		combined := make([]json.RawMessage, 0, totalLen)
 		combined = append(combined, page1...)
-		combined = append(combined, page2...)
-		totalCount = len(combined)
-		if len(combined) > timelineRESTPerPage {
-			window = combined[len(combined)-timelineRESTPerPage:]
+		for _, ep := range extraPages {
+			combined = append(combined, ep...)
+		}
+		window = combined
+		if lastPage > maxTimelinePages {
+			perPageEst := max(len(page1), timelineRESTPerPage)
+			totalCount = max(totalLen, lastPage*perPageEst)
 			truncated = true
 		} else {
-			window = combined
+			totalCount = len(combined)
 			truncated = false
-		}
-
-	default:
-		lastRaw, _, errLast := p.fetchIssueTimelinePage(ctx, host, owner, repo, number, lastPage)
-		if errLast != nil {
-			return nil, errLast
-		}
-		perPageEst := len(page1)
-		if perPageEst <= 0 {
-			perPageEst = timelineRESTPerPage
-		}
-		totalCount = (lastPage-1)*perPageEst + len(lastRaw)
-		if len(lastRaw) < timelineTailMinCount {
-			prevRaw, _, errPrev := p.fetchIssueTimelinePage(ctx, host, owner, repo, number, lastPage-1)
-			if errPrev != nil {
-				return nil, errPrev
-			}
-			combined := make([]json.RawMessage, 0, len(prevRaw)+len(lastRaw))
-			combined = append(combined, prevRaw...)
-			combined = append(combined, lastRaw...)
-			if len(combined) > timelineRESTPerPage {
-				window = combined[len(combined)-timelineRESTPerPage:]
-			} else {
-				window = combined
-			}
-			truncated = totalCount > len(window)
-		} else {
-			window = lastRaw
-			truncated = totalCount > len(window)
 		}
 	}
 

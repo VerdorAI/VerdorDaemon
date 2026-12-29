@@ -29,9 +29,9 @@ const (
 )
 
 // GetView 构建幽篁无框 `chromeMode: "edge"` 声明式视图：
-//   - 根列表（`view_id == ""` 或 `"main"`）：输出 36px `toolbar`、按需 `device_auth_card`、零延迟本地切换 `segmented`（`prs | issues | commits`）、
-//     搜索与状态过滤及置顶当前分支 PR 的 `compact_list`；
-//   - 详情与语境导航轨（`pr-*`、`issue-*`、`commit-*` 及其 `:rail` 后缀）：严格按两栏主从结构输出左侧满铺审阅主画幅与右侧 280px 语境导航轨。
+//   - 根列表（`view_id == ""` 或 `"main"`）：输出 36px `toolbar`、按需 `device_auth_card`、零延迟本地切换 `segmented`（`prs | issues | stacks | actions`）、
+//     GitHub 风格限定词搜索框（留空默认展示当前会话看板已登记内容）与四类 `compact_list`；
+//   - 详情与语境导航轨（`pr-*`、`issue-*`、`stack-*`、`run-*`、`commit-*` 及其 `:rail` 后缀）：严格按两栏主从结构输出左侧满铺审阅主画幅与右侧 280px 语境导航轨。
 func (p *Plugin) GetView(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.GetViewRequest) (*pluginv1.GetViewResponse, error) {
 	ctx, loc := withRequestLocale(ctx, req.GetLocale())
 	rawViewID := strings.TrimSpace(req.GetViewId())
@@ -218,6 +218,39 @@ func (p *Plugin) InvokeAction(ctx context.Context, host *pluginsdk.HostClient, r
 	case action == "open_item":
 		return p.handleOpenItemAction(ctx, host, loc, req)
 
+	case action == "rerun_workflow_run":
+		return p.handleRerunWorkflowRunAction(ctx, host, loc, req)
+
+	case action == "update_entity_reviewers":
+		return p.handleUpdateEntityReviewersAction(ctx, host, loc, req)
+
+	case action == "update_entity_assignees":
+		return p.handleUpdateEntityAssigneesAction(ctx, host, loc, req)
+
+	case action == "update_entity_labels":
+		return p.handleUpdateEntityLabelsAction(ctx, host, loc, req)
+
+	case action == "update_entity_milestone":
+		return p.handleUpdateEntityMilestoneAction(ctx, host, loc, req)
+
+	case action == "update_entity_content":
+		return p.handleUpdateEntityContentAction(ctx, host, loc, req)
+
+	case action == "merge_pull_request":
+		return p.handleMergePullRequestAction(ctx, host, loc, req)
+
+	case action == "set_pull_request_draft":
+		return p.handleSetPullRequestDraftAction(ctx, host, loc, req)
+
+	case action == "set_entity_state":
+		return p.handleSetEntityStateAction(ctx, host, loc, req)
+
+	case action == "update_pull_request_branch":
+		return p.handleUpdatePullRequestBranchAction(ctx, host, loc, req)
+
+	case action == "link_development_issue":
+		return p.handleLinkDevelopmentIssueAction(ctx, host, loc, req)
+
 	case strings.HasPrefix(action, "open_pr:"):
 		num, err := strconv.Atoi(strings.TrimPrefix(action, "open_pr:"))
 		if err != nil || num <= 0 {
@@ -309,39 +342,13 @@ func (p *Plugin) buildMainEdgeDocument(
 		"tokenPresent":   configured,
 		"accountLogin":   accountLogin,
 		"root_tab":       defaultTab,
-		"search_query":   "",
-		"state_filter":   filterState,
+		"search_query":   defaultSearchQueryBoard,
 		"auth_card_open": authSnap.Visible,
 	}
 
-	toolbarChildren := make([]*pluginv1.ViewNode, 0, 4)
-	repoOptions := buildRepoSelectOptions(loc, target)
-	if len(repoOptions) > 0 {
-		toolbarChildren = append(toolbarChildren, &pluginv1.ViewNode{
-			Id:       "gh-repo-select",
-			Kind:     "select",
-			StateKey: "selectedRepo",
-			ActionId: "select_repo",
-			PropsJson: mustJSON(map[string]any{
-				"options":     repoOptions,
-				"placeholder": t(loc, "view.repo_select_placeholder", nil),
-				"variant":     "ghost",
-				"compact":     true,
-			}),
-		})
-	}
-	if target.Source == "setting" && !isCandidateSlug(target.Candidates, target.Slug()) {
-		toolbarChildren = append(toolbarChildren, &pluginv1.ViewNode{
-			Id:       "gh-unbind-repo-btn",
-			Kind:     "button",
-			Label:    t(loc, "view.unbind_repo_btn", nil),
-			ActionId: "unbind_repo",
-			Tone:     "muted",
-		})
-	}
-	toolbarChildren = append(toolbarChildren,
+	toolbarChildren := []*pluginv1.ViewNode{
 		buildToolbarAccountButton(loc, configured, accountLogin, accountAvatar),
-		&pluginv1.ViewNode{
+		{
 			Id:        "gh-refresh-btn",
 			Kind:      "button",
 			Label:     t(loc, "view.refresh_btn", nil),
@@ -349,7 +356,7 @@ func (p *Plugin) buildMainEdgeDocument(
 			Tone:      "default",
 			PropsJson: `{"icon":"refresh-cw","iconOnly":true}`,
 		},
-	)
+	}
 
 	authCard := buildDeviceAuthCardNode(loc, authSnap, configured, accountMeta, target.WebHost(), customOAuthClientID, accountAvatar)
 	if !authSnap.Visible {
@@ -365,7 +372,8 @@ func (p *Plugin) buildMainEdgeDocument(
 			"options": []map[string]any{
 				{"value": "prs", "label": t(loc, "view.tab_prs", nil)},
 				{"value": "issues", "label": t(loc, "view.tab_issues", nil)},
-				{"value": "commits", "label": t(loc, "view.tab_commits", nil)},
+				{"value": "stacks", "label": t(loc, "view.tab_stacks", nil)},
+				{"value": "actions", "label": t(loc, "view.tab_actions", nil)},
 			},
 		}),
 	}
@@ -380,24 +388,7 @@ func (p *Plugin) buildMainEdgeDocument(
 				Kind:       "search",
 				StateKey:   "search_query",
 				ClientOnly: true,
-				PropsJson: mustJSON(map[string]string{
-					"placeholder": t(loc, "view.search_placeholder", nil),
-				}),
-			},
-			{
-				Id:          "gh-state-filter",
-				Kind:        "segmented",
-				StateKey:    "state_filter",
-				ClientOnly:  true,
-				VisibleWhen: "state.root_tab != 'commits'",
-				PropsJson: mustJSON(map[string]any{
-					"size": "xs",
-					"options": []map[string]string{
-						{"value": "open", "label": t(loc, "view.filter_open", nil)},
-						{"value": "closed", "label": t(loc, "view.filter_closed", nil)},
-						{"value": "all", "label": t(loc, "view.filter_all", nil)},
-					},
-				}),
+				PropsJson:  mustJSON(buildGitHubSearchNodeProps(loc, accountLogin, target)),
 			},
 		},
 	}
@@ -410,10 +401,15 @@ func (p *Plugin) buildMainEdgeDocument(
 		},
 		authCard,
 		rootSegmented,
+		{
+			Id:   "gh-root-tabs-divider",
+			Kind: "divider",
+		},
 		filterBar,
-		buildPRCompactListNode(loc, target),
-		buildIssueCompactListNode(loc, target),
-		buildCommitCompactListNode(loc, target),
+		buildPRCompactListNode(loc),
+		buildIssueCompactListNode(loc),
+		buildStackCompactListNode(loc),
+		buildActionCompactListNode(loc),
 	}
 
 	doc := &pluginv1.ViewDocument{
@@ -609,18 +605,17 @@ func buildPRCompactItems(loc string, target resolvedRepo, prs []ghPullRequest) [
 	return items
 }
 
-func buildPRCompactListNode(loc string, target resolvedRepo) *pluginv1.ViewNode {
-	const visibleExpr = "state.root_tab != 'issues' && state.root_tab != 'commits'"
+func buildPRCompactListNode(loc string) *pluginv1.ViewNode {
+	const visibleExpr = "state.root_tab != 'issues' && state.root_tab != 'stacks' && state.root_tab != 'actions'"
 	props := map[string]any{
 		"row_key":              "id",
 		"filterStateKey":       "search_query",
-		"secondaryFilterKey":   "state_filter",
+		"remoteSearchParamKey": "q",
+		"sessionScoped":        true,
 		"localFilterFields":    []string{"title", "subtitle", "number", "author", "branch"},
 		"emptyText":            t(loc, "view.pr_empty_compact", nil),
+		"emptyQuickFilters":    buildEmptyQuickFilters(loc, "prs"),
 		"avatarResolveDataKey": "avatars:resolve",
-	}
-	if slug := target.Slug(); slug != "" {
-		props["dataParams"] = map[string]string{"repo": slug}
 	}
 	return &pluginv1.ViewNode{
 		Id:                  "gh-pr-list",
@@ -702,18 +697,17 @@ func buildIssueCompactItems(loc string, target resolvedRepo, issues []ghIssue) [
 	return items
 }
 
-func buildIssueCompactListNode(loc string, target resolvedRepo) *pluginv1.ViewNode {
+func buildIssueCompactListNode(loc string) *pluginv1.ViewNode {
 	const visibleExpr = "state.root_tab == 'issues'"
 	props := map[string]any{
 		"row_key":              "id",
 		"filterStateKey":       "search_query",
-		"secondaryFilterKey":   "state_filter",
+		"remoteSearchParamKey": "q",
+		"sessionScoped":        true,
 		"localFilterFields":    []string{"title", "subtitle", "number", "author", "branch"},
 		"emptyText":            t(loc, "view.issue_empty_compact", nil),
+		"emptyQuickFilters":    buildEmptyQuickFilters(loc, "issues"),
 		"avatarResolveDataKey": "avatars:resolve",
-	}
-	if slug := target.Slug(); slug != "" {
-		props["dataParams"] = map[string]string{"repo": slug}
 	}
 	return &pluginv1.ViewNode{
 		Id:                  "gh-issue-list",
@@ -797,8 +791,11 @@ func buildCommitCompactListNode(loc string, target resolvedRepo) *pluginv1.ViewN
 	props := map[string]any{
 		"row_key":              "id",
 		"filterStateKey":       "search_query",
+		"remoteSearchParamKey": "q",
+		"sessionScoped":        true,
 		"localFilterFields":    []string{"title", "subtitle", "number", "author", "branch"},
 		"emptyText":            t(loc, "view.commit_empty_compact", nil),
+		"emptyQuickFilters":    buildEmptyQuickFilters(loc, "commits"),
 		"avatarResolveDataKey": "avatars:resolve",
 	}
 	if slug := target.Slug(); slug != "" {
@@ -820,10 +817,11 @@ func buildCommitCompactListNode(loc string, target resolvedRepo) *pluginv1.ViewN
 // ==============================
 
 type detailViewRoute struct {
-	Kind   string // "pr" | "issue" | "commit"
+	Kind   string // "pr" | "issue" | "commit" | "stack" | "run"
 	Owner  string
 	Repo   string
 	Number int
+	RunID  int64
 	SHA    string
 	IsRail bool
 }
@@ -859,6 +857,30 @@ func parseDetailViewRoute(rawViewID string) (detailViewRoute, bool) {
 			}
 		} else if num, err := strconv.Atoi(rest); err == nil && num > 0 {
 			return detailViewRoute{Kind: "issue", Number: num, IsRail: isRail}, true
+		}
+
+	case strings.HasPrefix(s, "stack-"):
+		rest := strings.TrimPrefix(s, "stack-")
+		if hashIdx := strings.IndexByte(rest, '#'); hashIdx > 0 {
+			o, r, ok := splitRepoSlug(rest[:hashIdx])
+			num, err := strconv.Atoi(rest[hashIdx+1:])
+			if ok && err == nil && num > 0 {
+				return detailViewRoute{Kind: "stack", Owner: o, Repo: r, Number: num, IsRail: isRail}, true
+			}
+		} else if num, err := strconv.Atoi(rest); err == nil && num > 0 {
+			return detailViewRoute{Kind: "stack", Number: num, IsRail: isRail}, true
+		}
+
+	case strings.HasPrefix(s, "run-"):
+		rest := strings.TrimPrefix(s, "run-")
+		if hashIdx := strings.IndexByte(rest, '#'); hashIdx > 0 {
+			o, r, ok := splitRepoSlug(rest[:hashIdx])
+			runID, err := strconv.ParseInt(rest[hashIdx+1:], 10, 64)
+			if ok && err == nil && runID > 0 {
+				return detailViewRoute{Kind: "run", Owner: o, Repo: r, RunID: runID, IsRail: isRail}, true
+			}
+		} else if runID, err := strconv.ParseInt(rest, 10, 64); err == nil && runID > 0 {
+			return detailViewRoute{Kind: "run", RunID: runID, IsRail: isRail}, true
 		}
 
 	case strings.HasPrefix(s, "commit-"):
@@ -902,6 +924,28 @@ func (p *Plugin) buildDetailRouteDocument(ctx context.Context, host *pluginsdk.H
 			return p.buildIssueRailDocument(loc, requestedViewID, target, route.Number, isCrossRepo), nil
 		}
 		return p.buildIssueSheetDocument(loc, requestedViewID, target, route.Number, isCrossRepo), nil
+
+	case "stack":
+		target, err := p.resolveTargetRepo(ctx, host, route.Owner, route.Repo, "")
+		if err != nil {
+			return nil, err
+		}
+		isCrossRepo := target.Slug() != "" && !strings.EqualFold(defaultTarget.Slug(), target.Slug())
+		if route.IsRail {
+			return p.buildStackRailDocument(loc, requestedViewID, target, route.Number, isCrossRepo), nil
+		}
+		return p.buildStackSheetDocument(loc, requestedViewID, target, route.Number, isCrossRepo), nil
+
+	case "run":
+		target, err := p.resolveTargetRepo(ctx, host, route.Owner, route.Repo, "")
+		if err != nil {
+			return nil, err
+		}
+		isCrossRepo := target.Slug() != "" && !strings.EqualFold(defaultTarget.Slug(), target.Slug())
+		if route.IsRail {
+			return p.buildRunRailDocument(loc, requestedViewID, target, route.RunID, isCrossRepo), nil
+		}
+		return p.buildRunSheetDocument(loc, requestedViewID, target, route.RunID, isCrossRepo), nil
 
 	case "commit":
 		target, err := p.resolveTargetRepoOrLocalMount(ctx, host, route.Owner, route.Repo, "")
@@ -950,17 +994,28 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, nu
 	prWebURL := fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), slug, number)
 
 	sidebarProps := map[string]any{
-		"entityKind":           "pr",
-		"repo":                 slug,
-		"number":               number,
-		"url":                  prWebURL,
-		"quoteActionId":        fmt.Sprintf("quote_pr:%d", number),
-		"quoteLabel":           t(loc, "view.quote_to_chat_btn", nil),
-		"openWebLabel":         t(loc, "view.open_in_github_btn", nil),
-		"reviewSubmitActionId": "submit_pr_review_comments",
-		"reviewSubmitLabel":    t(loc, "view.submit_review_btn", nil),
-		"avatarResolveDataKey": "avatars:resolve",
-		"polling":              detailPolling,
+		"entityKind":              "pr",
+		"repo":                    slug,
+		"number":                  number,
+		"url":                     prWebURL,
+		"quoteActionId":           fmt.Sprintf("quote_pr:%d", number),
+		"quoteLabel":              t(loc, "view.quote_to_chat_btn", nil),
+		"openWebLabel":            t(loc, "view.open_in_github_btn", nil),
+		"reviewSubmitActionId":    "submit_pr_review_comments",
+		"reviewSubmitLabel":       t(loc, "view.submit_review_btn", nil),
+		"avatarResolveDataKey":    "avatars:resolve",
+		"metadataOptionsDataKey":  fmt.Sprintf("repo:%s:metadata_options", slug),
+		"updateReviewersActionId": "update_entity_reviewers",
+		"updateAssigneesActionId": "update_entity_assignees",
+		"updateLabelsActionId":    "update_entity_labels",
+		"updateMilestoneActionId": "update_entity_milestone",
+		"linkIssueActionId":       "link_development_issue",
+		"mergeActionId":           "merge_pull_request",
+		"toggleDraftActionId":     "set_pull_request_draft",
+		"setStateActionId":        "set_entity_state",
+		"updateBranchActionId":    "update_pull_request_branch",
+		"openItemActionId":        "open_item",
+		"polling":                 detailPolling,
 	}
 	if isCrossRepo {
 		sidebarProps["dataParams"] = map[string]string{"repo": slug}
@@ -1022,6 +1077,10 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, nu
 							{"value": "checks", "label": t(loc, "view.detail_tab_checks", nil)},
 						},
 					}),
+				},
+				{
+					Id:   "gh-pr-detail-tabs-divider",
+					Kind: "divider",
 				},
 				{
 					Id:          "gh-pr-comments-rail-meta",
@@ -1109,6 +1168,7 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, n
 		"replyPlaceholder":     t(loc, "view.reply_placeholder", nil),
 		"replySubmitLabel":     t(loc, "view.reply_submit_btn", nil),
 		"replyActionId":        "reply_issue_or_pr",
+		"editContentActionId":  "update_entity_content",
 		"avatarResolveDataKey": "avatars:resolve",
 		"diffTabStateKey":      "detail_tab",
 		"diffTabValue":         "changes",
@@ -1124,10 +1184,15 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, n
 			"number": number,
 		},
 	}
+	prWebURL := fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), slug, number)
 	checksDetailProps := map[string]any{
-		"repo":    slug,
-		"number":  number,
-		"polling": detailPolling,
+		"repo":             slug,
+		"number":           number,
+		"variant":          "workbench",
+		"logDataKeyPrefix": fmt.Sprintf("pr:%s#%d:check_log:", slug, number),
+		"rerunActionId":    "rerun_workflow_run",
+		"webUrl":           prWebURL + "/checks",
+		"polling":          detailPolling,
 	}
 	if isCrossRepo {
 		dataParams := map[string]string{"repo": slug}
@@ -1137,7 +1202,6 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, n
 		checksDetailProps["dataParams"] = dataParams
 	}
 
-	prWebURL := fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), slug, number)
 	checkActions := []*pluginv1.ViewNode{
 		{
 			Id:                "gh-pr-checks-open-web",
@@ -1352,15 +1416,21 @@ func (p *Plugin) buildIssueRailDocument(loc, viewID string, target resolvedRepo,
 		"minIntervalMs": activeChecksPollIntervalMs,
 	}
 	sidebarProps := map[string]any{
-		"entityKind":           "issue",
-		"repo":                 slug,
-		"number":               number,
-		"url":                  webURL,
-		"quoteActionId":        fmt.Sprintf("quote_issue:%d", number),
-		"quoteLabel":           t(loc, "view.quote_to_chat_btn", nil),
-		"openWebLabel":         t(loc, "view.open_in_github_btn", nil),
-		"avatarResolveDataKey": "avatars:resolve",
-		"polling":              detailPolling,
+		"entityKind":              "issue",
+		"repo":                    slug,
+		"number":                  number,
+		"url":                     webURL,
+		"quoteActionId":           fmt.Sprintf("quote_issue:%d", number),
+		"quoteLabel":              t(loc, "view.quote_to_chat_btn", nil),
+		"openWebLabel":            t(loc, "view.open_in_github_btn", nil),
+		"avatarResolveDataKey":    "avatars:resolve",
+		"metadataOptionsDataKey":  fmt.Sprintf("repo:%s:metadata_options", slug),
+		"updateAssigneesActionId": "update_entity_assignees",
+		"updateLabelsActionId":    "update_entity_labels",
+		"updateMilestoneActionId": "update_entity_milestone",
+		"setStateActionId":        "set_entity_state",
+		"openItemActionId":        "open_item",
+		"polling":                 detailPolling,
 	}
 	if isCrossRepo {
 		sidebarProps["dataParams"] = map[string]string{"repo": slug}
@@ -1434,6 +1504,7 @@ func (p *Plugin) buildIssueSheetDocument(loc, viewID string, target resolvedRepo
 		"replyPlaceholder":     t(loc, "view.reply_placeholder", nil),
 		"replySubmitLabel":     t(loc, "view.reply_submit_btn", nil),
 		"replyActionId":        "reply_issue_or_pr",
+		"editContentActionId":  "update_entity_content",
 		"avatarResolveDataKey": "avatars:resolve",
 		"commitViewIdPrefix":   fmt.Sprintf("commit-%s@", slug),
 		"commitDrillActionId":  "drill_commit",
@@ -1707,6 +1778,45 @@ func (p *Plugin) handleSubmitPRReviewCommentsAction(ctx context.Context, host *p
 	}, nil
 }
 
+func (p *Plugin) handleRerunWorkflowRunAction(ctx context.Context, host *pluginsdk.HostClient, loc string, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
+	runID := extractInt64Field(req.GetPayloadJson(), "runId", "run_id", "workflowRunId")
+	if runID <= 0 {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "checks.err_missing_run_id", nil)}, nil
+	}
+	failedOnly := extractBoolField(req.GetPayloadJson(), "failedOnly", "failed_only")
+	repoSlug := p.extractActionRepoSlug(ctx, host, req)
+	owner, repo, _ := splitRepoSlug(repoSlug)
+	target, err := p.resolveTargetRepo(ctx, host, owner, repo, "")
+	if err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
+	}
+	suffix := fmt.Sprintf("/actions/runs/%d/rerun", runID)
+	if failedOnly {
+		suffix = fmt.Sprintf("/actions/runs/%d/rerun-failed-jobs", runID)
+	}
+	apiPath := buildRepoPath(target.Owner, target.Repo, suffix, nil)
+	if err := p.githubPostPath(ctx, host, apiPath, map[string]any{}, nil); err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
+	}
+	p.invalidateHTTPCache()
+	p.bumpDataRev()
+	p.emitMutationRefresh(
+		ctx,
+		host,
+		req.GetSessionId(),
+		req.GetViewId(),
+		t(loc, "checks.toast_rerun_dispatched", map[string]string{"run_id": strconv.FormatInt(runID, 10)}),
+		true,
+	)
+	return &pluginv1.InvokeActionResponse{
+		Ok: true,
+		ResultJson: mustJSON(map[string]any{
+			"runId":      runID,
+			"failedOnly": failedOnly,
+		}),
+	}, nil
+}
+
 func (p *Plugin) handleOpenWorkspaceFileAction(ctx context.Context, host *pluginsdk.HostClient, loc string, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
 	relPath := extractStringField(req.GetPayloadJson(), "relativePath", "relative_path", "path")
 	if relPath == "" {
@@ -1751,6 +1861,14 @@ func (p *Plugin) handleOpenItemAction(ctx context.Context, host *pluginsdk.HostC
 		if num := extractIntField(req.GetPayloadJson(), "number"); num > 0 {
 			return p.openEntitySheetAction(ctx, host, loc, detailViewRoute{Kind: "issue", Owner: owner, Repo: repo, Number: num})
 		}
+	case "stack":
+		if num := extractIntField(req.GetPayloadJson(), "number", "rootNumber"); num > 0 {
+			return p.openEntitySheetAction(ctx, host, loc, detailViewRoute{Kind: "stack", Owner: owner, Repo: repo, Number: num})
+		}
+	case "run":
+		if runID := extractInt64Field(req.GetPayloadJson(), "runId", "run_id"); runID > 0 {
+			return p.openEntitySheetAction(ctx, host, loc, detailViewRoute{Kind: "run", Owner: owner, Repo: repo, RunID: runID})
+		}
 	case "commit":
 		if sha := extractStringField(req.GetPayloadJson(), "sha", "hash", "shortSha"); sha != "" {
 			return p.openEntitySheetAction(ctx, host, loc, detailViewRoute{Kind: "commit", Owner: owner, Repo: repo, SHA: sha})
@@ -1771,6 +1889,10 @@ func (p *Plugin) openEntitySheetAction(ctx context.Context, host *pluginsdk.Host
 		targetViewID = formatPRViewID(slug, route.Number)
 	case "issue":
 		targetViewID = formatIssueViewID(slug, route.Number)
+	case "stack":
+		targetViewID = formatStackViewID(slug, route.Number)
+	case "run":
+		targetViewID = formatRunViewID(slug, route.RunID)
 	case "commit":
 		targetViewID = formatCommitViewID(slug, route.SHA)
 	default:
@@ -2028,7 +2150,7 @@ func computeLocalizedLayoutHash(doc *pluginv1.ViewDocument, locale string) strin
 		if n == nil {
 			return
 		}
-		if n.GetKind() == "device_auth_card" || n.GetKind() == "select" {
+		if n.GetKind() == "device_auth_card" || n.GetKind() == "select" || n.GetKind() == "search" {
 			_, _ = h.Write([]byte{0})
 			_, _ = h.Write([]byte(n.GetId()))
 			_, _ = h.Write([]byte{0})
@@ -2200,6 +2322,33 @@ func extractIntField(rawJSON string, keys ...string) int {
 				return n
 			case string:
 				if parsed, err := strconv.Atoi(strings.TrimSpace(n)); err == nil {
+					return parsed
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func extractInt64Field(rawJSON string, keys ...string) int64 {
+	if strings.TrimSpace(rawJSON) == "" {
+		return 0
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(rawJSON), &m) != nil {
+		return 0
+	}
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			switch n := v.(type) {
+			case float64:
+				return int64(n)
+			case int64:
+				return n
+			case int:
+				return int64(n)
+			case string:
+				if parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64); err == nil {
 					return parsed
 				}
 			}

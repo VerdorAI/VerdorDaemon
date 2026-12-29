@@ -669,6 +669,105 @@ func (m *Manifest) HasUsedAbility(ability string) bool {
 	return m != nil && slices.Contains(m.Abilities.Uses, ability)
 }
 
+// ValidateNetworkPermission 校验 `network:<host>` 或受限子域通配 `network:*.<domain>` 权限声明：
+// 严格禁止裸 `network:*`、单段顶级域通配（如 `network:*.com`）或非法主机字符，确保最小暴露面。
+func ValidateNetworkPermission(perm string) error {
+	trimmed := strings.ToLower(strings.TrimSpace(perm))
+	if !strings.HasPrefix(trimmed, "network:") {
+		return fmt.Errorf("invalid network permission %q", perm)
+	}
+	host := strings.TrimSpace(strings.TrimPrefix(trimmed, "network:"))
+	if host == "" || host == "*" {
+		return fmt.Errorf("wildcard network permission %q is forbidden; declare explicit host or subdomain suffix", perm)
+	}
+	if strings.Contains(host, "*") {
+		if !strings.HasPrefix(host, "*.") {
+			return fmt.Errorf("invalid wildcard network permission %q (only leading '*.' subdomain wildcard is supported)", perm)
+		}
+		suffix := strings.TrimPrefix(host, "*.")
+		if suffix == "" || strings.Contains(suffix, "*") {
+			return fmt.Errorf("invalid wildcard network permission %q", perm)
+		}
+		labels := strings.Split(suffix, ".")
+		if len(labels) < 2 {
+			return fmt.Errorf("wildcard network permission %q must include at least two domain labels", perm)
+		}
+		for _, lbl := range labels {
+			if !isValidDNSLabel(lbl) {
+				return fmt.Errorf("invalid domain label %q in network permission %q", lbl, perm)
+			}
+		}
+		if !containsASCIILetter(labels[len(labels)-1]) {
+			return fmt.Errorf("wildcard network permission %q must end with a valid DNS TLD", perm)
+		}
+		return nil
+	}
+	return nil
+}
+
+// MatchNetworkHostPermission 判断已授权权限条目 `perm` 是否允许访问归一化小写主机名 `targetHost`。
+func MatchNetworkHostPermission(perm, targetHost string) bool {
+	p := strings.ToLower(strings.TrimSpace(perm))
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(targetHost)), ".")
+	if !strings.HasPrefix(p, "network:") || host == "" {
+		return false
+	}
+	pattern := strings.TrimPrefix(p, "network:")
+	if pattern == "" || pattern == "*" {
+		return false
+	}
+	if !strings.Contains(pattern, "*") {
+		return pattern == host
+	}
+	if !strings.HasPrefix(pattern, "*.") {
+		return false
+	}
+	suffix := strings.TrimPrefix(pattern, "*.")
+	suffixLabels := strings.Split(suffix, ".")
+	if suffix == "" || strings.Contains(suffix, "*") || len(suffixLabels) < 2 || !containsASCIILetter(suffixLabels[len(suffixLabels)-1]) {
+		return false
+	}
+	if !strings.HasSuffix(host, "."+suffix) {
+		return false
+	}
+	prefix := strings.TrimSuffix(host, "."+suffix)
+	if prefix == "" {
+		return false
+	}
+	for _, lbl := range strings.Split(prefix, ".") {
+		if !isValidDNSLabel(lbl) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsASCIILetter(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'a' && s[i] <= 'z' {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidDNSLabel(lbl string) bool {
+	if len(lbl) == 0 || len(lbl) > 63 {
+		return false
+	}
+	for i := 0; i < len(lbl); i++ {
+		ch := lbl[i]
+		isAlphaNum := (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+		if !isAlphaNum && ch != '-' {
+			return false
+		}
+		if (i == 0 || i == len(lbl)-1) && ch == '-' {
+			return false
+		}
+	}
+	return true
+}
+
 // HasPermission 检查 perm 是否已在 manifest.permissions 中静态声明。
 func (m *Manifest) HasPermission(perm string) bool {
 	return m != nil && slices.Contains(m.Permissions, perm)
@@ -957,6 +1056,11 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 		if strings.HasPrefix(lowerPerm, "window:") {
 			if _, ok := AllowedWindowPermissions[trimmed]; !ok {
 				return fmt.Errorf("unsupported window permission %q (allowed: window:manage, window:pointer_vector, window:wasm_eval)", perm)
+			}
+		}
+		if strings.HasPrefix(lowerPerm, "network:") {
+			if err := ValidateNetworkPermission(trimmed); err != nil {
+				return err
 			}
 		}
 	}

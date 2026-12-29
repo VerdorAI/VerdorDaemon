@@ -176,6 +176,36 @@ func TestApplyProcessEnv_DirectModeStripsInheritedProxy(t *testing.T) {
 	}
 }
 
+func TestValidatePublicWebURLAllowsPSLPrivatePublicHostsAndBlocksIntranet(t *testing.T) {
+	t.Parallel()
+
+	allowed := []string{
+		"https://avatars.githubusercontent.com/u/1?v=4",
+		"https://pipelinesghubeus26.actions.githubusercontent.com/dl/log.txt",
+		"https://productionresultssa12.blob.core.windows.net/logs/1",
+		"https://docs.pages.dev/index.html",
+		"https://api.github.com/repos/VerdorAI/VerdorDaemon",
+	}
+	for _, raw := range allowed {
+		if _, err := ValidatePublicWebURL(raw, true); err != nil {
+			t.Fatalf("ValidatePublicWebURL(%q) unexpectedly failed: %v", raw, err)
+		}
+	}
+
+	blocked := []string{
+		"https://service.internal/secret",
+		"https://printer.local/admin",
+		"https://api.corp/data",
+		"https://svc.default.cluster/metrics",
+		"http://127.0.0.1:8080/health",
+	}
+	for _, raw := range blocked {
+		if _, err := ValidatePublicWebURL(raw, true); err == nil {
+			t.Fatalf("ValidatePublicWebURL(%q) must be rejected", raw)
+		}
+	}
+}
+
 func envToMap(env []string) map[string]string {
 	m := make(map[string]string, len(env))
 	for _, e := range env {

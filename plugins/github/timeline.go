@@ -15,10 +15,10 @@ import (
 // ==============================
 
 const (
-	maxReviewInlineComments = 30
+	maxReviewInlineComments = 50
 	timelineMergeWindow     = 5 * time.Minute
 	timelineRESTPerPage     = 100
-	timelineTailMinCount    = 40
+	maxTimelinePages        = 10
 )
 
 type ghTeam struct {
@@ -40,9 +40,11 @@ type ghPullRequestReview struct {
 }
 
 type ghReviewRequest struct {
-	Login     string
-	AvatarURL string
-	IsTeam    bool
+	Login       string
+	AvatarURL   string
+	IsTeam      bool
+	AsCodeOwner bool
+	Status      *ghUserStatus
 }
 
 type ghTimelineResult struct {
@@ -153,12 +155,17 @@ type sliceTimelineEntry struct {
 }
 
 type sliceReviewerStatus struct {
-	Login                string `json:"login"`
-	AvatarURL            string `json:"avatarUrl,omitempty"`
-	IsTeam               bool   `json:"isTeam,omitempty"`
-	State                string `json:"state"` // "approved" | "changes_requested" | "commented" | "dismissed" | "pending"
-	SubmittedAt          string `json:"submittedAt,omitempty"`
-	LatestReviewAnchorID string `json:"latestReviewAnchorId,omitempty"`
+	Login                string   `json:"login"`
+	AvatarURL            string   `json:"avatarUrl,omitempty"`
+	IsTeam               bool     `json:"isTeam,omitempty"`
+	State                string   `json:"state"` // "approved" | "changes_requested" | "commented" | "dismissed" | "pending"
+	SubmittedAt          string   `json:"submittedAt,omitempty"`
+	LatestReviewAnchorID string   `json:"latestReviewAnchorId,omitempty"`
+	IsCodeOwner          bool     `json:"isCodeOwner,omitempty"`
+	CodeOwnerPaths       []string `json:"codeOwnerPaths,omitempty"`
+	StatusBusy           bool     `json:"statusBusy,omitempty"`
+	StatusEmoji          string   `json:"statusEmoji,omitempty"`
+	StatusMessage        string   `json:"statusMessage,omitempty"`
 }
 
 type sliceReviewsSummary struct {
@@ -183,12 +190,13 @@ type sliceTimelineMeta struct {
 // ==============================
 
 type gqlActorNode struct {
-	Typename     string `json:"__typename,omitempty"`
-	Login        string `json:"login,omitempty"`
-	AvatarURL    string `json:"avatarUrl,omitempty"`
-	Name         string `json:"name,omitempty"`
-	Slug         string `json:"slug,omitempty"`
-	CombinedSlug string `json:"combinedSlug,omitempty"`
+	Typename     string        `json:"__typename,omitempty"`
+	Login        string        `json:"login,omitempty"`
+	AvatarURL    string        `json:"avatarUrl,omitempty"`
+	Name         string        `json:"name,omitempty"`
+	Slug         string        `json:"slug,omitempty"`
+	CombinedSlug string        `json:"combinedSlug,omitempty"`
+	Status       *ghUserStatus `json:"status,omitempty"`
 }
 
 type gqlCommitBrief struct {
@@ -717,6 +725,7 @@ func gqlActorToReviewRequest(a *gqlActorNode) (ghReviewRequest, bool) {
 		Login:     ref.Login,
 		AvatarURL: ref.AvatarURL,
 		IsTeam:    ref.IsTeam,
+		Status:    a.Status,
 	}, true
 }
 
@@ -1018,7 +1027,7 @@ func parseRESTTimelineEvents(rawEvents []json.RawMessage, webHost, owner, repo, 
 					}},
 				}
 			} else if ev.RequestedTeam != nil {
-				teamName := firstNonEmpty(strings.TrimSpace(ev.RequestedTeam.CombinedSlug), strings.TrimSpace(ev.RequestedTeam.Slug), strings.TrimSpace(ev.RequestedTeam.Name))
+				teamName := normalizeRESTTeamDisplaySlug(owner, *ev.RequestedTeam)
 				if teamName != "" {
 					detail = &sliceTimelineEventDetail{
 						Targets: []sliceTimelineActorRef{{Login: teamName, IsTeam: true}},
@@ -1605,6 +1614,8 @@ type foldedReviewer struct {
 	hasTime       bool
 	reviewID      int64
 	hasOpinion    bool
+	asCodeOwner   bool
+	status        *ghUserStatus
 }
 
 // buildReviewsSummary 遵循 GitHub 权威审阅折叠语义汇总每位审阅者与待审阅人状态：
@@ -1617,6 +1628,18 @@ func buildReviewsSummary(
 	allOrLatestReviews []ghPullRequestReview,
 	requests []ghReviewRequest,
 	timeline []sliceTimelineEntry,
+) sliceReviewsSummary {
+	return buildReviewsSummaryWithCodeOwners(loc, pr, opinionatedReviews, allOrLatestReviews, requests, timeline, nil)
+}
+
+func buildReviewsSummaryWithCodeOwners(
+	loc string,
+	pr *ghPullRequest,
+	opinionatedReviews []ghPullRequestReview,
+	allOrLatestReviews []ghPullRequestReview,
+	requests []ghReviewRequest,
+	timeline []sliceTimelineEntry,
+	codeOwnerPaths map[string][]string,
 ) sliceReviewsSummary {
 	validReviewAnchors := make(map[string]bool)
 	for _, entry := range timeline {
@@ -1652,6 +1675,15 @@ func buildReviewsSummary(
 				anchorID = cand
 			}
 		}
+		matchedPaths := codeOwnerPaths[codeOwnerLookupKey(f.login, f.isTeam)]
+		isCO := f.asCodeOwner || len(matchedPaths) > 0
+		var statusBusy bool
+		var statusEmoji, statusMsg string
+		if f.status != nil {
+			statusBusy = f.status.IndicatesLimitedAvailability
+			statusEmoji = strings.TrimSpace(f.status.Emoji)
+			statusMsg = strings.TrimSpace(f.status.Message)
+		}
 		reviewers = append(reviewers, sliceReviewerStatus{
 			Login:                f.login,
 			AvatarURL:            f.avatarURL,
@@ -1659,6 +1691,11 @@ func buildReviewsSummary(
 			State:                f.state,
 			SubmittedAt:          f.submittedAt,
 			LatestReviewAnchorID: anchorID,
+			IsCodeOwner:          isCO,
+			CodeOwnerPaths:       matchedPaths,
+			StatusBusy:           statusBusy,
+			StatusEmoji:          statusEmoji,
+			StatusMessage:        statusMsg,
 		})
 	}
 
@@ -1754,12 +1791,20 @@ func foldAuthoritativeReviewers(
 			if cur.avatarURL == "" {
 				cur.avatarURL = strings.TrimSpace(req.AvatarURL)
 			}
+			if req.AsCodeOwner {
+				cur.asCodeOwner = true
+			}
+			if cur.status == nil && req.Status != nil {
+				cur.status = req.Status
+			}
 		} else {
 			folded[key] = &foldedReviewer{
-				login:     login,
-				avatarURL: strings.TrimSpace(req.AvatarURL),
-				isTeam:    req.IsTeam,
-				state:     "pending",
+				login:       login,
+				avatarURL:   strings.TrimSpace(req.AvatarURL),
+				isTeam:      req.IsTeam,
+				state:       "pending",
+				asCodeOwner: req.AsCodeOwner,
+				status:      req.Status,
 			}
 		}
 	}
@@ -1807,6 +1852,9 @@ func applyReviewToFolded(folded map[string]*foldedReviewer, prAuthor string, rev
 		if cur.avatarURL == "" {
 			cur.avatarURL = strings.TrimSpace(rev.User.AvatarURL)
 		}
+		if cur.status == nil && rev.User.Status != nil {
+			cur.status = rev.User.Status
+		}
 		if cur.hasOpinion && !isOpinion {
 			return
 		}
@@ -1844,6 +1892,7 @@ func applyReviewToFolded(folded map[string]*foldedReviewer, prAuthor string, rev
 		hasTime:       hasTime,
 		reviewID:      rev.ID,
 		hasOpinion:    isOpinion,
+		status:        rev.User.Status,
 	}
 }
 

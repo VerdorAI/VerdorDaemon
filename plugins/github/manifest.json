@@ -65,6 +65,8 @@
     "network:api.github.com",
     "network:github.com",
     "network:avatars.githubusercontent.com",
+    "network:*.actions.githubusercontent.com",
+    "network:*.blob.core.windows.net",
     "secret:github_token",
     "auth:account",
     "storage:own",
@@ -136,6 +138,18 @@
       "icon": "git-commit-horizontal",
       "openViewIdTemplate": "commit-{{owner}}/{{repo}}@{{sha}}",
       "openSheet": true
+    },
+    {
+      "id": "verdor-github-run",
+      "patterns": [
+        "https://github.com/{owner}/{repo}/actions/runs/{runId}",
+        "https://github.com/{owner}/{repo}/actions/runs/{runId}/*",
+        "http://github.com/{owner}/{repo}/actions/runs/{runId}",
+        "http://github.com/{owner}/{repo}/actions/runs/{runId}/*"
+      ],
+      "icon": "play",
+      "openViewIdTemplate": "run-{{owner}}/{{repo}}#{{runId}}",
+      "openSheet": true
     }
   ],
   "rightSide": {
@@ -189,6 +203,26 @@
         "staleAfterMs": 60000,
         "optimisticTitleTemplate": "@{{shortSha}} {{title}}",
         "optimisticSubtitleTemplate": "{{repo}} · {{author}}"
+      },
+      {
+        "viewId": "stack-*",
+        "idPattern": "stack-*",
+        "slot": "sheet",
+        "chromeMode": "edge",
+        "skeletonKind": "document",
+        "staleAfterMs": 30000,
+        "optimisticTitleTemplate": "{{title}}",
+        "optimisticSubtitleTemplate": "{{repo}} · Stack"
+      },
+      {
+        "viewId": "run-*",
+        "idPattern": "run-*",
+        "slot": "sheet",
+        "chromeMode": "edge",
+        "skeletonKind": "document",
+        "staleAfterMs": 15000,
+        "optimisticTitleTemplate": "{{title}}",
+        "optimisticSubtitleTemplate": "{{repo}} · Action"
       }
     ],
     "mobileFallback": "declarative",

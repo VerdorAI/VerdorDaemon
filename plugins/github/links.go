@@ -26,8 +26,9 @@ type parsedGitHubEntityURL struct {
 	Host         string
 	Owner        string
 	Repo         string
-	Kind         string // "pr" | "issue" | "commit"
+	Kind         string // "pr" | "issue" | "commit" | "run"
 	Number       int
+	RunID        int64
 	SHA          string
 	CanonicalURL string
 	OpenViewID   string
@@ -113,6 +114,24 @@ func parseGitHubEntityURL(rawURL, configuredHost string) (parsedGitHubEntityURL,
 			ItemID:       fmt.Sprintf("commit:%s@%s", slug, shortCommitSHA(ref)),
 		}, true
 
+	case "actions":
+		if len(segs) >= 5 && strings.EqualFold(segs[3], "runs") && ghDigitsRe.MatchString(segs[4]) {
+			runID, convErr := strconv.ParseInt(segs[4], 10, 64)
+			if convErr == nil && runID > 0 {
+				return parsedGitHubEntityURL{
+					Host:         canonicalHost,
+					Owner:        owner,
+					Repo:         repo,
+					Kind:         "run",
+					RunID:        runID,
+					CanonicalURL: fmt.Sprintf("https://%s/%s/actions/runs/%d", canonicalHost, slug, runID),
+					OpenViewID:   formatRunViewID(slug, runID),
+					ItemID:       fmt.Sprintf("run:%s#%d", slug, runID),
+				}, true
+			}
+		}
+		return parsedGitHubEntityURL{}, false
+
 	default:
 		return parsedGitHubEntityURL{}, false
 	}
@@ -136,8 +155,67 @@ func (p *Plugin) ResolveLinkCard(ctx context.Context, host *pluginsdk.HostClient
 		return p.buildIssueLinkCard(ctx, host, loc, parsed.Host, parsed.Owner, parsed.Repo, repoFull, parsed.Number, parsed.CanonicalURL, parsed.OpenViewID), nil
 	case "commit":
 		return p.buildCommitLinkCard(ctx, host, loc, parsed.Owner, parsed.Repo, repoFull, parsed.SHA, parsed.CanonicalURL, parsed.OpenViewID), nil
+	case "run":
+		return p.buildRunLinkCard(ctx, host, loc, parsed.Owner, parsed.Repo, repoFull, parsed.RunID, parsed.CanonicalURL, parsed.OpenViewID), nil
 	default:
 		return &pluginv1.ResolveLinkCardResponse{Matched: false}, nil
+	}
+}
+
+func (p *Plugin) buildRunLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, owner, repo, repoFull string, runID int64, canonical, openViewID string) *pluginv1.ResolveLinkCardResponse {
+	card := &pluginv1.LinkCard{
+		Template:     "reference",
+		Label:        repoFull,
+		End:          fmt.Sprintf("#%d", runID),
+		Title:        fmt.Sprintf("Workflow Run #%d", runID),
+		Subtitle:     repoFull,
+		Badges:       []*pluginv1.LinkCardBadge{{Text: "Action", Tone: "muted", Icon: "play"}},
+		Fields:       []*pluginv1.LinkCardField{{Label: t(loc, "links.field_repo", nil), Value: repoFull, Mono: true}},
+		FooterText:   "GitHub Actions",
+		CanonicalUrl: canonical,
+		OpenViewId:   openViewID,
+		OpenSheet:    true,
+	}
+	if run, err := p.fetchSingleWorkflowRun(ctx, host, owner, repo, runID); err == nil && run != nil {
+		if run.RunNumber > 0 {
+			card.End = fmt.Sprintf("#%d", run.RunNumber)
+		}
+		if title := firstNonEmpty(strings.TrimSpace(run.DisplayTitle), strings.TrimSpace(run.Name)); title != "" {
+			card.Title = title
+		}
+		_, badgeLabel, badgeTone := workflowRunSemanticIconAndBadge(loc, run)
+		card.Badges = []*pluginv1.LinkCardBadge{{Text: badgeLabel, Tone: badgeTone, Icon: "play"}}
+		actor := workflowRunActor(*run)
+		if actor.Login != "" {
+			card.Author = &pluginv1.LinkCardAuthor{Name: "@" + actor.Login}
+			if actor.AvatarURL != "" {
+				if dataURL := p.resolveAvatarForLinkCard(ctx, host, actor.AvatarURL); dataURL != "" {
+					card.Author.AvatarDataUrl = dataURL
+				}
+			}
+		}
+		fields := []*pluginv1.LinkCardField{}
+		if run.HeadBranch != "" {
+			fields = append(fields, &pluginv1.LinkCardField{
+				Label: t(loc, "links.field_branch", nil),
+				Value: run.HeadBranch,
+				Mono:  true,
+			})
+		}
+		if run.Name != "" {
+			fields = append(fields, &pluginv1.LinkCardField{
+				Label: "Workflow",
+				Value: run.Name,
+			})
+		}
+		if len(fields) > 0 {
+			card.Fields = fields
+		}
+	}
+	return &pluginv1.ResolveLinkCardResponse{
+		Matched: true,
+		Ok:      true,
+		Card:    card,
 	}
 }
 

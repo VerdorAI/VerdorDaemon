@@ -73,7 +73,7 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 
 	host := strings.ToLower(parsed.Hostname())
 	perm := "network:" + host
-	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostHTTP, perm) {
+	if !auth.hasNetworkHostPermission(host) {
 		return nil, pluginPermissionDeniedError(ctx, auth, perm, fmt.Sprintf("plugin %q lacks permission %q (host.http@v1)", auth.PluginID, perm))
 	}
 
@@ -128,7 +128,7 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 		}
 		nextHost := strings.ToLower(nextReq.URL.Hostname())
 		nextPerm := "network:" + nextHost
-		if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostHTTP, nextPerm) {
+		if !auth.hasNetworkHostPermission(nextHost) {
 			redirectDeniedErr = pluginPermissionDeniedError(
 				ctx,
 				auth,
@@ -184,7 +184,7 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 		finalHost := strings.ToLower(resp.Request.URL.Hostname())
 		if finalHost != host {
 			finalPerm := "network:" + finalHost
-			if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostHTTP, finalPerm) {
+			if !auth.hasNetworkHostPermission(finalHost) {
 				return nil, pluginPermissionDeniedError(
 					ctx,
 					auth,

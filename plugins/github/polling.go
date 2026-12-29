@@ -167,6 +167,8 @@ type cachedSliceSnapshot struct {
 	PRReviewCount         int
 	PRLastReviewID        int64
 	PRLastReviewState     string
+	PRMergeable           string
+	PRMergeStateStatus    string
 	UpdatedAt             time.Time
 }
 
@@ -427,7 +429,41 @@ func computeSlicePollMetaForPayload(key string, payload any, hasToken bool, minP
 		return slicePollMeta{NextIntervalMs: max(uint32(defaultOpenEntityPollMs), minMs)}, true
 	}
 
+	if (strings.HasPrefix(key, "pr:") && strings.Contains(key, ":check_log:")) ||
+		(strings.HasPrefix(key, "run:") && strings.Contains(key, ":job_log:")) {
+		statusStr := strings.ToLower(strings.TrimSpace(fmt.Sprint(m["status"])))
+		logStatusStr := strings.ToLower(strings.TrimSpace(fmt.Sprint(m["logStatus"])))
+		if isCheckStatusActive(statusStr) {
+			return slicePollMeta{NextIntervalMs: max(uint32(activeJobLogPollMs), minMs), Reason: "active_job_log"}, true
+		}
+		if logStatusStr == "pending_live" {
+			return slicePollMeta{NextIntervalMs: max(uint32(activeJobLogPollMs), minMs), Reason: "awaiting_final_log"}, true
+		}
+		return slicePollMeta{Stopped: true, Reason: "terminal"}, true
+	}
+
+	if strings.HasPrefix(key, "run:") && strings.HasSuffix(key, ":jobs") {
+		if activeFlag, ok := m["hasActiveChecks"].(bool); ok && activeFlag {
+			return slicePollMeta{NextIntervalMs: max(uint32(activeChecksPollIntervalMs), minMs), Reason: "active_checks"}, true
+		}
+		statusStr := strings.ToLower(strings.TrimSpace(fmt.Sprint(m["status"])))
+		if isCheckStatusActive(statusStr) {
+			return slicePollMeta{NextIntervalMs: max(uint32(activeChecksPollIntervalMs), minMs), Reason: "active_checks"}, true
+		}
+		return slicePollMeta{Stopped: true, Reason: "terminal"}, true
+	}
+
 	if strings.HasPrefix(key, "pr:") && strings.HasSuffix(key, ":checks") {
+		if activeFlag, ok := m["hasActiveChecks"].(bool); ok && activeFlag {
+			return slicePollMeta{NextIntervalMs: max(uint32(activeChecksPollIntervalMs), minMs), Reason: "active_checks"}, true
+		}
+		if checks, ok := m["checks"].([]sliceWorkflowNode); ok {
+			for _, run := range checks {
+				if isCheckStatusActive(run.Status) {
+					return slicePollMeta{NextIntervalMs: max(uint32(activeChecksPollIntervalMs), minMs), Reason: "active_checks"}, true
+				}
+			}
+		}
 		if checks, ok := m["checks"].([]ghCheckRun); ok {
 			for _, run := range checks {
 				st := strings.ToLower(strings.TrimSpace(run.Status))
@@ -455,7 +491,16 @@ func isPollableEntitySliceKey(key string) bool {
 		return true
 	}
 	if strings.HasPrefix(key, "pr:") {
-		if strings.HasSuffix(key, ":discussion") || strings.HasSuffix(key, ":files") || strings.HasSuffix(key, ":commits") || strings.HasSuffix(key, ":checks") {
+		if strings.HasSuffix(key, ":discussion") ||
+			strings.HasSuffix(key, ":files") ||
+			strings.HasSuffix(key, ":commits") ||
+			strings.HasSuffix(key, ":checks") ||
+			strings.Contains(key, ":check_log:") {
+			return true
+		}
+	}
+	if strings.HasPrefix(key, "run:") {
+		if strings.HasSuffix(key, ":jobs") || strings.Contains(key, ":job_log:") {
 			return true
 		}
 	}
@@ -508,19 +553,16 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 		return nil, false, nil
 	}
 
-	// 命中同一 host + 凭据作用域限流冷却时，零发包直接返回受控冷却响应。
+	// 命中同一 host + 凭据作用域限流冷却时，零发包直接返回受控冷却响应并附带服务端正向抖动等待时长。
 	if cd, active := p.lookupActiveRateLimitCooldown(ghHost, tokenFP, now); active {
-		if hasSnap && snap.SliceETag == knownETag && snap.PollMeta.Reason == cd.Reason {
-			return &pluginv1.QueryDataResponse{
-				NotModified:  true,
-				Etag:         snap.SliceETag,
-				StaleAfterMs: staleMs,
-			}, true, nil
-		}
-		// 尚无限流元信息送达客户端时，返回受控错误或让冷却元信息随载荷下发，避免继续撞击限流接口。
-		return &pluginv1.QueryDataResponse{
-			ErrorMessage: t(loc, "client.err_rate_limit", nil),
-		}, true, nil
+		waitMs := computePositiveJitteredWaitMs(cd.Until, now, key)
+		return buildPollErrorQueryResponse(
+			t(loc, "client.err_rate_limit", nil),
+			&slicePollMeta{
+				NextIntervalMs: waitMs,
+				Reason:         firstNonEmpty(cd.Reason, "rate_limited"),
+			},
+		), true, nil
 	}
 
 	// 快照不存在或客户端持有的 ETag 与服务端当前快照不一致（例如已被他处更新为版本 B），严禁直接复用 304！
@@ -683,6 +725,10 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 		if !ok || !snap.HasCompleteDeps {
 			return nil, false, nil
 		}
+		// 运行中的检查流水线需要实时刷新 Actions Job 步骤进度与日志就绪状态，交由主路径走各子端点 ETag 条件探测。
+		if snap.PollMeta.Reason == "active_checks" {
+			return nil, false, nil
+		}
 		pr, err := p.fetchPullRequest(probeCtx, host, target.Owner, target.Repo, num)
 		if err != nil {
 			return nil, false, err
@@ -723,6 +769,19 @@ func prMatchesDiscussionSnapshot(
 		return false
 	}
 	if snap.HeadSHA != "" && strings.TrimSpace(pr.Head.SHA) != "" && strings.TrimSpace(pr.Head.SHA) != snap.HeadSHA {
+		return false
+	}
+	// GitHub 异步计算 mergeable 不会改变 pr.updated_at：当快照记录为 UNKNOWN 而探针已算出明确结果，或合并状态变更时主动重拉。
+	if pr.Mergeable != nil {
+		probeMergeable := "CONFLICTING"
+		if *pr.Mergeable {
+			probeMergeable = "MERGEABLE"
+		}
+		if snap.PRMergeable != "" && !strings.EqualFold(snap.PRMergeable, probeMergeable) {
+			return false
+		}
+	}
+	if probeState := strings.ToUpper(strings.TrimSpace(pr.MergeableState)); probeState != "" && snap.PRMergeStateStatus != "" && !strings.EqualFold(snap.PRMergeStateStatus, probeState) {
 		return false
 	}
 	if snap.HasSnapshotBaseline {
@@ -847,4 +906,41 @@ func parsePollIntervalHeader(headers http.Header) int {
 		return sec
 	}
 	return 0
+}
+
+func buildPollErrorQueryResponse(errMsg string, meta *slicePollMeta) *pluginv1.QueryDataResponse {
+	resp := &pluginv1.QueryDataResponse{
+		ErrorMessage: errMsg,
+	}
+	if meta != nil {
+		if raw, err := json.Marshal(map[string]any{"_pollMeta": meta}); err == nil {
+			resp.PayloadJson = string(raw)
+		}
+	}
+	return resp
+}
+
+// buildQueryErrorResponse 构造带轮询控制元信息的错误响应：
+// - 401 鉴权失效附带 `_pollMeta.stopped=true(unauthorized)`，促使前台立即停轮询并提示重登；
+// - 命中主/次级限流冷却附带 `_pollMeta.nextIntervalMs`（正向抖动且 >= 服务端 Retry-After/Reset），确保前端退避不早于服务端要求。
+func (p *Plugin) buildQueryErrorResponse(ghHost, tokenFP, key string, err error) *pluginv1.QueryDataResponse {
+	if err == nil {
+		return &pluginv1.QueryDataResponse{}
+	}
+	var meta *slicePollMeta
+	if isPollableEntitySliceKey(key) {
+		var apiErr *githubAPIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
+			meta = &slicePollMeta{
+				Stopped: true,
+				Reason:  "unauthorized",
+			}
+		} else if cd, active := p.lookupActiveRateLimitCooldown(ghHost, tokenFP, time.Now()); active {
+			meta = &slicePollMeta{
+				NextIntervalMs: computePositiveJitteredWaitMs(cd.Until, time.Now(), key),
+				Reason:         firstNonEmpty(cd.Reason, "rate_limited"),
+			}
+		}
+	}
+	return buildPollErrorQueryResponse(err.Error(), meta)
 }
