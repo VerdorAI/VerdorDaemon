@@ -47,13 +47,28 @@ const (
 )
 
 var (
-	agyLogURIPattern              = regexp.MustCompile(`(?i)(?:logAbsoluteUri|log_absolute_uri)\s*[:=]\s*["']?([^"'\s\r\n},]+)["']?`)
-	agyFileURIInlinePattern       = regexp.MustCompile(`file://[^\s"'` + "`" + `<>)\]}]+transcript(?:_full)?\.jsonl`)
-	agySystemMessagePattern       = regexp.MustCompile(`(?s)<SYSTEM_MESSAGE>\s*(\[Message\]\s+.*?)\s*</SYSTEM_MESSAGE>`)
-	agyMessageHeaderPattern       = regexp.MustCompile(`(?s)^\[Message\]\s+[^\r\n]*?\bsender=([^\s\r\n]+)[^\r\n]*?\bcontent=(.*)$`)
-	agyCompactTruncatedSuffixRE   = regexp.MustCompile(`(?:\r?\n)?<truncated \d+ bytes>$`)
-	agyTranscriptLineTooLong      = errors.New("agy transcript line exceeds max buffer")
+	agyLogURIPattern             = regexp.MustCompile(`(?i)(?:logAbsoluteUri|log_absolute_uri)\s*[:=]\s*["']?([^"'\s\r\n},]+)["']?`)
+	agyFileURIInlinePattern      = regexp.MustCompile(`file://[^\s"'` + "`" + `<>)\]}]+transcript(?:_full)?\.jsonl`)
+	agySystemMessagePattern      = regexp.MustCompile(`(?s)<SYSTEM_MESSAGE>\s*(\[Message\]\s+.*?)\s*</SYSTEM_MESSAGE>`)
+	agyMessageHeaderPattern      = regexp.MustCompile(`(?s)^\[Message\]\s+[^\r\n]*?\bsender=([^\s\r\n]+)[^\r\n]*?\bcontent=(.*)$`)
+	agyCompactTruncatedSuffixRE  = regexp.MustCompile(`(?:\r?\n)?<truncated \d+ bytes>$`)
+	agyChildTaskIDPattern        = regexp.MustCompile(`(?i)\b(?:task[\s_-]*id|background[\s_-]*task(?:\s+id)?|schedule[\s_-]*id|timer[\s_-]*id)\s*[:=]\s*["']?([A-Za-z0-9_./:@-]+)["']?`)
+	agyManageTaskHeaderLineRE    = regexp.MustCompile(`(?im)^\s*(?:task|id)\s*[:=]\s*["']?([A-Za-z0-9_./:@-]+)["']?`)
+	agyManageTaskActionReceiptRE = regexp.MustCompile(`(?i)\btask\s+["']?([A-Za-z0-9_./:@-]+)["']?\s+(?:has\s+been\s+|was\s+)?(?:killed|cancelled|canceled|stopped|terminated|completed|finished|exited)`)
+	agyManageTaskStatusLineRE    = regexp.MustCompile(`(?im)^\s*(?:status|state)\s*[:=]\s*["']?([a-zA-Z_-]+)["']?`)
+	agyTranscriptLineTooLong     = errors.New("agy transcript line exceeds max buffer")
 )
+
+type agyPendingInternalTask struct {
+	kind               string // "schedule" | "command" | "subagent"
+	anonymous          bool   // 未提取到精确 ID 时分配的带类型合成键，支持精准类型核销与 FIFO 匿名退化
+	seq                uint64 // 单调登记序号，保证匿名核销按先进先出顺序确定
+	recurring          bool   // 周期 Cron schedule（非 Daemon）标记
+	remainingFires     int    // 周期 schedule 剩余触发次数（<=0 表示无上限，需 kill 或系统全停通知收敛）
+	workerName         string // swarm 子代理 worker 名称（辅助 swarm(kill, name=...) 按名核销）
+	cancelOnAnyMessage bool
+	cancelOnSender     string
+}
 
 type agyPendingTranscriptTool struct {
 	toolCallID          string
@@ -61,7 +76,19 @@ type agyPendingTranscriptTool struct {
 	startedAtMs         int64
 	skipResult          bool
 	isInternalAsync     bool
+	internalAsyncKind   string // "schedule" | "subagent"
+	asyncCount          int    // 批量派发（如 swarm n>1 / tasks）在无精确 ID 时的回退条目数
+	recurring           bool
+	maxIterations       int
+	workerNames         []string
+	timerCondition      string
 	isCommandTool       bool
+	isManageTaskStatus  bool
+	isManageTaskList    bool
+	targetTaskID        string
+	killTargetIDs       []string
+	killWorkerName      string
+	killKind            string // "task" | "subagent" | ""
 	isInternalKillAll   bool
 	isInternalKillCount int
 }
@@ -93,7 +120,9 @@ type agyWatchedSubagent struct {
 	observedModel        string
 	pendingTools         []agyPendingTranscriptTool
 	lastStepKind         string
-	pendingInternalAsync int
+	pendingInternalTasks map[string]agyPendingInternalTask
+	nextAnonTaskSeq      uint64
+	minParentNotifyStep  int
 	lastStepObservedAt   time.Time
 	lastReactivatedAt    time.Time
 	parentNotifiedAt     time.Time
@@ -101,6 +130,10 @@ type agyWatchedSubagent struct {
 
 func (s *agyWatchedSubagent) isWatched() bool {
 	return s != nil && (s.watchState == agyWatchRunning || s.watchState == agyWatchIdleWarm)
+}
+
+func (s *agyWatchedSubagent) hasPendingInternalAsync() bool {
+	return s != nil && len(s.pendingInternalTasks) > 0
 }
 
 type agySubagentRef struct {
@@ -246,17 +279,18 @@ func (b *agySubagentTranscriptBridge) RegisterEntries(entries []agySubagentEntry
 		if cur == nil {
 			b.evictOldestInactiveLocked()
 			cur = &agyWatchedSubagent{
-				subagentID:        subID,
-				parentToolCallID:  strings.TrimSpace(spec.ParentToolCallID),
-				kind:              spec.Kind,
-				title:             strings.TrimSpace(spec.Title),
-				prompt:            strings.TrimSpace(spec.Description),
-				workerName:        strings.TrimSpace(spec.WorkerName),
-				conversationID:    strings.TrimSpace(spec.ConversationID),
-				startedAtMs:       nowMs,
-				watchState:        agyWatchRunning,
-				lastStepIndex:     -1,
-				lastReactivatedAt: now,
+				subagentID:          subID,
+				parentToolCallID:    strings.TrimSpace(spec.ParentToolCallID),
+				kind:                spec.Kind,
+				title:               strings.TrimSpace(spec.Title),
+				prompt:              strings.TrimSpace(spec.Description),
+				workerName:          strings.TrimSpace(spec.WorkerName),
+				conversationID:      strings.TrimSpace(spec.ConversationID),
+				startedAtMs:         nowMs,
+				watchState:          agyWatchRunning,
+				lastStepIndex:       -1,
+				minParentNotifyStep: b.parentLastStep,
+				lastReactivatedAt:   now,
 			}
 			b.entries[subID] = cur
 			b.order = append(b.order, subID)
@@ -268,9 +302,16 @@ func (b *agySubagentTranscriptBridge) RegisterEntries(entries []agySubagentEntry
 			}
 		} else {
 			if cur.watchState != agyWatchRunning {
+				wasInactive := cur.watchState == agyWatchInactive
 				cur.watchState = agyWatchRunning
 				cur.lastReactivatedAt = now
 				cur.parentNotifiedAt = time.Time{}
+				cur.minParentNotifyStep = b.parentLastStep
+				if wasInactive {
+					cur.pendingTools = nil
+					cur.pendingInternalTasks = nil
+					cur.lastStepKind = ""
+				}
 			}
 			if cur.parentToolCallID == "" && strings.TrimSpace(spec.ParentToolCallID) != "" {
 				cur.parentToolCallID = strings.TrimSpace(spec.ParentToolCallID)
@@ -348,10 +389,18 @@ func (b *agySubagentTranscriptBridge) ReactivateByConversationID(convID string) 
 		return nil, false
 	}
 	wasRunning := slot.watchState == agyWatchRunning
+	wasInactive := slot.watchState == agyWatchInactive
 	slot.watchState = agyWatchRunning
 	slot.lastReactivatedAt = b.now()
 	slot.parentNotifiedAt = time.Time{}
 	slot.lastStepObservedAt = time.Time{}
+	slot.minParentNotifyStep = b.parentLastStep
+	if wasInactive {
+		// 从已终结/被中止的停用态跨回合复用时，清空旧生命周期可能残留的未闭工具与内部异步挂起项。
+		slot.pendingTools = nil
+		slot.pendingInternalTasks = nil
+		slot.lastStepKind = ""
+	}
 	b.ensurePollerLocked()
 	return &agySubagentEntry{
 		SubagentID:       slot.subagentID,
@@ -525,6 +574,15 @@ func (b *agySubagentTranscriptBridge) hasActiveSlotsLocked() bool {
 	return false
 }
 
+func (b *agySubagentTranscriptBridge) hasRunningSlotsLocked() bool {
+	for _, slot := range b.entries {
+		if slot != nil && slot.watchState == agyWatchRunning {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *agySubagentTranscriptBridge) hasUnresolvedActiveLocked() bool {
 	for _, slot := range b.entries {
 		if slot.isWatched() && slot.transcriptPath == "" {
@@ -612,10 +670,10 @@ func (b *agySubagentTranscriptBridge) pollOnceHeld() {
 		b.mu.Unlock()
 		return
 	}
-	needDiscovery := b.hasUnresolvedActiveLocked()
+	needParentPoll := b.hasUnresolvedActiveLocked() || b.hasRunningSlotsLocked()
 	b.mu.Unlock()
 
-	if needDiscovery {
+	if needParentPoll {
 		b.discoverFromParentTranscriptHeld()
 	}
 
@@ -812,7 +870,7 @@ func (b *agySubagentTranscriptBridge) discoverFromParentTranscriptHeld() {
 	}
 
 	b.mu.Lock()
-	if b.closed || !b.hasUnresolvedActiveLocked() {
+	if b.closed || (!b.hasUnresolvedActiveLocked() && !b.hasRunningSlotsLocked()) {
 		b.mu.Unlock()
 		return
 	}
@@ -829,6 +887,26 @@ func (b *agySubagentTranscriptBridge) discoverFromParentTranscriptHeld() {
 	}
 	b.mu.Unlock()
 
+	if parentPath != "" {
+		// 父 transcript 未增长时通过 O(1) Lstat 直接跳过读取；若文件已被删除/轮转则清空路径重新探测。
+		if size, exists, statErr := b.tailer.StatSize(parentPath); statErr == nil {
+			if !exists {
+				b.mu.Lock()
+				if !b.closed && b.parentPath == parentPath {
+					b.parentPath = ""
+					b.parentOffset = 0
+					b.parentLineBuf = nil
+					b.parentSkipOversized = false
+					b.parentLastStep = -1
+				}
+				b.mu.Unlock()
+				parentPath = ""
+				reqOffset = 0
+			} else if size == reqOffset {
+				return
+			}
+		}
+	}
 	if parentPath == "" {
 		resolvedPath, isCompact := b.resolveTranscriptPathForRef(agySubagentRef{conversationID: parentConvID})
 		if resolvedPath == "" {
@@ -862,13 +940,14 @@ func (b *agySubagentTranscriptBridge) discoverFromParentTranscriptHeld() {
 		if nextOffset < reqOffset {
 			b.parentLineBuf = nil
 			b.parentSkipOversized = false
+			b.parentLastStep = -1
 		}
 		b.parentOffset = nextOffset
 		lines = splitBufferedJSONLLines(&b.parentLineBuf, &b.parentSkipOversized, data)
 		b.mu.Unlock()
 
 		for _, rawLine := range lines {
-			b.consumeParentTranscriptLineHeld(rawLine, parentIsCompact, earliestStartMs)
+			b.consumeParentTranscriptLineHeld(rawLine, parentConvID, parentIsCompact, earliestStartMs)
 		}
 
 		reqOffset = nextOffset
@@ -878,7 +957,7 @@ func (b *agySubagentTranscriptBridge) discoverFromParentTranscriptHeld() {
 	}
 }
 
-func (b *agySubagentTranscriptBridge) consumeParentTranscriptLineHeld(rawLine []byte, isCompact bool, earliestStartMs int64) {
+func (b *agySubagentTranscriptBridge) consumeParentTranscriptLineHeld(rawLine []byte, parentConvID string, isCompact bool, earliestStartMs int64) {
 	var line agyTranscriptLine
 	if err := json.Unmarshal(rawLine, &line); err != nil {
 		return
@@ -902,6 +981,7 @@ func (b *agySubagentTranscriptBridge) consumeParentTranscriptLineHeld(rawLine []
 			return
 		}
 		var queued []agyParentPendingSubagentCall
+		var reactivatedRecipients []string
 		for _, tc := range line.ToolCalls {
 			norm := normalizeHeuristicToolName(tc.Name)
 			argsJSON := normalizeAgyTranscriptToolArgs(tc.Args, isCompact)
@@ -923,11 +1003,26 @@ func (b *agySubagentTranscriptBridge) consumeParentTranscriptLineHeld(rawLine []
 					call.workerName = readJSONStringField(obj, "name", "Name")
 					call.prompt = readJSONStringField(obj, "brief", "Brief", "prompt", "Prompt")
 				}
+			case "send_message":
+				if recipient := readJSONStringField(obj, "Recipient", "recipient", "conversationId", "conversation_id", "subagentId", "subagent_id"); recipient != "" {
+					reactivatedRecipients = appendUniqueString(reactivatedRecipients, recipient)
+				}
 			}
 			queued = append(queued, call)
 		}
 		b.mu.Lock()
 		b.parentPendingCalls = append(b.parentPendingCalls, queued...)
+		// 按父 transcript 严格因果序：父代理发出 send_message 后，此前（含同秒）收到的子代理汇报不再代表新一轮完成。
+		for _, recipient := range reactivatedRecipients {
+			if subID := b.convToSubID[recipient]; subID != "" {
+				if slot := b.entries[subID]; slot != nil {
+					slot.parentNotifiedAt = time.Time{}
+					if line.StepIndex > slot.minParentNotifyStep {
+						slot.minParentNotifyStep = line.StepIndex
+					}
+				}
+			}
+		}
 		b.mu.Unlock()
 
 	case "GENERIC":
@@ -937,7 +1032,11 @@ func (b *agySubagentTranscriptBridge) consumeParentTranscriptLineHeld(rawLine []
 			pending = b.parentPendingCalls[0]
 			b.parentPendingCalls = b.parentPendingCalls[1:]
 		}
+		hasUnresolved := b.hasUnresolvedActiveLocked()
 		b.mu.Unlock()
+		if !hasUnresolved {
+			return
+		}
 
 		// 跳过明显早于所有当前待解析子代理启动时刻的历史旧步骤，避免将更早回合的旧子代理误绑到新条目。
 		effectiveTs := stepTsMs
@@ -955,6 +1054,59 @@ func (b *agySubagentTranscriptBridge) consumeParentTranscriptLineHeld(rawLine []
 		for _, ref := range refs {
 			b.bindRefForUnresolved(ref, pending.kind, pending.role, pending.prompt, pending.workerName)
 		}
+
+	case "SYSTEM_MESSAGE":
+		// 兜底 ACP 未下发或分片截断 <SYSTEM_MESSAGE> 的场景：直接从父 transcript 的 SYSTEM_MESSAGE
+		// 识别子代理汇报 sender=<childConvID>，补齐通道 A（400ms 父通知快通道）收敛信号。
+		// 若 created_at 非空但无法解析（格式损坏），直接保守跳过。
+		if strings.TrimSpace(line.CreatedAt) != "" && stepTsMs == 0 {
+			return
+		}
+		senders := extractAllAgySystemMessageSenders(line.Content)
+		if len(senders) == 0 {
+			return
+		}
+		now := b.now()
+		for _, sender := range senders {
+			if !isSafeAgyConversationID(sender) || strings.EqualFold(sender, "system") || (parentConvID != "" && sender == parentConvID) {
+				continue
+			}
+			b.mu.Lock()
+			if b.closed {
+				b.mu.Unlock()
+				return
+			}
+			knownSubID := b.convToSubID[sender]
+			hasUnresolved := b.hasUnresolvedActiveLocked()
+			if knownSubID != "" {
+				if slot := b.entries[knownSubID]; slot != nil && slot.watchState == agyWatchRunning && line.StepIndex > slot.minParentNotifyStep {
+					reactivatedMs := slot.lastReactivatedAt.UnixMilli()
+					// 真实 agy transcript 恒携带秒级 RFC3339 created_at（放宽 1s 容差防同秒截断误拒）；
+					// 缺失 created_at（stepTsMs == 0）时禁止放行，避免冷读历史残缺行误判当前完成。
+					if stepTsMs > 0 && (reactivatedMs == 0 || stepTsMs+1000 >= reactivatedMs) {
+						slot.parentNotifiedAt = now
+					}
+				}
+			}
+			b.mu.Unlock()
+
+			if knownSubID != "" || !hasUnresolved {
+				continue
+			}
+			if earliestStartMs > 0 && stepTsMs > 0 && stepTsMs < earliestStartMs-agyParentMatchTimeToleranceMs {
+				continue
+			}
+			if subID := b.bindRefForUnresolved(agySubagentRef{conversationID: sender}, agySubagentToolNone, "", "", ""); subID != "" {
+				b.mu.Lock()
+				if slot := b.entries[subID]; slot != nil && slot.watchState == agyWatchRunning && line.StepIndex > slot.minParentNotifyStep {
+					reactivatedMs := slot.lastReactivatedAt.UnixMilli()
+					if stepTsMs > 0 && (reactivatedMs == 0 || stepTsMs+1000 >= reactivatedMs) {
+						slot.parentNotifiedAt = now
+					}
+				}
+				b.mu.Unlock()
+			}
+		}
 	}
 }
 
@@ -965,7 +1117,9 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string, forc
 		return
 	}
 	slot := b.entries[subID]
-	if slot == nil || (!forceDrain && !slot.isWatched()) {
+	// 已停用（agyWatchInactive）的槽位已经由先前的显式 kill/failed/回合结算完成最终排空与去活，
+	// 二次重入 forceDrain 绝不再补发任何事件，避免并发竞态将 cancelled/failed 反向覆写为 idle。
+	if slot == nil || slot.watchState == agyWatchInactive || (!forceDrain && !slot.isWatched()) {
 		b.mu.Unlock()
 		return
 	}
@@ -986,7 +1140,7 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string, forc
 			return
 		}
 		slot = b.entries[subID]
-		if slot == nil {
+		if slot == nil || slot.watchState == agyWatchInactive {
 			b.mu.Unlock()
 			return
 		}
@@ -1034,6 +1188,8 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string, forc
 		now := b.now()
 		var (
 			outEvents           []contracts.CanonicalEvent
+			preModelEv          *contracts.CanonicalEvent
+			postModelEv         *contracts.CanonicalEvent
 			reactivatedRunning  bool
 			stateChangeCallback func(subagentID, newState, idleReason string, nowMs int64)
 		)
@@ -1043,27 +1199,37 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string, forc
 			return
 		}
 		cur := b.entries[subID]
-		if cur == nil || cur.transcriptPath != path || cur.offset != reqOffset {
+		if cur == nil || cur.watchState == agyWatchInactive || cur.transcriptPath != path || cur.offset != reqOffset {
 			b.mu.Unlock()
 			return
 		}
 		if nextOffset < reqOffset {
 			cur.lineBuf = nil
 			cur.skipOversized = false
+			cur.lastStepIndex = -1
 		}
 		cur.offset = nextOffset
 		lines := splitBufferedJSONLLines(&cur.lineBuf, &cur.skipOversized, data)
 		parsedAnyStep := false
+		observedModel := ""
+		observedModelTsMs := int64(0)
 		for _, rawLine := range lines {
-			evs, parsed := parseChildTranscriptLineWithStepLocked(cur, rawLine, parentConvID)
+			evs, newModel, modelTsMs, parsed := parseChildTranscriptLineWithStepLocked(cur, rawLine, parentConvID)
 			if parsed {
 				parsedAnyStep = true
+			}
+			if newModel != "" {
+				observedModel = newModel
+				observedModelTsMs = modelTsMs
 			}
 			outEvents = append(outEvents, evs...)
 		}
 		if parsedAnyStep {
 			cur.lastStepObservedAt = now
-			if cur.watchState == agyWatchIdleWarm && !forceDrain {
+			// 若热观察（IdleWarm）槽位出现新步骤：常规拍立刻复燃；
+			// forceDrain 仅当尾步存在未闭合工具或内部异步任务时复燃，使紧随其后的 onTurnSettledLocked(status)
+			// 按真实回合终态（ABORTED/FAILED/COMPLETED）在所有 ToolCallStarted 之后有序收口。
+			if cur.watchState == agyWatchIdleWarm && (!forceDrain || len(cur.pendingTools) > 0 || cur.hasPendingInternalAsync()) {
 				cur.watchState = agyWatchRunning
 				cur.lastReactivatedAt = now
 				cur.parentNotifiedAt = time.Time{}
@@ -1071,15 +1237,55 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string, forc
 				stateChangeCallback = b.onStateChange
 			}
 		}
+		if observedModel != "" {
+			if observedModelTsMs <= 0 {
+				observedModelTsMs = now.UnixMilli()
+			}
+			if cur.watchState == agyWatchRunning {
+				ev := contracts.CanonicalEvent{
+					Kind:                contracts.CanonicalEventSubagentUpdated,
+					SubagentID:          cur.subagentID,
+					ParentToolCallID:    cur.parentToolCallID,
+					RecognitionTier:     "heuristic",
+					SubagentTitle:       cur.title,
+					SubagentDescription: cur.prompt,
+					SubagentModel:       observedModel,
+					SubagentState:       "running",
+					TimestampUnixMs:     observedModelTsMs,
+				}
+				preModelEv = &ev
+			} else if cur.watchState == agyWatchIdleWarm {
+				// 已处于 IdleWarm 且本次排空仅为纯收尾文本/已闭合步骤，在所有步骤事件之后补齐权威模型并保持 idle。
+				ev := contracts.CanonicalEvent{
+					Kind:                contracts.CanonicalEventSubagentUpdated,
+					SubagentID:          cur.subagentID,
+					ParentToolCallID:    cur.parentToolCallID,
+					RecognitionTier:     "heuristic",
+					SubagentTitle:       cur.title,
+					SubagentDescription: cur.prompt,
+					SubagentModel:       observedModel,
+					SubagentState:       "idle",
+					SubagentIdleReason:  "completed",
+					TimestampUnixMs:     observedModelTsMs,
+				}
+				postModelEv = &ev
+			}
+		}
 		b.mu.Unlock()
 
-		// 热观察复燃回 running 时严格先发 SubagentUpdated(running)，再按序发射新步骤事件。
+		// 热观察复燃回 running 时严格先发 SubagentUpdated(running)，再发模型富化与新步骤事件。
 		if reactivatedRunning && stateChangeCallback != nil {
 			stateChangeCallback(subID, "running", "", now.UnixMilli())
 		}
 		if b.emitFn != nil {
+			if preModelEv != nil {
+				b.emitFn(*preModelEv)
+			}
 			for _, ev := range outEvents {
 				b.emitFn(ev)
+			}
+			if postModelEv != nil {
+				b.emitFn(*postModelEv)
 			}
 		}
 
@@ -1104,7 +1310,7 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string, forc
 	b.mu.Lock()
 	if !b.closed {
 		if cur := b.entries[subID]; cur != nil && cur.watchState == agyWatchRunning &&
-			len(cur.pendingTools) == 0 && cur.pendingInternalAsync == 0 && !cur.lastStepObservedAt.IsZero() {
+			len(cur.pendingTools) == 0 && !cur.hasPendingInternalAsync() && !cur.lastStepObservedAt.IsZero() {
 			parentQuiesce := b.parentNotifiedQuiesce
 			if parentQuiesce <= 0 {
 				parentQuiesce = defaultAgyParentNotifiedQuiesce
@@ -1143,17 +1349,31 @@ func (b *agySubagentTranscriptBridge) drainSingleSubagentHeld(subID string, forc
 }
 
 func parseChildTranscriptLineLocked(slot *agyWatchedSubagent, rawLine []byte, parentConvID string) []contracts.CanonicalEvent {
-	evs, _ := parseChildTranscriptLineWithStepLocked(slot, rawLine, parentConvID)
+	evs, newModel, modelTsMs, _ := parseChildTranscriptLineWithStepLocked(slot, rawLine, parentConvID)
+	if newModel != "" {
+		modelEv := contracts.CanonicalEvent{
+			Kind:                contracts.CanonicalEventSubagentUpdated,
+			SubagentID:          slot.subagentID,
+			ParentToolCallID:    slot.parentToolCallID,
+			RecognitionTier:     "heuristic",
+			SubagentTitle:       slot.title,
+			SubagentDescription: slot.prompt,
+			SubagentModel:       newModel,
+			SubagentState:       "running",
+			TimestampUnixMs:     modelTsMs,
+		}
+		return append([]contracts.CanonicalEvent{modelEv}, evs...)
+	}
 	return evs
 }
 
-func parseChildTranscriptLineWithStepLocked(slot *agyWatchedSubagent, rawLine []byte, parentConvID string) ([]contracts.CanonicalEvent, bool) {
+func parseChildTranscriptLineWithStepLocked(slot *agyWatchedSubagent, rawLine []byte, parentConvID string) (events []contracts.CanonicalEvent, observedModel string, observedModelTsMs int64, parsed bool) {
 	var line agyTranscriptLine
 	if err := json.Unmarshal(rawLine, &line); err != nil {
-		return nil, false
+		return nil, "", 0, false
 	}
 	if line.StepIndex <= slot.lastStepIndex {
-		return nil, false
+		return nil, "", 0, false
 	}
 	slot.lastStepIndex = line.StepIndex
 
@@ -1162,23 +1382,13 @@ func parseChildTranscriptLineWithStepLocked(slot *agyWatchedSubagent, rawLine []
 		stepTsMs = time.Now().UnixMilli()
 	}
 
-	var events []contracts.CanonicalEvent
 	switch strings.ToUpper(strings.TrimSpace(line.Type)) {
 	case "PLANNER_RESPONSE":
 		slot.pendingTools = nil
 		if cleanModel := runtimesnapshot.NormalizeSubagentModel(line.Model); cleanModel != "" && cleanModel != slot.observedModel {
 			slot.observedModel = cleanModel
-			events = append(events, contracts.CanonicalEvent{
-				Kind:                contracts.CanonicalEventSubagentUpdated,
-				SubagentID:          slot.subagentID,
-				ParentToolCallID:    slot.parentToolCallID,
-				RecognitionTier:     "heuristic",
-				SubagentTitle:       slot.title,
-				SubagentDescription: slot.prompt,
-				SubagentModel:       cleanModel,
-				SubagentState:       "running",
-				TimestampUnixMs:     stepTsMs,
-			})
+			observedModel = cleanModel
+			observedModelTsMs = stepTsMs
 		}
 		if thinking := strings.TrimSpace(line.Thinking); thinking != "" {
 			events = append(events, contracts.CanonicalEvent{
@@ -1218,16 +1428,11 @@ func parseChildTranscriptLineWithStepLocked(slot *agyWatchedSubagent, rawLine []
 			}
 
 			tcID := fmt.Sprintf("agy-step-%d-tc-%d", line.StepIndex, i)
-			isInternalAsync, isCommandTool, isKillAll, killCount := classifyAgyChildToolAsyncNature(normName, argsJSON)
-			slot.pendingTools = append(slot.pendingTools, agyPendingTranscriptTool{
-				toolCallID:          tcID,
-				toolName:            toolName,
-				startedAtMs:         stepTsMs,
-				isInternalAsync:     isInternalAsync,
-				isCommandTool:       isCommandTool,
-				isInternalKillAll:   isKillAll,
-				isInternalKillCount: killCount,
-			})
+			pendingTool := classifyAgyChildToolAsyncNature(normName, argsJSON)
+			pendingTool.toolCallID = tcID
+			pendingTool.toolName = toolName
+			pendingTool.startedAtMs = stepTsMs
+			slot.pendingTools = append(slot.pendingTools, pendingTool)
 			events = append(events, contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventToolCallStarted,
 				ToolCallID:       tcID,
@@ -1269,7 +1474,7 @@ func parseChildTranscriptLineWithStepLocked(slot *agyWatchedSubagent, rawLine []
 			hasPending = true
 		}
 		if hasPending && pending.skipResult {
-			return nil, true
+			return nil, "", 0, true
 		}
 		tcID := pending.toolCallID
 		toolName := pending.toolName
@@ -1277,26 +1482,14 @@ func parseChildTranscriptLineWithStepLocked(slot *agyWatchedSubagent, rawLine []
 			tcID = fmt.Sprintf("agy-step-%d-generic", line.StepIndex)
 			toolName = "tool"
 		}
-		body, durMs := parseAgyGenericStepContent(line.Content)
+		body, durMs, hasCompletedAt := parseAgyGenericStepContent(line.Content)
 		if durMs <= 0 && hasPending && pending.startedAtMs > 0 && stepTsMs > pending.startedAtMs {
 			durMs = stepTsMs - pending.startedAtMs
 		}
 		isErr := strings.EqualFold(strings.TrimSpace(line.Status), "ERROR") ||
 			(line.ExitCode != nil && *line.ExitCode != 0)
-		if !isErr && hasPending {
-			if pending.isInternalAsync {
-				slot.pendingInternalAsync++
-			} else if pending.isCommandTool && isAgyChildCommandBackgroundedOutput(body) {
-				slot.pendingInternalAsync++
-			} else if pending.isInternalKillAll {
-				slot.pendingInternalAsync = 0
-			} else if pending.isInternalKillCount > 0 {
-				if slot.pendingInternalAsync <= pending.isInternalKillCount {
-					slot.pendingInternalAsync = 0
-				} else {
-					slot.pendingInternalAsync -= pending.isInternalKillCount
-				}
-			}
+		if hasPending && (!isErr || pending.isManageTaskStatus) {
+			updateAgyChildPendingInternalAsyncLocked(slot, pending, &line, hasCompletedAt, body)
 		}
 		events = append(events, contracts.CanonicalEvent{
 			Kind:             contracts.CanonicalEventToolCallCompleted,
@@ -1314,88 +1507,598 @@ func parseChildTranscriptLineWithStepLocked(slot *agyWatchedSubagent, rawLine []
 		slot.lastStepKind = "system_message"
 		// step_index == 0 为初始委派任务指令，前端 SubagentConversationView 已由父工具 Prompt 展示，避免重复双气泡。
 		if line.StepIndex == 0 {
-			return nil, true
+			return nil, "", 0, true
 		}
-		// 任意后续 SYSTEM_MESSAGE（含内部定时器唤醒或后台命令完成通知）均消费一层挂起的内部异步等待计数。
-		if slot.pendingInternalAsync > 0 {
-			slot.pendingInternalAsync--
+		// 逐块解析合并在同一 step 内的全部 <SYSTEM_MESSAGE>，避免并发多任务完成通知或混合父跟进消息被首块截断吞掉。
+		payloads := extractAllAgySystemMessagePayloads(line.Content)
+		if len(payloads) == 0 {
+			reconcileAgyChildPendingInternalAsyncOnSystemMessageLocked(slot, "", "", false, parentConvID)
+			return nil, "", 0, true
 		}
-		sender, body, ok := extractAgySystemMessagePayload(line.Content)
-		if !ok || strings.TrimSpace(body) == "" {
-			return nil, true
+		msgIdx := 0
+		for _, p := range payloads {
+			reconcileAgyChildPendingInternalAsyncOnSystemMessageLocked(slot, p.sender, p.content, true, parentConvID)
+			if strings.TrimSpace(p.content) == "" {
+				continue
+			}
+			// 仅透出具备合法会话 ID 的父会话或同级代理发来的跟进消息，过滤 `/task-*` 内部任务与 `system` 停机通告。
+			if p.sender == "" || !isSafeAgyConversationID(p.sender) || strings.EqualFold(p.sender, "system") {
+				continue
+			}
+			itemID := fmt.Sprintf("agy-step-%d-in", line.StepIndex)
+			if msgIdx > 0 {
+				itemID = fmt.Sprintf("agy-step-%d-in-%d", line.StepIndex, msgIdx)
+			}
+			msgIdx++
+			events = append(events, contracts.CanonicalEvent{
+				Kind:                contracts.CanonicalEventSubagentMessage,
+				ItemID:              itemID,
+				RecipientSubagentID: slot.subagentID,
+				TextDelta:           strings.TrimSpace(p.content),
+				IsMessageChunk:      false,
+				TimestampUnixMs:     stepTsMs,
+			})
 		}
-		// 仅透出具备合法会话 ID 的父会话或同级代理发来的跟进消息，过滤带 `/task-*` 等后缀的内部后台命令/定时通知。
-		if sender == "" || !isSafeAgyConversationID(sender) {
-			return nil, true
-		}
-		events = append(events, contracts.CanonicalEvent{
-			Kind:                contracts.CanonicalEventSubagentMessage,
-			ItemID:              fmt.Sprintf("agy-step-%d-in", line.StepIndex),
-			RecipientSubagentID: slot.subagentID,
-			TextDelta:           strings.TrimSpace(body),
-			IsMessageChunk:      false,
-			TimestampUnixMs:     stepTsMs,
-		})
 	}
-	return events, true
+	return events, observedModel, observedModelTsMs, true
 }
 
-func classifyAgyChildToolAsyncNature(normName, argsJSON string) (isInternalAsync bool, isCommandTool bool, isKillAll bool, killCount int) {
+func classifyAgyChildToolAsyncNature(normName, argsJSON string) agyPendingTranscriptTool {
 	switch normName {
 	case "schedule":
 		obj := decodeJSONObject(argsJSON)
 		if len(obj) > 0 && readJSONBoolField(obj, "IsDaemon", "is_daemon", "isDaemon") {
-			return false, false, false, 0
+			return agyPendingTranscriptTool{}
 		}
-		return true, false, false, 0
+		cronExpr := strings.TrimSpace(readJSONStringField(obj, "CronExpression", "cron_expression", "cronExpression", "cron"))
+		maxIter := readJSONIntField(obj, "MaxIterations", "max_iterations", "maxIterations")
+		return agyPendingTranscriptTool{
+			isInternalAsync:   true,
+			internalAsyncKind: "schedule",
+			asyncCount:        1,
+			recurring:         cronExpr != "",
+			maxIterations:     maxIter,
+			timerCondition:    strings.TrimSpace(readJSONStringField(obj, "TimerCondition", "timer_condition", "timerCondition")),
+		}
 	case "invoke_subagent":
-		return true, false, false, 0
+		return agyPendingTranscriptTool{
+			isInternalAsync:   true,
+			internalAsyncKind: "subagent",
+			asyncCount:        1,
+		}
 	case "swarm":
 		obj := decodeJSONObject(argsJSON)
 		act := strings.ToLower(strings.TrimSpace(readJSONStringField(obj, "action", "Action")))
 		if act == "add" {
-			return true, false, false, 0
+			baseName := strings.TrimSpace(readJSONStringField(obj, "name", "Name"))
+			tasks := readJSONStringSliceField(obj, "tasks", "Tasks")
+			n := readJSONIntField(obj, "n", "N")
+			count := 1
+			if len(tasks) > 0 {
+				count = len(tasks)
+			} else if n > 1 {
+				count = n
+			}
+			if count > maxAgySwarmSpawnBatchSize {
+				count = maxAgySwarmSpawnBatchSize
+			}
+			var workerNames []string
+			if baseName != "" {
+				if count <= 1 {
+					if len(tasks) == 1 {
+						workerNames = []string{baseName + "-1"}
+					} else {
+						workerNames = []string{baseName}
+					}
+				} else {
+					workerNames = make([]string, 0, count)
+					for i := 1; i <= count; i++ {
+						workerNames = append(workerNames, fmt.Sprintf("%s-%d", baseName, i))
+					}
+				}
+			}
+			return agyPendingTranscriptTool{
+				isInternalAsync:   true,
+				internalAsyncKind: "subagent",
+				asyncCount:        count,
+				workerNames:       workerNames,
+			}
 		}
 		if act == "kill" {
-			return false, false, false, 1
+			return agyPendingTranscriptTool{
+				killWorkerName:      strings.TrimSpace(readJSONStringField(obj, "name", "Name")),
+				killKind:            "subagent",
+				isInternalKillCount: 1,
+			}
 		}
-		return false, false, false, 0
+		return agyPendingTranscriptTool{}
 	case "manage_task":
 		obj := decodeJSONObject(argsJSON)
-		if strings.EqualFold(strings.TrimSpace(readJSONStringField(obj, "Action", "action")), "kill") {
-			return false, false, false, 1
+		act := strings.ToLower(strings.TrimSpace(readJSONStringField(obj, "Action", "action")))
+		taskID := strings.TrimSpace(readJSONStringField(obj, "TaskId", "TaskID", "task_id", "taskId", "id", "Id", "ID"))
+		switch act {
+		case "kill":
+			var targets []string
+			if taskID != "" {
+				targets = []string{taskID}
+			}
+			return agyPendingTranscriptTool{
+				targetTaskID:        taskID,
+				killTargetIDs:       targets,
+				killKind:            "task",
+				isInternalKillCount: 1,
+			}
+		case "status":
+			return agyPendingTranscriptTool{
+				isManageTaskStatus: true,
+				targetTaskID:       taskID,
+			}
+		case "list":
+			return agyPendingTranscriptTool{
+				isManageTaskList: true,
+			}
+		default:
+			return agyPendingTranscriptTool{}
 		}
-		return false, false, false, 0
 	case "manage_subagents":
 		obj := decodeJSONObject(argsJSON)
 		act := strings.ToLower(strings.TrimSpace(readJSONStringField(obj, "Action", "action")))
 		if act == "kill_all" {
-			return false, false, true, 0
+			return agyPendingTranscriptTool{
+				killKind:          "subagent",
+				isInternalKillAll: true,
+			}
 		}
 		if act == "kill" {
 			ids := readJSONStringSliceField(obj, "ConversationIds", "conversation_ids", "conversationIds")
-			if len(ids) > 0 {
-				return false, false, false, len(ids)
+			killCount := len(ids)
+			if killCount == 0 {
+				killCount = 1
 			}
-			return false, false, false, 1
+			return agyPendingTranscriptTool{
+				killTargetIDs:       ids,
+				killKind:            "subagent",
+				isInternalKillCount: killCount,
+			}
 		}
-		return false, false, false, 0
+		return agyPendingTranscriptTool{}
 	case "run_command", "bash", "shell", "execute_command", "exec_command":
-		return false, true, false, 0
+		obj := decodeJSONObject(argsJSON)
+		if len(obj) > 0 && readJSONBoolField(obj, "IsDaemon", "is_daemon", "isDaemon") {
+			return agyPendingTranscriptTool{}
+		}
+		return agyPendingTranscriptTool{isCommandTool: true}
 	default:
-		return false, false, false, 0
+		return agyPendingTranscriptTool{}
 	}
 }
 
-func isAgyChildCommandBackgroundedOutput(body string) bool {
-	lower := strings.ToLower(strings.TrimSpace(body))
-	if lower == "" {
+func trackAgyChildInternalTaskLocked(slot *agyWatchedSubagent, taskID string, task agyPendingInternalTask) {
+	if slot.pendingInternalTasks == nil {
+		slot.pendingInternalTasks = make(map[string]agyPendingInternalTask)
+	}
+	slot.nextAnonTaskSeq++
+	task.seq = slot.nextAnonTaskSeq
+	cleanID := strings.TrimSpace(taskID)
+	if cleanID == "" {
+		task.anonymous = true
+		kind := task.kind
+		if kind == "" {
+			kind = "async"
+		}
+		cleanID = fmt.Sprintf("__anon:%s:%d", kind, task.seq)
+	}
+	slot.pendingInternalTasks[cleanID] = task
+}
+
+func deleteOldestMatchingInternalTaskLocked(slot *agyWatchedSubagent, predicate func(agyPendingInternalTask) bool) bool {
+	if len(slot.pendingInternalTasks) == 0 {
 		return false
 	}
-	return strings.Contains(lower, "running in the background") ||
-		strings.Contains(lower, "background task") ||
-		strings.Contains(lower, "backgrounded") ||
-		(strings.Contains(lower, "taskid") && !strings.Contains(lower, "exit code"))
+	bestID := ""
+	var bestSeq uint64
+	for id, task := range slot.pendingInternalTasks {
+		if !predicate(task) {
+			continue
+		}
+		if bestID == "" || task.seq < bestSeq {
+			bestID = id
+			bestSeq = task.seq
+		}
+	}
+	if bestID == "" {
+		return false
+	}
+	delete(slot.pendingInternalTasks, bestID)
+	return true
+}
+
+func matchesAgyInternalKillKind(taskKind, killKind string) bool {
+	switch killKind {
+	case "subagent":
+		return taskKind == "subagent"
+	case "task":
+		return taskKind == "command" || taskKind == "schedule"
+	default:
+		return true
+	}
+}
+
+func updateAgyChildPendingInternalAsyncLocked(
+	slot *agyWatchedSubagent,
+	pending agyPendingTranscriptTool,
+	line *agyTranscriptLine,
+	hasCompletedAt bool,
+	body string,
+) {
+	switch {
+	case pending.isInternalAsync:
+		if pending.internalAsyncKind == "schedule" {
+			cond := strings.TrimSpace(pending.timerCondition)
+			task := agyPendingInternalTask{
+				kind:           "schedule",
+				recurring:      pending.recurring,
+				remainingFires: pending.maxIterations,
+			}
+			if strings.EqualFold(cond, "any") {
+				task.cancelOnAnyMessage = true
+			} else if cond != "" && !strings.EqualFold(cond, "never") {
+				task.cancelOnSender = cond
+			}
+			trackAgyChildInternalTaskLocked(slot, extractAgyChildBackgroundTaskID(body), task)
+			return
+		}
+		refs := extractAllAgySubagentRefs(body)
+		trackedCount := 0
+		for i, ref := range refs {
+			if cleanConv := strings.TrimSpace(ref.conversationID); cleanConv != "" {
+				wName := ""
+				if i < len(pending.workerNames) {
+					wName = pending.workerNames[i]
+				}
+				trackAgyChildInternalTaskLocked(slot, cleanConv, agyPendingInternalTask{
+					kind:       "subagent",
+					workerName: wName,
+				})
+				trackedCount++
+			}
+		}
+		if trackedCount == 0 {
+			count := pending.asyncCount
+			if count <= 0 {
+				count = 1
+			}
+			for i := 0; i < count; i++ {
+				wName := ""
+				if i < len(pending.workerNames) {
+					wName = pending.workerNames[i]
+				}
+				trackAgyChildInternalTaskLocked(slot, "", agyPendingInternalTask{
+					kind:       "subagent",
+					workerName: wName,
+				})
+			}
+		}
+
+	case pending.isCommandTool && isAgyChildCommandBackgroundedStep(line, hasCompletedAt, body):
+		trackAgyChildInternalTaskLocked(slot, extractAgyChildBackgroundTaskID(body), agyPendingInternalTask{kind: "command"})
+
+	case pending.isManageTaskStatus:
+		if !isAgyManageTaskTerminalStatus(body) {
+			return
+		}
+		targetID := strings.TrimSpace(pending.targetTaskID)
+		if targetID == "" {
+			targetID = extractAgyChildBackgroundTaskID(body)
+		}
+		if targetID != "" {
+			if _, ok := slot.pendingInternalTasks[targetID]; ok {
+				delete(slot.pendingInternalTasks, targetID)
+				return
+			}
+		}
+		deleteOldestMatchingInternalTaskLocked(slot, func(task agyPendingInternalTask) bool {
+			return task.anonymous && matchesAgyInternalKillKind(task.kind, "task")
+		})
+
+	case pending.isManageTaskList:
+		if isAgyManageTaskListEmpty(body) {
+			for tid, task := range slot.pendingInternalTasks {
+				if matchesAgyInternalKillKind(task.kind, "task") {
+					delete(slot.pendingInternalTasks, tid)
+				}
+			}
+		}
+
+	case pending.isInternalKillAll:
+		for tid, task := range slot.pendingInternalTasks {
+			if matchesAgyInternalKillKind(task.kind, pending.killKind) {
+				delete(slot.pendingInternalTasks, tid)
+			}
+		}
+
+	case pending.isInternalKillCount > 0:
+		// swarm(kill, name=worker) 支持按 workerName 精准或前缀匹配清理全部同组 worker。
+		if pending.killWorkerName != "" {
+			removedByName := false
+			for tid, task := range slot.pendingInternalTasks {
+				if task.kind == "subagent" &&
+					(task.workerName == pending.killWorkerName || strings.HasPrefix(task.workerName, pending.killWorkerName+"-")) {
+					delete(slot.pendingInternalTasks, tid)
+					removedByName = true
+				}
+			}
+			if removedByName {
+				return
+			}
+		}
+
+		targets := pending.killTargetIDs
+		if len(targets) == 0 {
+			if extracted := extractAgyChildBackgroundTaskID(body); extracted != "" {
+				targets = []string{extracted}
+			}
+		}
+		remaining := pending.isInternalKillCount
+		for _, rawTarget := range targets {
+			clean := strings.TrimSpace(rawTarget)
+			if clean == "" {
+				continue
+			}
+			if _, ok := slot.pendingInternalTasks[clean]; ok {
+				delete(slot.pendingInternalTasks, clean)
+				if remaining > 0 {
+					remaining--
+				}
+			}
+		}
+		for remaining > 0 {
+			if !deleteOldestMatchingInternalTaskLocked(slot, func(task agyPendingInternalTask) bool {
+				return task.anonymous && matchesAgyInternalKillKind(task.kind, pending.killKind)
+			}) {
+				break
+			}
+			remaining--
+		}
+		// swarm(kill) 无精确 conversationId 且未命中 workerName 时，回退核销最早的同类型子代理条目。
+		if remaining > 0 && pending.killKind == "subagent" && len(targets) == 0 {
+			for remaining > 0 {
+				if !deleteOldestMatchingInternalTaskLocked(slot, func(task agyPendingInternalTask) bool {
+					return task.kind == "subagent"
+				}) {
+					break
+				}
+				remaining--
+			}
+		}
+	}
+}
+
+func reconcileAgyChildPendingInternalAsyncOnSystemMessageLocked(
+	slot *agyWatchedSubagent,
+	sender string,
+	body string,
+	hasPayload bool,
+	parentConvID string,
+) {
+	if len(slot.pendingInternalTasks) == 0 {
+		return
+	}
+	if !hasPayload {
+		deleteOldestMatchingInternalTaskLocked(slot, func(task agyPendingInternalTask) bool {
+			return task.anonymous
+		})
+		return
+	}
+	cleanSender := strings.TrimSpace(sender)
+	if strings.EqualFold(cleanSender, "system") && isAgySystemStopAllNotice(body) {
+		clear(slot.pendingInternalTasks)
+		return
+	}
+	matched := false
+	if cleanSender != "" {
+		if task, exists := slot.pendingInternalTasks[cleanSender]; exists {
+			if task.recurring && task.remainingFires > 1 {
+				task.remainingFires--
+				slot.pendingInternalTasks[cleanSender] = task
+			} else if !task.recurring || task.remainingFires == 1 {
+				delete(slot.pendingInternalTasks, cleanSender)
+			}
+			matched = true
+		}
+		for tid, task := range slot.pendingInternalTasks {
+			if task.cancelOnAnyMessage || (task.cancelOnSender != "" && task.cancelOnSender == cleanSender) {
+				delete(slot.pendingInternalTasks, tid)
+				matched = true
+			}
+		}
+	}
+	// 父会话发来的普通跟进消息（sender == parentConvID）不得误核销无关的匿名内部异步任务。
+	isParentFollowup := cleanSender != "" && parentConvID != "" && cleanSender == parentConvID
+	if !matched && !isParentFollowup {
+		deleteOldestMatchingInternalTaskLocked(slot, func(task agyPendingInternalTask) bool {
+			return task.anonymous
+		})
+	}
+}
+
+func isAgySystemStopAllNotice(body string) bool {
+	lower := strings.ToLower(strings.TrimSpace(body))
+	return strings.Contains(lower, "all your subagents and background tasks have been stopped")
+}
+
+func isAgyManageTaskListEmpty(body string) bool {
+	lower := strings.ToLower(strings.TrimSpace(body))
+	return strings.Contains(lower, "no running tasks") ||
+		strings.Contains(lower, "no active tasks") ||
+		strings.Contains(lower, "no background tasks") ||
+		lower == "none" ||
+		lower == "empty" ||
+		lower == "[]"
+}
+
+func extractAgyChildBackgroundTaskID(body string) string {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return ""
+	}
+	if obj := decodeJSONObject(trimmed); len(obj) > 0 {
+		if id := readJSONStringField(obj,
+			"taskId", "TaskId", "TaskID", "task_id",
+			"backgroundTaskId", "background_task_id",
+			"scheduleId", "schedule_id",
+			"timerId", "timer_id",
+			"id", "Id", "ID",
+		); id != "" {
+			return strings.TrimRight(id, ".,;)")
+		}
+	}
+	header := extractAgyCommandEnvelopeHeader(trimmed)
+	if m := agyChildTaskIDPattern.FindStringSubmatch(header); len(m) >= 2 {
+		return strings.TrimRight(strings.TrimSpace(m[1]), ".,;)")
+	}
+	if m := agyManageTaskHeaderLineRE.FindStringSubmatch(header); len(m) >= 2 {
+		return strings.TrimRight(strings.TrimSpace(m[1]), ".,;)")
+	}
+	if m := agyManageTaskActionReceiptRE.FindStringSubmatch(header); len(m) >= 2 {
+		return strings.TrimRight(strings.TrimSpace(m[1]), ".,;)")
+	}
+	return ""
+}
+
+func isAgyStepTerminalStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "done", "completed", "exited", "finished", "succeeded", "failed", "error", "cancelled", "canceled", "killed", "stopped":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAgyManageTaskTerminalStatus(body string) bool {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return false
+	}
+	if obj := decodeJSONObject(trimmed); len(obj) > 0 {
+		if st := strings.ToLower(strings.TrimSpace(readJSONStringField(obj, "status", "state"))); st != "" {
+			if st == "running" || st == "active" || st == "scheduled" || st == "pending" {
+				return false
+			}
+			if isAgyStepTerminalStatus(st) {
+				return true
+			}
+		}
+		for _, k := range []string{"exitCode", "exit_code", "returnCode", "return_code"} {
+			if _, ok := obj[k]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	header := extractAgyCommandEnvelopeHeader(trimmed)
+	if m := agyManageTaskStatusLineRE.FindStringSubmatch(header); len(m) >= 2 {
+		word := strings.ToLower(strings.TrimSpace(m[1]))
+		if word == "running" || word == "active" || word == "scheduled" || word == "pending" {
+			return false
+		}
+		if isAgyStepTerminalStatus(word) {
+			return true
+		}
+	}
+	lowerHeader := strings.ToLower(header)
+	return hasAgyCommandExitCue(lowerHeader) ||
+		strings.Contains(lowerHeader, "was killed") ||
+		strings.Contains(lowerHeader, "has been cancelled") ||
+		strings.Contains(lowerHeader, "has been canceled") ||
+		strings.Contains(lowerHeader, "task completed") ||
+		strings.Contains(lowerHeader, "process finished") ||
+		strings.Contains(lowerHeader, "has exited")
+}
+
+// extractAgyCommandEnvelopeHeader 逐行扫描并剥离 `Command output:` / `Task Description:` / `Log output:` / `Output:` 之后的载荷，
+// 仅保留 Antigravity 工具自身的信封头（避免 `strings.ToLower` 字节偏移错位，且杜绝命令 stdout 或参数污染后台态判定）。
+func extractAgyCommandEnvelopeHeader(body string) string {
+	text := strings.ReplaceAll(strings.TrimSpace(body), "\r\n", "\n")
+	if text == "" {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	cut := len(lines)
+	for i := 1; i < len(lines); i++ {
+		trimmedLower := strings.ToLower(strings.TrimSpace(lines[i]))
+		if strings.HasPrefix(trimmedLower, "command output:") ||
+			strings.HasPrefix(trimmedLower, "task description:") ||
+			strings.HasPrefix(trimmedLower, "log output:") ||
+			strings.HasPrefix(trimmedLower, "output:") {
+			cut = i
+			break
+		}
+	}
+	return strings.TrimSpace(strings.Join(lines[:cut], "\n"))
+}
+
+func hasCompletedAtHeaderLine(header string) bool {
+	for _, line := range strings.Split(header, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "Completed At:") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAgyCommandExitCue(lowerHeader string) bool {
+	return strings.Contains(lowerHeader, "command exited") ||
+		strings.Contains(lowerHeader, "process exited") ||
+		strings.Contains(lowerHeader, "exited with") ||
+		strings.Contains(lowerHeader, "exit code")
+}
+
+// isAgyChildCommandBackgroundedStep 基于结构化 transcript 字段与剥离 stdout 后的工具信封头判定子代理 `run_command` 是否真转后台：
+//   - 存在明确退出码（`line.ExitCode != nil`）、`Completed At` 标记或头部退出声明（如 `Command exited with code 0.`）时一律判为同步完成；
+//   - 结构体 `line.Status == "RUNNING"` 直接判为后台运行；
+//   - JSON 载荷仅在非终态或同时具备显式 `taskId`/`backgroundTaskId` 时按结构化字段判定，防止 `curl`/`jq` 等同步 JSON 输出误判；
+//   - 仅在无明确退出标记时检查工具信封头（绝不扫描 `Command output:` 后的任意命令标准输出）。
+func isAgyChildCommandBackgroundedStep(line *agyTranscriptLine, hasCompletedAt bool, body string) bool {
+	if line != nil && line.ExitCode != nil {
+		return false
+	}
+	if line != nil && strings.EqualFold(strings.TrimSpace(line.Status), "RUNNING") {
+		return true
+	}
+	if hasCompletedAt {
+		return false
+	}
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return false
+	}
+	if obj := decodeJSONObject(trimmed); len(obj) > 0 {
+		for _, k := range []string{"exitCode", "exit_code", "returnCode", "return_code"} {
+			if _, hasExit := obj[k]; hasExit {
+				return false
+			}
+		}
+		hasExplicitTaskID := readJSONStringField(obj, "taskId", "TaskId", "TaskID", "task_id", "backgroundTaskId", "background_task_id") != ""
+		if line != nil && isAgyStepTerminalStatus(line.Status) && !hasExplicitTaskID {
+			return false
+		}
+		if readJSONBoolField(obj, "background", "backgrounded", "running", "isRunning", "is_running", "async") {
+			return true
+		}
+		st := strings.ToLower(strings.TrimSpace(readJSONStringField(obj, "status", "state")))
+		return st == "running" || st == "background" || st == "started"
+	}
+	header := extractAgyCommandEnvelopeHeader(trimmed)
+	lowerHeader := strings.ToLower(header)
+	if hasAgyCommandExitCue(lowerHeader) || hasCompletedAtHeaderLine(header) {
+		return false
+	}
+	return strings.Contains(lowerHeader, "tool is running as a background task") ||
+		strings.Contains(lowerHeader, "running in the background") ||
+		strings.Contains(lowerHeader, "moved to background") ||
+		strings.Contains(lowerHeader, "backgrounded") ||
+		(strings.Contains(lowerHeader, "background task") && (strings.Contains(lowerHeader, "task id") || strings.Contains(lowerHeader, "taskid")))
 }
 
 func readJSONBoolField(obj map[string]json.RawMessage, keys ...string) bool {
@@ -1701,13 +2404,17 @@ func parseAgyTranscriptTimestampMs(raw string) int64 {
 	return 0
 }
 
-func parseAgyGenericStepContent(raw string) (body string, durationMs int64) {
+func parseAgyGenericStepContent(raw string) (body string, durationMs int64, hasCompletedAt bool) {
 	text := strings.ReplaceAll(raw, "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 	var createdAt, completedAt time.Time
 	idx := 0
-	for idx < len(lines) && idx < 3 {
+	for idx < len(lines) && idx < 4 {
 		line := strings.TrimSpace(lines[idx])
+		if line == "" && idx == 0 {
+			idx++
+			continue
+		}
 		if rest, ok := strings.CutPrefix(line, "Created At:"); ok {
 			if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rest)); err == nil {
 				createdAt = t
@@ -1716,6 +2423,7 @@ func parseAgyGenericStepContent(raw string) (body string, durationMs int64) {
 			continue
 		}
 		if rest, ok := strings.CutPrefix(line, "Completed At:"); ok {
+			hasCompletedAt = true
 			if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rest)); err == nil {
 				completedAt = t
 			}
@@ -1728,11 +2436,20 @@ func parseAgyGenericStepContent(raw string) (body string, durationMs int64) {
 		durationMs = completedAt.Sub(createdAt).Milliseconds()
 	}
 	body = strings.TrimSpace(strings.Join(lines[idx:], "\n"))
-	return body, durationMs
+	return body, durationMs, hasCompletedAt
 }
 
-func extractAgySystemMessagePayload(raw string) (sender string, content string, ok bool) {
+type agySystemMessagePayload struct {
+	sender  string
+	content string
+}
+
+func extractAllAgySystemMessagePayloads(raw string) []agySystemMessagePayload {
 	matches := agySystemMessagePattern.FindAllStringSubmatch(raw, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]agySystemMessagePayload, 0, len(matches))
 	for _, m := range matches {
 		if len(m) < 2 {
 			continue
@@ -1742,9 +2459,20 @@ func extractAgySystemMessagePayload(raw string) (sender string, content string, 
 		if len(hm) < 3 {
 			continue
 		}
-		return strings.TrimSpace(hm[1]), strings.TrimSpace(hm[2]), true
+		out = append(out, agySystemMessagePayload{
+			sender:  strings.TrimSpace(hm[1]),
+			content: strings.TrimSpace(hm[2]),
+		})
 	}
-	return "", "", false
+	return out
+}
+
+func extractAgySystemMessagePayload(raw string) (sender string, content string, ok bool) {
+	payloads := extractAllAgySystemMessagePayloads(raw)
+	if len(payloads) == 0 {
+		return "", "", false
+	}
+	return payloads[0].sender, payloads[0].content, true
 }
 
 func extractAllAgySystemMessageSenders(raw string) []string {
