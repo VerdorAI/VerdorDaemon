@@ -290,6 +290,12 @@ func (s *acpSession) PoolMetadata() contracts.HarnessPoolMetadata {
 	}
 }
 
+func (s *acpSession) hasAnyAvailableModes() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.availableModes) > 0
+}
+
 func (s *acpSession) hasAvailableMode(mode string) bool {
 	trimmed := strings.TrimSpace(mode)
 	if trimmed == "" {

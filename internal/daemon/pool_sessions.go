@@ -878,11 +878,11 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		}
 		p.deferredOpenSessions[sessionID] = struct{}{}
 	}
-	if len(effectiveHarnessOpts) > 0 {
+	if launchOpts := stripPermissionModeHarnessOptions(effectiveHarnessOpts); len(launchOpts) > 0 {
 		if p.sessionLaunchOpts == nil {
 			p.sessionLaunchOpts = make(map[string]map[string]string)
 		}
-		p.sessionLaunchOpts[sessionID] = maps.Clone(effectiveHarnessOpts)
+		p.sessionLaunchOpts[sessionID] = launchOpts
 	}
 	p.mu.Unlock()
 

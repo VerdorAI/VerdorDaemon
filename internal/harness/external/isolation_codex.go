@@ -154,17 +154,16 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 		return nil, fmt.Errorf("create codex isolation profile dir %q: %w", profileDir, err)
 	}
 
-	// 严格摘除任何非白名单宿主扩展条目（遵守 incidents/0007，绝不透传 hooks/skills/AGENTS.md）。
-	for _, forbidden := range []string{"hooks.json", "skills", "AGENTS.md", "plugins", "memories", "rules"} {
-		if err := removeSubtreeInsideProfileNoFollow(profileDir, filepath.Join(profileDir, forbidden)); err != nil {
-			return nil, fmt.Errorf("clean forbidden codex-clean entry %q: %w", forbidden, err)
-		}
+	// 严格摘除任何非白名单宿主扩展条目（遵守 incidents/0007，绝不透传 hooks/skills/AGENTS.md），
+	// 并对 Windows 上活跃 codex 进程持柄的运行时子目录（skills/.system、plugins/cache 等）提供安全容错（BUG 0205）。
+	if err := cleanForbiddenCodexEntriesLocked(profileDir); err != nil {
+		return nil, err
 	}
 
 	if isManagedNonDefault {
 		// 非默认托管账号严格独占自己的 CODEX_HOME/auth.json 与独立 config.toml，绝不软链或读取宿主机 ~/.codex/*。
 		dstAuth := filepath.Join(profileDir, "auth.json")
-		if info, err := os.Lstat(dstAuth); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() > 0 {
+		if info, isLink, err := inspectIsolationLink(dstAuth); err == nil && !isLink && info.Mode().IsRegular() && info.Size() > 0 {
 			result.LinkedAuth = true
 		}
 		cfgPath := filepath.Join(profileDir, "config.toml")
@@ -176,7 +175,11 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 			)
 		}
 		result.NativeConfig = nativeCfg
-		if pluginTOML := syncCodexManagedPluginsLocked(profileDir, opts.NativeExternalPlugins); pluginTOML != "" {
+		pluginTOML, pluginErr := syncCodexManagedPluginsLocked(profileDir, opts.NativeExternalPlugins)
+		if pluginErr != nil {
+			return nil, fmt.Errorf("sync codex managed plugins: %w", pluginErr)
+		}
+		if pluginTOML != "" {
 			sanitizedTOML = strings.TrimRight(sanitizedTOML, "\n") + "\n\n" + pluginTOML
 		}
 		if err := writeCodexConfigTOMLLocked(profileDir, cfgPath, sanitizedTOML); err != nil {
@@ -205,7 +208,7 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 	if hostCodexDir != "" {
 		hostAuth := filepath.Join(hostCodexDir, "auth.json")
 		dstAuth := filepath.Join(profileDir, "auth.json")
-		if info, err := os.Lstat(hostAuth); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+		if info, isLink, err := inspectIsolationLink(hostAuth); err == nil && !isLink && info.Mode().IsRegular() {
 			if err := verifyPathInsideProfileNoSymlinkParents(profileDir, dstAuth); err != nil {
 				return nil, err
 			}
@@ -243,7 +246,11 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 		sanitizedTOML = config.RenderSanitizedCodexConfigTOML(nil)
 	}
 	cfgPath := filepath.Join(profileDir, "config.toml")
-	if pluginTOML := syncCodexManagedPluginsLocked(profileDir, opts.NativeExternalPlugins); pluginTOML != "" {
+	pluginTOML, pluginErr := syncCodexManagedPluginsLocked(profileDir, opts.NativeExternalPlugins)
+	if pluginErr != nil {
+		return nil, fmt.Errorf("sync codex managed plugins: %w", pluginErr)
+	}
+	if pluginTOML != "" {
 		sanitizedTOML = strings.TrimRight(sanitizedTOML, "\n") + "\n\n" + pluginTOML
 	}
 	if err := writeCodexConfigTOMLLocked(profileDir, cfgPath, sanitizedTOML); err != nil {
@@ -301,8 +308,8 @@ func writeCodexConfigTOMLLocked(profileDir, targetPath, content string) error {
 	if err := verifyPathInsideProfileNoSymlinkParents(profileDir, targetPath); err != nil {
 		return err
 	}
-	if st, err := os.Lstat(targetPath); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
+	if st, isLink, err := inspectIsolationLink(targetPath); err == nil {
+		if isLink || st.IsDir() {
 			if rmErr := removeEntryNoFollow(targetPath); rmErr != nil {
 				return rmErr
 			}
@@ -361,29 +368,25 @@ func hasCodexAccountEnvCredentials(acct *contracts.ResolvedHarnessAccount) bool 
 	return false
 }
 
-// syncCodexManagedPluginsLocked 在隔离 CODEX_HOME 下仅投影经 Verdor 信任启用的完整 Codex 插件包，
-// 并返回对应追加到隔离 config.toml 的 `[plugins."<id>@verdor-managed"]` 启用片段；严禁透传宿主未受管插件。
-func syncCodexManagedPluginsLocked(profileDir string, plugins []contracts.NativeExternalPlugin) string {
-	var codexPlugins []contracts.NativeExternalPlugin
+type expectedCodexManagedPlugin struct {
+	safeID string
+	ver    string
+	dir    string
+}
+
+// syncCodexManagedPluginsLocked 在隔离 CODEX_HOME 下收敛同步经 Verdor 信任启用的 Codex 插件包，
+// 无论当前是否有启用插件均先校验并清理 plugins/cache/verdor-managed 下的停用/过期项及软链/NTFS Junction，
+// 严禁透传宿主未受管插件或残留已停用插件（incidents/0007、BUG 0205）。
+func syncCodexManagedPluginsLocked(profileDir string, plugins []contracts.NativeExternalPlugin) (string, error) {
+	var ordered []expectedCodexManagedPlugin
+	expectedByID := make(map[string]expectedCodexManagedPlugin)
 	for _, p := range plugins {
 		if p.Ecosystem != "codex" || strings.TrimSpace(p.PluginID) == "" || strings.TrimSpace(p.Dir) == "" {
 			continue
 		}
-		if st, err := os.Lstat(p.Dir); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		if st, isLink, err := inspectIsolationLink(p.Dir); err != nil || isLink || !st.IsDir() {
 			continue
 		}
-		codexPlugins = append(codexPlugins, p)
-	}
-	if len(codexPlugins) == 0 {
-		return ""
-	}
-	mktCacheRoot := filepath.Join(profileDir, "plugins", "cache", "verdor-managed")
-	if err := ensureRealDirUnderRoot(profileDir, mktCacheRoot); err != nil {
-		slog.Warn("create codex managed plugins cache root failed", "profile_dir", profileDir, "error", err)
-		return ""
-	}
-	var tomlBuf strings.Builder
-	for _, p := range codexPlugins {
 		safeID := filepath.Base(strings.TrimSpace(p.PluginID))
 		if safeID == "" || safeID == "." || safeID == ".." || strings.ContainsAny(safeID, `/\"'`) {
 			continue
@@ -392,18 +395,294 @@ func syncCodexManagedPluginsLocked(profileDir string, plugins []contracts.Native
 		if ver == "" || strings.ContainsAny(ver, `/\"'`) || ver == "." || ver == ".." {
 			ver = "0.1.0"
 		}
-		plugParent := filepath.Join(mktCacheRoot, safeID)
-		if err := ensureRealDirUnderRoot(profileDir, plugParent); err != nil {
+		item := expectedCodexManagedPlugin{safeID: safeID, ver: ver, dir: p.Dir}
+		if _, dup := expectedByID[safeID]; dup {
 			continue
 		}
-		dst := filepath.Join(plugParent, ver)
-		if err := verifyPathInsideProfileNoSymlinkParents(profileDir, dst); err != nil {
-			continue
-		}
-		if err := ensureSingleLayerSymlink(p.Dir, dst); err != nil {
-			continue
-		}
-		fmt.Fprintf(&tomlBuf, "[plugins.%q]\nenabled = true\n\n", safeID+"@verdor-managed")
+		ordered = append(ordered, item)
+		expectedByID[safeID] = item
 	}
-	return tomlBuf.String()
+
+	pluginsDir := filepath.Join(profileDir, "plugins")
+	cacheDir := filepath.Join(pluginsDir, "cache")
+	mktCacheRoot := filepath.Join(cacheDir, "verdor-managed")
+
+	if len(ordered) == 0 {
+		if st, isLink, err := inspectIsolationLink(mktCacheRoot); err == nil {
+			if isLink || !st.IsDir() {
+				if rmErr := removePathWithRetry(mktCacheRoot); rmErr != nil {
+					return "", rmErr
+				}
+			} else if rmErr := removeSubtreeInsideProfileNoFollow(profileDir, mktCacheRoot); rmErr != nil {
+				return "", rmErr
+			}
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		// 收敛清理已经为空的 cache 与 plugins 外壳，遇 Windows 活跃句柄占用且确认空真目录时安全放行。
+		_ = removeEmptyRealDirBestEffort(profileDir, cacheDir)
+		_ = removeEmptyRealDirBestEffort(profileDir, pluginsDir)
+		return "", nil
+	}
+
+	if err := ensureRealDirUnderRoot(profileDir, mktCacheRoot); err != nil {
+		return "", fmt.Errorf("create codex managed plugins cache root: %w", err)
+	}
+	if err := pruneStaleCodexManagedPluginsLocked(profileDir, mktCacheRoot, expectedByID); err != nil {
+		return "", err
+	}
+
+	var tomlBuf strings.Builder
+	for _, item := range ordered {
+		plugParent := filepath.Join(mktCacheRoot, item.safeID)
+		if err := ensureRealDirUnderRoot(profileDir, plugParent); err != nil {
+			return "", err
+		}
+		dst := filepath.Join(plugParent, item.ver)
+		if err := verifyPathInsideProfileNoSymlinkParents(profileDir, dst); err != nil {
+			return "", err
+		}
+		if err := ensureSingleLayerSymlink(item.dir, dst); err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&tomlBuf, "[plugins.%q]\nenabled = true\n\n", item.safeID+"@verdor-managed")
+	}
+	return tomlBuf.String(), nil
+}
+
+// pruneStaleCodexManagedPluginsLocked 清理 plugins/cache/verdor-managed 下已停用插件及过期版本目录。
+func pruneStaleCodexManagedPluginsLocked(
+	profileDir, mktCacheRoot string,
+	expectedByID map[string]expectedCodexManagedPlugin,
+) error {
+	entries, err := os.ReadDir(mktCacheRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		plugID := entry.Name()
+		plugParent := filepath.Join(mktCacheRoot, plugID)
+		exp, keep := expectedByID[plugID]
+		if !keep {
+			if rmErr := removeSubtreeInsideProfileNoFollow(profileDir, plugParent); rmErr != nil {
+				return rmErr
+			}
+			continue
+		}
+		st, isLink, lerr := inspectIsolationLink(plugParent)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				continue
+			}
+			return lerr
+		}
+		if isLink || !st.IsDir() {
+			if rmErr := removePathWithRetry(plugParent); rmErr != nil {
+				return rmErr
+			}
+			continue
+		}
+		versions, verr := os.ReadDir(plugParent)
+		if verr != nil {
+			if os.IsNotExist(verr) {
+				continue
+			}
+			return verr
+		}
+		for _, vEntry := range versions {
+			if vEntry.Name() == exp.ver {
+				continue
+			}
+			if rmErr := removeSubtreeInsideProfileNoFollow(profileDir, filepath.Join(plugParent, vEntry.Name())); rmErr != nil {
+				return rmErr
+			}
+		}
+	}
+	return nil
+}
+
+func removeEmptyRealDirBestEffort(profileDir, dir string) error {
+	if !isVerifiedEmptyRealDir(dir) {
+		return nil
+	}
+	rmErr := removePathWithRetry(dir)
+	if rmErr == nil || os.IsNotExist(rmErr) {
+		return nil
+	}
+	if isIsolationBusyRemoveError(rmErr) && isVerifiedEmptyRealDir(dir) {
+		slog.Warn("preserving in-use empty codex runtime dir",
+			"profile_dir", profileDir,
+			"dir", dir,
+			"error", rmErr,
+		)
+		return nil
+	}
+	return rmErr
+}
+
+// cleanForbiddenCodexEntriesLocked 清理 codex-clean 中所有非白名单宿主扩展入口；
+// 对 Codex 运行期自建且在 Windows 上可能被并发活跃 codex 进程持柄占用的 skills / plugins 目录，
+// 采用非破坏性原地白名单净化（不盲删活跃会话的 skills/.system 或 plugins/cache 运行时文件），
+// 并强制核验子树与 verdor-managed 自身无任何软链/NTFS Junction 逃逸（incidents/0007、BUG 0205）。
+func cleanForbiddenCodexEntriesLocked(profileDir string) error {
+	for _, forbidden := range []string{"hooks.json", "AGENTS.md", "memories", "rules"} {
+		if err := removeSubtreeInsideProfileNoFollow(profileDir, filepath.Join(profileDir, forbidden)); err != nil {
+			return fmt.Errorf("clean forbidden codex-clean entry %q: %w", forbidden, err)
+		}
+	}
+	for _, runtimeDir := range []string{"skills", "plugins"} {
+		if err := cleanCodexRuntimeManagedDir(profileDir, filepath.Join(profileDir, runtimeDir), runtimeDir); err != nil {
+			return fmt.Errorf("clean forbidden codex-clean entry %q: %w", runtimeDir, err)
+		}
+	}
+	return nil
+}
+
+// cleanCodexRuntimeManagedDir 以非破坏性原地白名单方式净化 codex-clean/skills 与 codex-clean/plugins：
+//   - 若目录本身为软链/NTFS Junction 或普通文件，直接单层摘除（fail-closed）；
+//   - 若为真实目录，清除全部非白名单子项（fail-closed），对白名单子项（skills/.system、
+//     plugins/cache、plugins/.remote-plugin-install-staging）做非重解析点递归验真；
+//   - 对 plugins/cache/verdor-managed 必经 inspectIsolationLink 验真其自身绝非软链/Junction
+//     （若是则单层摘除，fail-closed），具体插件条目由后续 syncCodexManagedPluginsLocked 精确收敛；
+//   - 净化后若外层目录为空则移除空外壳（遇 Windows 占用且确为空真目录时安全放行）。
+func cleanCodexRuntimeManagedDir(profileDir, target, dirName string) error {
+	if err := verifyPathInsideProfileNoSymlinkParents(profileDir, target); err != nil {
+		return err
+	}
+	st, isLink, err := inspectIsolationLink(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if isLink || !st.IsDir() {
+		return removePathWithRetry(target)
+	}
+
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		childName := entry.Name()
+		childPath := filepath.Join(target, childName)
+		allowed := false
+		switch dirName {
+		case "skills":
+			allowed = childName == ".system"
+		case "plugins":
+			allowed = childName == "cache" || childName == ".remote-plugin-install-staging"
+		}
+		if !allowed {
+			if rmErr := removeSubtreeInsideProfileNoFollow(profileDir, childPath); rmErr != nil {
+				return rmErr
+			}
+			continue
+		}
+		childSt, childIsLink, cErr := inspectIsolationLink(childPath)
+		if cErr != nil {
+			if os.IsNotExist(cErr) {
+				continue
+			}
+			return cErr
+		}
+		if childIsLink || !childSt.IsDir() {
+			if rmErr := removePathWithRetry(childPath); rmErr != nil {
+				return rmErr
+			}
+			continue
+		}
+		if dirName == "skills" || childName == ".remote-plugin-install-staging" {
+			if err := verifyDirTreeNoLinks(childPath, 16); err != nil {
+				return err
+			}
+			continue
+		}
+		if dirName == "plugins" && childName == "cache" {
+			if err := sanitizeCodexPluginsCacheDir(profileDir, childPath); err != nil {
+				return err
+			}
+		}
+	}
+
+	return removeEmptyRealDirBestEffort(profileDir, target)
+}
+
+// sanitizeCodexPluginsCacheDir 校验 codex-clean/plugins/cache：
+//   - 对 verdor-managed 自身强制调用 inspectIsolationLink，若是软链/NTFS Junction 或非目录立即单层摘除（fail-closed）；
+//   - 其余子项严格递归核验零软链/重解析点（16 层 fail-closed）。
+func sanitizeCodexPluginsCacheDir(profileDir, cacheDir string) error {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		p := filepath.Join(cacheDir, entry.Name())
+		st, isLink, lerr := inspectIsolationLink(p)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				continue
+			}
+			return lerr
+		}
+		if entry.Name() == "verdor-managed" {
+			if isLink || !st.IsDir() {
+				if rmErr := removePathWithRetry(p); rmErr != nil {
+					return rmErr
+				}
+			}
+			continue
+		}
+		if isLink {
+			return fmt.Errorf("unexpected symlink/reparse point inside codex plugins cache: %q", p)
+		}
+		if st.IsDir() {
+			if err := verifyDirTreeNoLinks(p, 16); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func verifyDirTreeNoLinks(root string, maxDepth int) error {
+	if maxDepth < 0 {
+		return fmt.Errorf("runtime dir exceeds max inspection depth: %q", root)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		p := filepath.Join(root, entry.Name())
+		st, isLink, lerr := inspectIsolationLink(p)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				continue
+			}
+			return lerr
+		}
+		if isLink {
+			return fmt.Errorf("unexpected symlink/reparse point inside runtime dir: %q", p)
+		}
+		if st.IsDir() {
+			if err := verifyDirTreeNoLinks(p, maxDepth-1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -1558,6 +1558,7 @@ func (a *SessionActor) handleRefreshConfigOptions(ctx context.Context) error {
 	if len(fresh) == 0 {
 		return nil
 	}
+	fresh = preservePermissionModeOptionIfOmitted(a.session.ConfigOptions, fresh)
 	_, _, err := a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, fresh, "")
 	if err != nil {
 		return mapDomainError(err)
@@ -1857,6 +1858,9 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 	if isModeOpt && strings.TrimSpace(cmd.GetValue()) != contracts.ExtractPermissionModeFromConfigOptions(a.session.ConfigOptions) {
 		a.pauseDeliveries()
 	}
+	if !isModeOpt {
+		updated = preservePermissionModeOptionIfOmitted(a.session.ConfigOptions, updated)
+	}
 	seq, _, err := a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, updated, "")
 	if err != nil {
 		return nil, mapDomainError(err)
@@ -1888,6 +1892,31 @@ func configOptionsEqual(a, b []*corev1.SessionConfigOption) bool {
 		}
 	}
 	return true
+}
+
+// preservePermissionModeOptionIfOmitted 在底层驱动下发不含权限模式项的配置快照时
+//（如 Grok 等原生无 mode 项的 ACP 引擎），保留会话已持久化的权威权限模式选项
+//（同时覆盖 yolo 与显式降级后的 default，防静默洗空或触发休眠唤醒回退，BUG 0205）。
+func preservePermissionModeOptionIfOmitted(
+	prev []*corev1.SessionConfigOption,
+	next []*corev1.SessionConfigOption,
+) []*corev1.SessionConfigOption {
+	if contracts.ExtractPermissionModeFromConfigOptions(next) != "" {
+		return next
+	}
+	var prevModeOpt *corev1.SessionConfigOption
+	for _, opt := range prev {
+		if opt != nil && contracts.IsPermissionModeOption(opt, opt.GetId()) && strings.TrimSpace(opt.GetCurrentValue()) != "" {
+			prevModeOpt = opt
+			break
+		}
+	}
+	if prevModeOpt == nil {
+		return next
+	}
+	merged := contracts.CloneSessionConfigOptions(next)
+	merged = append(merged, proto.Clone(prevModeOpt).(*corev1.SessionConfigOption))
+	return merged
 }
 
 // persistConfigOptionsIfChanged 仅在配置项快照实质变化时才持久化并广播 config_options_updated，

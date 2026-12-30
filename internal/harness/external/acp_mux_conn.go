@@ -1083,6 +1083,7 @@ func (c *acpMuxConnection) openSession(
 			break
 		}
 
+		sessionMeta := buildACPSessionMeta(sysPromptMeta, cfg.ProviderID, cfg.AutoApprovePermissions)
 		switch {
 		case c.supportsResume:
 			resResp, resErr := c.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
@@ -1091,7 +1092,7 @@ func (c *acpMuxConnection) openSession(
 				McpServers:            mcpServers,
 				AdditionalDirectories: addDirs,
 				SystemPrompt:          sysPrompt,
-				Meta:                  sysPromptMeta,
+				Meta:                  sessionMeta,
 			})
 			if resErr == nil {
 				acpSessID = targetID
@@ -1106,7 +1107,7 @@ func (c *acpMuxConnection) openSession(
 				McpServers:            mcpServers,
 				AdditionalDirectories: addDirs,
 				SystemPrompt:          sysPrompt,
-				Meta:                  sysPromptMeta,
+				Meta:                  sessionMeta,
 			})
 			if loadErr == nil {
 				acpSessID = targetID
@@ -1138,12 +1139,13 @@ func (c *acpMuxConnection) openSession(
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		sessionMeta := buildACPSessionMeta(sysPromptMeta, cfg.ProviderID, cfg.AutoApprovePermissions)
 		newResp, newErr := c.conn.NewSession(ctx, acp.NewSessionRequest{
 			Cwd:                   effectiveCWD,
 			McpServers:            mcpServers,
 			AdditionalDirectories: addDirs,
 			SystemPrompt:          sysPrompt,
-			Meta:                  sysPromptMeta,
+			Meta:                  sessionMeta,
 		})
 		if newErr != nil {
 			if isACPAuthRequiredError(newErr) {

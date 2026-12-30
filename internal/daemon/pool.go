@@ -2024,6 +2024,26 @@ func (p *DaemonCorePool) loadSessionLaunchOpts(sessionID string) map[string]stri
 	return maps.Clone(opts)
 }
 
+// stripPermissionModeHarnessOptions 剔除易变的权限模式键（mode / permission_mode / dangerously_skip_permissions），
+// 确保建会期 sessionLaunchOpts 仅承载静态启动隔离参数，由 rec.ConfigOptions 作为权限模式唯一权威源（BUG 0205）。
+func stripPermissionModeHarnessOptions(opts map[string]string) map[string]string {
+	if len(opts) == 0 {
+		return nil
+	}
+	var cleaned map[string]string
+	for k, v := range opts {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "mode", "permission_mode", "permission-mode", "dangerously_skip_permissions", "dangerously-skip-permissions":
+			continue
+		}
+		if cleaned == nil {
+			cleaned = make(map[string]string, len(opts))
+		}
+		cleaned[k] = v
+	}
+	return cleaned
+}
+
 func (p *DaemonCorePool) registerSessionHibernateBarrier(sessionID string, done chan struct{}) func() {
 	if strings.TrimSpace(sessionID) == "" || done == nil {
 		return nil
@@ -2171,9 +2191,9 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		skillTools != nil,
 	)
 
-	// 先还原建会期保留的会话级隔离/启动选项（如 force_dedicated_process、sandbox、agent、env 覆盖），
-	// 再叠加最新 ConfigOptions 权限模式、思考深度与本次重建显式覆盖参数，保证休眠与原地重建后不漂移。
-	mergedOpts := p.loadSessionLaunchOpts(rec.SessionID)
+	// 先还原建会期保留的会话级静态隔离/启动选项（剔除陈旧权限键，防止降级为 default 后休眠唤醒复活 Zombie YOLO，BUG 0205），
+	// 再叠加最新 ConfigOptions 权威权限模式、思考深度与本次重建显式覆盖参数，保证休眠与原地重建后不漂移。
+	mergedOpts := stripPermissionModeHarnessOptions(p.loadSessionLaunchOpts(rec.SessionID))
 	modeOpts := contracts.HarnessOptionsForPermissionMode(
 		contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions),
 	)

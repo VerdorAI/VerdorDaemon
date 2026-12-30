@@ -321,7 +321,7 @@ func (d *ACPProfileDriver) Probe(ctx context.Context, cfg *contracts.HarnessConf
 		return info
 	}
 
-	resolved := d.resolveTarget(ctx, cfg, nil)
+	resolved := d.resolveTarget(ctx, cfg, nil, false)
 	info.HasSystemBinary = resolved.HasSystemBinary
 	info.ManagedVersion = resolved.ManagedVersion
 	info.ResolvedBinary = resolved.BinaryPath
@@ -481,6 +481,7 @@ func (d *ACPProfileDriver) resolveTarget(
 	ctx context.Context,
 	cfg *contracts.HarnessConfigEntry,
 	opts map[string]string,
+	autoApprove bool,
 ) resolvedACPLaunchTarget {
 	// 自定义具名代理直接解析用户声明命令。
 	if d.isCustom && d.customSpec != nil {
@@ -522,6 +523,7 @@ func (d *ACPProfileDriver) resolveTarget(
 		if overrideArgs := parseArgsOption(utility.FirstNonBlank(optionValue(opts, "args"), configOption(cfg, "args"))); len(overrideArgs) > 0 {
 			args = overrideArgs
 		}
+		args = normalizeACPProviderLaunchArgs(d.profile.ProviderID, args, autoApprove)
 		cmd, finalArgs := wrapWindowsCmdIfNeeded(resolved, args)
 		return resolvedACPLaunchTarget{
 			BinaryPath:  cmd,
@@ -556,6 +558,7 @@ func (d *ACPProfileDriver) resolveTarget(
 		if extra := parseArgsOption(utility.FirstNonBlank(optionValue(opts, "extra_args"), configOption(cfg, "extra_args"))); len(extra) > 0 {
 			args = append(args, extra...)
 		}
+		args = normalizeACPProviderLaunchArgs(d.profile.ProviderID, args, autoApprove)
 		cmd, finalArgs := wrapWindowsCmdIfNeeded(sysBin, args)
 		return resolvedACPLaunchTarget{
 			BinaryPath:      cmd,
@@ -575,6 +578,7 @@ func (d *ACPProfileDriver) resolveTarget(
 		if extra := parseArgsOption(utility.FirstNonBlank(optionValue(opts, "extra_args"), configOption(cfg, "extra_args"))); len(extra) > 0 {
 			args = append(args, extra...)
 		}
+		args = normalizeACPProviderLaunchArgs(d.profile.ProviderID, args, autoApprove)
 		mergedEnv := utility.MergeStringMaps(d.profile.DefaultEnv, managedManifest.Env)
 		cmd, finalArgs := wrapWindowsCmdIfNeeded(managedManifest.EntryCmd, args)
 		return resolvedACPLaunchTarget{
@@ -612,7 +616,8 @@ func (d *ACPProfileDriver) resolveTarget(
 			}
 		}
 		prefix := []string{"--yes", d.profile.NPXPackage}
-		args := append(append([]string(nil), prefix...), d.profile.ACPArgs...)
+		acpArgs := normalizeACPProviderLaunchArgs(d.profile.ProviderID, d.profile.ACPArgs, autoApprove)
+		args := append(append([]string(nil), prefix...), acpArgs...)
 		cmd, finalArgs := wrapWindowsCmdIfNeeded(npxBin, args)
 		return resolvedACPLaunchTarget{
 			BinaryPath:     cmd,
@@ -631,7 +636,8 @@ func (d *ACPProfileDriver) resolveTarget(
 			}
 		}
 		prefix := []string{d.profile.UVXPackage}
-		args := append(append([]string(nil), prefix...), d.profile.ACPArgs...)
+		acpArgs := normalizeACPProviderLaunchArgs(d.profile.ProviderID, d.profile.ACPArgs, autoApprove)
+		args := append(append([]string(nil), prefix...), acpArgs...)
 		cmd, finalArgs := wrapWindowsCmdIfNeeded(uvxBin, args)
 		return resolvedACPLaunchTarget{
 			BinaryPath:     cmd,
@@ -651,6 +657,59 @@ func (d *ACPProfileDriver) resolveTarget(
 	}
 }
 
+// normalizeACPProviderLaunchArgs 对具名 ACP 引擎的启动参数按协议与权限模式进行规范化；
+// 必须在 wrapWindowsCmdIfNeeded 之前调用，确保 system / managed（含存量固化 manifest.json）/ npx / override 全路径一致（BUG 0205）。
+func normalizeACPProviderLaunchArgs(providerID string, baseArgs []string, autoApprove bool) []string {
+	out := append([]string(nil), baseArgs...)
+	if !strings.EqualFold(strings.TrimSpace(providerID), "grok") {
+		return out
+	}
+	agentIdx := -1
+	stdioIdx := -1
+	for i, arg := range out {
+		if agentIdx < 0 {
+			if arg == "agent" {
+				agentIdx = i
+			}
+			continue
+		}
+		if arg == "stdio" {
+			stdioIdx = i
+			break
+		}
+	}
+	if agentIdx < 0 || stdioIdx <= agentIdx {
+		return out
+	}
+	hasLeaderFlag := false
+	hasAlwaysApprove := false
+	for _, arg := range out[agentIdx+1 : stdioIdx] {
+		switch arg {
+		case "--leader", "--no-leader":
+			hasLeaderFlag = true
+		case "--always-approve":
+			hasAlwaysApprove = true
+		}
+	}
+	var insert []string
+	if !hasLeaderFlag {
+		// 强制隔离用户 ~/.grok/config.toml 可能开启的 use_leader=true，防止不同 AutoApprove 桶共享全局 leader 进程。
+		insert = append(insert, "--no-leader")
+	}
+	if autoApprove && !hasAlwaysApprove {
+		// grok CLI 要求 --always-approve 位于 agent 之后、stdio 之前（放在 stdio 后会报错退出）。
+		insert = append(insert, "--always-approve")
+	}
+	if len(insert) == 0 {
+		return out
+	}
+	res := make([]string, 0, len(out)+len(insert))
+	res = append(res, out[:stdioIdx]...)
+	res = append(res, insert...)
+	res = append(res, out[stdioIdx:]...)
+	return res
+}
+
 func (d *ACPProfileDriver) prepareLaunchPlan(
 	ctx context.Context,
 	opts contracts.OpenSessionOptions,
@@ -664,7 +723,17 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 		d.daemonDir = dir
 	}
 
-	target := d.resolveTarget(ctx, cfg, opts.HarnessOptions)
+	rawMode := utility.FirstNonBlank(
+		optionValue(opts.HarnessOptions, "mode"),
+		optionValue(opts.HarnessOptions, "permission_mode"),
+		configPermissionMode(cfg),
+	)
+	autoApprove := isTruthyOption(utility.FirstNonBlank(
+		optionValue(opts.HarnessOptions, "dangerously_skip_permissions"),
+		configOption(cfg, "dangerously_skip_permissions"),
+	)) || contracts.IsYOLOPermissionMode(rawMode)
+
+	target := d.resolveTarget(ctx, cfg, opts.HarnessOptions, autoApprove)
 	if target.Err != nil || strings.TrimSpace(target.BinaryPath) == "" {
 		return nil, fmt.Errorf("%w: %v", contracts.ErrPreconditionFailed, target.Err)
 	}
@@ -680,15 +749,6 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 	))
 	addDirs := mergeAllowedDirs(explicitAddDirs, opts.SandboxAllowedPaths)
 
-	rawMode := utility.FirstNonBlank(
-		optionValue(opts.HarnessOptions, "mode"),
-		optionValue(opts.HarnessOptions, "permission_mode"),
-		configPermissionMode(cfg),
-	)
-	autoApprove := isTruthyOption(utility.FirstNonBlank(
-		optionValue(opts.HarnessOptions, "dangerously_skip_permissions"),
-		configOption(cfg, "dangerously_skip_permissions"),
-	)) || contracts.IsYOLOPermissionMode(rawMode)
 	sandbox := isTruthyOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox")))
 	agent := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent"))
 

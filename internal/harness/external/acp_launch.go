@@ -256,6 +256,8 @@ func OpenACPSession(
 		sess.compactSkillReminder = resolveCompactSkillReminder(cfg)
 	}
 
+	sessionMeta := buildACPSessionMeta(sysPromptMeta, cfg.ProviderID, cfg.AutoApprovePermissions)
+
 	var (
 		acpSessID     acp.SessionId
 		configOptions []acp.SessionConfigOption
@@ -272,7 +274,7 @@ func OpenACPSession(
 				McpServers:            mcpServers,
 				AdditionalDirectories: addDirs,
 				SystemPrompt:          sysPrompt,
-				Meta:                  sysPromptMeta,
+				Meta:                  sessionMeta,
 			})
 			if resErr == nil {
 				acpSessID = acp.SessionId(extID)
@@ -287,7 +289,7 @@ func OpenACPSession(
 				McpServers:            mcpServers,
 				AdditionalDirectories: addDirs,
 				SystemPrompt:          sysPrompt,
-				Meta:                  sysPromptMeta,
+				Meta:                  sessionMeta,
 			})
 			if loadErr == nil {
 				acpSessID = acp.SessionId(extID)
@@ -312,7 +314,7 @@ func OpenACPSession(
 			McpServers:            mcpServers,
 			AdditionalDirectories: addDirs,
 			SystemPrompt:          sysPrompt,
-			Meta:                  sysPromptMeta,
+			Meta:                  sessionMeta,
 		})
 		if newErr != nil {
 			if isACPAuthRequiredError(newErr) {
@@ -637,10 +639,22 @@ func prepareACPSystemPrompt(rawPrompt string, supported bool) (*acp.SystemPrompt
 	return nil, trimmed
 }
 
+// buildACPSessionMeta 在保留原 Tier B 系统提示词 _meta 的基础上，为支持协议层免审批元数据的引擎
+// （如 Grok Build 的 `_meta.yoloMode: true`）叠加会话级 YOLO 标志，不污染 sess.sysPromptMeta 本身。
+func buildACPSessionMeta(base acp.Meta, providerID string, autoApprove bool) acp.Meta {
+	if !autoApprove || !strings.EqualFold(strings.TrimSpace(providerID), "grok") {
+		return base
+	}
+	out := make(acp.Meta, len(base)+1)
+	maps.Copy(out, base)
+	out["yoloMode"] = json.RawMessage("true")
+	return out
+}
+
 func convertACPConfigOptions(raw []acp.SessionConfigOption, autoApprovePermissions bool) []*corev1.SessionConfigOption {
 	converted := acpConfigOptionsToProto(raw)
-	// 仅在代理原样提供了 mode 配置项时补充 YOLO 候选值（不改变 configOptions 长度）；
-	// 或在代理未提供 mode 配置项但处于 YOLO 启动态时保留当前权限状态。
+	// 仅在代理原样提供了 mode 配置项时补充 YOLO 候选值（非 YOLO 启动时不改变 configOptions 长度）；
+	// 或在代理未提供 mode 配置项但处于 YOLO 启动态时保留合成的当前权限状态（BUG 0205）。
 	hasModeOpt := false
 	for _, opt := range converted {
 		if opt != nil && contracts.IsPermissionModeOption(opt, opt.GetId()) {
@@ -648,7 +662,7 @@ func convertACPConfigOptions(raw []acp.SessionConfigOption, autoApprovePermissio
 			break
 		}
 	}
-	if hasModeOpt {
+	if hasModeOpt || autoApprovePermissions {
 		preferred := ""
 		if autoApprovePermissions {
 			preferred = contracts.DefaultYOLOModeValue
@@ -665,9 +679,9 @@ func (s *acpSession) applyInitialSessionOptions(
 	configOptions []acp.SessionConfigOption,
 ) {
 	if mode := strings.TrimSpace(cfg.Mode); mode != "" {
-		// 若以 YOLO 启动且代理未显式声明该模式 ID，跳过无意义的 SetSessionMode，避免伪告警；
-		// 此时由启动参数（如 --dangerously-skip-permissions）与客户端 AutoApprovePermissions 共同生效。
-		if !cfg.AutoApprovePermissions || !contracts.IsYOLOPermissionMode(mode) || s.hasAvailableMode(mode) {
+		// 仅当代理握手响应确实声明了可用 modes，且目标模式非隐式 YOLO（或显式存在于 availableModes 中）时才下发 SetSessionMode，
+		// 避免对 modes: null 的无原生 mode 代理（如 Grok）发射冗余 RPC 或 acp_set_mode_skipped 伪告警（BUG 0205）。
+		if s.hasAnyAvailableModes() && (!cfg.AutoApprovePermissions || !contracts.IsYOLOPermissionMode(mode) || s.hasAvailableMode(mode)) {
 			if _, err := s.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{
 				SessionId: sessionID,
 				ModeId:    acp.SessionModeId(mode),
@@ -691,26 +705,29 @@ func (s *acpSession) applyInitialSessionOptions(
 		if configID != "" {
 			resolvedModel, suffixEffort := resolveACPModelConfigValue(currentOpts, configID, cfg.ModelProvider, model)
 			inferredEffort = suffixEffort
-			resp, err := s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
-				ValueId: &acp.SetSessionConfigOptionValueId{
-					SessionId: sessionID,
-					ConfigId:  configID,
-					Value:     acp.SessionConfigValueId(resolvedModel),
-				},
-			})
-			if err != nil {
-				s.emit(contracts.CanonicalEvent{
-					Kind:            contracts.CanonicalEventSystemNotice,
-					NoticeLevel:     "warn",
-					NoticeCode:      "acp_set_model_skipped",
-					NoticeMessage:   fmt.Sprintf("ACP agent did not apply model %q: %v", resolvedModel, err),
-					TimestampUnixMs: time.Now().UnixMilli(),
+			// 目标模型已与握手返回当前值一致时跳过冗余 SetSessionConfigOption，减少延迟并避免诱发无谓 config_option_update。
+			if resolvedModel != "" && findSelectConfigCurrentValue(currentOpts, configID) != resolvedModel {
+				resp, err := s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+					ValueId: &acp.SetSessionConfigOptionValueId{
+						SessionId: sessionID,
+						ConfigId:  configID,
+						Value:     acp.SessionConfigValueId(resolvedModel),
+					},
 				})
-			} else if len(resp.ConfigOptions) > 0 {
-				currentOpts = resp.ConfigOptions
-				s.setConfigOptions(currentOpts)
-			} else {
-				s.updateSelectConfigOptionLocal(string(configID), resolvedModel)
+				if err != nil {
+					s.emit(contracts.CanonicalEvent{
+						Kind:            contracts.CanonicalEventSystemNotice,
+						NoticeLevel:     "warn",
+						NoticeCode:      "acp_set_model_skipped",
+						NoticeMessage:   fmt.Sprintf("ACP agent did not apply model %q: %v", resolvedModel, err),
+						TimestampUnixMs: time.Now().UnixMilli(),
+					})
+				} else if len(resp.ConfigOptions) > 0 {
+					currentOpts = resp.ConfigOptions
+					s.setConfigOptions(currentOpts)
+				} else {
+					s.updateSelectConfigOptionLocal(string(configID), resolvedModel)
+				}
 			}
 		}
 	}
@@ -727,7 +744,7 @@ func (s *acpSession) applyInitialSessionOptions(
 		if configID == "" {
 			configID = findConfigOptionID(currentOpts, "reasoning_effort", "")
 		}
-		if configID != "" {
+		if configID != "" && findSelectConfigCurrentValue(currentOpts, configID) != effort {
 			resp, err := s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
 				ValueId: &acp.SetSessionConfigOptionValueId{
 					SessionId: sessionID,
@@ -750,6 +767,15 @@ func (s *acpSession) applyInitialSessionOptions(
 			}
 		}
 	}
+}
+
+func findSelectConfigCurrentValue(options []acp.SessionConfigOption, configID acp.SessionConfigId) string {
+	for _, opt := range options {
+		if opt.Select != nil && opt.Select.Id == configID {
+			return strings.TrimSpace(string(opt.Select.CurrentValue))
+		}
+	}
+	return ""
 }
 
 func (s *acpSession) updateSelectConfigOptionLocal(optionID, value string) {

@@ -718,7 +718,7 @@ func (c *ACPAuthCoordinator) resolveAuthLaunchTarget(ctx context.Context, pid st
 	}
 
 	if profDrv, ok := drv.(*ACPProfileDriver); ok {
-		resolved := profDrv.resolveTarget(ctx, cfgEntry, nil)
+		resolved := profDrv.resolveTarget(ctx, cfgEntry, nil, false)
 		if resolved.Err != nil || strings.TrimSpace(resolved.BinaryPath) == "" {
 			reason := ""
 			if resolved.Err != nil {

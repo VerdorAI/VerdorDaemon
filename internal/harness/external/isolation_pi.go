@@ -408,18 +408,18 @@ func syncPiAuthSymlinks(hostHomeDir, hostPiAgentDir, profileDir string) (linked 
 	for _, name := range piWhitelistEntries {
 		src := filepath.Join(hostPiAgentDir, name)
 		dst := filepath.Join(profileDir, name)
-		srcInfo, serr := os.Lstat(src)
+		srcExists, srcIsDir, serr := isHostAuthSourceDir(src)
 		if serr != nil {
-			if os.IsNotExist(serr) {
-				if rmErr := removeSymlinkIfPresent(dst); rmErr != nil {
-					return nil, false, rmErr
-				}
-				continue
-			}
 			return nil, false, serr
 		}
+		if !srcExists {
+			if rmErr := removeSymlinkIfPresent(dst); rmErr != nil {
+				return nil, false, rmErr
+			}
+			continue
+		}
 		var linkErr error
-		if !srcInfo.IsDir() {
+		if !srcIsDir {
 			// 仅 auth.json 允许回写宿主机；用户手写的 models.json / models-store.json 严禁反向覆盖宿主机（BUG 0181）。
 			linkErr = ensureAuthFileSymlinkWithSelfHeal(authSymlinkHealOptions{
 				profileDir:        profileDir,
@@ -649,8 +649,8 @@ func writePiFallbackMCPConfigLocked(profileDir string, mcpSpec *contracts.MCPBri
 	}
 	raw = append(raw, '\n')
 
-	if st, lerr := os.Lstat(dst); lerr == nil && st.Mode()&os.ModeSymlink != 0 {
-		if rmErr := os.Remove(dst); rmErr != nil {
+	if _, isLink, lerr := inspectIsolationLink(dst); lerr == nil && isLink {
+		if rmErr := removePathWithRetry(dst); rmErr != nil {
 			return fmt.Errorf("remove symlink at %q: %w", dst, rmErr)
 		}
 	}
@@ -716,8 +716,8 @@ func hasPiLocalAuthInDir(agentDir string) bool {
 	}
 	for _, name := range []string{"auth.json", "models.json", "models-store.json"} {
 		p := filepath.Join(agentDir, name)
-		info, err := os.Lstat(p)
-		if err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() > 0 {
+		info, isLink, err := inspectIsolationLink(p)
+		if err == nil && !isLink && info.Mode().IsRegular() && info.Size() > 0 {
 			return true
 		}
 	}

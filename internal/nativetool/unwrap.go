@@ -26,21 +26,21 @@ type UnwrappedTool struct {
 	PluginToolName   string                  // 仅 VERDOR_PLUGIN 有效（剥离 plugin__<id>__ 后的短名）
 	UnwrappedArgs    string                  // 解包后的真实工具入参 JSON
 	ReadOnly         bool                    // 是否只读无副作用（仅 VERDOR_NATIVE 有权威值）
-	WasProxyWrapped  bool                    // 是否来自 call_mcp_tool / use_mcp_tool / mcp_call 代理壳
+	WasProxyWrapped  bool                    // 是否来自 call_mcp_tool / use_mcp_tool / mcp_call / use_tool 代理壳
 	ProxyIncomplete  bool                    // 代理壳已命中但流式参数尚未含 ToolName
 	ViaVerdorCoreMCP bool                    // 是否明确经由 verdor-core 路由或属于第一方/托管插件工具
 }
 
-// IsMCPProxyToolName 判断原始工具名是否为外置 MCP 代理调用壳（如 Antigravity 的 call_mcp_tool）。
+// IsMCPProxyToolName 判断原始工具名是否为外置 MCP 代理调用壳（如 Antigravity 的 call_mcp_tool、Grok 的 use_tool）。
 func IsMCPProxyToolName(rawToolName string) bool {
 	base := stripLeadVerbAndSimpleNamespace(rawToolName)
-	return base == "call_mcp_tool" || base == "use_mcp_tool" || base == "mcp_call"
+	return base == "call_mcp_tool" || base == "use_mcp_tool" || base == "mcp_call" || base == "use_tool"
 }
 
 // Unwrap 统一解包来自 Bamboo、Claude Code、Codex、Pi、Antigravity 与通用 ACP 的异构工具调用名称及入参。
 //
 // 处理顺序严格固定：
-//  1. 检测并穿透 `call_mcp_tool` / `use_mcp_tool` / `mcp_call` 代理壳；
+//  1. 检测并穿透 `call_mcp_tool` / `use_mcp_tool` / `mcp_call` / `use_tool` 代理壳；
 //  2. 剥离 `mcp__verdor-core__`、`verdor-core/`、`verdor-core:`、`verdor-core.` 与 ACP 前导执行动词；
 //  3. 查表归类为 `VERDOR_NATIVE` / `VERDOR_PLUGIN` / `EXTERNAL_MCP` / `HARNESS_BUILTIN`。
 func Unwrap(rawToolName, rawInputJSON string) UnwrappedTool {
@@ -330,7 +330,7 @@ func extractProxyPayload(inputJSON string) (toolName, serverName, argsJSON strin
 	}
 	toolName = readStr("ToolName", "tool_name", "toolName", "name")
 	serverName = readStr("ServerName", "server_name", "serverName", "server")
-	for _, k := range []string{"Arguments", "arguments", "args", "input"} {
+	for _, k := range []string{"Arguments", "arguments", "tool_input", "toolInput", "args", "input"} {
 		for rawK, rawV := range obj {
 			if strings.EqualFold(rawK, k) {
 				var asStr string

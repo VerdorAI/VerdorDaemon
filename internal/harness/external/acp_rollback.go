@@ -497,7 +497,7 @@ func (a *acpRollbackStrategy) runForkAsync(
 		McpServers:            a.sess.mcpServers,
 		AdditionalDirectories: a.sess.addDirs,
 		SystemPrompt:          a.sess.sysPrompt,
-		Meta:                  a.sess.sysPromptMeta,
+		Meta:                  buildACPSessionMeta(a.sess.sysPromptMeta, a.sess.providerID, a.sess.autoApprovePermissions),
 	})
 	cancel()
 	elapsed := time.Since(startedAt)
@@ -718,7 +718,7 @@ func (a *acpRollbackStrategy) Rollback(
 			McpServers:            a.sess.mcpServers,
 			AdditionalDirectories: a.sess.addDirs,
 			SystemPrompt:          a.sess.sysPrompt,
-			Meta:                  a.sess.sysPromptMeta,
+			Meta:                  buildACPSessionMeta(a.sess.sysPromptMeta, a.sess.providerID, a.sess.autoApprovePermissions),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("acp rollback session/new failed: %w", err)
@@ -743,7 +743,7 @@ func (a *acpRollbackStrategy) Rollback(
 			McpServers:            a.sess.mcpServers,
 			AdditionalDirectories: a.sess.addDirs,
 			SystemPrompt:          a.sess.sysPrompt,
-			Meta:                  a.sess.sysPromptMeta,
+			Meta:                  buildACPSessionMeta(a.sess.sysPromptMeta, a.sess.providerID, a.sess.autoApprovePermissions),
 		})
 		if forkErr == nil && strings.TrimSpace(string(forkResp.SessionId)) != "" {
 			workID = forkResp.SessionId
@@ -903,13 +903,14 @@ func (s *acpSession) resumeOrLoadExternalSession(
 	sid acp.SessionId,
 ) ([]acp.SessionConfigOption, *acp.SessionModeState, error) {
 	if s.supportsResume {
+		sessionMeta := buildACPSessionMeta(s.sysPromptMeta, s.providerID, s.autoApprovePermissions)
 		resp, err := conn.ResumeSession(ctx, acp.ResumeSessionRequest{
 			SessionId:             sid,
 			Cwd:                   s.effectiveCWD,
 			McpServers:            s.mcpServers,
 			AdditionalDirectories: s.addDirs,
 			SystemPrompt:          s.sysPrompt,
-			Meta:                  s.sysPromptMeta,
+			Meta:                  sessionMeta,
 		})
 		if err == nil {
 			return resp.ConfigOptions, resp.Modes, nil
@@ -925,7 +926,7 @@ func (s *acpSession) resumeOrLoadExternalSession(
 			McpServers:            s.mcpServers,
 			AdditionalDirectories: s.addDirs,
 			SystemPrompt:          s.sysPrompt,
-			Meta:                  s.sysPromptMeta,
+			Meta:                  buildACPSessionMeta(s.sysPromptMeta, s.providerID, s.autoApprovePermissions),
 		})
 		if err != nil {
 			return nil, nil, err

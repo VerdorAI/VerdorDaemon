@@ -165,7 +165,7 @@ func probeGrokQuota(
 	iconKey := firstNonEmptyQuotaStr(d.profile.IconKey, "grok")
 	hasAPIKey := lookupEnvOrConfigOption(cfg, "XAI_API_KEY") != ""
 
-	target := d.resolveTarget(ctx, cfg, nil)
+	target := d.resolveTarget(ctx, cfg, nil, false)
 	if target.Err != nil || strings.TrimSpace(target.BinaryPath) == "" {
 		if hasAPIKey {
 			return buildGrokPayAsYouGoSnapshot(displayName, iconKey, now), nil

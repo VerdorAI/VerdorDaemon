@@ -323,15 +323,15 @@ func buildSanitizedClaudeSettings(hostClaudeDir string) (map[string]any, bool, e
 		return out, false, nil
 	}
 	hostSettingsPath := filepath.Join(hostClaudeDir, "settings.json")
-	info, err := os.Lstat(hostSettingsPath)
+	info, isLink, err := inspectIsolationLink(hostSettingsPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return out, false, nil
 		}
 		return nil, false, err
 	}
-	// 遵守 incidents/0007：拒绝宿主配置文件为符号链接或目录，防止读取受限外部文件。
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	// 遵守 incidents/0007：拒绝宿主配置文件为符号链接、Windows 重解析点或目录，防止读取受限外部文件。
+	if isLink || !info.Mode().IsRegular() {
 		return out, false, nil
 	}
 	raw, err := os.ReadFile(hostSettingsPath)
@@ -380,8 +380,8 @@ func writeSanitizedJSONFileLocked(profileDir, targetPath string, payload map[str
 	if err := verifyPathInsideProfileNoSymlinkParents(profileDir, targetPath); err != nil {
 		return err
 	}
-	if st, err := os.Lstat(targetPath); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
+	if st, isLink, err := inspectIsolationLink(targetPath); err == nil {
+		if isLink || st.IsDir() {
 			if rmErr := removeEntryNoFollow(targetPath); rmErr != nil {
 				return rmErr
 			}
@@ -422,8 +422,8 @@ func hasClaudeCredentialsFile(hostClaudeDir string) bool {
 	}
 	for _, name := range []string{".credentials.json", "credentials.json"} {
 		credPath := filepath.Join(hostClaudeDir, name)
-		info, err := os.Lstat(credPath)
-		if err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() > 2 {
+		info, isLink, err := inspectIsolationLink(credPath)
+		if err == nil && !isLink && info.Mode().IsRegular() && info.Size() > 2 {
 			return true
 		}
 	}
@@ -453,7 +453,7 @@ func syncClaudeManagedPluginsLocked(profileDir, managedDir string, plugins []con
 		if p.Ecosystem != "claude_code" || strings.TrimSpace(p.PluginID) == "" || strings.TrimSpace(p.Dir) == "" {
 			continue
 		}
-		if st, err := os.Lstat(p.Dir); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		if st, isLink, err := inspectIsolationLink(p.Dir); err != nil || isLink || !st.IsDir() {
 			continue
 		}
 		claudePlugins = append(claudePlugins, p)

@@ -1295,7 +1295,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 
 	case contracts.CanonicalEventConfigOptionsUpdated:
-		_, _, _ = a.persistConfigOptionsIfChanged(ctx, turnID, ev.ConfigOptions, "")
+		nextOpts := preservePermissionModeOptionIfOmitted(a.session.ConfigOptions, ev.ConfigOptions)
+		_, _, _ = a.persistConfigOptionsIfChanged(ctx, turnID, nextOpts, "")
 
 	case contracts.CanonicalEventQueueUpdated:
 		a.delivery.engineSteer = append([]string(nil), ev.QueuedSteering...)

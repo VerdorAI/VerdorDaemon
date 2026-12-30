@@ -175,7 +175,7 @@ func (b *IsolationProfileBuilder) BuildAntigravityProfile(opts AntigravityProfil
 		return nil, fmt.Errorf("create agy isolation profile dir %q: %w", profileDir, err)
 	}
 	cleanConfigDir := filepath.Join(profileDir, "config")
-	if err := ensureCleanEmptyDir(profileDir, cleanConfigDir); err != nil {
+	if err := ensureCleanAntigravityConfigDir(profileDir, cleanConfigDir); err != nil {
 		return nil, fmt.Errorf("prepare clean config dir %q: %w", cleanConfigDir, err)
 	}
 
@@ -183,8 +183,9 @@ func (b *IsolationProfileBuilder) BuildAntigravityProfile(opts AntigravityProfil
 	if err := ensureRealDir(cliDir); err != nil {
 		return nil, fmt.Errorf("prepare agy antigravity-cli dir %q: %w", cliDir, err)
 	}
-	// 严禁将宿主 antigravity-cli/mcp/ 映射进隔离环境；历史残留的软链、普通文件或子目录均在隔离目录内安全清除（绝不追随软链）。
-	if err := removeSubtreeInsideProfileNoFollow(profileDir, filepath.Join(cliDir, "mcp")); err != nil {
+	// 严禁将宿主 antigravity-cli/mcp/ 映射进隔离环境；清除任何软链/重解析点与非法宿主 MCP 条目，
+	// 同时保护活跃 agy 进程为 verdor-core 网关实时落盘的纯 JSON LAZY 工具缓存（BUG 0205）。
+	if err := sanitizeAntigravityMCPDir(profileDir, filepath.Join(cliDir, "mcp")); err != nil {
 		return nil, fmt.Errorf("remove disallowed mcp entry: %w", err)
 	}
 
@@ -225,7 +226,7 @@ func (b *IsolationProfileBuilder) BuildAntigravityProfile(opts AntigravityProfil
 	// 在受管隔离根目录写入最小非软链 settings.json，显式关闭外部 CLI 可能自带的后台 Shadow Git 检查点（design/0043），
 	// 避免与宿主统一文件检查点产生双倍磁盘 I/O（绝不触碰宿主 ~/.gemini/settings.json）。
 	managedSettingsPath := filepath.Join(profileDir, "settings.json")
-	if info, lErr := os.Lstat(managedSettingsPath); os.IsNotExist(lErr) || (lErr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular()) {
+	if info, isLink, lErr := inspectIsolationLink(managedSettingsPath); os.IsNotExist(lErr) || (lErr == nil && !isLink && info.Mode().IsRegular()) {
 		_ = os.WriteFile(managedSettingsPath, []byte("{\"checkpointing\":{\"enabled\":false}}\n"), 0o600)
 	}
 
@@ -434,11 +435,68 @@ func runHelpProbe(ctx context.Context, binPath string, args ...string) (string, 
 	return text, nil
 }
 
+var (
+	// 包内可测钩子：生产环境直指标准实现，单测中用于确定性模拟 Windows 句柄占用与 NTFS Junction。
+	isolationHookMu            sync.RWMutex
+	isolationRemoveFunc        = os.Remove
+	isolationInspectLinkFunc   = inspectIsolationLinkNoFollow
+	isolationBusyRetryBackoffs = []time.Duration{15 * time.Millisecond, 30 * time.Millisecond, 60 * time.Millisecond}
+)
+
+func getIsolationRemoveFunc() func(string) error {
+	isolationHookMu.RLock()
+	fn := isolationRemoveFunc
+	isolationHookMu.RUnlock()
+	return fn
+}
+
+func getIsolationInspectLinkFunc() func(string) (os.FileInfo, bool, error) {
+	isolationHookMu.RLock()
+	fn := isolationInspectLinkFunc
+	isolationHookMu.RUnlock()
+	return fn
+}
+
+func getIsolationBusyRetryBackoffs() []time.Duration {
+	isolationHookMu.RLock()
+	backoffs := append([]time.Duration(nil), isolationBusyRetryBackoffs...)
+	isolationHookMu.RUnlock()
+	return backoffs
+}
+
+func inspectIsolationLink(path string) (os.FileInfo, bool, error) {
+	return getIsolationInspectLinkFunc()(path)
+}
+
+func removePathWithRetry(path string) error {
+	rmFn := getIsolationRemoveFunc()
+	err := rmFn(path)
+	if err == nil || os.IsNotExist(err) {
+		return nil
+	}
+	if !isIsolationBusyRemoveError(err) {
+		return err
+	}
+	for _, backoff := range getIsolationBusyRetryBackoffs() {
+		if backoff > 0 {
+			time.Sleep(backoff)
+		}
+		err = getIsolationRemoveFunc()(path)
+		if err == nil || os.IsNotExist(err) {
+			return nil
+		}
+		if !isIsolationBusyRemoveError(err) {
+			return err
+		}
+	}
+	return err
+}
+
 func ensureRealDir(dir string) error {
-	if st, err := os.Lstat(dir); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 {
-			// 安全单层摘除误指向外部目录的符号链接，绝不删除目标目录。
-			if rmErr := os.Remove(dir); rmErr != nil {
+	if st, isLink, err := inspectIsolationLink(dir); err == nil {
+		if isLink {
+			// 安全单层摘除误指向外部目录的符号链接或 Windows NTFS Junction，绝不删除目标目录。
+			if rmErr := removePathWithRetry(dir); rmErr != nil {
 				return rmErr
 			}
 		} else if !st.IsDir() {
@@ -456,7 +514,7 @@ func ensureRealDirUnderRoot(rootDir, dir string) error {
 	if cleanRoot != "" && cleanDir != "" && cleanDir != cleanRoot {
 		if rel, err := filepath.Rel(cleanRoot, cleanDir); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
 			cur := cleanRoot
-			if st, lerr := os.Lstat(cur); lerr == nil && st.Mode()&os.ModeSymlink != 0 {
+			if _, isLink, lerr := inspectIsolationLink(cur); lerr == nil && isLink {
 				return fmt.Errorf("root directory %q must not be a symlink", cur)
 			}
 			for _, seg := range strings.Split(rel, string(filepath.Separator)) {
@@ -464,10 +522,10 @@ func ensureRealDirUnderRoot(rootDir, dir string) error {
 					continue
 				}
 				cur = filepath.Join(cur, seg)
-				if st, lerr := os.Lstat(cur); lerr == nil {
-					if st.Mode()&os.ModeSymlink != 0 {
+				if st, isLink, lerr := inspectIsolationLink(cur); lerr == nil {
+					if isLink {
 						if cur == cleanDir {
-							if rmErr := os.Remove(cur); rmErr != nil {
+							if rmErr := removePathWithRetry(cur); rmErr != nil {
 								return rmErr
 							}
 						} else {
@@ -505,8 +563,241 @@ func ensureCleanEmptyDir(profileDir, dir string) error {
 	return nil
 }
 
+// ensureCleanAntigravityConfigDir 清理 agy 隔离配置目录 `<profileDir>/config`：
+//   - 默认将全部条目清理为空目录（保持无占用态与既有单测 100% 洁净）；
+//   - 若 Windows 上因另一活跃 agy 进程持有目录/文件监听句柄导致删除失败（isIsolationBusyRemoveError），
+//     仅对经 FILE_ATTRIBUTE_REPARSE_POINT 强校验为非软链/非 NTFS Junction 且确为空的运行态骨架
+//     （空 plugins/、空 projects/、空 .migrated、空对象 mcp_config.json）原地复用并记录日志；
+//   - 对任何软链、NTFS Junction、非空目录或非白名单污染项一律 fail-closed 返回错误（incidents/0007、BUG 0205）。
+func ensureCleanAntigravityConfigDir(profileDir, dir string) error {
+	if err := ensureRealDir(dir); err != nil {
+		return err
+	}
+	if err := verifyPathInsideProfileNoSymlinkParents(profileDir, dir); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		p := filepath.Join(dir, name)
+		rmErr := removeSubtreeInsideProfileNoFollow(profileDir, p)
+		if rmErr == nil {
+			continue
+		}
+		if isIsolationBusyRemoveError(rmErr) && isSafeInUseAntigravityConfigEntry(p, name) {
+			slog.Warn("preserving in-use empty antigravity runtime config entry",
+				"profile_dir", profileDir,
+				"entry", name,
+				"error", rmErr,
+			)
+			continue
+		}
+		return rmErr
+	}
+	return nil
+}
+
+func isSafeInUseAntigravityConfigEntry(path, name string) bool {
+	st, isLink, err := inspectIsolationLink(path)
+	if err != nil || isLink {
+		return false
+	}
+	switch name {
+	case "plugins", "projects":
+		if !st.IsDir() {
+			return false
+		}
+		sub, rerr := os.ReadDir(path)
+		return rerr == nil && len(sub) == 0
+	case ".migrated":
+		return st.Mode().IsRegular() && st.Size() == 0
+	case "mcp_config.json":
+		if !st.Mode().IsRegular() || st.Size() > 256 {
+			return false
+		}
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return false
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" || trimmed == "{}" {
+			return true
+		}
+		var parsed map[string]any
+		if json.Unmarshal([]byte(trimmed), &parsed) != nil {
+			return false
+		}
+		if len(parsed) == 0 {
+			return true
+		}
+		if len(parsed) == 1 {
+			if srvs, ok := parsed["mcpServers"].(map[string]any); ok && len(srvs) == 0 {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// sanitizeAntigravityMCPDir 净化 `<profileDir>/antigravity-cli/mcp`：
+//   - 若目标自身为软链/NTFS Junction 或普通文件，直接单层摘除；
+//   - 若为真实目录，仅允许保留活跃 agy 进程为 verdor-core 聚合网关生成的纯 JSON 工具 Schema 缓存目录
+//     （`verdor-core/*.json`，先逐项清除其中任何非法软链/子目录/非 JSON 文件），防止多会话并发误删或撞 Windows 句柄锁；
+//   - 其余一切条目（如 stale.json、第三方 MCP 目录、软链）严格清除；净化后目录已空时移除空 `mcp/` 目录（遇 Windows 占用安全放行）。
+func sanitizeAntigravityMCPDir(profileDir, mcpDir string) error {
+	if err := verifyPathInsideProfileNoSymlinkParents(profileDir, mcpDir); err != nil {
+		return err
+	}
+	st, isLink, err := inspectIsolationLink(mcpDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if isLink || !st.IsDir() {
+		return removePathWithRetry(mcpDir)
+	}
+
+	entries, err := os.ReadDir(mcpDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		p := filepath.Join(mcpDir, name)
+		if name == "verdor-core" {
+			preserved, sErr := sanitizeAntigravityVerdorCoreMCPCacheDir(profileDir, p)
+			if sErr != nil {
+				return sErr
+			}
+			if preserved {
+				continue
+			}
+		}
+		if rmErr := removeSubtreeInsideProfileNoFollow(profileDir, p); rmErr != nil {
+			if name == "verdor-core" && isIsolationBusyRemoveError(rmErr) {
+				// 并发活跃 agy 可能在删除退避窗口内向刚判空的 verdor-core 写入了合法 *.json Schema，
+				// 二次净化确认无污染后安全复用（或确认其仍为非重解析点空真目录）。
+				rePreserved, reErr := sanitizeAntigravityVerdorCoreMCPCacheDir(profileDir, p)
+				if reErr == nil && (rePreserved || isVerifiedEmptyRealDir(p)) {
+					slog.Warn("preserving in-use antigravity verdor-core mcp dir",
+						"profile_dir", profileDir,
+						"error", rmErr,
+					)
+					continue
+				}
+			}
+			return rmErr
+		}
+	}
+
+	remaining, err := os.ReadDir(mcpDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if len(remaining) == 0 {
+		if rmErr := removePathWithRetry(mcpDir); rmErr != nil {
+			if isIsolationBusyRemoveError(rmErr) && isSafeInUseAntigravityMCPDir(profileDir, mcpDir) {
+				slog.Warn("preserving in-use antigravity mcp dir",
+					"profile_dir", profileDir,
+					"error", rmErr,
+				)
+				return nil
+			}
+			return rmErr
+		}
+	}
+	return nil
+}
+
+// isSafeInUseAntigravityMCPDir 校验遇占用未能删除的 mcpDir 是否为空真目录，
+// 或因并发活跃 agy 新建而仅含单一合法/空 verdor-core 真目录。
+func isSafeInUseAntigravityMCPDir(profileDir, mcpDir string) bool {
+	st, isLink, err := inspectIsolationLink(mcpDir)
+	if err != nil || isLink || !st.IsDir() {
+		return false
+	}
+	sub, rerr := os.ReadDir(mcpDir)
+	if rerr != nil {
+		return false
+	}
+	if len(sub) == 0 {
+		return true
+	}
+	if len(sub) == 1 && sub[0].Name() == "verdor-core" {
+		p := filepath.Join(mcpDir, "verdor-core")
+		preserved, sErr := sanitizeAntigravityVerdorCoreMCPCacheDir(profileDir, p)
+		return sErr == nil && (preserved || isVerifiedEmptyRealDir(p))
+	}
+	return false
+}
+
+// sanitizeAntigravityVerdorCoreMCPCacheDir 校验并净化 `antigravity-cli/mcp/verdor-core`：
+// 仅当其为非重解析点真实目录且包含至少 1 个非链接常规 `.json` Schema 缓存文件时返回 preserved=true，
+// 目录内夹带的任何软链/重解析点/子目录/非 JSON 污染文件一律当场清除。
+func sanitizeAntigravityVerdorCoreMCPCacheDir(profileDir, dir string) (preserved bool, err error) {
+	st, isLink, err := inspectIsolationLink(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if isLink || !st.IsDir() {
+		return false, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	validJSONCount := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		p := filepath.Join(dir, name)
+		childSt, childIsLink, cErr := inspectIsolationLink(p)
+		if cErr != nil {
+			if os.IsNotExist(cErr) {
+				continue
+			}
+			return false, cErr
+		}
+		if !childIsLink && childSt.Mode().IsRegular() && strings.HasSuffix(strings.ToLower(name), ".json") {
+			validJSONCount++
+			continue
+		}
+		if rmErr := removeSubtreeInsideProfileNoFollow(profileDir, p); rmErr != nil {
+			return false, rmErr
+		}
+	}
+	return validJSONCount > 0, nil
+}
+
+func isVerifiedEmptyRealDir(dir string) bool {
+	st, isLink, err := inspectIsolationLink(dir)
+	if err != nil || isLink || !st.IsDir() {
+		return false
+	}
+	sub, rerr := os.ReadDir(dir)
+	return rerr == nil && len(sub) == 0
+}
+
 // verifyPathInsideProfileNoSymlinkParents 校验 target 严格位于 profileDir 子树内，
-// 且从 profileDir 到 target 的所有已存在中间父路径均不是符号链接。
+// 且从 profileDir 到 target 的所有已存在中间父路径均不是符号链接或 Windows 重解析点。
 func verifyPathInsideProfileNoSymlinkParents(profileDir, target string) error {
 	cleanProfile := filepath.Clean(profileDir)
 	cleanTarget := filepath.Clean(target)
@@ -514,9 +805,9 @@ func verifyPathInsideProfileNoSymlinkParents(profileDir, target string) error {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return fmt.Errorf("%w: path %q is outside isolation profile dir %q", contracts.ErrPreconditionFailed, cleanTarget, cleanProfile)
 	}
-	if st, err := os.Lstat(cleanProfile); err != nil {
+	if st, isLink, err := inspectIsolationLink(cleanProfile); err != nil {
 		return err
-	} else if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+	} else if isLink || !st.IsDir() {
 		return fmt.Errorf("%w: isolation profile dir %q is not a real directory", contracts.ErrPreconditionFailed, cleanProfile)
 	}
 
@@ -524,22 +815,22 @@ func verifyPathInsideProfileNoSymlinkParents(profileDir, target string) error {
 	cur := cleanProfile
 	for i := 0; i < len(parts)-1; i++ {
 		cur = filepath.Join(cur, parts[i])
-		st, lerr := os.Lstat(cur)
+		st, isLink, lerr := inspectIsolationLink(cur)
 		if lerr != nil {
 			if os.IsNotExist(lerr) {
 				return nil
 			}
 			return lerr
 		}
-		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		if isLink || !st.IsDir() {
 			return fmt.Errorf("%w: parent path %q inside isolation profile is a symlink or non-directory", contracts.ErrPreconditionFailed, cur)
 		}
 	}
 	return nil
 }
 
-// removeSubtreeInsideProfileNoFollow 安全移除位于 profileDir 内的残留软链、普通文件或真实子目录，
-// 逐层 os.Lstat 校验，遇到符号链接一律仅执行单层 os.Remove，绝不追随软链删除外部宿主文件。
+// removeSubtreeInsideProfileNoFollow 安全移除位于 profileDir 内的残留软链、重解析点、普通文件或真实子目录，
+// 逐层校验，遇到符号链接或 NTFS Junction 一律仅执行单层删除，绝不追随删除外部宿主文件。
 func removeSubtreeInsideProfileNoFollow(profileDir, target string) error {
 	if err := verifyPathInsideProfileNoSymlinkParents(profileDir, target); err != nil {
 		return err
@@ -548,18 +839,15 @@ func removeSubtreeInsideProfileNoFollow(profileDir, target string) error {
 }
 
 func removeEntryNoFollow(target string) error {
-	st, err := os.Lstat(target)
+	st, isLink, err := inspectIsolationLink(target)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-		if rmErr := os.Remove(target); rmErr != nil && !os.IsNotExist(rmErr) {
-			return rmErr
-		}
-		return nil
+	if isLink || !st.IsDir() {
+		return removePathWithRetry(target)
 	}
 	entries, err := os.ReadDir(target)
 	if err != nil {
@@ -573,28 +861,25 @@ func removeEntryNoFollow(target string) error {
 			return rmErr
 		}
 	}
-	if rmErr := os.Remove(target); rmErr != nil && !os.IsNotExist(rmErr) {
-		return rmErr
-	}
-	return nil
+	return removePathWithRetry(target)
 }
 
 func removeSymlinkIfPresent(path string) error {
-	st, err := os.Lstat(path)
+	_, isLink, err := inspectIsolationLink(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	if st.Mode()&os.ModeSymlink != 0 {
-		return os.Remove(path)
+	if isLink {
+		return removePathWithRetry(path)
 	}
 	return nil
 }
 
-// pruneStaleSymlinksInDir 严格按单层 os.Lstat 检查目录中的符号链接：
-// 移除不在白名单中或目标已失效的悬空符号链接，绝不删除普通文件或目标源文件。
+// pruneStaleSymlinksInDir 严格按单层检查目录中的符号链接与 Windows 重解析点：
+// 移除不在白名单中或目标已失效的悬空链接，绝不删除普通文件或目标源文件。
 func pruneStaleSymlinksInDir(dir string, whitelist map[string]struct{}) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -606,24 +891,24 @@ func pruneStaleSymlinksInDir(dir string, whitelist map[string]struct{}) error {
 	for _, entry := range entries {
 		name := entry.Name()
 		p := filepath.Join(dir, name)
-		st, lerr := os.Lstat(p)
+		_, isLink, lerr := inspectIsolationLink(p)
 		if lerr != nil {
 			if os.IsNotExist(lerr) {
 				continue
 			}
 			return lerr
 		}
-		if st.Mode()&os.ModeSymlink == 0 {
+		if !isLink {
 			continue
 		}
 		if _, allowed := whitelist[name]; !allowed {
-			if rmErr := os.Remove(p); rmErr != nil {
+			if rmErr := removePathWithRetry(p); rmErr != nil {
 				return rmErr
 			}
 			continue
 		}
 		if _, statErr := os.Stat(p); os.IsNotExist(statErr) {
-			if rmErr := os.Remove(p); rmErr != nil {
+			if rmErr := removePathWithRetry(p); rmErr != nil {
 				return rmErr
 			}
 		}
@@ -651,18 +936,18 @@ func syncAntigravityAuthSymlinks(hostHomeDir, hostGeminiDir, profileDir string) 
 			}
 			src := filepath.Join(hostGeminiDir, subDir, name)
 			dst := filepath.Join(profileDir, subDir, name)
-			srcInfo, serr := os.Lstat(src)
+			srcExists, srcIsDir, serr := isHostAuthSourceDir(src)
 			if serr != nil {
-				if os.IsNotExist(serr) {
-					if rmErr := removeSymlinkIfPresent(dst); rmErr != nil {
-						return rmErr
-					}
-					continue
-				}
 				return serr
 			}
+			if !srcExists {
+				if rmErr := removeSymlinkIfPresent(dst); rmErr != nil {
+					return rmErr
+				}
+				continue
+			}
 			var linkErr error
-			if !srcInfo.IsDir() {
+			if !srcIsDir {
 				_, allowSyncBack := agySyncBackAuthEntries[rel]
 				linkErr = ensureAuthFileSymlinkWithSelfHeal(authSymlinkHealOptions{
 					profileDir:        profileDir,
@@ -718,12 +1003,12 @@ type authSymlinkHealOptions struct {
 }
 
 func ensureSingleLayerSymlink(src, dst string) error {
-	if st, err := os.Lstat(dst); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 {
+	if _, isLink, err := inspectIsolationLink(dst); err == nil {
+		if isLink {
 			if existing, rerr := os.Readlink(dst); rerr == nil && existing == src {
 				return nil
 			}
-			if rmErr := os.Remove(dst); rmErr != nil {
+			if rmErr := removePathWithRetry(dst); rmErr != nil {
 				return rmErr
 			}
 		} else {
@@ -749,14 +1034,14 @@ func ensureAuthFileSymlinkWithSelfHeal(opts authSymlinkHealOptions) error {
 	if err := verifyPathInsideProfileNoSymlinkParents(opts.profileDir, opts.dst); err != nil {
 		return err
 	}
-	st, err := os.Lstat(opts.dst)
+	st, dstIsLink, err := inspectIsolationLink(opts.dst)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return os.Symlink(opts.src, opts.dst)
 		}
 		return err
 	}
-	if st.Mode()&os.ModeSymlink != 0 {
+	if dstIsLink {
 		if existing, rerr := os.Readlink(opts.dst); rerr == nil && existing == opts.src {
 			return nil
 		}
@@ -766,7 +1051,7 @@ func ensureAuthFileSymlinkWithSelfHeal(opts authSymlinkHealOptions) error {
 		return fmt.Errorf("%w: isolation profile path %q already exists and is not a symlink or regular file", contracts.ErrIsolationProfileConflict, opts.dst)
 	}
 
-	srcSt, srcErr := os.Lstat(opts.src)
+	srcSt, srcIsLink, srcErr := inspectIsolationLink(opts.src)
 	if srcErr != nil {
 		return fmt.Errorf("%w: isolation profile path %q already exists and host source %q is unavailable: %v", contracts.ErrIsolationProfileConflict, opts.dst, opts.src, srcErr)
 	}
@@ -775,7 +1060,7 @@ func ensureAuthFileSymlinkWithSelfHeal(opts authSymlinkHealOptions) error {
 	}
 
 	// 宿主机源为 dotfiles 软链时：绝不回写宿主机，仅安全原子重建单层软链恢复联动。
-	srcIsRegularNoLink := srcSt.Mode()&os.ModeSymlink == 0 && srcSt.Mode().IsRegular()
+	srcIsRegularNoLink := !srcIsLink && srcSt.Mode().IsRegular()
 	syncedNewerToHost := false
 	if opts.allowHostSyncBack && srcIsRegularNoLink && st.Size() > 0 && st.Size() <= maxSelfHealAuthFileBytes && !st.ModTime().Before(srcSt.ModTime()) {
 		if hostPathErr := verifyPathInsideHostNoSymlinkParents(opts.hostRootDir, opts.src); hostPathErr != nil {
@@ -843,19 +1128,19 @@ func verifyPathInsideHostNoSymlinkParents(hostRootDir, target string) error {
 		return fmt.Errorf("%w: host auth path %q is outside home root %q", contracts.ErrPreconditionFailed, cleanTarget, cleanRoot)
 	}
 	cur := cleanRoot
-	if st, lerr := os.Lstat(cur); lerr != nil {
+	if st, isLink, lerr := inspectIsolationLink(cur); lerr != nil {
 		return lerr
-	} else if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+	} else if isLink || !st.IsDir() {
 		return fmt.Errorf("%w: host root %q is not a real directory", contracts.ErrPreconditionFailed, cur)
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
 	for i, part := range parts {
 		cur = filepath.Join(cur, part)
-		st, lerr := os.Lstat(cur)
+		st, isLink, lerr := inspectIsolationLink(cur)
 		if lerr != nil {
 			return lerr
 		}
-		if st.Mode()&os.ModeSymlink != 0 {
+		if isLink {
 			return fmt.Errorf("%w: host auth path component %q is a symlink", contracts.ErrPreconditionFailed, cur)
 		}
 		isLeaf := i == len(parts)-1
@@ -869,6 +1154,28 @@ func verifyPathInsideHostNoSymlinkParents(hostRootDir, target string) error {
 	return nil
 }
 
+// isHostAuthSourceDir 以不追随的方式检查宿主机白名单认证来源是否存在及其目标是否为目录。
+// Go 1.26 Windows 下免提权 NTFS Directory Junction 的 os.Lstat 置 ModeIrregular 且 IsDir()==false，
+// 检测到软链/重解析点时通过 os.Stat 识别目录目标，避免将目录联接（如 ~/.gemini/users）误送入文件分支（BUG 0205）。
+func isHostAuthSourceDir(src string) (exists bool, isDir bool, err error) {
+	st, isLink, lerr := inspectIsolationLink(src)
+	if lerr != nil {
+		if os.IsNotExist(lerr) {
+			return false, false, nil
+		}
+		return false, false, lerr
+	}
+	if st.IsDir() {
+		return true, true, nil
+	}
+	if isLink {
+		if targetSt, statErr := os.Stat(src); statErr == nil && targetSt.IsDir() {
+			return true, true, nil
+		}
+	}
+	return true, false, nil
+}
+
 // replaceSymlinkAtomic 通过同目录临时软链 + os.Rename 原子替换目标路径，消除 ENOENT 空窗与并发 EEXIST。
 func replaceSymlinkAtomic(src, dst string) error {
 	dir := filepath.Dir(dst)
@@ -880,8 +1187,8 @@ func replaceSymlinkAtomic(src, dst string) error {
 	}
 	if err := os.Rename(tmpLink, dst); err != nil {
 		if runtime.GOOS == "windows" {
-			// Windows 上 os.Rename 覆盖既有路径可能失败，先单层移除旧路径再重命名。
-			if rmErr := os.Remove(dst); rmErr == nil || os.IsNotExist(rmErr) {
+			// Windows 上 os.Rename 覆盖既有路径可能失败，先带退避单层移除旧路径再重命名。
+			if rmErr := removePathWithRetry(dst); rmErr == nil || os.IsNotExist(rmErr) {
 				if retryErr := os.Rename(tmpLink, dst); retryErr == nil {
 					return nil
 				} else {
@@ -896,10 +1203,10 @@ func replaceSymlinkAtomic(src, dst string) error {
 	return nil
 }
 
-// writeFileAtomic0600NoFollow 以 0600 权限经同目录临时文件原子覆盖非软链常规文件，拒绝跟随符号链接目标。
+// writeFileAtomic0600NoFollow 以 0600 权限经同目录临时文件原子覆盖非软链常规文件，拒绝跟随符号链接或重解析点目标。
 func writeFileAtomic0600NoFollow(target string, data []byte) error {
-	if st, err := os.Lstat(target); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+	if st, isLink, err := inspectIsolationLink(target); err == nil {
+		if isLink || !st.Mode().IsRegular() {
 			return fmt.Errorf("refusing to overwrite non-regular target %q", target)
 		}
 	} else if !os.IsNotExist(err) {
@@ -932,9 +1239,9 @@ func writeFileAtomic0600NoFollow(target string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	// 落盘 rename 前再次复核目标仍未变为符号链接，缩小 TOCTOU 窗口。
-	if st, err := os.Lstat(target); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+	// 落盘 rename 前再次复核目标仍未变为符号链接或重解析点，缩小 TOCTOU 窗口。
+	if st, isLink, err := inspectIsolationLink(target); err == nil {
+		if isLink || !st.Mode().IsRegular() {
 			return fmt.Errorf("refusing to overwrite non-regular target %q", target)
 		}
 	} else if !os.IsNotExist(err) {
@@ -989,8 +1296,8 @@ func hasAntigravityAuthInDir(geminiDir string) bool {
 	}
 	for rel := range agyAuthIndicatorEntries {
 		p := filepath.Join(geminiDir, filepath.FromSlash(rel))
-		info, err := os.Lstat(p)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		info, isLink, err := inspectIsolationLink(p)
+		if err != nil || isLink {
 			continue
 		}
 		if info.IsDir() || info.Size() > 0 {
