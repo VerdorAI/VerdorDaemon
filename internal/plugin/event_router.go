@@ -216,6 +216,17 @@ func (r *PluginEventRouter) RevokePlugin(workspaceRoot, pluginID string) {
 	}
 }
 
+// ActiveMailboxCount 返回当前存活的插件事件邮箱数量，供任务管理器估算事件派发协程数（design/0101）。
+func (r *PluginEventRouter) ActiveMailboxCount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.RLock()
+	n := len(r.mailboxes)
+	r.mu.RUnlock()
+	return n
+}
+
 // Close 关闭事件路由器，停止全部异步派发协程并释放所有插件托管目录监听。
 func (r *PluginEventRouter) Close() error {
 	if r == nil {

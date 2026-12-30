@@ -86,9 +86,10 @@ func newDefaultExternalClientWithProxy(
 // ==============================
 
 type stdioMCPClient struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	stdout    io.ReadCloser
+	startedAt time.Time
 
 	writeMu sync.Mutex
 	nextID  atomic.Int64
@@ -144,12 +145,13 @@ func NewStdioMCPClientWithProxy(ctx context.Context, cfg contracts.McpServerConf
 	}
 
 	c := &stdioMCPClient{
-		cmd:      cmd,
-		stdin:    stdin,
-		stdout:   stdout,
-		pending:  make(map[int64]chan jsonRPCResponse),
-		readDone: make(chan struct{}),
-		waitDone: make(chan struct{}),
+		cmd:       cmd,
+		stdin:     stdin,
+		stdout:    stdout,
+		startedAt: time.Now(),
+		pending:   make(map[int64]chan jsonRPCResponse),
+		readDone:  make(chan struct{}),
+		waitDone:  make(chan struct{}),
 	}
 
 	go c.readLoop()
@@ -163,6 +165,23 @@ func NewStdioMCPClientWithProxy(ctx context.Context, cfg contracts.McpServerConf
 		return nil, fmt.Errorf("initialize stdio mcp server %q: %w", cfg.Name, err)
 	}
 	return c, nil
+}
+
+func (c *stdioMCPClient) processInfo() (pid int, startedUnixMs int64, ok bool) {
+	if c == nil || c.closing.Load() || c.cmd == nil || c.cmd.Process == nil || c.cmd.Process.Pid <= 0 {
+		return 0, 0, false
+	}
+	if c.waitDone != nil {
+		select {
+		case <-c.waitDone:
+			return 0, 0, false
+		default:
+		}
+	}
+	if !c.startedAt.IsZero() {
+		startedUnixMs = c.startedAt.UnixMilli()
+	}
+	return c.cmd.Process.Pid, startedUnixMs, true
 }
 
 func (c *stdioMCPClient) initialize(ctx context.Context) error {

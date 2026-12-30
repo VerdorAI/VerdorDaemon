@@ -35,6 +35,7 @@ var (
 	_ contracts.RollbackCapableSession  = (*antigravityStreamSession)(nil)
 	_ contracts.PlanSyncableSession     = (*antigravityStreamSession)(nil)
 	_ contracts.ContextInventorySession = (*antigravityStreamSession)(nil)
+	_ contracts.RuntimeProcessInspector = (*antigravityStreamSession)(nil)
 )
 
 type antigravityStreamSession struct {
@@ -125,6 +126,20 @@ func (s *antigravityStreamSession) PGID() int {
 		return 0
 	}
 	return s.proc.Record.PGID
+}
+
+// RuntimeProcessInfo 实现 [contracts.RuntimeProcessInspector]，返回独占 Antigravity stream-json 子进程的 PID 与 PGID（design/0101）。
+func (s *antigravityStreamSession) RuntimeProcessInfo() (int, int, bool) {
+	if s == nil || s.proc == nil || s.proc.Record.PID <= 0 {
+		return 0, 0, false
+	}
+	s.mu.Lock()
+	dead := s.closed || s.closing || s.exited
+	s.mu.Unlock()
+	if dead {
+		return 0, 0, false
+	}
+	return s.proc.Record.PID, s.proc.Record.PGID, true
 }
 
 // Events 实现 [contracts.HarnessSession]，返回只读规范事件流通道。

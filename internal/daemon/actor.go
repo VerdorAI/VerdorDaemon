@@ -102,6 +102,7 @@ type SessionActor struct {
 	sessionID         string        // 所托管会话唯一标识
 	parentSessionID   string        // 发起派生的顶层父会话 ID（不可变，顶层会话为空）
 	subSessionDepth   uint32        // 会话派生深度（不可变，0=顶层，1=SubSession）
+	createdUnixMs     int64         // 会话创建 Unix 毫秒时间戳（不可变，供任务管理器只读展示）
 	daemonEpoch       string        // 守护进程启动纪元标识
 	heartbeatInterval time.Duration // 订阅流心跳周期
 	subscriberBufSize int           // 单订阅者缓冲队列容量
@@ -265,6 +266,7 @@ type SessionActor struct {
 	titleMirror                string                             // 会话标题镜像
 	titleSourceMirror          contracts.SessionTitleSource       // 会话标题来源镜像（避免外部晚到标题误覆盖平台自动标题）
 	userRenamedMirror          bool                               // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
+	archivedMirror             bool                               // 会话是否已归档镜像（供任务管理器精确区分未归档顶层活跃计数）
 	capsMirror                 *corev1.HarnessCapabilities        // 当前生效能力位图镜像（供跨协程无竞态查询）
 	activePlansMirror          []*corev1.SessionPlanSnapshot      // 当前活跃执行计划只读排序镜像（供跨协程唤醒驱动与快照免阻塞读取，design/0075）
 	approvalExecsMirror        []*corev1.ApprovalExecution        // 审批副作用执行状态只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0107）
@@ -442,6 +444,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		sessionID:                           rec.SessionID,
 		parentSessionID:                     rec.ParentSessionID,
 		subSessionDepth:                     rec.SubSessionDepth,
+		createdUnixMs:                       rec.CreatedUnixMs,
 		daemonEpoch:                         cfg.DaemonEpoch,
 		heartbeatInterval:                   hb,
 		subscriberBufSize:                   subBuf,
@@ -536,6 +539,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		titleMirror:                         rec.Title,
 		titleSourceMirror:                   rec.TitleSource,
 		userRenamedMirror:                   rec.UserRenamed,
+		archivedMirror:                      rec.ArchivedUnixMs != 0,
 		capsMirror:                          rec.HarnessCapabilities,
 		lastClientLocale:                    strings.TrimSpace(cfg.InitialClientLocale),
 		idemp:                               newIdempotencyTable(IdempotencyTableCapacity),

@@ -407,6 +407,7 @@ func (p *DaemonCorePool) ArchiveSession(ctx context.Context, req *corev1.Archive
 		return nil, mapDomainError(err)
 	}
 	committed = true
+	p.invalidateUnarchivedTopLevelCount()
 	p.notifyPurgeWorker()
 	for _, r := range batch {
 		p.archiveOrphanProjection(ctx, r.ProjectID)

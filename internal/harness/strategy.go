@@ -561,19 +561,35 @@ func (d *StrategyDriver) ForceClosePooledProcess(ctx context.Context, processKey
 	return false
 }
 
+// SnapshotLiveHarnessPools 实现 [contracts.HarnessRuntimeSnapshotProvider]，
+// 按确定性顺序汇总内部全部池化子策略当前存活的复用连接快照（design/0101）。
+func (d *StrategyDriver) SnapshotLiveHarnessPools() []contracts.PooledHarnessSnapshot {
+	if d == nil {
+		return nil
+	}
+	var out []contracts.PooledHarnessSnapshot
+	for _, key := range d.strategyKeys {
+		if prov, ok := d.strategies[key].(contracts.HarnessRuntimeSnapshotProvider); ok {
+			out = append(out, prov.SnapshotLiveHarnessPools()...)
+		}
+	}
+	return out
+}
+
 // ==============================
 // 私有接口断言与策略名归一化辅助
 // ==============================
 
 var (
-	_ Driver                  = (*StrategyDriver)(nil)
-	_ ProviderIDDriver        = (*StrategyDriver)(nil)
-	_ CatalogOrderDriver      = (*StrategyDriver)(nil)
-	_ WarmupDriver            = (*StrategyDriver)(nil)
-	_ PoolInvalidatableDriver = (*StrategyDriver)(nil)
-	_ PoolStatsDriver         = (*StrategyDriver)(nil)
-	_ PoolHealthDriver        = (*StrategyDriver)(nil)
-	_ QuotaProbeDriver        = (*StrategyDriver)(nil)
+	_ Driver                                   = (*StrategyDriver)(nil)
+	_ ProviderIDDriver                         = (*StrategyDriver)(nil)
+	_ CatalogOrderDriver                       = (*StrategyDriver)(nil)
+	_ WarmupDriver                             = (*StrategyDriver)(nil)
+	_ PoolInvalidatableDriver                  = (*StrategyDriver)(nil)
+	_ PoolStatsDriver                          = (*StrategyDriver)(nil)
+	_ PoolHealthDriver                         = (*StrategyDriver)(nil)
+	_ QuotaProbeDriver                         = (*StrategyDriver)(nil)
+	_ contracts.HarnessRuntimeSnapshotProvider = (*StrategyDriver)(nil)
 )
 
 func (d *StrategyDriver) canonicalID() string {

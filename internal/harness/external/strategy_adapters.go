@@ -50,14 +50,15 @@ type driverStrategyAdapter struct {
 }
 
 var (
-	_ harness.TransportStrategy       = (*driverStrategyAdapter)(nil)
-	_ harness.WarmupStrategy          = (*driverStrategyAdapter)(nil)
-	_ harness.ProviderIDDriver        = (*driverStrategyAdapter)(nil)
-	_ harness.CatalogMetadataStrategy = (*driverStrategyAdapter)(nil)
-	_ harness.PoolInvalidatableDriver = (*driverStrategyAdapter)(nil)
-	_ harness.PoolStatsDriver         = (*driverStrategyAdapter)(nil)
-	_ harness.PoolHealthDriver        = (*driverStrategyAdapter)(nil)
-	_ contracts.HarnessStoragePurger  = (*driverStrategyAdapter)(nil)
+	_ harness.TransportStrategy                = (*driverStrategyAdapter)(nil)
+	_ harness.WarmupStrategy                   = (*driverStrategyAdapter)(nil)
+	_ harness.ProviderIDDriver                 = (*driverStrategyAdapter)(nil)
+	_ harness.CatalogMetadataStrategy          = (*driverStrategyAdapter)(nil)
+	_ harness.PoolInvalidatableDriver          = (*driverStrategyAdapter)(nil)
+	_ harness.PoolStatsDriver                  = (*driverStrategyAdapter)(nil)
+	_ harness.PoolHealthDriver                 = (*driverStrategyAdapter)(nil)
+	_ contracts.HarnessStoragePurger           = (*driverStrategyAdapter)(nil)
+	_ contracts.HarnessRuntimeSnapshotProvider = (*driverStrategyAdapter)(nil)
 )
 
 // ProviderID 透传底层驱动的逻辑助手标识（若底层实现 [harness.ProviderIDDriver]）。
@@ -183,4 +184,12 @@ func (a *driverStrategyAdapter) ForceClosePooledProcess(ctx context.Context, pro
 		return health.ForceClosePooledProcess(ctx, processKey)
 	}
 	return false
+}
+
+// SnapshotLiveHarnessPools 透传池连接只读快照查询至实现 [contracts.HarnessRuntimeSnapshotProvider] 的底层驱动（design/0101）。
+func (a *driverStrategyAdapter) SnapshotLiveHarnessPools() []contracts.PooledHarnessSnapshot {
+	if prov, ok := a.drv.(contracts.HarnessRuntimeSnapshotProvider); ok {
+		return prov.SnapshotLiveHarnessPools()
+	}
+	return nil
 }

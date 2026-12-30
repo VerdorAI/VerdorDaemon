@@ -22,6 +22,24 @@ import (
 // 导出目录监听与生命周期
 // ==============================
 
+var _ contracts.SubsystemGoroutineCounter = (*Manager)(nil)
+
+// EstimatedGoroutineCount 实现 [contracts.SubsystemGoroutineCounter]，
+// 统计当前已激活的工作区目录监听协程数与后台 TTL 收割协程数（design/0101）。
+func (m *Manager) EstimatedGoroutineCount() uint32 {
+	if m == nil {
+		return 0
+	}
+	state := &m.watches
+	state.mu.Lock()
+	count := uint32(len(state.roots))
+	if state.reaperStarted && !state.closed {
+		count++
+	}
+	state.mu.Unlock()
+	return count
+}
+
 // SetNoticePublisher 设置合并后目录通知的回调。传 nil 停止发布通知。
 // 回调可以在不同工作区并发执行，应及时返回，且不得调用 [Manager.Close]。
 func (m *Manager) SetNoticePublisher(fn func(*corev1.WorkspaceFsChangedNotice)) {

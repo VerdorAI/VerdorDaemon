@@ -727,6 +727,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			emitStep("ready", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error(), wsCtx.projectionDir, wsCtx.wsRoot), uint64(time.Since(bootstrapStart).Milliseconds()), err)
 			return nil, mapDomainError(err)
 		}
+		p.invalidateUnarchivedTopLevelCount()
 		if len(initialTagIDs) > 0 {
 			_, _, boundTags, tagErr := p.store.ReplaceUserSessionTags(ctx, sessionID, initialTagIDs)
 			if tagErr != nil {
@@ -735,6 +736,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 					_ = hSess.Close(cCtx)
 				}
 				_ = p.store.DeleteSession(cCtx, sessionID)
+				p.invalidateUnarchivedTopLevelCount()
 				p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
 				cancel()
 				cleanupOwnedSubProj()
@@ -864,6 +866,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		_ = actor.Close(cCtx)
 		if p.store != nil {
 			_ = p.store.DeleteSession(cCtx, sessionID)
+			p.invalidateUnarchivedTopLevelCount()
 		}
 		p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
 		cancel()
@@ -955,6 +958,7 @@ func (p *DaemonCorePool) rollbackPersistedSession(
 	}
 	if p.store != nil {
 		_ = p.store.DeleteSession(cCtx, sessionID)
+		p.invalidateUnarchivedTopLevelCount()
 	}
 	p.cleanupSessionRuntime(cCtx, sessionID, projectID, projectionDir)
 	cancel()
@@ -1658,6 +1662,7 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		if err != nil {
 			return killedTasks, worktreeRemoved, mapDomainError(err)
 		}
+		p.invalidateUnarchivedTopLevelCount()
 		if p.editDiff != nil {
 			p.editDiff.PruneSessionRefsOnDelete(context.WithoutCancel(ctx), sessionID, trackedEditRepos)
 		}
@@ -2193,6 +2198,7 @@ func (p *DaemonCorePool) ForkSession(ctx context.Context, req *corev1.ForkSessio
 	if err := p.store.CreateSession(ctx, newRec); err != nil {
 		return nil, mapDomainError(err)
 	}
+	p.invalidateUnarchivedTopLevelCount()
 
 	if artRepo, ok := p.store.(contracts.ArtifactRepository); ok && artRepo != nil {
 		if copyErr := artRepo.CopySessionArtifactLinks(ctx, sourceID, newSessionID, nowMs); copyErr != nil {

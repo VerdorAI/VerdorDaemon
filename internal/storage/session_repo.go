@@ -144,6 +144,28 @@ func (s *SQLiteStore) GetSession(ctx context.Context, sessionID string) (*contra
 	return rec, nil
 }
 
+var _ contracts.UnarchivedTopLevelSessionCounter = (*SQLiteStore)(nil)
+
+// CountUnarchivedTopLevelSessions 只读统计未归档且非派生子会话的顶层会话总数（design/0101）。
+// 仅执行轻量索引覆盖 COUNT(*)，避免任务管理器频繁全表扫描或因活跃 SubSession 导致无符号下溢。
+func (s *SQLiteStore) CountUnarchivedTopLevelSessions(ctx context.Context) (uint32, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var total int64
+	err := s.readPool().QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM sessions WHERE archived_unix_ms = 0 AND subsession_depth = 0 AND parent_session_id = ''`,
+	).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("count unarchived top-level sessions: %w", err)
+	}
+	if total <= 0 {
+		return 0, nil
+	}
+	return uint32(total), nil
+}
+
 // ListSessions 按 updated_unix_ms 降序、created_unix_ms 降序分页列举顶层受管会话。
 // 当 workspaceRoot 非空时仅筛选对应工作区下的会话；默认不包含 SubSession（等价于 ListSessionsFiltered）。
 func (s *SQLiteStore) ListSessions(ctx context.Context, workspaceRoot string, limit, offset uint32) ([]*contracts.SessionRecord, uint32, error) {

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -66,6 +67,18 @@ type Executor struct {
 	nowFn       func() time.Time
 	baseBackoff time.Duration
 	maxBackoff  time.Duration
+	inFlight    atomic.Int32
+}
+
+// InFlightCount 返回当前正在执行触发与会话投递的在途自动化任务协程数（design/0101）。
+func (e *Executor) InFlightCount() uint32 {
+	if e == nil {
+		return 0
+	}
+	if n := e.inFlight.Load(); n > 0 {
+		return uint32(n)
+	}
+	return 0
 }
 
 // ExecutorOptions 配置 [Executor] 的依赖与退避策略。
@@ -122,6 +135,8 @@ func (e *Executor) ExecuteFire(ctx context.Context, fire contracts.AutomationFir
 	if e == nil || e.repo == nil {
 		return fmt.Errorf("%w: automation executor unavailable", contracts.ErrPreconditionFailed)
 	}
+	e.inFlight.Add(1)
+	defer e.inFlight.Add(-1)
 	if ctx == nil {
 		ctx = context.Background()
 	}

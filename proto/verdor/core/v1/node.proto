@@ -22,6 +22,11 @@ service NodeService {
   rpc ListDirectCredentials(ListDirectCredentialsRequest) returns (ListDirectCredentialsResponse);
   rpc RevokeDirectCredential(RevokeDirectCredentialRequest) returns (RevokeDirectCredentialResponse);
   rpc CreateDirectPairLink(CreateDirectPairLinkRequest) returns (CreateDirectPairLinkResponse);
+  // GetRuntimeMonitorSnapshot 返回当前节点的单次只读运行时观测快照（design/0101）。
+  rpc GetRuntimeMonitorSnapshot(GetRuntimeMonitorSnapshotRequest) returns (GetRuntimeMonitorSnapshotResponse);
+  // WatchRuntimeMonitor 按客户端请求的采样周期持续推送只读运行时快照；客户端断开即刻停止采集（design/0101）。
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc WatchRuntimeMonitor(WatchRuntimeMonitorRequest) returns (stream RuntimeMonitorSnapshot);
 }
 
 enum DaemonInstallKind {
@@ -284,4 +289,166 @@ message CreateDirectPairLinkResponse {
   int64 expires_unix_ms = 2;
   string cert_sha256 = 3;
   repeated DirectEndpointInfo direct_endpoints = 4;
+}
+
+// ============================================================
+// Verdor 原生任务管理器只读运行时监控契约（design/0101）
+// ============================================================
+
+message GetRuntimeMonitorSnapshotRequest {
+  bool include_child_processes = 1;
+}
+
+message GetRuntimeMonitorSnapshotResponse {
+  RuntimeMonitorSnapshot snapshot = 1;
+}
+
+message WatchRuntimeMonitorRequest {
+  // 客户端期望的采样周期（毫秒）；服务端钳位至 [1000, 10000]，<= 0 默认 2000。
+  uint32 interval_ms = 1;
+  bool include_child_processes = 2;
+}
+
+enum GoroutineCategory {
+  GOROUTINE_CATEGORY_UNSPECIFIED = 0;
+  GOROUTINE_CATEGORY_SESSION_ACTORS = 1;
+  GOROUTINE_CATEGORY_HARNESS_IO = 2;
+  GOROUTINE_CATEGORY_BACKGROUND_TASKS = 3;
+  GOROUTINE_CATEGORY_PLUGIN_AND_MCP = 4;
+  GOROUTINE_CATEGORY_WATCHERS_SCHEDULERS = 5;
+  GOROUTINE_CATEGORY_TRANSPORT_RUNTIME = 6;
+}
+
+enum HarnessTopologyKind {
+  HARNESS_TOPOLOGY_KIND_UNSPECIFIED = 0;
+  HARNESS_TOPOLOGY_KIND_POOLED = 1;
+  HARNESS_TOPOLOGY_KIND_DEDICATED = 2;
+  HARNESS_TOPOLOGY_KIND_IN_PROCESS = 3;
+}
+
+enum HarnessRuntimeLifecycle {
+  HARNESS_RUNTIME_LIFECYCLE_UNSPECIFIED = 0;
+  HARNESS_RUNTIME_LIFECYCLE_ACTIVE = 1;
+  HARNESS_RUNTIME_LIFECYCLE_IDLE = 2;
+  HARNESS_RUNTIME_LIFECYCLE_DRAINING = 3;
+}
+
+enum ManagedProcessCategory {
+  MANAGED_PROCESS_CATEGORY_UNSPECIFIED = 0;
+  MANAGED_PROCESS_CATEGORY_DAEMON = 1;
+  MANAGED_PROCESS_CATEGORY_HARNESS = 2;
+  MANAGED_PROCESS_CATEGORY_BACKGROUND_PTY = 3;
+  MANAGED_PROCESS_CATEGORY_PLUGIN = 4;
+  MANAGED_PROCESS_CATEGORY_EXTERNAL_MCP = 5;
+  MANAGED_PROCESS_CATEGORY_OTHER = 6;
+}
+
+message HostResourceSummary {
+  string os = 1;
+  string arch = 2;
+  uint32 logical_cpu_cores = 3;
+  uint64 total_memory_bytes = 4;
+  double verdor_total_cpu_percent = 5;
+  uint64 verdor_total_rss_bytes = 6;
+  bool cpu_sample_ready = 7;
+}
+
+message GoroutineCategoryCount {
+  GoroutineCategory category = 1;
+  uint32 count = 2;
+}
+
+message DaemonRuntimeMetrics {
+  int32 pid = 1;
+  string daemon_version = 2;
+  string daemon_epoch = 3;
+  int64 started_unix_ms = 4;
+  uint64 uptime_sec = 5;
+  uint32 goroutines_total = 6;
+  repeated GoroutineCategoryCount goroutine_breakdown = 7;
+  uint32 go_max_procs = 8;
+  uint64 heap_alloc_bytes = 9;
+  uint64 heap_inuse_bytes = 10;
+  uint64 heap_sys_bytes = 11;
+  uint64 stack_inuse_bytes = 12;
+  uint32 num_gc = 13;
+  uint64 last_gc_pause_ns = 14;
+  uint64 rss_bytes = 15;
+  double cpu_percent = 16;
+  int32 open_fds = 17;
+  // 内存活跃 SessionActor 总数（含派生子会话）。
+  uint32 active_session_actors = 18;
+  // 未归档顶层休眠对话数（钳位 >= 0 防无符号下溢）。
+  uint32 dormant_session_count = 19;
+  uint32 active_turn_count = 20;
+  uint32 running_background_tasks = 21;
+  uint32 watch_stream_count = 22;
+}
+
+message HarnessSessionBinding {
+  // 平台无存储槽临时任务时为空字符串。
+  string session_id = 1;
+  string title = 2;
+  string project_label = 3;
+  string model_id = 4;
+  // "running" | "waiting_approval" | "idle" | "error"
+  string turn_state = 5;
+  bool is_sub_session = 6;
+  string parent_session_id = 7;
+  int64 last_active_unix_ms = 8;
+  // true 时为 design/0092 平台高阶能力无持久对话任务，前端隐藏主窗跳转按钮。
+  bool is_ephemeral_platform_task = 9;
+}
+
+message HarnessRuntimeInstance {
+  string instance_id = 1;
+  HarnessKind harness_kind = 2;
+  string provider_id = 3;
+  string display_name = 4;
+  string account_label = 5;
+  HarnessTopologyKind topology = 6;
+  HarnessRuntimeLifecycle lifecycle = 7;
+  int32 pid = 8;
+  int32 pgid = 9;
+  uint32 descendant_process_count = 10;
+  double cpu_percent = 11;
+  uint64 rss_bytes = 12;
+  int32 open_fds = 13;
+  int32 soft_max_fds = 14;
+  string bucket_scope_label = 15;
+  int64 started_unix_ms = 16;
+  int64 idle_since_unix_ms = 17;
+  uint32 cumulative_sessions = 18;
+  repeated HarnessSessionBinding sessions = 19;
+  // true 时标识 design/0092 Purpose="ephemeral" 平台辅助专桶。
+  bool is_ephemeral_platform_pool = 20;
+}
+
+message ManagedProcessMetrics {
+  int32 pid = 1;
+  int32 pgid = 2;
+  int32 ppid = 3;
+  ManagedProcessCategory category = 4;
+  string label = 5;
+  string provider_id = 6;
+  string related_instance_id = 7;
+  repeated string session_ids = 8;
+  double cpu_percent = 9;
+  uint64 rss_bytes = 10;
+  int32 open_fds = 11;
+  int32 thread_count = 12;
+  uint32 descendant_process_count = 13;
+  int64 started_unix_ms = 14;
+  string state_label = 15;
+}
+
+message RuntimeMonitorSnapshot {
+  int64 sampled_unix_ms = 1;
+  uint32 interval_ms = 2;
+  HostResourceSummary host = 3;
+  DaemonRuntimeMetrics daemon = 4;
+  repeated HarnessRuntimeInstance harnesses = 5;
+  repeated ManagedProcessMetrics processes = 6;
+  uint32 pooled_saved_process_count = 7;
+  bool truncated = 8;
 }

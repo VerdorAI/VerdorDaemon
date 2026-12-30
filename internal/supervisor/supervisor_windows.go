@@ -5,6 +5,7 @@ package supervisor
 import (
 	"fmt"
 	"os/exec"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -18,17 +19,109 @@ import (
 // ==============================
 
 type windowsJobHandle struct {
+	mu     sync.Mutex     // 协调 Close 与 GroupProcessIDs 并发访问句柄，防止句柄释放竞态
 	handle windows.Handle // Windows Job Object 内核句柄，关闭时连带终止关联进程树
 }
 
 // Close 幂等关闭 Windows Job Object 句柄并触发关联进程树回收。
 func (j *windowsJobHandle) Close() error {
-	if j == nil || j.handle == 0 {
+	if j == nil {
 		return nil
 	}
+	j.mu.Lock()
 	h := j.handle
 	j.handle = 0
+	j.mu.Unlock()
+	if h == 0 {
+		return nil
+	}
 	return windows.CloseHandle(h)
+}
+
+// processIDs 查询绑定到当前 Windows Job Object 的全部存活成员进程 PID 列表（design/0101）。
+func (j *windowsJobHandle) processIDs() ([]int, bool) {
+	if j == nil {
+		return nil, false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.handle == 0 {
+		return nil, false
+	}
+
+	// Win32 JOBOBJECT_BASIC_PROCESS_ID_LIST 头部为两个 uint32（共 8 字节），其后紧跟 ULONG_PTR 数组。
+	ptrSize := int(unsafe.Sizeof(uintptr(0)))
+	headerElems := 8 / ptrSize
+	if headerElems <= 0 {
+		headerElems = 1
+	}
+
+	type jobBasicPIDListHeader struct {
+		NumberOfAssignedProcesses uint32
+		NumberOfProcessIdsInList  uint32
+	}
+
+	capacity := 64
+	for attempt := 0; attempt < 2; attempt++ {
+		buf := make([]uintptr, headerElems+capacity)
+		byteLen := uint32(len(buf) * ptrSize)
+		var retLen uint32
+		err := windows.QueryInformationJobObject(
+			j.handle,
+			windows.JobObjectBasicProcessIdList,
+			uintptr(unsafe.Pointer(&buf[0])),
+			byteLen,
+			&retLen,
+		)
+		hdr := (*jobBasicPIDListHeader)(unsafe.Pointer(&buf[0]))
+		if err == windows.ERROR_MORE_DATA && attempt == 0 {
+			needed := int(hdr.NumberOfAssignedProcesses) + 16
+			if needed > 4096 {
+				needed = 4096
+			}
+			if needed > capacity {
+				capacity = needed
+				continue
+			}
+		}
+		if err != nil && err != windows.ERROR_MORE_DATA {
+			return nil, false
+		}
+		count := int(hdr.NumberOfProcessIdsInList)
+		if count < 0 {
+			count = 0
+		}
+		if maxElems := len(buf) - headerElems; count > maxElems {
+			count = maxElems
+		}
+		pids := make([]int, 0, count)
+		for i := 0; i < count; i++ {
+			if memberPID := int(buf[headerElems+i]); memberPID > 0 {
+				pids = append(pids, memberPID)
+			}
+		}
+		return pids, true
+	}
+	return nil, false
+}
+
+// GroupProcessIDs 查询 Windows 下与受管进程 pid 绑定到同一 Job Object 的全部成员进程 PID 列表（design/0101）。
+// 若 s 为 nil、目标 pid 未受监管或未关联有效 Job Object，则返回 (nil, false)。
+func (s *ProcessSupervisor) GroupProcessIDs(pid, _ int) ([]int, bool) {
+	if s == nil || pid <= 0 {
+		return nil, false
+	}
+	s.mu.Lock()
+	mp, ok := s.procs[pid]
+	var jh *windowsJobHandle
+	if ok && mp != nil {
+		jh, _ = mp.job.(*windowsJobHandle)
+	}
+	s.mu.Unlock()
+	if jh == nil {
+		return nil, false
+	}
+	return jh.processIDs()
 }
 
 func configureCommand(cmd *exec.Cmd, withTTY bool) {

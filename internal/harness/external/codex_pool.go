@@ -10,11 +10,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
@@ -42,6 +44,7 @@ type CodexBucketKey struct {
 	SandboxMode           string
 	ArgsFingerprint       string
 	EnvHash               string
+	Purpose               string // 可选用途标识（如 "ephemeral" 对应 design/0092 平台高阶能力无持久对话专桶）
 }
 
 // Hash 返回当前 [CodexBucketKey] 的确定性 SHA-256 十六进制摘要。
@@ -63,6 +66,9 @@ func (k CodexBucketKey) Hash() string {
 	writeField(k.SandboxMode)
 	writeField(k.ArgsFingerprint)
 	writeField(k.EnvHash)
+	if p := strings.TrimSpace(k.Purpose); p != "" {
+		writeField("purpose:" + p)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -537,17 +543,22 @@ func (p *codexMuxPool) Close(ctx context.Context) error {
 }
 
 type codexMuxConn struct {
-	bucketHash   string
-	accountID    string
-	codexHomeDir string
-	pool         *codexMuxPool
-	sup          *supervisor.ProcessSupervisor
-	mp           *supervisor.ManagedProcess
-	stdin        *os.File
-	stdout       *os.File
-	stderr       *os.File
-	stderrTail   *tailBuffer
-	onExit       func(*codexMuxConn)
+	bucketHash    string
+	accountID     string
+	codexHomeDir  string
+	isolationMode string
+	sandboxMode   string
+	hasMCPBridge  bool
+	isEphemeral   bool
+	startedAt     time.Time
+	pool          *codexMuxPool
+	sup           *supervisor.ProcessSupervisor
+	mp            *supervisor.ManagedProcess
+	stdin         *os.File
+	stdout        *os.File
+	stderr        *os.File
+	stderrTail    *tailBuffer
+	onExit        func(*codexMuxConn)
 
 	writeMu sync.Mutex
 
@@ -555,13 +566,16 @@ type codexMuxConn struct {
 	rpcSeq     atomic.Int64
 	pendingRPC map[int64]chan codexRPCMessage
 
-	mu           sync.RWMutex
-	draining     bool
-	closed       bool
-	lastActiveAt time.Time
-	threads      map[string]*codexSession
-	childThreads map[string]*codexSession
-	cachedModels []codexModelItem
+	mu                 sync.RWMutex
+	draining           bool
+	closed             bool
+	lastActiveAt       time.Time
+	idleSince          time.Time
+	cumulativeSessions uint32
+	ephemeralActive    uint32
+	threads            map[string]*codexSession
+	childThreads       map[string]*codexSession
+	cachedModels       []codexModelItem
 
 	procDone  chan struct{}
 	closeOnce sync.Once
@@ -629,22 +643,29 @@ func startAndInitializeCodexMuxConn(
 		return nil, fmt.Errorf("codex start app-server: %w", err)
 	}
 
+	now := time.Now()
 	conn := &codexMuxConn{
-		bucketHash:   bucketHash,
-		accountID:    contracts.NormalizeAccountID(spec.BucketKey.AccountID),
-		codexHomeDir: spec.BucketKey.CodexHomeDir,
-		sup:          sup,
-		mp:           mp,
-		stdin:        stdinW,
-		stdout:       stdoutR,
-		stderr:       stderrR,
-		stderrTail:   newTailBuffer(defaultStderrTailBytes),
-		onExit:       onExit,
-		pendingRPC:   make(map[int64]chan codexRPCMessage),
-		lastActiveAt: time.Now(),
-		threads:      make(map[string]*codexSession),
-		childThreads: make(map[string]*codexSession),
-		procDone:     make(chan struct{}),
+		bucketHash:    bucketHash,
+		accountID:     contracts.NormalizeAccountID(spec.BucketKey.AccountID),
+		codexHomeDir:  spec.BucketKey.CodexHomeDir,
+		isolationMode: strings.TrimSpace(spec.BucketKey.IsolationMode),
+		sandboxMode:   strings.TrimSpace(spec.BucketKey.SandboxMode),
+		hasMCPBridge:  strings.TrimSpace(spec.BucketKey.MCPBridgeTokenHash) != "",
+		isEphemeral:   strings.EqualFold(strings.TrimSpace(spec.BucketKey.Purpose), "ephemeral"),
+		startedAt:     now,
+		sup:           sup,
+		mp:            mp,
+		stdin:         stdinW,
+		stdout:        stdoutR,
+		stderr:        stderrR,
+		stderrTail:    newTailBuffer(defaultStderrTailBytes),
+		onExit:        onExit,
+		pendingRPC:    make(map[int64]chan codexRPCMessage),
+		lastActiveAt:  now,
+		idleSince:     now,
+		threads:       make(map[string]*codexSession),
+		childThreads:  make(map[string]*codexSession),
+		procDone:      make(chan struct{}),
 	}
 
 	go conn.runIOLoops()
@@ -724,6 +745,8 @@ func (c *codexMuxConn) attachThread(threadID string, sess *codexSession) {
 	}
 	c.mu.Lock()
 	c.threads[threadID] = sess
+	c.cumulativeSessions++
+	c.idleSince = time.Time{}
 	c.lastActiveAt = time.Now()
 	c.mu.Unlock()
 }
@@ -770,8 +793,147 @@ func (c *codexMuxConn) detachThread(threadID string, sess *codexSession) {
 			}
 		}
 	}
+	if len(c.threads) == 0 && c.ephemeralActive == 0 {
+		c.idleSince = time.Now()
+	}
 	c.lastActiveAt = time.Now()
 	c.mu.Unlock()
+}
+
+// SnapshotPools 无锁外溢地拷贝并返回当前 Codex 复用池中全部存活连接的只读快照（design/0101）。
+func (p *codexMuxPool) SnapshotPools() []contracts.PooledHarnessSnapshot {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	seen := make(map[*codexMuxConn]struct{})
+	conns := make([]*codexMuxConn, 0, len(p.buckets)+len(p.draining))
+	for _, c := range p.buckets {
+		if c != nil {
+			if _, dup := seen[c]; !dup {
+				seen[c] = struct{}{}
+				conns = append(conns, c)
+			}
+		}
+	}
+	for c := range p.draining {
+		if c != nil {
+			if _, dup := seen[c]; !dup {
+				seen[c] = struct{}{}
+				conns = append(conns, c)
+			}
+		}
+	}
+	p.mu.Unlock()
+
+	out := make([]contracts.PooledHarnessSnapshot, 0, len(conns))
+	for _, c := range conns {
+		if snap, ok := c.runtimeSnapshot(); ok {
+			out = append(out, snap)
+		}
+	}
+	return out
+}
+
+func (c *codexMuxConn) runtimeSnapshot() (contracts.PooledHarnessSnapshot, bool) {
+	if c == nil || c.mp == nil || c.mp.Record.PID <= 0 {
+		return contracts.PooledHarnessSnapshot{}, false
+	}
+	pid := c.mp.Record.PID
+	pgid := c.mp.Record.PGID
+
+	c.mu.RLock()
+	if c.closed {
+		c.mu.RUnlock()
+		return contracts.PooledHarnessSnapshot{}, false
+	}
+	draining := c.draining
+	idleSince := c.idleSince
+	cumulative := c.cumulativeSessions
+	ephemeralActive := c.ephemeralActive
+	boundIDs := make([]string, 0, len(c.threads))
+	seenSID := make(map[string]struct{}, len(c.threads))
+	for _, sess := range c.threads {
+		if sess == nil {
+			continue
+		}
+		sid := strings.TrimSpace(sess.sessionID)
+		if sid == "" {
+			continue
+		}
+		if _, dup := seenSID[sid]; !dup {
+			seenSID[sid] = struct{}{}
+			boundIDs = append(boundIDs, sid)
+		}
+	}
+	c.mu.RUnlock()
+
+	sort.Strings(boundIDs)
+
+	lifecycle := corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_IDLE
+	if draining {
+		lifecycle = corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_DRAINING
+	} else if len(boundIDs) > 0 || ephemeralActive > 0 {
+		lifecycle = corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_ACTIVE
+	}
+
+	var idleSinceMs int64
+	if lifecycle == corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_IDLE && !idleSince.IsZero() {
+		idleSinceMs = idleSince.UnixMilli()
+	}
+	var startedMs int64
+	if !c.startedAt.IsZero() {
+		startedMs = c.startedAt.UnixMilli()
+	}
+
+	accountLabel := contracts.NormalizeAccountID(c.accountID)
+	if accountLabel == contracts.DefaultHarnessAccountID {
+		accountLabel = contracts.DefaultHarnessAccountLabel
+	}
+
+	scopeLabel := formatCodexBucketScopeLabel(c.isEphemeral, c.isolationMode, c.sandboxMode, c.hasMCPBridge)
+
+	return contracts.PooledHarnessSnapshot{
+		InstanceID:           fmt.Sprintf("codex-pool:%d", pid),
+		HarnessKind:          corev1.HarnessKind_HARNESS_KIND_CODEX,
+		ProviderID:           "codex",
+		DisplayName:          "Codex",
+		AccountLabel:         accountLabel,
+		Lifecycle:            lifecycle,
+		PID:                  pid,
+		PGID:                 pgid,
+		BucketScopeLabel:     scopeLabel,
+		StartedUnixMs:        startedMs,
+		IdleSinceUnixMs:      idleSinceMs,
+		CumulativeSessions:   cumulative,
+		BoundSessionIDs:      boundIDs,
+		IsEphemeralPlatform:  c.isEphemeral,
+		EphemeralActiveCount: ephemeralActive,
+		EstimatedGoroutines:  3,
+	}, true
+}
+
+func formatCodexBucketScopeLabel(isEphemeral bool, isoMode, sandboxMode string, hasMCPBridge bool) string {
+	if isEphemeral {
+		return "ephemeral_platform"
+	}
+	parts := make([]string, 0, 3)
+	if isoMode != "" {
+		parts = append(parts, isoMode)
+	}
+	if sandboxMode != "" {
+		parts = append(parts, sandboxMode)
+	}
+	if hasMCPBridge {
+		parts = append(parts, "isolated_mcp_bucket")
+	} else {
+		parts = append(parts, "shared_pool")
+	}
+	return strings.Join(parts, " · ")
 }
 
 func (c *codexMuxConn) listModelsCached(ctx context.Context) ([]codexModelItem, error) {

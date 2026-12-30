@@ -33,6 +33,8 @@ const (
 	NodeService_ListDirectCredentials_FullMethodName      = "/verdor.core.v1.NodeService/ListDirectCredentials"
 	NodeService_RevokeDirectCredential_FullMethodName     = "/verdor.core.v1.NodeService/RevokeDirectCredential"
 	NodeService_CreateDirectPairLink_FullMethodName       = "/verdor.core.v1.NodeService/CreateDirectPairLink"
+	NodeService_GetRuntimeMonitorSnapshot_FullMethodName  = "/verdor.core.v1.NodeService/GetRuntimeMonitorSnapshot"
+	NodeService_WatchRuntimeMonitor_FullMethodName        = "/verdor.core.v1.NodeService/WatchRuntimeMonitor"
 )
 
 // NodeServiceClient is the client API for NodeService service.
@@ -55,6 +57,11 @@ type NodeServiceClient interface {
 	ListDirectCredentials(ctx context.Context, in *ListDirectCredentialsRequest, opts ...grpc.CallOption) (*ListDirectCredentialsResponse, error)
 	RevokeDirectCredential(ctx context.Context, in *RevokeDirectCredentialRequest, opts ...grpc.CallOption) (*RevokeDirectCredentialResponse, error)
 	CreateDirectPairLink(ctx context.Context, in *CreateDirectPairLinkRequest, opts ...grpc.CallOption) (*CreateDirectPairLinkResponse, error)
+	// GetRuntimeMonitorSnapshot 返回当前节点的单次只读运行时观测快照（design/0101）。
+	GetRuntimeMonitorSnapshot(ctx context.Context, in *GetRuntimeMonitorSnapshotRequest, opts ...grpc.CallOption) (*GetRuntimeMonitorSnapshotResponse, error)
+	// WatchRuntimeMonitor 按客户端请求的采样周期持续推送只读运行时快照；客户端断开即刻停止采集（design/0101）。
+	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+	WatchRuntimeMonitor(ctx context.Context, in *WatchRuntimeMonitorRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RuntimeMonitorSnapshot], error)
 }
 
 type nodeServiceClient struct {
@@ -232,6 +239,35 @@ func (c *nodeServiceClient) CreateDirectPairLink(ctx context.Context, in *Create
 	return out, nil
 }
 
+func (c *nodeServiceClient) GetRuntimeMonitorSnapshot(ctx context.Context, in *GetRuntimeMonitorSnapshotRequest, opts ...grpc.CallOption) (*GetRuntimeMonitorSnapshotResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetRuntimeMonitorSnapshotResponse)
+	err := c.cc.Invoke(ctx, NodeService_GetRuntimeMonitorSnapshot_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *nodeServiceClient) WatchRuntimeMonitor(ctx context.Context, in *WatchRuntimeMonitorRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RuntimeMonitorSnapshot], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &NodeService_ServiceDesc.Streams[3], NodeService_WatchRuntimeMonitor_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[WatchRuntimeMonitorRequest, RuntimeMonitorSnapshot]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type NodeService_WatchRuntimeMonitorClient = grpc.ServerStreamingClient[RuntimeMonitorSnapshot]
+
 // NodeServiceServer is the server API for NodeService service.
 // All implementations must embed UnimplementedNodeServiceServer
 // for forward compatibility.
@@ -252,6 +288,11 @@ type NodeServiceServer interface {
 	ListDirectCredentials(context.Context, *ListDirectCredentialsRequest) (*ListDirectCredentialsResponse, error)
 	RevokeDirectCredential(context.Context, *RevokeDirectCredentialRequest) (*RevokeDirectCredentialResponse, error)
 	CreateDirectPairLink(context.Context, *CreateDirectPairLinkRequest) (*CreateDirectPairLinkResponse, error)
+	// GetRuntimeMonitorSnapshot 返回当前节点的单次只读运行时观测快照（design/0101）。
+	GetRuntimeMonitorSnapshot(context.Context, *GetRuntimeMonitorSnapshotRequest) (*GetRuntimeMonitorSnapshotResponse, error)
+	// WatchRuntimeMonitor 按客户端请求的采样周期持续推送只读运行时快照；客户端断开即刻停止采集（design/0101）。
+	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+	WatchRuntimeMonitor(*WatchRuntimeMonitorRequest, grpc.ServerStreamingServer[RuntimeMonitorSnapshot]) error
 	mustEmbedUnimplementedNodeServiceServer()
 }
 
@@ -303,6 +344,12 @@ func (UnimplementedNodeServiceServer) RevokeDirectCredential(context.Context, *R
 }
 func (UnimplementedNodeServiceServer) CreateDirectPairLink(context.Context, *CreateDirectPairLinkRequest) (*CreateDirectPairLinkResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateDirectPairLink not implemented")
+}
+func (UnimplementedNodeServiceServer) GetRuntimeMonitorSnapshot(context.Context, *GetRuntimeMonitorSnapshotRequest) (*GetRuntimeMonitorSnapshotResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRuntimeMonitorSnapshot not implemented")
+}
+func (UnimplementedNodeServiceServer) WatchRuntimeMonitor(*WatchRuntimeMonitorRequest, grpc.ServerStreamingServer[RuntimeMonitorSnapshot]) error {
+	return status.Error(codes.Unimplemented, "method WatchRuntimeMonitor not implemented")
 }
 func (UnimplementedNodeServiceServer) mustEmbedUnimplementedNodeServiceServer() {}
 func (UnimplementedNodeServiceServer) testEmbeddedByValue()                     {}
@@ -556,6 +603,35 @@ func _NodeService_CreateDirectPairLink_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NodeService_GetRuntimeMonitorSnapshot_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRuntimeMonitorSnapshotRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).GetRuntimeMonitorSnapshot(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_GetRuntimeMonitorSnapshot_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).GetRuntimeMonitorSnapshot(ctx, req.(*GetRuntimeMonitorSnapshotRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _NodeService_WatchRuntimeMonitor_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(WatchRuntimeMonitorRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(NodeServiceServer).WatchRuntimeMonitor(m, &grpc.GenericServerStream[WatchRuntimeMonitorRequest, RuntimeMonitorSnapshot]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type NodeService_WatchRuntimeMonitorServer = grpc.ServerStreamingServer[RuntimeMonitorSnapshot]
+
 // NodeService_ServiceDesc is the grpc.ServiceDesc for NodeService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -607,6 +683,10 @@ var NodeService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "CreateDirectPairLink",
 			Handler:    _NodeService_CreateDirectPairLink_Handler,
 		},
+		{
+			MethodName: "GetRuntimeMonitorSnapshot",
+			Handler:    _NodeService_GetRuntimeMonitorSnapshot_Handler,
+		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
@@ -622,6 +702,11 @@ var NodeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "InstallHarness",
 			Handler:       _NodeService_InstallHarness_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "WatchRuntimeMonitor",
+			Handler:       _NodeService_WatchRuntimeMonitor_Handler,
 			ServerStreams: true,
 		},
 	},

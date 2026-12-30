@@ -42,6 +42,7 @@ type managedGrpcProcess struct {
 	client       pluginv1.VerdorPluginServiceClient // 强类型插件 RPC 客户端桩
 	token        string                             // 当前进程持有的宿主回调鉴权令牌
 	handshake    *pluginv1.HandshakeResponse        // 握手 RPC 返回的能力与元信息快照
+	startedAt    time.Time                          // 进程启动时刻，供任务管理器只读上报
 	lastUsed     time.Time                          // 最近一次通过 EnsureClient 活跃使用的时间点
 	running      bool                               // 标识进程与客户端连接当前是否存活可用
 	exitedCh     chan struct{}                      // 子进程退出回收完成时关闭的通知通道
@@ -213,7 +214,9 @@ func (s *GrpcSupervisor) startLocked(
 	p.client = client
 	p.token = token
 	p.handshake = hsResp
-	p.lastUsed = time.Now()
+	now := time.Now()
+	p.startedAt = now
+	p.lastUsed = now
 	p.running = true
 	p.stopping = false
 	p.exitedCh = exitedCh

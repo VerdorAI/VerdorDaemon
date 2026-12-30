@@ -165,6 +165,28 @@ func (w *GitTriggerWatcher) ResolveBaseline(ctx context.Context, repoID, branch 
 	return ResolveGitBranchOID(repoPath, branch)
 }
 
+var _ contracts.SubsystemGoroutineCounter = (*GitTriggerWatcher)(nil)
+
+// IsRunning 返回当前 Git 分支监听循环是否正在运行（只读轻量检查，design/0101）。
+func (w *GitTriggerWatcher) IsRunning() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	running := w.running
+	w.mu.Unlock()
+	return running
+}
+
+// EstimatedGoroutineCount 实现 [contracts.SubsystemGoroutineCounter]，
+// 在常驻 Git 监听循环运行时返回 1（fsnotify + 周期补偿单循环协程），未启用时返回 0（design/0101）。
+func (w *GitTriggerWatcher) EstimatedGoroutineCount() uint32 {
+	if w.IsRunning() {
+		return 1
+	}
+	return 0
+}
+
 // Start 启动后台 fsnotify 实时监听与周期兜底补偿扫描协程。
 // 该方法线程安全且幂等：重复调用不会派生多余 goroutine；启动返回前会先同步建立当前监听目录并完成首轮基线核对。
 func (w *GitTriggerWatcher) Start(ctx context.Context) error {

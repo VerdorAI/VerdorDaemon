@@ -34,6 +34,7 @@ var (
 	_ contracts.CompactableSession      = (*piSession)(nil)
 	_ contracts.PlanSyncableSession     = (*piSession)(nil)
 	_ contracts.ContextInventorySession = (*piSession)(nil)
+	_ contracts.RuntimeProcessInspector = (*piSession)(nil)
 	_ delivery.TurnSteererWithID        = (*piSession)(nil)
 	_ delivery.SteerConsumptionReporter = (*piSession)(nil)
 )
@@ -149,6 +150,31 @@ type piSession struct {
 
 func (s *piSession) processGroupID() int {
 	return s.pgid
+}
+
+// RuntimeProcessInfo 实现 [contracts.RuntimeProcessInspector]，返回独占 Pi 子进程的 PID 与 PGID（design/0101）。
+func (s *piSession) RuntimeProcessInfo() (int, int, bool) {
+	if s == nil || s.proc == nil || s.proc.Record.PID <= 0 {
+		return 0, 0, false
+	}
+	s.stateMu.Lock()
+	closing := s.closing
+	s.stateMu.Unlock()
+	if closing {
+		return 0, 0, false
+	}
+	if s.cmdWaitDone != nil {
+		select {
+		case <-s.cmdWaitDone:
+			return 0, 0, false
+		default:
+		}
+	}
+	pgid := s.pgid
+	if pgid <= 0 {
+		pgid = s.proc.Record.PGID
+	}
+	return s.proc.Record.PID, pgid, true
 }
 
 // Kind 实现 [contracts.HarnessSession]，返回 Pi 引擎枚举类型。

@@ -41,6 +41,7 @@ var (
 	_ contracts.BackgroundTaskStopper   = (*claudeSession)(nil)
 	_ contracts.PlanSyncableSession     = (*claudeSession)(nil)
 	_ contracts.ContextInventorySession = (*claudeSession)(nil)
+	_ contracts.RuntimeProcessInspector = (*claudeSession)(nil)
 )
 
 type claudePendingApproval struct {
@@ -259,6 +260,21 @@ func (s *claudeSession) PoolMetadata() contracts.HarnessPoolMetadata {
 		ExternalProc: true,
 		OSPID:        pid,
 	}
+}
+
+// RuntimeProcessInfo 实现 [contracts.RuntimeProcessInspector]，无阻塞返回独占 Claude Code 子进程的 PID 与 PGID（design/0101）。
+func (s *claudeSession) RuntimeProcessInfo() (int, int, bool) {
+	if s == nil {
+		return 0, 0, false
+	}
+	s.stateMu.Lock()
+	closed := s.closed || s.closing
+	proc := s.proc
+	s.stateMu.Unlock()
+	if closed || proc == nil || proc.Record.PID <= 0 {
+		return 0, 0, false
+	}
+	return proc.Record.PID, proc.Record.PGID, true
 }
 
 // ConfigOptions 实现 [contracts.ConfigOptionsSession]，返回当前 Claude 会话动态配置项的深拷贝。

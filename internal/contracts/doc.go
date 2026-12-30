@@ -7,9 +7,9 @@
 // design/0054、design/0056、design/0058、design/0061、design/0062、design/0063、design/0065、
 // design/0067、design/0068、design/0069、design/0071、design/0075、design/0077、design/0078、
 // design/0079、design/0080、design/0081、design/0082、design/0085、design/0087、design/0088、
-// design/0089、design/0090、design/0091、design/0092 与 design/0093 属于纯契约层，
+// design/0089、design/0090、design/0091、design/0092、design/0093 与 design/0101 属于纯契约层，
 // 位于所有内部实现包（storage、config、workspace、project、daemon、transport、plugin、artifact、
-// automation、browser、computer、usage、platformai、mcpbridge 与 harness）之下，不依赖任何具体运行时或持久化实现。
+// automation、browser、computer、usage、platformai、mcpbridge、monitor 与 harness）之下，不依赖任何具体运行时或持久化实现。
 // 各模块通过本包声明的接口与值对象协作，从而避免循环依赖并固定跨边界语义（同时承载 incidents/0008 等配置与并发边界防线）。
 //
 // # 核心类型与接口
@@ -46,7 +46,10 @@
 //     及 [SessionBackgroundSink]（design/0081）；
 //   - 浏览器与桌面控制：[BrowserControlService]、[BrowserCookieStore]（design/0061 / design/0090）及
 //     [ComputerBackend]、[ComputerTurnCredential]（design/0062）；
-//   - 用量台账与配额观测：[UsageLedgerRecord]、[UsageStore] 与 [QuotaObserver]（design/0056 / design/0066）。
+//   - 用量台账与配额观测：[UsageLedgerRecord]、[UsageStore] 与 [QuotaObserver]（design/0056 / design/0066）；
+//   - 原生只读任务管理器监控：[RuntimeMonitor]、[HarnessRuntimeSnapshotProvider]、[RuntimeProcessInspector]、
+//     [SessionPoolRuntimeInspector]、[ExternalProcessSnapshotProvider]、[SubsystemGoroutineCounter] 与
+//     [UnarchivedTopLevelSessionCounter]（design/0101）。
 //
 // # 典型用法
 //

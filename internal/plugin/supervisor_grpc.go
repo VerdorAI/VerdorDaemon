@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 )
 
@@ -301,6 +304,78 @@ func (s *GrpcSupervisor) UntrackBoardStatus(
 		return nil, err
 	}
 	return client.UntrackBoardStatus(callCtx, req)
+}
+
+// LiveProcessCount 返回当前处于存活状态的外部 gRPC 插件子进程数量（只读轻量统计，design/0101）。
+func (s *GrpcSupervisor) LiveProcessCount() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	procs := make([]*managedGrpcProcess, 0, len(s.procs))
+	for _, p := range s.procs {
+		if p != nil {
+			procs = append(procs, p)
+		}
+	}
+	s.mu.Unlock()
+
+	count := 0
+	for _, p := range procs {
+		p.mu.Lock()
+		if p.running && p.cmd != nil && p.cmd.Process != nil && p.cmd.Process.Pid > 0 {
+			count++
+		}
+		p.mu.Unlock()
+	}
+	return count
+}
+
+// SnapshotExternalProcesses 无锁外溢地返回全部存活外部 gRPC 插件子进程的只读 PID 与标签摘要（design/0101）。
+func (s *GrpcSupervisor) SnapshotExternalProcesses() []contracts.ExternalManagedProcessInfo {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	procs := make([]*managedGrpcProcess, 0, len(s.procs))
+	for _, p := range s.procs {
+		if p != nil {
+			procs = append(procs, p)
+		}
+	}
+	s.mu.Unlock()
+
+	out := make([]contracts.ExternalManagedProcessInfo, 0, len(procs))
+	for _, p := range procs {
+		p.mu.Lock()
+		if p.running && p.cmd != nil && p.cmd.Process != nil && p.cmd.Process.Pid > 0 {
+			label := p.pluginID
+			if p.manifest != nil && strings.TrimSpace(p.manifest.DisplayName) != "" {
+				label = strings.TrimSpace(p.manifest.DisplayName)
+			}
+			var startedMs int64
+			if !p.startedAt.IsZero() {
+				startedMs = p.startedAt.UnixMilli()
+			}
+			out = append(out, contracts.ExternalManagedProcessInfo{
+				PID:           p.cmd.Process.Pid,
+				PGID:          0,
+				Category:      corev1.ManagedProcessCategory_MANAGED_PROCESS_CATEGORY_PLUGIN,
+				Label:         label,
+				ProviderID:    p.pluginID,
+				StartedUnixMs: startedMs,
+				StateLabel:    "运行中",
+			})
+		}
+		p.mu.Unlock()
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ProviderID != out[j].ProviderID {
+			return out[i].ProviderID < out[j].ProviderID
+		}
+		return out[i].PID < out[j].PID
+	})
+	return out
 }
 
 // StopPlugin 优雅停止单个正在运行的插件子进程并吊销其回调令牌；未运行时静默返回。

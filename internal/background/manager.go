@@ -595,6 +595,42 @@ func (m *BackgroundManager) ListBackgroundTasks(ctx context.Context, req *corev1
 	return &corev1.ListBackgroundTasksResponse{Tasks: list}, nil
 }
 
+var _ contracts.SubsystemGoroutineCounter = (*BackgroundManager)(nil)
+
+// EstimatedGoroutineCount 实现 [contracts.SubsystemGoroutineCounter]，
+// 估算后台终端与日志观测子系统当前活跃协程数：每个运行中受管任务 2 协程（输出读环 + 退出等待）、
+// 加上活跃 WatchBackground 订阅流与异步滚存日志写盘器协程（design/0101）。
+func (m *BackgroundManager) EstimatedGoroutineCount() uint32 {
+	if m == nil {
+		return 0
+	}
+	m.mu.RLock()
+	tasks := make([]*managedTask, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		if t != nil {
+			tasks = append(tasks, t)
+		}
+	}
+	m.mu.RUnlock()
+
+	var count uint32
+	for _, t := range tasks {
+		t.mu.RLock()
+		if !t.isObserved && t.status == corev1.TaskStatus_TASK_STATUS_RUNNING {
+			count += 2
+		}
+		if len(t.subs) > 0 {
+			count += uint32(len(t.subs))
+		}
+		lw := t.logWriter
+		t.mu.RUnlock()
+		if lw != nil && !lw.isClosed() {
+			count++
+		}
+	}
+	return count
+}
+
 // RunningTaskCount 返回当前处于运行态（TASK_STATUS_RUNNING）且已晋升的受管后台任务总数（并发安全轻量统计）。
 func (m *BackgroundManager) RunningTaskCount() uint32 {
 	if m == nil {

@@ -70,6 +70,7 @@ type NodeServerConfig struct {
 	OnAccountAuthChanged func(ctx context.Context, providerID, accountID string) // 可选账号级登录/注销变更回调（design/0068，精确清理单账号配额缓存）
 	UpdateOps            DaemonUpdateOps                                         // 可选服务端构造期自更新运行选项
 	DirectController     DirectRuntimeController                                 // 可选直连 TLS 热启停与离线配对槽控制桥（design/0085）
+	RuntimeMonitor       contracts.RuntimeMonitor                                // 可选原生任务管理器只读运行时监控器（由 internal/app 注入，design/0101）
 }
 
 // NodeServer 实现 [corev1.NodeServiceServer]，对外提供握手自省、Harness 探测、直连凭据及受控生命周期更新服务。
@@ -94,6 +95,7 @@ type NodeServer struct {
 	onAccountAuthChanged func(ctx context.Context, providerID, accountID string)
 	updateOps            DaemonUpdateOps
 	directCtrl           DirectRuntimeController
+	runtimeMonitor       contracts.RuntimeMonitor
 
 	updating atomic.Bool // 进程级更新互斥标志，确保同一时刻最多执行一次 UpdateDaemon
 }
@@ -135,6 +137,7 @@ func NewNodeServer(cfg NodeServerConfig) *NodeServer {
 		onAccountAuthChanged: cfg.OnAccountAuthChanged,
 		updateOps:            cfg.UpdateOps,
 		directCtrl:           cfg.DirectController,
+		runtimeMonitor:       cfg.RuntimeMonitor,
 	}
 }
 

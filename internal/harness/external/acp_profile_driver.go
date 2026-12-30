@@ -249,6 +249,15 @@ func (d *ACPProfileDriver) ForceClosePooledProcess(ctx context.Context, processK
 	return d.muxPool().ForceClosePooledProcess(ctx, processKey)
 }
 
+// SnapshotLiveHarnessPools 实现 [contracts.HarnessRuntimeSnapshotProvider]，
+// 锁外导出当前精选或自定义 ACP 驱动共享连接池中的全部存活连接只读快照（design/0101）。
+func (d *ACPProfileDriver) SnapshotLiveHarnessPools() []contracts.PooledHarnessSnapshot {
+	if d == nil {
+		return nil
+	}
+	return d.muxPool().SnapshotPools(d.profile.DisplayName)
+}
+
 // RecordObservedAuthState 供认证协调器或握手过程回写最新观测到的认证态与方法清单。
 func (d *ACPProfileDriver) RecordObservedAuthState(state corev1.HarnessAuthState, methods []contracts.AuthMethodSpec, canLogout bool) {
 	if d == nil {
@@ -494,13 +503,14 @@ func (d *ACPProfileDriver) PurgeExternalSession(ctx context.Context, target cont
 // ==============================
 
 var (
-	_ harness.Driver                  = (*ACPProfileDriver)(nil)
-	_ harness.ProviderIDDriver        = (*ACPProfileDriver)(nil)
-	_ harness.CatalogOrderDriver      = (*ACPProfileDriver)(nil)
-	_ harness.WarmupDriver            = (*ACPProfileDriver)(nil)
-	_ harness.PoolInvalidatableDriver = (*ACPProfileDriver)(nil)
-	_ harness.PoolStatsDriver         = (*ACPProfileDriver)(nil)
-	_ contracts.HarnessStoragePurger  = (*ACPProfileDriver)(nil)
+	_ harness.Driver                           = (*ACPProfileDriver)(nil)
+	_ harness.ProviderIDDriver                 = (*ACPProfileDriver)(nil)
+	_ harness.CatalogOrderDriver               = (*ACPProfileDriver)(nil)
+	_ harness.WarmupDriver                     = (*ACPProfileDriver)(nil)
+	_ harness.PoolInvalidatableDriver          = (*ACPProfileDriver)(nil)
+	_ harness.PoolStatsDriver                  = (*ACPProfileDriver)(nil)
+	_ contracts.HarnessStoragePurger           = (*ACPProfileDriver)(nil)
+	_ contracts.HarnessRuntimeSnapshotProvider = (*ACPProfileDriver)(nil)
 )
 
 type resolvedACPLaunchTarget struct {

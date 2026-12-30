@@ -1426,6 +1426,174 @@ func (p *acpMuxPool) Close(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// SnapshotPools 无锁外溢地拷贝并返回当前 ACP 复用池中所有存活连接的轻量只读快照（design/0101）。
+// 仅在短锁内复制内存字段，绝不执行系统调用。
+func (p *acpMuxPool) SnapshotPools(displayNameFallback string) []contracts.PooledHarnessSnapshot {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	if p.closed {
+		p.mu.RUnlock()
+		return nil
+	}
+	softMax := p.softMaxFDs
+	if softMax <= 0 {
+		softMax = defaultACPPoolSoftMaxFDs
+	}
+	seen := make(map[*acpMuxConnection]struct{})
+	conns := make([]*acpMuxConnection, 0, len(p.buckets)+len(p.drainingConns))
+	for _, bucket := range p.buckets {
+		if bucket == nil {
+			continue
+		}
+		for _, conn := range bucket.conns {
+			if conn != nil {
+				if _, dup := seen[conn]; !dup {
+					seen[conn] = struct{}{}
+					conns = append(conns, conn)
+				}
+			}
+		}
+	}
+	for conn := range p.drainingConns {
+		if conn != nil {
+			if _, dup := seen[conn]; !dup {
+				seen[conn] = struct{}{}
+				conns = append(conns, conn)
+			}
+		}
+	}
+	p.mu.RUnlock()
+
+	out := make([]contracts.PooledHarnessSnapshot, 0, len(conns))
+	for _, conn := range conns {
+		if snap, ok := conn.runtimeSnapshot(softMax, displayNameFallback); ok {
+			out = append(out, snap)
+		}
+	}
+	return out
+}
+
+func (c *acpMuxConnection) runtimeSnapshot(softMaxFDs int, displayNameFallback string) (contracts.PooledHarnessSnapshot, bool) {
+	if c == nil {
+		return contracts.PooledHarnessSnapshot{}, false
+	}
+	pid := c.processPID()
+	pgid := 0
+	if c.proc != nil {
+		pgid = c.proc.Record.PGID
+	}
+	if pid <= 0 {
+		return contracts.PooledHarnessSnapshot{}, false
+	}
+
+	c.mu.RLock()
+	if c.exited || c.closed || c.closing {
+		c.mu.RUnlock()
+		return contracts.PooledHarnessSnapshot{}, false
+	}
+	draining := c.draining
+	reserved := c.reservedSlots
+	emptySince := c.emptySince
+	opened := c.openedSessions
+	boundIDs := make([]string, 0, len(c.sessions))
+	seenSID := make(map[string]struct{}, len(c.sessions))
+	for _, sess := range c.sessions {
+		if sess == nil {
+			continue
+		}
+		sid := strings.TrimSpace(sess.sessionID)
+		if sid == "" {
+			continue
+		}
+		if _, dup := seenSID[sid]; !dup {
+			seenSID[sid] = struct{}{}
+			boundIDs = append(boundIDs, sid)
+		}
+	}
+	c.mu.RUnlock()
+
+	sort.Strings(boundIDs)
+
+	lifecycle := corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_IDLE
+	if draining {
+		lifecycle = corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_DRAINING
+	} else if len(boundIDs) > 0 || reserved > 0 {
+		lifecycle = corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_ACTIVE
+	}
+
+	var idleSinceMs int64
+	if lifecycle == corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_IDLE && !emptySince.IsZero() {
+		idleSinceMs = emptySince.UnixMilli()
+	}
+	var startedMs int64
+	if !c.createdAt.IsZero() {
+		startedMs = c.createdAt.UnixMilli()
+	}
+	var cumulative uint32
+	if opened > 0 {
+		cumulative = uint32(opened)
+	}
+
+	providerID := contracts.ResolveEffectiveProviderID(c.key.ProviderID, c.key.HarnessKind)
+	displayName := strings.TrimSpace(displayNameFallback)
+	if displayName == "" {
+		displayName = providerID
+	}
+	accountLabel := contracts.NormalizeAccountID(c.key.AccountID)
+	if accountLabel == contracts.DefaultHarnessAccountID {
+		accountLabel = contracts.DefaultHarnessAccountLabel
+	}
+
+	return contracts.PooledHarnessSnapshot{
+		InstanceID:          fmt.Sprintf("acp-pool:%s:%d", providerID, pid),
+		HarnessKind:         c.key.HarnessKind,
+		ProviderID:          providerID,
+		DisplayName:         displayName,
+		AccountLabel:        accountLabel,
+		Lifecycle:           lifecycle,
+		PID:                 pid,
+		PGID:                pgid,
+		SoftMaxFDs:          int32(softMaxFDs),
+		BucketScopeLabel:    formatACPBucketScopeLabel(c.key),
+		StartedUnixMs:       startedMs,
+		IdleSinceUnixMs:     idleSinceMs,
+		CumulativeSessions:  cumulative,
+		BoundSessionIDs:     boundIDs,
+		EstimatedGoroutines: 4,
+	}, true
+}
+
+func formatACPBucketScopeLabel(key ACPBucketKey) string {
+	parts := make([]string, 0, 4)
+	if scope := strings.TrimSpace(key.WorkspaceScope); scope != "" {
+		if wsPath, ok := strings.CutPrefix(scope, "ws:"); ok {
+			base := filepath.Base(strings.TrimSpace(wsPath))
+			if base != "" && base != "." && base != string(filepath.Separator) {
+				parts = append(parts, "ws:"+base)
+			}
+		} else if projID, ok := strings.CutPrefix(scope, "project:"); ok {
+			if trimmed := strings.TrimSpace(projID); trimmed != "" {
+				parts = append(parts, "project:"+trimmed)
+			}
+		}
+	}
+	if iso := strings.TrimSpace(key.IsolationMode); iso != "" {
+		parts = append(parts, iso)
+	}
+	if key.AutoApprove {
+		parts = append(parts, "auto_approve")
+	}
+	if key.Sandbox {
+		parts = append(parts, "sandbox")
+	}
+	if len(parts) == 0 {
+		return "shared_pool"
+	}
+	return strings.Join(parts, " · ")
+}
+
 func (p *acpMuxPool) removeConnection(conn *acpMuxConnection) {
 	if conn == nil {
 		return

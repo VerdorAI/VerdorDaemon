@@ -22,9 +22,11 @@ import (
 )
 
 var (
-	_ preview.PluginLinkCardResolver = (*Broker)(nil)
-	_ contracts.PluginToolRuntime    = (*Broker)(nil)
-	_ contracts.PluginToolRichRuntime = (*Broker)(nil)
+	_ preview.PluginLinkCardResolver            = (*Broker)(nil)
+	_ contracts.PluginToolRuntime               = (*Broker)(nil)
+	_ contracts.PluginToolRichRuntime           = (*Broker)(nil)
+	_ contracts.ExternalProcessSnapshotProvider = (*Broker)(nil)
+	_ contracts.SubsystemGoroutineCounter       = (*Broker)(nil)
 )
 
 // ==============================
@@ -546,6 +548,40 @@ func (b *Broker) RegisterBuiltin(entry BuiltinPluginEntry) error {
 	b.builtins[cp.Manifest.ID] = &cp
 	b.mu.Unlock()
 	return nil
+}
+
+// SnapshotExternalProcesses 实现 [contracts.ExternalProcessSnapshotProvider]，
+// 导出全部存活外部 gRPC 插件子进程的只读 PID 列表（design/0101）。
+func (b *Broker) SnapshotExternalProcesses() []contracts.ExternalManagedProcessInfo {
+	if b == nil || b.grpcSup == nil {
+		return nil
+	}
+	return b.grpcSup.SnapshotExternalProcesses()
+}
+
+// EstimatedGoroutineCount 实现 [contracts.SubsystemGoroutineCounter]，
+// 估算插件子系统当前持有的活跃协程数：每个存活 gRPC 插件 3 协程（stderr + stdout + watchExit），
+// 叠加监督器回收循环、事件路由器邮箱派发协程与回调中心服务协程（design/0101）。
+func (b *Broker) EstimatedGoroutineCount() uint32 {
+	if b == nil {
+		return 0
+	}
+	var count uint32
+	if b.grpcSup != nil {
+		count++ // reapIdleLoop
+		if n := b.grpcSup.LiveProcessCount(); n > 0 {
+			count += uint32(n) * 3
+		}
+	}
+	if b.eventRouter != nil {
+		if n := b.eventRouter.ActiveMailboxCount(); n > 0 {
+			count += uint32(n)
+		}
+	}
+	if b.callback != nil && b.callback.IsRunning() {
+		count++
+	}
+	return count
 }
 
 // Close 幂等关闭所有运行中的内置插件钩子、外部 gRPC 插件子进程、WASM 编译/实例缓存以及本地回调中心，

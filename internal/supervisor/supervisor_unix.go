@@ -104,3 +104,9 @@ func readProcessStartMarker(pid int) string {
 func attachProcessToJob(_ int) (platformJobHandle, error) {
 	return nil, nil
 }
+
+// GroupProcessIDs 查询受管进程所在平台进程组的全部成员 PID。
+// 在 Unix 平台上返回 (nil, false)，由调用方直接通过系统进程组接口（如 Darwin kern.proc.pgrp 或 Linux /proc）查询（design/0101）。
+func (s *ProcessSupervisor) GroupProcessIDs(_, _ int) ([]int, bool) {
+	return nil, false
+}

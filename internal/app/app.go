@@ -29,6 +29,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/external"
 	"github.com/VerdorAI/VerdorDaemon/internal/mcpbridge"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/monitor"
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin"
@@ -1607,6 +1608,48 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if r.automationSvc != nil {
 		automationFacade = r.automationSvc
 	}
+
+	var harnessSnapProvider contracts.HarnessRuntimeSnapshotProvider
+	if prov, ok := r.deps.Harnesses.(contracts.HarnessRuntimeSnapshotProvider); ok {
+		harnessSnapProvider = prov
+	}
+	var extProcProviders []contracts.ExternalProcessSnapshotProvider
+	var pluginMCPCounters []contracts.SubsystemGoroutineCounter
+	if r.pluginBroker != nil {
+		extProcProviders = append(extProcProviders, r.pluginBroker)
+		pluginMCPCounters = append(pluginMCPCounters, r.pluginBroker)
+	}
+	if r.externalMCPPool != nil {
+		extProcProviders = append(extProcProviders, r.externalMCPPool)
+		pluginMCPCounters = append(pluginMCPCounters, r.externalMCPPool)
+	}
+	if mcpCounter, ok := r.mcpBridge.(contracts.SubsystemGoroutineCounter); ok && mcpCounter != nil {
+		pluginMCPCounters = append(pluginMCPCounters, mcpCounter)
+	}
+	var watcherCounters []contracts.SubsystemGoroutineCounter
+	if r.automationSvc != nil {
+		watcherCounters = append(watcherCounters, r.automationSvc)
+	}
+	if r.gitTrigger != nil {
+		watcherCounters = append(watcherCounters, r.gitTrigger)
+	}
+	if wsCounter, ok := r.deps.Workspace.(contracts.SubsystemGoroutineCounter); ok && wsCounter != nil {
+		watcherCounters = append(watcherCounters, wsCounter)
+	}
+	runtimeMonitor := monitor.NewSampler(monitor.SamplerConfig{
+		DaemonVersion:        r.deps.DaemonVersion,
+		DaemonEpoch:          r.daemonEpoch,
+		StartedAt:            time.Now(),
+		Supervisor:           r.supervisor,
+		Harnesses:            harnessSnapProvider,
+		SessionPool:          r.corePool,
+		Background:           r.background,
+		RunningTaskCounter:   r.background.RunningTaskCount,
+		ExternalProcesses:    extProcProviders,
+		PluginAndMCPCounters: pluginMCPCounters,
+		WatcherCounters:      watcherCounters,
+	})
+
 	svcs := transport.Services{
 		Node: daemon.NewNodeServer(daemon.NodeServerConfig{
 			Config:               r.deps.Config,
@@ -1625,6 +1668,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			RestartFunc:          r.restartSelf,
 			UpdateOps:            r.deps.UpdateOps,
 			DirectController:     r.directCtrl,
+			RuntimeMonitor:       runtimeMonitor,
 		}),
 		Notice:     daemon.NewNoticeServer(r.noticeBus),
 		Callback:   daemon.NewCallbackServer(r.callbackBus),

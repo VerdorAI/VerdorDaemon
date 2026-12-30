@@ -218,6 +218,17 @@ func (h *HostCallbackHub) SetNetworkProxy(mgr *netproxy.Manager) {
 	h.mu.Unlock()
 }
 
+// IsRunning 返回当前回调中心是否已启动本地 gRPC 监听服务（只读轻量检查，design/0101）。
+func (h *HostCallbackHub) IsRunning() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.RLock()
+	running := h.endpoint != ""
+	h.mu.RUnlock()
+	return running
+}
+
 // Start 在 socketDir 中绑定本地 Unix 域套接字并启动 HostCallbackService；
 // 若已启动则幂等返回既有 endpoint。
 func (h *HostCallbackHub) Start(socketDir string) (string, error) {

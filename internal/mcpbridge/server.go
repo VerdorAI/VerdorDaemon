@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -22,6 +23,7 @@ var (
 	_ contracts.MCPTurnTokenIssuer            = (*Server)(nil)
 	_ contracts.MCPTokenAuthenticator         = (*Server)(nil)
 	_ contracts.SessionToolInventoryInspector = (*Server)(nil)
+	_ contracts.SubsystemGoroutineCounter     = (*Server)(nil)
 )
 
 // ==============================
@@ -57,14 +59,15 @@ type Server struct {
 	shimCommand   string
 	tokens        *tokenStore
 
-	mu          sync.RWMutex
-	toolFilter  contracts.MCPToolFilterFunc
-	endpointURL string
-	listener    net.Listener
-	httpServer  *http.Server
-	closingCh   chan struct{}
-	started     bool
-	closed      bool
+	mu               sync.RWMutex
+	toolFilter       contracts.MCPToolFilterFunc
+	endpointURL      string
+	listener         net.Listener
+	httpServer       *http.Server
+	closingCh        chan struct{}
+	started          bool
+	closed           bool
+	activeSSEStreams atomic.Int32
 }
 
 // NewServer 构造未启动的 Loopback MCP 网关实例。
@@ -399,7 +402,29 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// EstimatedGoroutineCount 实现 [contracts.SubsystemGoroutineCounter]，
+// 统计本机 Loopback MCP 网关的监听协程与当前活跃 SSE 长连接协程数（design/0101）。
+func (s *Server) EstimatedGoroutineCount() uint32 {
+	if s == nil {
+		return 0
+	}
+	s.mu.RLock()
+	running := s.started && !s.closed
+	s.mu.RUnlock()
+	var count uint32
+	if running {
+		count++
+	}
+	if active := s.activeSSEStreams.Load(); active > 0 {
+		count += uint32(active)
+	}
+	return count
+}
+
 func (s *Server) handleSSEStream(w http.ResponseWriter, r *http.Request) {
+	s.activeSSEStreams.Add(1)
+	defer s.activeSSEStreams.Add(-1)
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")

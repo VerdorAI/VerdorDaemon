@@ -39,6 +39,7 @@ var (
 	_ contracts.PlanSyncableSession           = (*acpSession)(nil)
 	_ contracts.PostCompactReminderSession    = (*acpSession)(nil)
 	_ contracts.ContextInventorySession       = (*acpSession)(nil)
+	_ contracts.RuntimeProcessInspector       = (*acpSession)(nil)
 )
 
 type trackedToolCall struct {
@@ -288,6 +289,21 @@ func (s *acpSession) PoolMetadata() contracts.HarnessPoolMetadata {
 		ExternalProc: true,
 		OSPID:        pid,
 	}
+}
+
+// RuntimeProcessInfo 实现 [contracts.RuntimeProcessInspector]，仅在 1:1 独占模式且子进程存活时返回其 PID 与 PGID（design/0101）。
+// 共享连接池模式由 [acpMuxPool.SnapshotPools] 统一导出，避免两源 Join 重复归属。
+func (s *acpSession) RuntimeProcessInfo() (int, int, bool) {
+	if s == nil || s.pooled || s.proc == nil || s.proc.Record.PID <= 0 {
+		return 0, 0, false
+	}
+	s.mu.Lock()
+	dead := s.closed || s.closing || s.exited
+	s.mu.Unlock()
+	if dead {
+		return 0, 0, false
+	}
+	return s.proc.Record.PID, s.proc.Record.PGID, true
 }
 
 func (s *acpSession) hasAnyAvailableModes() bool {

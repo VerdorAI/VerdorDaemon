@@ -226,6 +226,7 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 	if err := store.UnarchiveSession(ctx, id); err != nil {
 		return nil, mapDomainError(err)
 	}
+	p.invalidateUnarchivedTopLevelCount()
 	for projectID := range projects {
 		p.noticeBus.PublishProjectTopologyChanged(projectID, "unarchived", "", "", "", "", "")
 	}

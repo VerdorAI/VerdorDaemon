@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
@@ -19,8 +20,10 @@ import (
 
 // 编译期接口一致性断言。
 var (
-	_ contracts.MCPToolProvider = (*ExternalMCPPool)(nil)
-	_ contracts.MCPToolExecutor = (*ExternalMCPPool)(nil)
+	_ contracts.MCPToolProvider                 = (*ExternalMCPPool)(nil)
+	_ contracts.MCPToolExecutor                 = (*ExternalMCPPool)(nil)
+	_ contracts.ExternalProcessSnapshotProvider = (*ExternalMCPPool)(nil)
+	_ contracts.SubsystemGoroutineCounter       = (*ExternalMCPPool)(nil)
 )
 
 // ==============================
@@ -261,6 +264,69 @@ func (p *ExternalMCPPool) ActiveClientCount() int {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return len(p.clients)
+}
+
+// SnapshotExternalProcesses 实现 [contracts.ExternalProcessSnapshotProvider]，
+// 导出当前池内所有存活的外部 stdio MCP 子进程只读快照（design/0101）。
+func (p *ExternalMCPPool) SnapshotExternalProcesses() []contracts.ExternalManagedProcessInfo {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	out := make([]contracts.ExternalManagedProcessInfo, 0, len(p.clients))
+	for _, entry := range p.clients {
+		if entry == nil || entry.client == nil {
+			continue
+		}
+		stdioCli, ok := entry.client.(*stdioMCPClient)
+		if !ok {
+			continue
+		}
+		pid, startedMs, live := stdioCli.processInfo()
+		if !live {
+			continue
+		}
+		out = append(out, contracts.ExternalManagedProcessInfo{
+			PID:           pid,
+			PGID:          0,
+			Category:      corev1.ManagedProcessCategory_MANAGED_PROCESS_CATEGORY_EXTERNAL_MCP,
+			Label:         entry.serverID,
+			ProviderID:    entry.serverID,
+			StartedUnixMs: startedMs,
+			StateLabel:    "运行中",
+		})
+	}
+	p.mu.RUnlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ProviderID != out[j].ProviderID {
+			return out[i].ProviderID < out[j].ProviderID
+		}
+		return out[i].PID < out[j].PID
+	})
+	return out
+}
+
+// EstimatedGoroutineCount 实现 [contracts.SubsystemGoroutineCounter]，
+// 按每个存活 stdio MCP 子进程 2 协程（readLoop + cmd.Wait）返回估算活跃协程数（design/0101）。
+func (p *ExternalMCPPool) EstimatedGoroutineCount() uint32 {
+	if p == nil {
+		return 0
+	}
+	p.mu.RLock()
+	var count uint32
+	for _, entry := range p.clients {
+		if entry == nil || entry.client == nil {
+			continue
+		}
+		if stdioCli, ok := entry.client.(*stdioMCPClient); ok {
+			if _, _, live := stdioCli.processInfo(); live {
+				count += 2
+			}
+		}
+	}
+	p.mu.RUnlock()
+	return count
 }
 
 // RefreshConfigs 按最新外部 MCP 配置列表增量更新池状态：

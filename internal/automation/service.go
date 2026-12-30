@@ -51,6 +51,7 @@ type Service struct {
 var (
 	_ contracts.AutomationService             = (*Service)(nil)
 	_ contracts.AutomationSessionTurnObserver = (*Service)(nil)
+	_ contracts.SubsystemGoroutineCounter     = (*Service)(nil)
 )
 
 // NewService 组装自动化业务服务、持久化认领源与运行执行器。
@@ -133,6 +134,19 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	}
 	svc.source = src
 	return svc, nil
+}
+
+// EstimatedGoroutineCount 实现 [contracts.SubsystemGoroutineCounter]，
+// 估算自动化子系统的常驻周期调度 Worker 协程（1）加上当前在途执行协程数（design/0101）。
+func (s *Service) EstimatedGoroutineCount() uint32 {
+	if s == nil {
+		return 0
+	}
+	count := uint32(1)
+	if s.executor != nil {
+		count += s.executor.InFlightCount()
+	}
+	return count
 }
 
 // Wakeup 返回供调度 Worker 与外部事件源共用的非阻塞合并唤醒器。

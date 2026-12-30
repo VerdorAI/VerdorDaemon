@@ -209,6 +209,10 @@ type DaemonCorePool struct {
 	subWaitSeq            uint64                              // 单调递增的等待者订阅 ID
 	newSessQuotaMu        sync.Mutex                          // 保护 create_new_session 单父单轮创建上限计数器
 	newSessTurnQuota      map[string]int                      // key = parentSessionID + "\x00" + activeTurnID -> 本轮已创建独立新会话数
+	unarchivedCountMu     sync.Mutex                          // 保护未归档顶层会话总数 5s 内存短缓存（design/0101）
+	unarchivedCount       uint32                              // 最近一次查得的未归档顶层会话总数
+	unarchivedCountValid  bool                                // 缓存是否有效（建会/删除/归档/取消归档时立即失效）
+	unarchivedCountAt     time.Time                           // 最近一次查库刷新时间
 }
 
 type openingSessionContext struct {

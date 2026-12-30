@@ -88,6 +88,15 @@ func (d *ACPDriver) ForceClosePooledProcess(ctx context.Context, processKey stri
 	return d.muxPool().ForceClosePooledProcess(ctx, processKey)
 }
 
+// SnapshotLiveHarnessPools 实现 [contracts.HarnessRuntimeSnapshotProvider]，
+// 锁外导出通用 ACP 驱动共享连接池中的全部存活连接只读快照（design/0101）。
+func (d *ACPDriver) SnapshotLiveHarnessPools() []contracts.PooledHarnessSnapshot {
+	if d == nil {
+		return nil
+	}
+	return d.muxPool().SnapshotPools("ACP")
+}
+
 // Kind 返回 [corev1.HarnessKind_HARNESS_KIND_ACP]。
 func (d *ACPDriver) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_ACP
@@ -155,11 +164,12 @@ func (d *ACPDriver) Open(
 // ==============================
 
 var (
-	_ harness.Driver                  = (*ACPDriver)(nil)
-	_ harness.PoolInvalidatableDriver = (*ACPDriver)(nil)
-	_ harness.PoolStatsDriver         = (*ACPDriver)(nil)
-	_ harness.PoolHealthDriver        = (*ACPDriver)(nil)
-	_ contracts.HarnessStoragePurger  = (*ACPDriver)(nil)
+	_ harness.Driver                           = (*ACPDriver)(nil)
+	_ harness.PoolInvalidatableDriver          = (*ACPDriver)(nil)
+	_ harness.PoolStatsDriver                  = (*ACPDriver)(nil)
+	_ harness.PoolHealthDriver                 = (*ACPDriver)(nil)
+	_ contracts.HarnessStoragePurger           = (*ACPDriver)(nil)
+	_ contracts.HarnessRuntimeSnapshotProvider = (*ACPDriver)(nil)
 )
 
 type acpDriverLaunchPlan struct {

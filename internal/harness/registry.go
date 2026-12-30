@@ -315,7 +315,26 @@ func (r *Registry) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Du
 	return totalEvicted
 }
 
-var _ contracts.HarnessPoolHealthGovernor = (*Registry)(nil)
+var (
+	_ contracts.HarnessPoolHealthGovernor      = (*Registry)(nil)
+	_ contracts.HarnessRuntimeSnapshotProvider = (*Registry)(nil)
+)
+
+// SnapshotLiveHarnessPools 实现 [contracts.HarnessRuntimeSnapshotProvider]，
+// 锁外遍历全部已注册驱动并聚合导出当前存活的池化外部智能体连接只读快照（design/0101）。
+func (r *Registry) SnapshotLiveHarnessPools() []contracts.PooledHarnessSnapshot {
+	if r == nil {
+		return nil
+	}
+	drivers := r.snapshotDriversSorted()
+	var out []contracts.PooledHarnessSnapshot
+	for _, drv := range drivers {
+		if prov, ok := drv.(contracts.HarnessRuntimeSnapshotProvider); ok {
+			out = append(out, prov.SnapshotLiveHarnessPools()...)
+		}
+	}
+	return out
+}
 
 // InspectAndReclaimPooledFDs 巡检所有实现 [PoolHealthDriver] 的外部共享进程文件描述符水位，
 // 触发超标连接退场与空置进程即时回收，并汇总仍存活的高水位进程快照。

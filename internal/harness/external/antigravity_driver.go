@@ -132,6 +132,15 @@ func (d *AntigravityDriver) ForceClosePooledProcess(ctx context.Context, process
 	return d.muxPool().ForceClosePooledProcess(ctx, processKey)
 }
 
+// SnapshotLiveHarnessPools 实现 [contracts.HarnessRuntimeSnapshotProvider]，
+// 锁外导出 Antigravity ACP 共享连接池中的全部存活连接只读快照（design/0101）。
+func (d *AntigravityDriver) SnapshotLiveHarnessPools() []contracts.PooledHarnessSnapshot {
+	if d == nil {
+		return nil
+	}
+	return d.muxPool().SnapshotPools("Google Antigravity")
+}
+
 // Kind 返回 [corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY]。
 func (d *AntigravityDriver) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY
@@ -365,14 +374,15 @@ const (
 )
 
 var (
-	_ harness.Driver                         = (*AntigravityDriver)(nil)
-	_ harness.PoolInvalidatableDriver        = (*AntigravityDriver)(nil)
-	_ harness.AccountPoolInvalidatableDriver = (*AntigravityDriver)(nil)
-	_ harness.AccountWarmupDriver            = (*AntigravityDriver)(nil)
-	_ harness.AccountQuotaProbeDriver        = (*AntigravityDriver)(nil)
-	_ harness.PoolStatsDriver                = (*AntigravityDriver)(nil)
-	_ harness.PoolHealthDriver        = (*AntigravityDriver)(nil)
-	_ contracts.HarnessStoragePurger  = (*AntigravityDriver)(nil)
+	_ harness.Driver                           = (*AntigravityDriver)(nil)
+	_ harness.PoolInvalidatableDriver          = (*AntigravityDriver)(nil)
+	_ harness.AccountPoolInvalidatableDriver   = (*AntigravityDriver)(nil)
+	_ harness.AccountWarmupDriver              = (*AntigravityDriver)(nil)
+	_ harness.AccountQuotaProbeDriver          = (*AntigravityDriver)(nil)
+	_ harness.PoolStatsDriver                  = (*AntigravityDriver)(nil)
+	_ harness.PoolHealthDriver                 = (*AntigravityDriver)(nil)
+	_ contracts.HarnessStoragePurger           = (*AntigravityDriver)(nil)
+	_ contracts.HarnessRuntimeSnapshotProvider = (*AntigravityDriver)(nil)
 )
 
 func (d *AntigravityDriver) muxPool() *acpMuxPool {

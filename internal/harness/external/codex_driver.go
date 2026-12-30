@@ -163,6 +163,17 @@ func (d *CodexDriver) ForceClosePooledProcess(ctx context.Context, processKey st
 	return d.muxPool().ForceCloseProcess(ctx, processKey)
 }
 
+// SnapshotLiveHarnessPools 实现 [contracts.HarnessRuntimeSnapshotProvider]，
+// 锁外导出当前 Codex 复用连接池中全部存活连接的只读快照（design/0101）。
+func (d *CodexDriver) SnapshotLiveHarnessPools() []contracts.PooledHarnessSnapshot {
+	if d == nil {
+		return nil
+	}
+	return d.muxPool().SnapshotPools()
+}
+
+var _ contracts.HarnessRuntimeSnapshotProvider = (*CodexDriver)(nil)
+
 // Probe 定位本机 `codex` 二进制，探测版本号与 `app-server` 能力并返回完整 [corev1.HarnessInfo]。
 func (d *CodexDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
 	meta := d.CatalogMetadata()
