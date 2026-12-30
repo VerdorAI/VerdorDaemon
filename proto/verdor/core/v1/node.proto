@@ -98,6 +98,8 @@ message WarmupHarnessResponse {
   string provider_id = 7;
   repeated HarnessAuthMethod auth_methods = 8;
   string account_id = 9;
+  // Runtime capabilities observed during warmup handshake (e.g. prompt_image_capability, BUG 0206).
+  HarnessCapabilities capabilities = 10;
 }
 
 message StartHarnessAuthRequest {

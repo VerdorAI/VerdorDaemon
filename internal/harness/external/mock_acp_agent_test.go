@@ -116,6 +116,9 @@ func (a *mockACPAgent) Initialize(_ context.Context, req acp.InitializeRequest) 
 			McpCapabilities: acp.McpCapabilities{
 				Http: httpMCP,
 			},
+			PromptCapabilities: acp.PromptCapabilities{
+				Image: os.Getenv("VERDOR_MOCK_ACP_PROMPT_IMAGE") == "1",
+			},
 			SessionCapabilities: acp.SessionCapabilities{
 				Resume:                &acp.SessionResumeCapabilities{},
 				Close:                 &acp.SessionCloseCapabilities{},

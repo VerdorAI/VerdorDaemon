@@ -764,6 +764,7 @@ type capabilitiesJSON struct {
 	SupportsCrossProviderContinuation bool  `json:"supports_cross_provider_continuation,omitempty"` // 允许作为跨渠道接续目标（design/0050）
 	SupportsNativeModelSwitch         bool  `json:"supports_native_model_switch,omitempty"`         // 支持同渠道同接收方保留上下文热切模型（design/0050）
 	SteerCapability                   int32 `json:"steer_capability,omitempty"`                     // 4 级运行中同轮插入能力分级（BUG 0096 / design/0054）
+	PromptImageCapability             int32 `json:"prompt_image_capability,omitempty"`              // 3 态内联图片 Prompt 块能力（BUG 0206）
 }
 
 func querySessionRow(ctx context.Context, q queryRower, sessionID string) (*contracts.SessionRecord, error) {
@@ -910,6 +911,7 @@ func marshalCapabilities(caps *corev1.HarnessCapabilities) (string, error) {
 		SupportsCrossProviderContinuation: caps.GetSupportsCrossProviderContinuation(),
 		SupportsNativeModelSwitch:         caps.GetSupportsNativeModelSwitch(),
 		SteerCapability:                   int32(caps.GetSteerCapability()),
+		PromptImageCapability:             int32(caps.GetPromptImageCapability()),
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal harness capabilities: %w", err)
@@ -949,6 +951,7 @@ func unmarshalCapabilities(raw string) (*corev1.HarnessCapabilities, error) {
 		SupportsCrossProviderContinuation: c.SupportsCrossProviderContinuation,
 		SupportsNativeModelSwitch:         c.SupportsNativeModelSwitch,
 		SteerCapability:                   steerCap,
+		PromptImageCapability:             corev1.PromptImageCapability(c.PromptImageCapability),
 	}, nil
 }
 

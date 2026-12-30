@@ -552,6 +552,7 @@ func claudeCapabilities(supportsSkillIso, supportsMCPOverride bool) *corev1.Harn
 		UsesCoreModelCatalog:              false,
 		SupportsCrossProviderContinuation: false,
 		SupportsNativeModelSwitch:         true,
+		PromptImageCapability:             corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_SUPPORTED,
 	}
 }
 

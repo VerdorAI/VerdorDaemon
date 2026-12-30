@@ -65,10 +65,11 @@ func (d *AntigravityDriver) WarmupAccount(
 	switch protoName {
 	case antigravityProtocolStreamJSON:
 		return &contracts.WarmupResult{
-			HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
-			ProviderID:  "antigravity",
-			AccountID:   accountID,
-			Ready:       true,
+			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			ProviderID:   "antigravity",
+			AccountID:    accountID,
+			Ready:        true,
+			Capabilities: antigravityCapabilities(antigravityProtocolStreamJSON),
 		}, nil
 	case antigravityProtocolACP:
 	default:
@@ -252,6 +253,7 @@ func (d *PiDriver) WarmupAccount(
 		AccountID:     accountID,
 		Ready:         true,
 		ConfigOptions: configOpts,
+		Capabilities:  sess.Capabilities(),
 	}, nil
 }
 
@@ -285,7 +287,7 @@ func warmupACPWithPool(
 	deps harness.DriverDeps,
 ) (*contracts.WarmupResult, error) {
 	if !plan.forceDedicated && pool != nil {
-		configOpts, fallback, err := pool.WarmupViaPool(ctx, plan.acquireReq, tmpDir)
+		configOpts, observedCaps, fallback, err := pool.WarmupViaPool(ctx, plan.acquireReq, tmpDir)
 		if err != nil {
 			return classifyWarmupOpenError(kind, err), nil
 		}
@@ -294,6 +296,7 @@ func warmupACPWithPool(
 				HarnessKind:   kind,
 				Ready:         true,
 				ConfigOptions: configOpts,
+				Capabilities:  observedCaps,
 			}, nil
 		}
 	}
@@ -319,6 +322,7 @@ func warmupACPWithPool(
 		HarnessKind:   kind,
 		Ready:         true,
 		ConfigOptions: configOpts,
+		Capabilities:  sess.Capabilities(),
 	}, nil
 }
 

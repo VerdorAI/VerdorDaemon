@@ -1165,6 +1165,10 @@ func isACPImageUnsupportedError(err error) bool {
 		"inline image prompts were not advertised",
 		"image prompt blocks are not enabled",
 		"image input is not supported",
+		"does not support image input",
+		"no endpoints found that support image input",
+		"image_url is not supported",
+		"does not support vision",
 		"image prompts are not supported",
 		"image mimetype must be",
 	} {

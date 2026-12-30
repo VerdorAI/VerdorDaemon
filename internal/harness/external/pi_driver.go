@@ -453,6 +453,7 @@ func piCapabilitiesForRuntime(supportsSkillIsolation, supportsMCPOverride, suppo
 		SupportsConversationRollback:      true,
 		SupportsCrossProviderContinuation: true,
 		SupportsNativeModelSwitch:         true,
+		PromptImageCapability:             corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_SUPPORTED,
 	}
 }
 

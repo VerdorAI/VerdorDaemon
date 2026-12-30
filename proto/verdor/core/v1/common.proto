@@ -31,8 +31,16 @@ enum SteerCapability {
   STEER_CAPABILITY_NATIVE_STEER = 4;
 }
 
+// PromptImageCapability declares honest runtime support for inline image prompt blocks (BUG 0206).
+enum PromptImageCapability {
+  PROMPT_IMAGE_CAPABILITY_UNSPECIFIED = 0;
+  PROMPT_IMAGE_CAPABILITY_SUPPORTED = 1;
+  PROMPT_IMAGE_CAPABILITY_UNSUPPORTED = 2;
+}
+
 // HarnessCapabilities declares honest runtime capabilities of a harness.
 message HarnessCapabilities {
+  reserved 14, 15;
   bool supports_steer = 1;
   bool supports_follow_up = 2;
   bool supports_approval_rewrite = 3;
@@ -55,6 +63,9 @@ message HarnessCapabilities {
   bool supports_native_model_switch = 19;
   // Explicit 4-tier steer capability classification (BUG 0096).
   SteerCapability steer_capability = 20;
+  // Field 21 is reserved for ephemeral completion (design/0092).
+  // Honest tri-state runtime support for inline image prompt input (BUG 0206).
+  PromptImageCapability prompt_image_capability = 22;
 }
 
 // HarnessGroup categorizes providers for settings and CLI presentation (not used for protocol routing).

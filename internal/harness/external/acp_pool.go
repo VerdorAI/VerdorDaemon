@@ -951,12 +951,12 @@ func (p *acpMuxPool) WarmupViaPool(
 	ctx context.Context,
 	req acpPoolAcquireRequest,
 	tmpDir string,
-) (opts []*corev1.SessionConfigOption, fallback bool, err error) {
+) (opts []*corev1.SessionConfigOption, caps *corev1.HarnessCapabilities, fallback bool, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if ctx.Err() != nil {
-		return nil, false, ctx.Err()
+		return nil, nil, false, ctx.Err()
 	}
 
 	maxSessions := req.MaxSessionsPerProcess
@@ -966,18 +966,18 @@ func (p *acpMuxPool) WarmupViaPool(
 
 	probeKey := req.Key.binaryProbeKey()
 	if supported, known := p.lookupHTTPMCPProbe(probeKey); known && !supported {
-		return nil, true, nil
+		return nil, nil, true, nil
 	}
 
 	for attempt := 0; attempt < 3; attempt++ {
 		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
+			return nil, nil, false, ctx.Err()
 		}
 
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()
-			return nil, true, nil
+			return nil, nil, true, nil
 		}
 		bucket := p.buckets[req.Key]
 		if bucket == nil {
@@ -1001,9 +1001,9 @@ func (p *acpMuxPool) WarmupViaPool(
 					p.removeConnection(conn)
 					continue
 				}
-				return nil, false, wErr
+				return nil, nil, false, wErr
 			}
-			return cfgOpts, false, nil
+			return cfgOpts, conn.observedCapabilities(req.LaunchCfg), false, nil
 		}
 		if len(retired) > 0 {
 			p.mu.Unlock()
@@ -1019,15 +1019,15 @@ func (p *acpMuxPool) WarmupViaPool(
 			case <-launch.done:
 				if launch.err != nil {
 					if errors.Is(launch.err, errACPMuxNotPoolable) {
-						return nil, true, nil
+						return nil, nil, true, nil
 					}
 					if !errors.Is(launch.err, context.Canceled) && !errors.Is(launch.err, context.DeadlineExceeded) {
-						return nil, false, launch.err
+						return nil, nil, false, launch.err
 					}
 				}
 				continue
 			case <-ctx.Done():
-				return nil, false, ctx.Err()
+				return nil, nil, false, ctx.Err()
 			}
 		}
 
@@ -1069,7 +1069,7 @@ func (p *acpMuxPool) WarmupViaPool(
 		launchCtx, releaseInflight, ok := p.enterInflight(ctx)
 		if !ok {
 			finishWarmLaunch(nil, errACPMuxConnClosed)
-			return nil, true, nil
+			return nil, nil, true, nil
 		}
 
 		conn, initErr := newACPMuxConnection(
@@ -1085,7 +1085,7 @@ func (p *acpMuxPool) WarmupViaPool(
 		if initErr != nil {
 			releaseInflight()
 			finishWarmLaunch(nil, initErr)
-			return nil, false, initErr
+			return nil, nil, false, initErr
 		}
 
 		if !conn.meetsLifecycleGate() {
@@ -1093,15 +1093,16 @@ func (p *acpMuxPool) WarmupViaPool(
 			// 虽不可入池，仍可直接用当前已完成握手的热连接完成本次 Warmup 再销毁，省去二次冷启动。
 			var cfgOpts []*corev1.SessionConfigOption
 			var wErr error
+			observedCaps := conn.observedCapabilities(req.LaunchCfg)
 			if conn.tryReserveSlot(1) {
 				cfgOpts, wErr = conn.warmupSessionConfigOptions(launchCtx, tmpDir, req.LaunchCfg.AutoApprovePermissions)
 			}
 			_ = conn.Close(context.Background())
 			releaseInflight()
 			if wErr != nil {
-				return nil, false, wErr
+				return nil, nil, false, wErr
 			}
-			return cfgOpts, false, nil
+			return cfgOpts, observedCaps, false, nil
 		}
 
 		if supported, known := p.lookupHTTPMCPProbe(probeKey); known && supported {
@@ -1112,24 +1113,25 @@ func (p *acpMuxPool) WarmupViaPool(
 			finishWarmLaunch(nil, errACPMuxConnClosed)
 			_ = conn.Close(context.Background())
 			releaseInflight()
-			return nil, false, errACPMuxConnClosed
+			return nil, nil, false, errACPMuxConnClosed
 		}
 		if poolClosed := finishWarmLaunch(conn, nil); poolClosed {
 			conn.releaseReservedSlot()
 			_ = conn.Close(context.Background())
 			releaseInflight()
-			return nil, true, nil
+			return nil, nil, true, nil
 		}
 
+		observedCaps := conn.observedCapabilities(req.LaunchCfg)
 		cfgOpts, wErr := conn.warmupSessionConfigOptions(launchCtx, tmpDir, req.LaunchCfg.AutoApprovePermissions)
 		releaseInflight()
 		if wErr != nil {
-			return nil, false, wErr
+			return nil, nil, false, wErr
 		}
-		return cfgOpts, false, nil
+		return cfgOpts, observedCaps, false, nil
 	}
 
-	return nil, true, nil
+	return nil, nil, true, nil
 }
 
 // LiveProcessCount 返回当前共享连接池（含活跃桶与 draining 连接）中存活的外部 OS 进程总数。

@@ -34,6 +34,9 @@ func runMockAgyCLI(args []string) {
 				return
 			}
 		}
+		if os.Getenv("VERDOR_MOCK_ACP_PROMPT_IMAGE") == "" {
+			_ = os.Setenv("VERDOR_MOCK_ACP_PROMPT_IMAGE", "1")
+		}
 		runMockACPAgent()
 		return
 	}

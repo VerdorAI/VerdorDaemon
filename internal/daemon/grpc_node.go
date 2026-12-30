@@ -13,6 +13,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // DefaultDaemonCapabilities 列出 [NodeServer.Handshake] 在未覆写配置时默认对外宣称的守护进程能力标识。
@@ -282,6 +283,10 @@ func (s *NodeServer) WarmupHarness(ctx context.Context, req *corev1.WarmupHarnes
 	if respAccountID == "" {
 		respAccountID = contracts.NormalizeAccountID(reqAccountID)
 	}
+	var respCaps *corev1.HarnessCapabilities
+	if res.Capabilities != nil {
+		respCaps = proto.Clone(res.Capabilities).(*corev1.HarnessCapabilities)
+	}
 	return &corev1.WarmupHarnessResponse{
 		HarnessKind:   res.HarnessKind,
 		ProviderId:    respProviderID,
@@ -292,6 +297,7 @@ func (s *NodeServer) WarmupHarness(ctx context.Context, req *corev1.WarmupHarnes
 		ConfigOptions: contracts.CloneSessionConfigOptions(res.ConfigOptions),
 		FromCache:     res.FromCache,
 		AuthMethods:   res.AuthMethods,
+		Capabilities:  respCaps,
 	}, nil
 }
 

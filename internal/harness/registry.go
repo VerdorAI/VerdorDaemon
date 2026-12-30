@@ -631,6 +631,10 @@ func (r *Registry) OpenSession(ctx context.Context, opts contracts.OpenSessionOp
 	if err != nil {
 		return nil, fmt.Errorf("open harness %s: %w", actualPID, err)
 	}
+	// 建会握手可能观测到最新的能力位（如 ACP promptCapabilities.image），仅失效元数据探测缓存，不动热池（BUG 0206）。
+	r.mu.Lock()
+	delete(r.probeCache, actualPID)
+	r.mu.Unlock()
 	// 休眠唤醒或模式重启恢复会话时，将已持久化的权威计划基线统一预热至驱动内部追踪器（design/0075）。
 	if opts.Restoring && len(opts.InitialPlans) > 0 {
 		if syncable, ok := sess.(contracts.PlanSyncableSession); ok && syncable != nil {
@@ -1221,6 +1225,8 @@ func (r *Registry) WarmupHarnessAccount(
 		call.result = cloneWarmupResult(res)
 		call.err = runErr
 		delete(r.warmupInFlight, cacheKey)
+		// 预热握手可能回写认证态与运行时能力位（如 promptCapabilities.image），仅失效探测缓存，绝不驱逐连接池（BUG 0206）。
+		delete(r.probeCache, actualPID)
 		if !isDynamicCoreCatalog && runErr == nil && res != nil && res.Ready && !res.AuthRequired && len(res.ConfigOptions) > 0 {
 			r.warmupCache[cacheKey] = cachedWarmup{
 				result:    cloneWarmupResult(res),
@@ -1265,6 +1271,10 @@ func cloneWarmupResult(res *contracts.WarmupResult) *contracts.WarmupResult {
 			}
 		}
 	}
+	var caps *corev1.HarnessCapabilities
+	if res.Capabilities != nil {
+		caps = proto.Clone(res.Capabilities).(*corev1.HarnessCapabilities)
+	}
 	return &contracts.WarmupResult{
 		HarnessKind:   res.HarnessKind,
 		ProviderID:    res.ProviderID,
@@ -1274,6 +1284,7 @@ func cloneWarmupResult(res *contracts.WarmupResult) *contracts.WarmupResult {
 		ErrorMessage:  res.ErrorMessage,
 		ConfigOptions: contracts.CloneSessionConfigOptions(res.ConfigOptions),
 		AuthMethods:   methods,
+		Capabilities:  caps,
 		FromCache:     res.FromCache,
 	}
 }

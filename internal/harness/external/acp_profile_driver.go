@@ -62,10 +62,11 @@ type ACPProfileDriver struct {
 	pool              *acpMuxPool
 	dedicatedFallback atomic.Bool // 复用桶二次建会非取消失败后自动退回 1:1 独占
 
-	authStateMu sync.RWMutex
-	authState   corev1.HarnessAuthState
-	authMethods []contracts.AuthMethodSpec
-	canLogout   bool
+	authStateMu         sync.RWMutex
+	authState           corev1.HarnessAuthState
+	authMethods         []contracts.AuthMethodSpec
+	canLogout           bool
+	observedPromptImage corev1.PromptImageCapability
 }
 
 // SetNetworkProxy 注入或替换守护进程统一网络代理管理器（nil-safe）。
@@ -215,8 +216,11 @@ func (d *ACPProfileDriver) Profile() ACPProviderProfile {
 	return cloneACPProviderProfile(d.profile)
 }
 
-// InvalidatePool 标记当前驱动共享连接池为 draining 并回收空置桶。
+// InvalidatePool 标记当前驱动共享连接池为 draining 并回收空置桶，同时复位旧二进制的观测能力缓存（BUG 0206）。
 func (d *ACPProfileDriver) InvalidatePool() {
+	d.authStateMu.Lock()
+	d.observedPromptImage = corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_UNSPECIFIED
+	d.authStateMu.Unlock()
 	d.muxPool().InvalidateAll()
 }
 
@@ -271,6 +275,42 @@ func (d *ACPProfileDriver) SnapshotAuthMethods() (corev1.HarnessAuthState, []con
 	return d.authState, cp, d.canLogout
 }
 
+// RecordObservedPromptImage 回写最近一次 ACP initialize 握手观测到的内联图片 Prompt 块能力（BUG 0206）。
+func (d *ACPProfileDriver) RecordObservedPromptImage(supported bool) {
+	if d == nil {
+		return
+	}
+	d.authStateMu.Lock()
+	d.observedPromptImage = promptImageCapabilityFromBool(supported)
+	d.authStateMu.Unlock()
+}
+
+// ObservedPromptImageCapability 返回最近观测到的内联图片 Prompt 能力（未握手观测前为 UNSPECIFIED）。
+func (d *ACPProfileDriver) ObservedPromptImageCapability() corev1.PromptImageCapability {
+	if d == nil {
+		return corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_UNSPECIFIED
+	}
+	d.authStateMu.RLock()
+	defer d.authStateMu.RUnlock()
+	return d.observedPromptImage
+}
+
+func (d *ACPProfileDriver) recordObservedSessionCapabilities(sess contracts.HarnessSession) {
+	if d == nil || sess == nil {
+		return
+	}
+	caps := sess.Capabilities()
+	if caps == nil {
+		return
+	}
+	switch caps.GetPromptImageCapability() {
+	case corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_SUPPORTED:
+		d.RecordObservedPromptImage(true)
+	case corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_UNSUPPORTED:
+		d.RecordObservedPromptImage(false)
+	}
+}
+
 // Probe 按 Local-First 五级解析链执行零网络、零无关子进程的轻量探测并返回完整 [corev1.HarnessInfo]。
 func (d *ACPProfileDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
 	authState, authMethods, canLogout := d.SnapshotAuthMethods()
@@ -283,6 +323,9 @@ func (d *ACPProfileDriver) Probe(ctx context.Context, cfg *contracts.HarnessConf
 	caps := defaultACPCapabilities(true)
 	if d.profile.NonStreamingOutput {
 		caps.SupportsStreaming = false
+	}
+	if obsImg := d.ObservedPromptImageCapability(); obsImg != corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_UNSPECIFIED {
+		caps.PromptImageCapability = obsImg
 	}
 	info := &corev1.HarnessInfo{
 		Kind:                   corev1.HarnessKind_HARNESS_KIND_ACP,
@@ -370,17 +413,28 @@ func (d *ACPProfileDriver) Open(
 		return nil, err
 	}
 	if plan.forceDedicated || d.dedicatedFallback.Load() {
-		return OpenACPSession(ctx, plan.dedicatedCfg, deps)
+		sess, openErr := OpenACPSession(ctx, plan.dedicatedCfg, deps)
+		if openErr != nil {
+			return nil, openErr
+		}
+		d.recordObservedSessionCapabilities(sess)
+		return sess, nil
 	}
 	sess, err := d.muxPool().AcquireSession(ctx, plan.acquireReq)
 	if err != nil {
 		// 若共享池二次建会失败且非取消/认证错误，自动记运行时 dedicatedFallback 并回落 1:1 独占重试一次。
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, contracts.ErrAuthRequired) {
 			d.dedicatedFallback.Store(true)
-			return OpenACPSession(ctx, plan.dedicatedCfg, deps)
+			sess, openErr := OpenACPSession(ctx, plan.dedicatedCfg, deps)
+			if openErr != nil {
+				return nil, openErr
+			}
+			d.recordObservedSessionCapabilities(sess)
+			return sess, nil
 		}
 		return nil, err
 	}
+	d.recordObservedSessionCapabilities(sess)
 	return sess, nil
 }
 
@@ -1190,6 +1244,10 @@ func warmupACPLaunchConfigWithAuth(
 	for _, m := range authSpecs {
 		protoMethods = append(protoMethods, m.ToProto())
 	}
+	observedCaps := buildACPObservedCapabilities(cfg.Kind, initResp, cfg.NonStreamingOutput, cfg.SupportsSkillIsolation)
+	if drv != nil {
+		drv.RecordObservedPromptImage(initResp.AgentCapabilities.PromptCapabilities.Image)
+	}
 
 	newResp, err := conn.NewSession(ctx, acp.NewSessionRequest{
 		Cwd:        effectiveCWD,
@@ -1207,6 +1265,7 @@ func warmupACPLaunchConfigWithAuth(
 				AuthRequired: true,
 				ErrorMessage: err.Error(),
 				AuthMethods:  protoMethods,
+				Capabilities: observedCaps,
 			}, nil
 		}
 		return &contracts.WarmupResult{
@@ -1215,6 +1274,7 @@ func warmupACPLaunchConfigWithAuth(
 			Ready:        false,
 			ErrorMessage: formatACPErrorWithStderr("session/new", err, stderrBuf),
 			AuthMethods:  protoMethods,
+			Capabilities: observedCaps,
 		}, nil
 	}
 
@@ -1252,6 +1312,7 @@ func warmupACPLaunchConfigWithAuth(
 		Ready:         true,
 		ConfigOptions: initialOpts,
 		AuthMethods:   protoMethods,
+		Capabilities:  observedCaps,
 	}, nil
 }
 

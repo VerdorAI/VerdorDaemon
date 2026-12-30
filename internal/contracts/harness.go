@@ -486,6 +486,7 @@ type WarmupResult struct {
 	ErrorMessage  string                        // 探测失败或需授权时的可读诊断原因
 	ConfigOptions []*corev1.SessionConfigOption // 引擎实时返回的可用模型、思考深度与运行模式配置项
 	AuthMethods   []*corev1.HarnessAuthMethod   // 引擎在 ACP Initialize 握手响应中声明的认证方式列表
+	Capabilities  *corev1.HarnessCapabilities   // 预热握手阶段观测到的运行时能力位图（BUG 0206）
 	FromCache     bool                          // 标记本次结果是否命中守护进程短期探测缓存
 }
 

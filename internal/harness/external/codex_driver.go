@@ -991,6 +991,7 @@ func codexCapabilities(supportsSkillIso, supportsMCPOverride bool) *corev1.Harne
 		UsesCoreModelCatalog:              false,
 		SupportsCrossProviderContinuation: true,
 		SupportsNativeModelSwitch:         true,
+		PromptImageCapability:             corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_SUPPORTED,
 	}
 }
 

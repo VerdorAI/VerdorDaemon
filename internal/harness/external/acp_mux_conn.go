@@ -974,15 +974,7 @@ func (c *acpMuxConnection) openSession(
 		cfg.SandboxAllowedPaths,
 	)
 
-	canResume := c.supportsLoad || c.supportsResume
-	caps := defaultACPCapabilities(canResume)
-	if cfg.NonStreamingOutput {
-		caps.SupportsStreaming = false
-	}
-	caps.SupportsSteer = supportsACPSteering(kind, c.initResp)
-	caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
-	caps.SupportsMcpOverride = true
-	caps.SupportsConversationRollback = c.supportsFork && canResume
+	caps := buildACPObservedCapabilities(kind, c.initResp, cfg.NonStreamingOutput, cfg.SupportsSkillIsolation)
 
 	// 共享连接池绝不注入 stdio MCP shim（forbidStdio = true），杜绝关闭会话后遗留子进程。
 	mcpServers := buildACPMcpServersWithMode(cfg.MCPBridge, c.initResp.AgentCapabilities.McpCapabilities, forceHTTPMCP, true)
@@ -1016,7 +1008,7 @@ func (c *acpMuxConnection) openSession(
 		supportsLoad:           c.supportsLoad,
 		supportsAdditionalDirs: c.supportsAdditionalDirs,
 		promptImageKnown:       true,
-		supportsPromptImage:    c.supportsPromptImage,
+		supportsPromptImage:    c.supportsPromptImage || kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
 		agyTurnUsage:           kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY && hasAgyTurnUsageCapability(c.initResp),
 		enableElicitation:      c.enableElicitation,
 		enableTerminalHost:     c.enableTerminalHost,
@@ -1199,6 +1191,14 @@ func (c *acpMuxConnection) openSession(
 	sess.applyInitialSessionOptions(ctx, acpSessID, cfg, configOptions)
 
 	return sess, nil
+}
+
+func (c *acpMuxConnection) observedCapabilities(cfg ACPLaunchConfig) *corev1.HarnessCapabilities {
+	kind := cfg.Kind
+	if kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		kind = corev1.HarnessKind_HARNESS_KIND_ACP
+	}
+	return buildACPObservedCapabilities(kind, c.initResp, cfg.NonStreamingOutput, cfg.SupportsSkillIsolation)
 }
 
 // warmupSessionConfigOptions 在已预占 1 个槽位的共享连接上探测实时动态配置项并立即释放槽位（零新开进程、零路由污染）。

@@ -216,16 +216,8 @@ func OpenACPSession(
 		return cleanupOnErr(fmt.Errorf("acp initialize failed: %w", err))
 	}
 
-	canResume := initResp.AgentCapabilities.LoadSession || initResp.AgentCapabilities.SessionCapabilities.Resume != nil
 	supportsFork := initResp.AgentCapabilities.SessionCapabilities.Fork != nil
-	sess.caps = defaultACPCapabilities(canResume)
-	if cfg.NonStreamingOutput {
-		sess.caps.SupportsStreaming = false
-	}
-	sess.caps.SupportsSteer = supportsACPSteering(kind, initResp)
-	sess.caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
-	sess.caps.SupportsMcpOverride = true
-	sess.caps.SupportsConversationRollback = supportsFork && canResume
+	sess.caps = buildACPObservedCapabilities(kind, initResp, cfg.NonStreamingOutput, cfg.SupportsSkillIsolation)
 	sess.supportsClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
 	sess.supportsDelete = initResp.AgentCapabilities.SessionCapabilities.Delete != nil
 	sess.supportsFork = supportsFork
@@ -233,7 +225,7 @@ func OpenACPSession(
 	sess.supportsLoad = initResp.AgentCapabilities.LoadSession
 	sess.supportsAdditionalDirs = initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil
 	sess.promptImageKnown = true
-	sess.supportsPromptImage = initResp.AgentCapabilities.PromptCapabilities.Image
+	sess.supportsPromptImage = initResp.AgentCapabilities.PromptCapabilities.Image || kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY
 	sess.agyTurnUsage = kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY && hasAgyTurnUsageCapability(initResp)
 	sess.enableElicitation = cfg.EnableElicitation
 	sess.purgeProfileJSON = strings.TrimSpace(cfg.PurgeProfileJSON)
@@ -649,6 +641,38 @@ func buildACPSessionMeta(base acp.Meta, providerID string, autoApprove bool) acp
 	maps.Copy(out, base)
 	out["yoloMode"] = json.RawMessage("true")
 	return out
+}
+
+func promptImageCapabilityFromBool(supported bool) corev1.PromptImageCapability {
+	if supported {
+		return corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_SUPPORTED
+	}
+	return corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_UNSUPPORTED
+}
+
+func buildACPObservedCapabilities(
+	kind corev1.HarnessKind,
+	initResp acp.InitializeResponse,
+	nonStreamingOutput bool,
+	supportsSkillIsolation bool,
+) *corev1.HarnessCapabilities {
+	canResume := initResp.AgentCapabilities.LoadSession || initResp.AgentCapabilities.SessionCapabilities.Resume != nil
+	supportsFork := initResp.AgentCapabilities.SessionCapabilities.Fork != nil
+	caps := defaultACPCapabilities(canResume)
+	if nonStreamingOutput {
+		caps.SupportsStreaming = false
+	}
+	caps.SupportsSteer = supportsACPSteering(kind, initResp)
+	caps.SupportsSkillIsolation = supportsSkillIsolation
+	caps.SupportsMcpOverride = true
+	caps.SupportsConversationRollback = supportsFork && canResume
+	caps.PromptImageCapability = promptImageCapabilityFromBool(initResp.AgentCapabilities.PromptCapabilities.Image)
+	if kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY {
+		caps.SupportsCrossProviderContinuation = true
+		caps.SupportsNativeModelSwitch = true
+		caps.PromptImageCapability = corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_SUPPORTED
+	}
+	return caps
 }
 
 func convertACPConfigOptions(raw []acp.SessionConfigOption, autoApprovePermissions bool) []*corev1.SessionConfigOption {

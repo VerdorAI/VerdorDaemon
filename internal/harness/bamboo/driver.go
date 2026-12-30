@@ -403,6 +403,7 @@ func bambooCapabilities(supportsSessionResume bool) *corev1.HarnessCapabilities 
 		SupportsConversationRollback:      true,
 		SupportsCrossProviderContinuation: true,
 		SupportsNativeModelSwitch:         true,
+		PromptImageCapability:             corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_SUPPORTED,
 	}
 }
 

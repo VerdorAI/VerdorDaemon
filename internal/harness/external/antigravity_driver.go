@@ -859,6 +859,7 @@ func antigravityCapabilities(protoName string) *corev1.HarnessCapabilities {
 			SupportsToolApproval:    false,
 			SupportsSkillIsolation:  false,
 			SupportsMcpOverride:     false,
+			PromptImageCapability:   corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_SUPPORTED,
 		}
 	}
 	return &corev1.HarnessCapabilities{
@@ -875,6 +876,7 @@ func antigravityCapabilities(protoName string) *corev1.HarnessCapabilities {
 		SupportsConversationRollback:      true,
 		SupportsCrossProviderContinuation: true,
 		SupportsNativeModelSwitch:         true,
+		PromptImageCapability:             corev1.PromptImageCapability_PROMPT_IMAGE_CAPABILITY_SUPPORTED,
 	}
 }
 

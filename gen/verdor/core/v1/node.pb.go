@@ -561,6 +561,8 @@ type WarmupHarnessResponse struct {
 	ProviderId    string                 `protobuf:"bytes,7,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
 	AuthMethods   []*HarnessAuthMethod   `protobuf:"bytes,8,rep,name=auth_methods,json=authMethods,proto3" json:"auth_methods,omitempty"`
 	AccountId     string                 `protobuf:"bytes,9,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// Runtime capabilities observed during warmup handshake (e.g. prompt_image_capability, BUG 0206).
+	Capabilities  *HarnessCapabilities `protobuf:"bytes,10,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -656,6 +658,13 @@ func (x *WarmupHarnessResponse) GetAccountId() string {
 		return x.AccountId
 	}
 	return ""
+}
+
+func (x *WarmupHarnessResponse) GetCapabilities() *HarnessCapabilities {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
 }
 
 type StartHarnessAuthRequest struct {
@@ -2484,7 +2493,7 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"account_id\x18\x05 \x01(\tR\taccountId\x1aA\n" +
 	"\x13HarnessOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa8\x03\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xf1\x03\n" +
 	"\x15WarmupHarnessResponse\x12>\n" +
 	"\fharness_kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\vharnessKind\x12\x14\n" +
 	"\x05ready\x18\x02 \x01(\bR\x05ready\x12#\n" +
@@ -2497,7 +2506,9 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"providerId\x12D\n" +
 	"\fauth_methods\x18\b \x03(\v2!.verdor.core.v1.HarnessAuthMethodR\vauthMethods\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\t \x01(\tR\taccountId\"v\n" +
+	"account_id\x18\t \x01(\tR\taccountId\x12G\n" +
+	"\fcapabilities\x18\n" +
+	" \x01(\v2#.verdor.core.v1.HarnessCapabilitiesR\fcapabilities\"v\n" +
 	"\x17StartHarnessAuthRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12\x1b\n" +
@@ -2752,8 +2763,9 @@ var file_verdor_core_v1_node_proto_goTypes = []any{
 	(HarnessKind)(0),                           // 35: verdor.core.v1.HarnessKind
 	(*SessionConfigOption)(nil),                // 36: verdor.core.v1.SessionConfigOption
 	(*HarnessAuthMethod)(nil),                  // 37: verdor.core.v1.HarnessAuthMethod
-	(HarnessAuthStage)(0),                      // 38: verdor.core.v1.HarnessAuthStage
-	(HarnessInstallStage)(0),                   // 39: verdor.core.v1.HarnessInstallStage
+	(*HarnessCapabilities)(nil),                // 38: verdor.core.v1.HarnessCapabilities
+	(HarnessAuthStage)(0),                      // 39: verdor.core.v1.HarnessAuthStage
+	(HarnessInstallStage)(0),                   // 40: verdor.core.v1.HarnessInstallStage
 }
 var file_verdor_core_v1_node_proto_depIdxs = []int32{
 	0,  // 0: verdor.core.v1.HandshakeResponse.install_kind:type_name -> verdor.core.v1.DaemonInstallKind
@@ -2763,47 +2775,48 @@ var file_verdor_core_v1_node_proto_depIdxs = []int32{
 	35, // 4: verdor.core.v1.WarmupHarnessResponse.harness_kind:type_name -> verdor.core.v1.HarnessKind
 	36, // 5: verdor.core.v1.WarmupHarnessResponse.config_options:type_name -> verdor.core.v1.SessionConfigOption
 	37, // 6: verdor.core.v1.WarmupHarnessResponse.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
-	38, // 7: verdor.core.v1.StartHarnessAuthResponse.stage:type_name -> verdor.core.v1.HarnessAuthStage
-	39, // 8: verdor.core.v1.InstallHarnessResponse.stage:type_name -> verdor.core.v1.HarnessInstallStage
-	17, // 9: verdor.core.v1.CheckHarnessCatalogUpdatesResponse.entries:type_name -> verdor.core.v1.HarnessCatalogVersionEntry
-	0,  // 10: verdor.core.v1.CheckDaemonUpdateResponse.install_kind:type_name -> verdor.core.v1.DaemonInstallKind
-	1,  // 11: verdor.core.v1.UpdateDaemonResponse.stage:type_name -> verdor.core.v1.DaemonUpdateStage
-	23, // 12: verdor.core.v1.IssueDirectCredentialResponse.direct_endpoints:type_name -> verdor.core.v1.DirectEndpointInfo
-	26, // 13: verdor.core.v1.ListDirectCredentialsResponse.credentials:type_name -> verdor.core.v1.DirectCredentialSummary
-	23, // 14: verdor.core.v1.CreateDirectPairLinkResponse.direct_endpoints:type_name -> verdor.core.v1.DirectEndpointInfo
-	2,  // 15: verdor.core.v1.NodeService.Handshake:input_type -> verdor.core.v1.HandshakeRequest
-	4,  // 16: verdor.core.v1.NodeService.ListHarnesses:input_type -> verdor.core.v1.ListHarnessesRequest
-	6,  // 17: verdor.core.v1.NodeService.WarmupHarness:input_type -> verdor.core.v1.WarmupHarnessRequest
-	19, // 18: verdor.core.v1.NodeService.CheckDaemonUpdate:input_type -> verdor.core.v1.CheckDaemonUpdateRequest
-	21, // 19: verdor.core.v1.NodeService.UpdateDaemon:input_type -> verdor.core.v1.UpdateDaemonRequest
-	8,  // 20: verdor.core.v1.NodeService.StartHarnessAuth:input_type -> verdor.core.v1.StartHarnessAuthRequest
-	10, // 21: verdor.core.v1.NodeService.LogoutHarness:input_type -> verdor.core.v1.LogoutHarnessRequest
-	12, // 22: verdor.core.v1.NodeService.InstallHarness:input_type -> verdor.core.v1.InstallHarnessRequest
-	14, // 23: verdor.core.v1.NodeService.UninstallHarness:input_type -> verdor.core.v1.UninstallHarnessRequest
-	16, // 24: verdor.core.v1.NodeService.CheckHarnessCatalogUpdates:input_type -> verdor.core.v1.CheckHarnessCatalogUpdatesRequest
-	24, // 25: verdor.core.v1.NodeService.IssueDirectCredential:input_type -> verdor.core.v1.IssueDirectCredentialRequest
-	27, // 26: verdor.core.v1.NodeService.ListDirectCredentials:input_type -> verdor.core.v1.ListDirectCredentialsRequest
-	29, // 27: verdor.core.v1.NodeService.RevokeDirectCredential:input_type -> verdor.core.v1.RevokeDirectCredentialRequest
-	31, // 28: verdor.core.v1.NodeService.CreateDirectPairLink:input_type -> verdor.core.v1.CreateDirectPairLinkRequest
-	3,  // 29: verdor.core.v1.NodeService.Handshake:output_type -> verdor.core.v1.HandshakeResponse
-	5,  // 30: verdor.core.v1.NodeService.ListHarnesses:output_type -> verdor.core.v1.ListHarnessesResponse
-	7,  // 31: verdor.core.v1.NodeService.WarmupHarness:output_type -> verdor.core.v1.WarmupHarnessResponse
-	20, // 32: verdor.core.v1.NodeService.CheckDaemonUpdate:output_type -> verdor.core.v1.CheckDaemonUpdateResponse
-	22, // 33: verdor.core.v1.NodeService.UpdateDaemon:output_type -> verdor.core.v1.UpdateDaemonResponse
-	9,  // 34: verdor.core.v1.NodeService.StartHarnessAuth:output_type -> verdor.core.v1.StartHarnessAuthResponse
-	11, // 35: verdor.core.v1.NodeService.LogoutHarness:output_type -> verdor.core.v1.LogoutHarnessResponse
-	13, // 36: verdor.core.v1.NodeService.InstallHarness:output_type -> verdor.core.v1.InstallHarnessResponse
-	15, // 37: verdor.core.v1.NodeService.UninstallHarness:output_type -> verdor.core.v1.UninstallHarnessResponse
-	18, // 38: verdor.core.v1.NodeService.CheckHarnessCatalogUpdates:output_type -> verdor.core.v1.CheckHarnessCatalogUpdatesResponse
-	25, // 39: verdor.core.v1.NodeService.IssueDirectCredential:output_type -> verdor.core.v1.IssueDirectCredentialResponse
-	28, // 40: verdor.core.v1.NodeService.ListDirectCredentials:output_type -> verdor.core.v1.ListDirectCredentialsResponse
-	30, // 41: verdor.core.v1.NodeService.RevokeDirectCredential:output_type -> verdor.core.v1.RevokeDirectCredentialResponse
-	32, // 42: verdor.core.v1.NodeService.CreateDirectPairLink:output_type -> verdor.core.v1.CreateDirectPairLinkResponse
-	29, // [29:43] is the sub-list for method output_type
-	15, // [15:29] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	38, // 7: verdor.core.v1.WarmupHarnessResponse.capabilities:type_name -> verdor.core.v1.HarnessCapabilities
+	39, // 8: verdor.core.v1.StartHarnessAuthResponse.stage:type_name -> verdor.core.v1.HarnessAuthStage
+	40, // 9: verdor.core.v1.InstallHarnessResponse.stage:type_name -> verdor.core.v1.HarnessInstallStage
+	17, // 10: verdor.core.v1.CheckHarnessCatalogUpdatesResponse.entries:type_name -> verdor.core.v1.HarnessCatalogVersionEntry
+	0,  // 11: verdor.core.v1.CheckDaemonUpdateResponse.install_kind:type_name -> verdor.core.v1.DaemonInstallKind
+	1,  // 12: verdor.core.v1.UpdateDaemonResponse.stage:type_name -> verdor.core.v1.DaemonUpdateStage
+	23, // 13: verdor.core.v1.IssueDirectCredentialResponse.direct_endpoints:type_name -> verdor.core.v1.DirectEndpointInfo
+	26, // 14: verdor.core.v1.ListDirectCredentialsResponse.credentials:type_name -> verdor.core.v1.DirectCredentialSummary
+	23, // 15: verdor.core.v1.CreateDirectPairLinkResponse.direct_endpoints:type_name -> verdor.core.v1.DirectEndpointInfo
+	2,  // 16: verdor.core.v1.NodeService.Handshake:input_type -> verdor.core.v1.HandshakeRequest
+	4,  // 17: verdor.core.v1.NodeService.ListHarnesses:input_type -> verdor.core.v1.ListHarnessesRequest
+	6,  // 18: verdor.core.v1.NodeService.WarmupHarness:input_type -> verdor.core.v1.WarmupHarnessRequest
+	19, // 19: verdor.core.v1.NodeService.CheckDaemonUpdate:input_type -> verdor.core.v1.CheckDaemonUpdateRequest
+	21, // 20: verdor.core.v1.NodeService.UpdateDaemon:input_type -> verdor.core.v1.UpdateDaemonRequest
+	8,  // 21: verdor.core.v1.NodeService.StartHarnessAuth:input_type -> verdor.core.v1.StartHarnessAuthRequest
+	10, // 22: verdor.core.v1.NodeService.LogoutHarness:input_type -> verdor.core.v1.LogoutHarnessRequest
+	12, // 23: verdor.core.v1.NodeService.InstallHarness:input_type -> verdor.core.v1.InstallHarnessRequest
+	14, // 24: verdor.core.v1.NodeService.UninstallHarness:input_type -> verdor.core.v1.UninstallHarnessRequest
+	16, // 25: verdor.core.v1.NodeService.CheckHarnessCatalogUpdates:input_type -> verdor.core.v1.CheckHarnessCatalogUpdatesRequest
+	24, // 26: verdor.core.v1.NodeService.IssueDirectCredential:input_type -> verdor.core.v1.IssueDirectCredentialRequest
+	27, // 27: verdor.core.v1.NodeService.ListDirectCredentials:input_type -> verdor.core.v1.ListDirectCredentialsRequest
+	29, // 28: verdor.core.v1.NodeService.RevokeDirectCredential:input_type -> verdor.core.v1.RevokeDirectCredentialRequest
+	31, // 29: verdor.core.v1.NodeService.CreateDirectPairLink:input_type -> verdor.core.v1.CreateDirectPairLinkRequest
+	3,  // 30: verdor.core.v1.NodeService.Handshake:output_type -> verdor.core.v1.HandshakeResponse
+	5,  // 31: verdor.core.v1.NodeService.ListHarnesses:output_type -> verdor.core.v1.ListHarnessesResponse
+	7,  // 32: verdor.core.v1.NodeService.WarmupHarness:output_type -> verdor.core.v1.WarmupHarnessResponse
+	20, // 33: verdor.core.v1.NodeService.CheckDaemonUpdate:output_type -> verdor.core.v1.CheckDaemonUpdateResponse
+	22, // 34: verdor.core.v1.NodeService.UpdateDaemon:output_type -> verdor.core.v1.UpdateDaemonResponse
+	9,  // 35: verdor.core.v1.NodeService.StartHarnessAuth:output_type -> verdor.core.v1.StartHarnessAuthResponse
+	11, // 36: verdor.core.v1.NodeService.LogoutHarness:output_type -> verdor.core.v1.LogoutHarnessResponse
+	13, // 37: verdor.core.v1.NodeService.InstallHarness:output_type -> verdor.core.v1.InstallHarnessResponse
+	15, // 38: verdor.core.v1.NodeService.UninstallHarness:output_type -> verdor.core.v1.UninstallHarnessResponse
+	18, // 39: verdor.core.v1.NodeService.CheckHarnessCatalogUpdates:output_type -> verdor.core.v1.CheckHarnessCatalogUpdatesResponse
+	25, // 40: verdor.core.v1.NodeService.IssueDirectCredential:output_type -> verdor.core.v1.IssueDirectCredentialResponse
+	28, // 41: verdor.core.v1.NodeService.ListDirectCredentials:output_type -> verdor.core.v1.ListDirectCredentialsResponse
+	30, // 42: verdor.core.v1.NodeService.RevokeDirectCredential:output_type -> verdor.core.v1.RevokeDirectCredentialResponse
+	32, // 43: verdor.core.v1.NodeService.CreateDirectPairLink:output_type -> verdor.core.v1.CreateDirectPairLinkResponse
+	30, // [30:44] is the sub-list for method output_type
+	16, // [16:30] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_node_proto_init() }
