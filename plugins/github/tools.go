@@ -745,10 +745,7 @@ func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostC
 		"message-square",
 		"done",
 		nil,
-		[]*pluginv1.PluginTimelineField{
-			{Label: localizedPair(loc, "仓库", "Repository"), Value: target.Slug(), Monospace: true},
-			{Label: localizedPair(loc, "编号", "Target"), Value: fmt.Sprintf("#%d", in.Number), Monospace: true},
-		},
+		nil,
 		[]*pluginv1.PluginTimelineAction{
 			{
 				Id:          "open_comment_target",
@@ -863,22 +860,13 @@ func (p *Plugin) toolReviewPullRequestLine(ctx context.Context, host *pluginsdk.
 		"line":       resolvedLine,
 		"url":        created.HTMLURL,
 	})
-	fields := []*pluginv1.PluginTimelineField{
-		{Label: localizedPair(loc, "目标 PR", "PR"), Value: fmt.Sprintf("%s #%d", target.Slug(), in.Number), Monospace: true},
-	}
+	reviewSubtitle := fmt.Sprintf("%s #%d", target.Slug(), in.Number)
 	if resolvedPath != "" {
-		fields = append(fields, &pluginv1.PluginTimelineField{
-			Label:     localizedPair(loc, "文件", "File"),
-			Value:     resolvedPath,
-			Monospace: true,
-		})
-	}
-	if resolvedLine > 0 {
-		fields = append(fields, &pluginv1.PluginTimelineField{
-			Label:     localizedPair(loc, "行号", "Line"),
-			Value:     fmt.Sprintf("L%d", resolvedLine),
-			Monospace: true,
-		})
+		if resolvedLine > 0 {
+			reviewSubtitle = fmt.Sprintf("%s #%d · %s:L%d", target.Slug(), in.Number, resolvedPath, resolvedLine)
+		} else {
+			reviewSubtitle = fmt.Sprintf("%s #%d · %s", target.Slug(), in.Number, resolvedPath)
+		}
 	}
 	initState := map[string]any{"detail_tab": "changes"}
 	if resolvedPath != "" {
@@ -890,11 +878,11 @@ func (p *Plugin) toolReviewPullRequestLine(ctx context.Context, host *pluginsdk.
 	})
 	resp.TimelineCard = buildGitHubTimelineCard(
 		localizedPair(loc, "已发表行内审阅评论", "Posted inline review comment"),
-		fmt.Sprintf("%s #%d", target.Slug(), in.Number),
+		reviewSubtitle,
 		"message-square",
 		"done",
 		nil,
-		fields,
+		nil,
 		[]*pluginv1.PluginTimelineAction{
 			{
 				Id:          "open_pr_changes",
@@ -1048,20 +1036,21 @@ func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.Host
 		"base":   base,
 		"url":    created.HTMLURL,
 	})
-	stateBadge := &pluginv1.PluginTimelineBadge{Label: "Open", Tone: "done"}
+	stateBadge := &pluginv1.PluginTimelineBadge{Label: localizedPair(loc, "开放中", "Open"), Tone: "done"}
 	if created.Draft {
-		stateBadge = &pluginv1.PluginTimelineBadge{Label: "Draft", Tone: "amber"}
+		stateBadge = &pluginv1.PluginTimelineBadge{Label: localizedPair(loc, "草稿", "Draft"), Tone: "amber"}
+	}
+	prSubtitle := fmt.Sprintf("%s · %s → %s", target.Slug(), head, base)
+	if cleanTitle := strings.TrimSpace(created.Title); cleanTitle != "" {
+		prSubtitle = fmt.Sprintf("%s · %s → %s", cleanTitle, head, base)
 	}
 	resp.TimelineCard = buildGitHubTimelineCard(
 		localizedPair(loc, fmt.Sprintf("已创建 PR #%d", created.Number), fmt.Sprintf("Created PR #%d", created.Number)),
-		fmt.Sprintf("%s → %s", head, base),
+		prSubtitle,
 		"git-pull-request",
 		"done",
 		[]*pluginv1.PluginTimelineBadge{stateBadge},
-		[]*pluginv1.PluginTimelineField{
-			{Label: localizedPair(loc, "仓库", "Repository"), Value: target.Slug(), Monospace: true},
-			{Label: localizedPair(loc, "标题", "Title"), Value: created.Title},
-		},
+		nil,
 		[]*pluginv1.PluginTimelineAction{
 			{
 				Id:          "open_created_pr",
@@ -1404,12 +1393,6 @@ func buildPRChecksTimelineCard(locale, repoSlug string, prNumber int, ref string
 		})
 	}
 
-	fields := []*pluginv1.PluginTimelineField{
-		{Label: localizedPair(locale, "仓库", "Repository"), Value: repoSlug, Monospace: true},
-		{Label: localizedPair(locale, "提交/引用", "Ref"), Value: shortGitRef(ref), Monospace: true},
-		{Label: localizedPair(locale, "检查总数", "Total"), Value: strconv.Itoa(len(runs)), Monospace: true},
-	}
-
 	var actions []*pluginv1.PluginTimelineAction
 	if prNumber > 0 && repoSlug != "" {
 		actions = append(actions, &pluginv1.PluginTimelineAction{
@@ -1448,7 +1431,7 @@ func buildPRChecksTimelineCard(locale, repoSlug string, prNumber int, ref string
 		icon,
 		tone,
 		badges,
-		fields,
+		nil,
 		actions,
 		sduiTitle,
 		sduiNodes,

@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
@@ -17,9 +19,19 @@ import (
 // ==============================
 
 var (
-	ghOwnerRepoRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	ghDigitsRe    = regexp.MustCompile(`^[1-9][0-9]*$`)
-	ghCommitSHARe = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
+	ghOwnerRepoRe       = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	ghDigitsRe          = regexp.MustCompile(`^[1-9][0-9]*$`)
+	ghCommitSHARe       = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
+	mdHTMLCommentRe     = regexp.MustCompile(`(?s)<!--.*?-->`)
+	mdHTMLTagRe         = regexp.MustCompile(`<[^>]+>`)
+	mdImageRe           = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
+	mdLinkRe            = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
+	mdHeadingPrefixRe   = regexp.MustCompile(`(?m)^\s{0,3}#{1,6}\s+`)
+	mdListPrefixRe      = regexp.MustCompile(`(?m)^\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?`)
+	mdQuotePrefixRe     = regexp.MustCompile(`(?m)^\s*>\s*`)
+	mdFencedCodeRe      = regexp.MustCompile("(?s)```[^`]*```")
+	mdInlineFormatRe    = regexp.MustCompile("[`*_~]+")
+	mdWhitespaceSlideRe = regexp.MustCompile(`\s+`)
 )
 
 type parsedGitHubEntityURL struct {
@@ -164,54 +176,140 @@ func (p *Plugin) ResolveLinkCard(ctx context.Context, host *pluginsdk.HostClient
 
 func (p *Plugin) buildRunLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, owner, repo, repoFull string, runID int64, canonical, openViewID string) *pluginv1.ResolveLinkCardResponse {
 	card := &pluginv1.LinkCard{
-		Template:     "reference",
+		Template:     "grid",
 		Label:        repoFull,
 		End:          fmt.Sprintf("#%d", runID),
 		Title:        fmt.Sprintf("Workflow Run #%d", runID),
-		Subtitle:     repoFull,
-		Badges:       []*pluginv1.LinkCardBadge{{Text: "Action", Tone: "muted", Icon: "play"}},
-		Fields:       []*pluginv1.LinkCardField{{Label: t(loc, "links.field_repo", nil), Value: repoFull, Mono: true}},
+		Subtitle:     "",
+		Badges:       []*pluginv1.LinkCardBadge{{Text: t(loc, "links.action_state_running", nil), Tone: "muted", Icon: "play"}},
+		Fields:       []*pluginv1.LinkCardField{{Label: t(loc, "links.field_repo", nil), Value: repoFull, Mono: true}, {Label: t(loc, "links.field_run", nil), Value: fmt.Sprintf("#%d", runID), Mono: true}},
 		FooterText:   "GitHub Actions",
 		CanonicalUrl: canonical,
 		OpenViewId:   openViewID,
 		OpenSheet:    true,
 	}
-	if run, err := p.fetchSingleWorkflowRun(ctx, host, owner, repo, runID); err == nil && run != nil {
-		if run.RunNumber > 0 {
+
+	subCtx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+	defer cancel()
+
+	var (
+		run  *ghWorkflowRun
+		jobs []ghActionJob
+		wg   sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if r, err := p.fetchSingleWorkflowRun(subCtx, host, owner, repo, runID); err == nil {
+			run = r
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if j, err := p.fetchWorkflowRunJobs(withoutHTTPProbeTracker(subCtx), host, owner, repo, runID); err == nil {
+			jobs = j
+		}
+	}()
+	wg.Wait()
+
+	if run != nil {
+		wfName := firstNonEmpty(strings.TrimSpace(run.Name), workflowBasename(run.Path), repoFull)
+		card.Label = wfName
+		if branch := strings.TrimSpace(run.HeadBranch); branch != "" {
+			card.End = branch
+		} else if run.RunNumber > 0 {
 			card.End = fmt.Sprintf("#%d", run.RunNumber)
 		}
 		if title := firstNonEmpty(strings.TrimSpace(run.DisplayTitle), strings.TrimSpace(run.Name)); title != "" {
 			card.Title = title
 		}
-		_, badgeLabel, badgeTone := workflowRunSemanticIconAndBadge(loc, run)
-		card.Badges = []*pluginv1.LinkCardBadge{{Text: badgeLabel, Tone: badgeTone, Icon: "play"}}
+
+		statusLabel, statusTone := mapActionLinkCardStatus(loc, run)
+		card.Badges = []*pluginv1.LinkCardBadge{{Text: statusLabel, Tone: statusTone, Icon: "play"}}
+
 		actor := workflowRunActor(*run)
 		if actor.Login != "" {
 			card.Author = &pluginv1.LinkCardAuthor{Name: "@" + actor.Login}
-			if actor.AvatarURL != "" {
-				if dataURL := p.resolveAvatarForLinkCard(ctx, host, actor.AvatarURL); dataURL != "" {
-					card.Author.AvatarDataUrl = dataURL
-				}
-			}
 		}
-		fields := []*pluginv1.LinkCardField{}
-		if run.HeadBranch != "" {
+
+		// 单凹槽四格（严格对齐 HoverCard v2 Grid 流水线与指标卡原型）
+		fields := make([]*pluginv1.LinkCardField, 0, 4)
+
+		// 格 1：作业检查通过率（若 jobs 接口不可用则回落运行编号）
+		if jobSummary := formatActionJobsSummary(loc, jobs); jobSummary != "" {
 			fields = append(fields, &pluginv1.LinkCardField{
-				Label: t(loc, "links.field_branch", nil),
-				Value: run.HeadBranch,
+				Label: t(loc, "links.field_jobs", nil),
+				Value: jobSummary,
+				Mono:  true,
+			})
+		} else if run.RunNumber > 0 {
+			fields = append(fields, &pluginv1.LinkCardField{
+				Label: t(loc, "links.field_run", nil),
+				Value: fmt.Sprintf("#%d", run.RunNumber),
 				Mono:  true,
 			})
 		}
-		if run.Name != "" {
+
+		// 格 2：构建耗时
+		dur := formatDurationRange(firstNonEmpty(run.RunStartedAt, run.CreatedAt), run.UpdatedAt, isCheckStatusActive(run.Status))
+		if dur == "" {
+			if isCheckStatusActive(run.Status) {
+				dur = t(loc, "links.action_state_running", nil)
+			} else {
+				dur = "—"
+			}
+		}
+		fields = append(fields, &pluginv1.LinkCardField{
+			Label: t(loc, "links.field_duration", nil),
+			Value: dur,
+			Mono:  true,
+		})
+
+		// 格 3：触发方式 + 触发人
+		triggerVal := strings.TrimSpace(run.Event)
+		if actor.Login != "" {
+			if triggerVal != "" {
+				triggerVal = fmt.Sprintf("%s · %s", triggerVal, actor.Login)
+			} else {
+				triggerVal = actor.Login
+			}
+		}
+		if triggerVal != "" {
 			fields = append(fields, &pluginv1.LinkCardField{
-				Label: "Workflow",
-				Value: run.Name,
+				Label: t(loc, "links.field_trigger", nil),
+				Value: triggerVal,
+				Mono:  false,
 			})
 		}
+
+		// 格 4：目标提交 / 仓库
+		commitVal := ""
+		if sha := shortCommitSHA(run.HeadSHA); sha != "" {
+			if repo != "" {
+				commitVal = fmt.Sprintf("%s · %s", repo, sha)
+			} else {
+				commitVal = sha
+			}
+		} else if repoFull != "" {
+			commitVal = repoFull
+		}
+		if commitVal != "" {
+			fields = append(fields, &pluginv1.LinkCardField{
+				Label: t(loc, "links.field_commit", nil),
+				Value: commitVal,
+				Mono:  true,
+			})
+		}
+
 		if len(fields) > 0 {
 			card.Fields = fields
 		}
+
+		if rel := formatLinkCardRelativeTime(loc, firstNonEmpty(run.UpdatedAt, run.RunStartedAt, run.CreatedAt)); rel != "" {
+			card.FooterText = fmt.Sprintf("GitHub Actions · %s", rel)
+		}
 	}
+
 	return &pluginv1.ResolveLinkCardResponse{
 		Matched: true,
 		Ok:      true,
@@ -222,24 +320,47 @@ func (p *Plugin) buildRunLinkCard(ctx context.Context, host *pluginsdk.HostClien
 func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, canonicalHost, owner, repo, repoFull string, num int, canonical, openViewID string) *pluginv1.ResolveLinkCardResponse {
 	card := &pluginv1.LinkCard{
 		Template:     "reference",
-		Label:        repoFull,
-		End:          fmt.Sprintf("#%d", num),
+		Label:        fmt.Sprintf("%s · #%d", repoFull, num),
+		End:          "",
 		Title:        fmt.Sprintf("Pull Request #%d", num),
-		Subtitle:     repoFull,
+		Subtitle:     "",
 		Badges:       []*pluginv1.LinkCardBadge{{Text: "PR", Tone: "muted", Icon: "git-pull-request"}},
-		Fields:       []*pluginv1.LinkCardField{{Label: t(loc, "links.field_repo", nil), Value: repoFull, Mono: true}, {Label: t(loc, "links.field_number", nil), Value: fmt.Sprintf("#%d", num), Mono: true}},
-		FooterText:   "GitHub",
+		Fields:       nil,
+		FooterText:   "",
 		CanonicalUrl: canonical,
 		OpenViewId:   openViewID,
 		OpenSheet:    true,
 	}
 
 	if pr, err := p.fetchPullRequest(ctx, host, owner, repo, num); err == nil && pr != nil {
-		populatePRLinkCard(loc, pr, card)
-		if card.Author != nil && strings.TrimSpace(pr.User.AvatarURL) != "" {
-			if dataURL := p.resolveAvatarForLinkCard(ctx, host, pr.User.AvatarURL); dataURL != "" {
-				card.Author.AvatarDataUrl = dataURL
-			}
+		var (
+			checkRuns []ghCheckRun
+			avatarURL string
+			wg        sync.WaitGroup
+		)
+		enrichCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+		if strings.TrimSpace(pr.Head.SHA) != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if resp, cErr := p.fetchCheckRuns(withoutHTTPProbeTracker(enrichCtx), host, owner, repo, pr.Head.SHA); cErr == nil && resp != nil {
+					checkRuns = resp.CheckRuns
+				}
+			}()
+		}
+		if strings.TrimSpace(pr.User.AvatarURL) != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				avatarURL = p.resolveAvatarForLinkCard(enrichCtx, host, pr.User.AvatarURL)
+			}()
+		}
+		wg.Wait()
+		cancel()
+
+		populatePRLinkCard(loc, pr, card, checkRuns)
+		if card.Author != nil && avatarURL != "" {
+			card.Author.AvatarDataUrl = avatarURL
 		}
 	} else if issue, iErr := p.fetchIssue(ctx, host, owner, repo, num); iErr == nil && issue != nil && issue.PullRequest == nil {
 		issueCanonical := fmt.Sprintf("https://%s/%s/issues/%d", firstNonEmpty(canonicalHost, defaultGitHubHost), repoFull, num)
@@ -261,18 +382,44 @@ func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient
 	}
 }
 
-func populatePRLinkCard(loc string, pr *ghPullRequest, card *pluginv1.LinkCard) {
+func populatePRLinkCard(loc string, pr *ghPullRequest, card *pluginv1.LinkCard, checkRuns []ghCheckRun) {
 	if pr == nil || card == nil {
 		return
 	}
 	if strings.TrimSpace(pr.Title) != "" {
 		card.Title = pr.Title
 	}
-	card.Body = truncateText(pr.Body, 280)
+	card.Subtitle = ""
+	card.End = formatLinkCardRelativeTime(loc, firstNonEmpty(pr.UpdatedAt, pr.CreatedAt))
+	card.Body = ""
+
 	stateLabel, stateTone, stateIcon := mapPRStateBadge(loc, pr)
-	card.Badges = []*pluginv1.LinkCardBadge{
+	badges := []*pluginv1.LinkCardBadge{
 		{Text: stateLabel, Tone: stateTone, Icon: stateIcon},
 	}
+	if decision := strings.TrimSpace(pr.ReviewDecision); decision != "" {
+		if formatted := formatReviewDecision(loc, decision); formatted != "" {
+			badges = append(badges, &pluginv1.LinkCardBadge{
+				Text: formatted,
+				Tone: mapReviewDecisionTone(decision),
+			})
+		}
+	}
+	for _, lb := range pr.Labels {
+		if len(badges) >= 4 {
+			break
+		}
+		name := strings.TrimSpace(lb.Name)
+		if name == "" {
+			continue
+		}
+		badges = append(badges, &pluginv1.LinkCardBadge{
+			Text: name,
+			Tone: mapGitHubLabelTone(lb.Color, name),
+		})
+	}
+	card.Badges = badges
+
 	if login := strings.TrimSpace(pr.User.Login); login != "" {
 		card.Author = &pluginv1.LinkCardAuthor{Name: "@" + login}
 	}
@@ -282,42 +429,55 @@ func populatePRLinkCard(loc string, pr *ghPullRequest, card *pluginv1.LinkCard) 
 			Deletions: uint32(max(0, pr.Deletions)),
 		}
 	}
+
+	// 完整分支流（head → base）展示在标题正下方，让源分支与目标分支清晰可见
 	fields := []*pluginv1.LinkCardField{}
-	if pr.Head.Ref != "" || pr.Base.Ref != "" {
+	if head, base := strings.TrimSpace(pr.Head.Ref), strings.TrimSpace(pr.Base.Ref); head != "" || base != "" {
+		branchFlow := head
+		if head != "" && base != "" {
+			branchFlow = fmt.Sprintf("%s → %s", head, base)
+		} else if base != "" {
+			branchFlow = "→ " + base
+		}
 		fields = append(fields, &pluginv1.LinkCardField{
 			Label: t(loc, "links.field_branch", nil),
-			Value: fmt.Sprintf("%s → %s", pr.Head.Ref, pr.Base.Ref),
+			Value: branchFlow,
 			Mono:  true,
 		})
-	}
-	if pr.ChangedFiles > 0 {
-		fields = append(fields, &pluginv1.LinkCardField{
-			Label: t(loc, "links.field_files", nil),
-			Value: strconv.Itoa(pr.ChangedFiles),
-			Mono:  true,
-		})
-	}
-	if decision := strings.TrimSpace(pr.ReviewDecision); decision != "" {
-		if formatted := formatReviewDecision(loc, decision); formatted != "" {
-			fields = append(fields, &pluginv1.LinkCardField{
-				Label: t(loc, "links.field_review", nil),
-				Value: formatted,
-			})
-		}
 	}
 	card.Fields = fields
+
+	// 底栏左侧：优先展示流水线检查通过摘要，其次变更文件/评论数，绝不浪费为静态 "GitHub"
+	if checkFooter := formatPRChecksFooter(loc, checkRuns); checkFooter != "" {
+		card.FooterText = checkFooter
+	} else {
+		footParts := make([]string, 0, 2)
+		if pr.ChangedFiles > 0 {
+			footParts = append(footParts, t(loc, "links.files_changed", map[string]string{"count": strconv.Itoa(pr.ChangedFiles)}))
+		}
+		if pr.Comments > 0 {
+			footParts = append(footParts, t(loc, "links.comments_count", map[string]string{"count": strconv.Itoa(pr.Comments)}))
+		}
+		if len(footParts) > 0 {
+			card.FooterText = strings.Join(footParts, " · ")
+		} else if base := strings.TrimSpace(pr.Base.Ref); base != "" {
+			card.FooterText = "→ " + base
+		} else {
+			card.FooterText = ""
+		}
+	}
 }
 
 func (p *Plugin) buildIssueLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, canonicalHost, owner, repo, repoFull string, num int, canonical, openViewID string) *pluginv1.ResolveLinkCardResponse {
 	card := &pluginv1.LinkCard{
 		Template:     "reference",
-		Label:        repoFull,
-		End:          fmt.Sprintf("#%d", num),
+		Label:        fmt.Sprintf("%s · #%d", repoFull, num),
+		End:          "",
 		Title:        fmt.Sprintf("Issue #%d", num),
-		Subtitle:     repoFull,
+		Subtitle:     "",
 		Badges:       []*pluginv1.LinkCardBadge{{Text: "Issue", Tone: "muted", Icon: "circle-dot"}},
-		Fields:       []*pluginv1.LinkCardField{{Label: t(loc, "links.field_repo", nil), Value: repoFull, Mono: true}, {Label: t(loc, "links.field_number", nil), Value: fmt.Sprintf("#%d", num), Mono: true}},
-		FooterText:   "GitHub",
+		Fields:       nil,
+		FooterText:   "",
 		CanonicalUrl: canonical,
 		OpenViewId:   openViewID,
 		OpenSheet:    true,
@@ -353,40 +513,57 @@ func populateIssueLinkCard(loc string, issue *ghIssue, card *pluginv1.LinkCard) 
 	if strings.TrimSpace(issue.Title) != "" {
 		card.Title = issue.Title
 	}
-	card.Body = truncateText(issue.Body, 280)
+	card.Subtitle = ""
+	card.End = formatLinkCardRelativeTime(loc, firstNonEmpty(issue.UpdatedAt, issue.CreatedAt))
+	card.Body = ""
+
 	stateLabel, stateTone, stateIcon := mapIssueStateBadge(loc, issue)
-	card.Badges = []*pluginv1.LinkCardBadge{
+	badges := []*pluginv1.LinkCardBadge{
 		{Text: stateLabel, Tone: stateTone, Icon: stateIcon},
 	}
+	for _, lb := range issue.Labels {
+		if len(badges) >= 4 {
+			break
+		}
+		name := strings.TrimSpace(lb.Name)
+		if name == "" {
+			continue
+		}
+		badges = append(badges, &pluginv1.LinkCardBadge{
+			Text: name,
+			Tone: mapGitHubLabelTone(lb.Color, name),
+		})
+	}
+	card.Badges = badges
+
 	if login := strings.TrimSpace(issue.User.Login); login != "" {
 		card.Author = &pluginv1.LinkCardAuthor{Name: "@" + login}
 	}
+
 	fields := []*pluginv1.LinkCardField{}
-	if issue.Comments > 0 {
-		fields = append(fields, &pluginv1.LinkCardField{
-			Label: t(loc, "links.field_comments", nil),
-			Value: strconv.Itoa(issue.Comments),
-			Mono:  true,
-		})
-	}
-	if len(issue.Labels) > 0 {
-		labelNames := make([]string, 0, 2)
-		for _, lb := range issue.Labels {
-			if name := strings.TrimSpace(lb.Name); name != "" {
-				labelNames = append(labelNames, name)
-				if len(labelNames) >= 2 {
-					break
-				}
-			}
-		}
-		if len(labelNames) > 0 {
+	if len(issue.Assignees) > 0 {
+		if assignee := strings.TrimSpace(issue.Assignees[0].Login); assignee != "" {
 			fields = append(fields, &pluginv1.LinkCardField{
-				Label: t(loc, "links.field_labels", nil),
-				Value: strings.Join(labelNames, ", "),
+				Label: t(loc, "links.field_assignee", nil),
+				Value: assignee,
+				Mono:  false,
 			})
 		}
 	}
 	card.Fields = fields
+
+	footParts := make([]string, 0, 2)
+	if issue.Milestone != nil && strings.TrimSpace(issue.Milestone.Title) != "" {
+		footParts = append(footParts, strings.TrimSpace(issue.Milestone.Title))
+	}
+	if issue.Comments > 0 {
+		footParts = append(footParts, t(loc, "links.comments_count", map[string]string{"count": strconv.Itoa(issue.Comments)}))
+	}
+	if len(footParts) > 0 {
+		card.FooterText = strings.Join(footParts, " · ")
+	} else {
+		card.FooterText = t(loc, "links.no_comments", nil)
+	}
 }
 
 func linkCardToJSONMap(card *pluginv1.LinkCard) map[string]any {
@@ -446,13 +623,13 @@ func (p *Plugin) buildCommitLinkCard(ctx context.Context, host *pluginsdk.HostCl
 	shortSHA := shortCommitSHA(sha)
 	card := &pluginv1.LinkCard{
 		Template:     "reference",
-		Label:        repoFull,
-		End:          "@" + shortSHA,
+		Label:        fmt.Sprintf("%s · %s", repoFull, shortSHA),
+		End:          "",
 		Title:        "Commit " + shortSHA,
-		Subtitle:     repoFull,
+		Subtitle:     "",
 		Badges:       []*pluginv1.LinkCardBadge{{Text: "Commit", Tone: "muted", Icon: "git-commit-horizontal"}},
-		Fields:       []*pluginv1.LinkCardField{{Label: "SHA", Value: shortSHA, Mono: true}},
-		FooterText:   "GitHub",
+		Fields:       nil,
+		FooterText:   shortSHA,
 		CanonicalUrl: canonical,
 		OpenViewId:   openViewID,
 		OpenSheet:    true,
@@ -462,6 +639,10 @@ func (p *Plugin) buildCommitLinkCard(ctx context.Context, host *pluginsdk.HostCl
 		if subject := firstLine(c.Commit.Message); subject != "" {
 			card.Title = subject
 		}
+		if body := commitBodyParagraph(c.Commit.Message); body != "" {
+			card.Body = cleanMarkdownExcerpt(body, 200)
+		}
+		card.End = formatLinkCardRelativeTime(loc, c.Commit.Author.Date)
 		authorName := strings.TrimSpace(c.Author.Login)
 		if authorName != "" {
 			card.Author = &pluginv1.LinkCardAuthor{Name: "@" + authorName}
@@ -479,6 +660,9 @@ func (p *Plugin) buildCommitLinkCard(ctx context.Context, host *pluginsdk.HostCl
 				Deletions: uint32(max(0, c.Stats.Deletions)),
 			}
 		}
+		if len(c.Files) > 0 {
+			card.FooterText = t(loc, "links.files_changed", map[string]string{"count": strconv.Itoa(len(c.Files))})
+		}
 	}
 
 	return &pluginv1.ResolveLinkCardResponse{
@@ -486,6 +670,227 @@ func (p *Plugin) buildCommitLinkCard(ctx context.Context, host *pluginsdk.HostCl
 		Ok:      true,
 		Card:    card,
 	}
+}
+
+func commitBodyParagraph(msg string) string {
+	s := strings.TrimSpace(msg)
+	idx := strings.IndexAny(s, "\r\n")
+	if idx < 0 {
+		return ""
+	}
+	return strings.TrimSpace(s[idx+1:])
+}
+
+func cleanMarkdownExcerpt(raw string, maxRunes int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = mdHTMLCommentRe.ReplaceAllString(s, " ")
+	s = mdFencedCodeRe.ReplaceAllString(s, " ")
+	s = mdImageRe.ReplaceAllString(s, " ")
+	s = mdLinkRe.ReplaceAllString(s, "$1")
+	s = mdHTMLTagRe.ReplaceAllString(s, " ")
+	s = mdHeadingPrefixRe.ReplaceAllString(s, "")
+	s = mdListPrefixRe.ReplaceAllString(s, "")
+	s = mdQuotePrefixRe.ReplaceAllString(s, "")
+	s = mdInlineFormatRe.ReplaceAllString(s, "")
+	s = mdWhitespaceSlideRe.ReplaceAllString(s, " ")
+	return truncateText(strings.TrimSpace(s), maxRunes)
+}
+
+func formatLinkCardRelativeTime(loc, rawISO string) string {
+	rawISO = strings.TrimSpace(rawISO)
+	if rawISO == "" {
+		return ""
+	}
+	parsed, err := time.Parse(time.RFC3339, rawISO)
+	if err != nil {
+		if parsed2, err2 := time.Parse(time.RFC3339Nano, rawISO); err2 == nil {
+			parsed = parsed2
+		} else {
+			return ""
+		}
+	}
+	diff := time.Since(parsed)
+	if diff < 0 {
+		diff = 0
+	}
+	switch {
+	case diff < time.Minute:
+		return t(loc, "links.time_just_now", nil)
+	case diff < time.Hour:
+		return t(loc, "links.time_minutes_ago", map[string]string{"count": strconv.Itoa(max(1, int(diff.Minutes())))})
+	case diff < 24*time.Hour:
+		return t(loc, "links.time_hours_ago", map[string]string{"count": strconv.Itoa(max(1, int(diff.Hours())))})
+	case diff < 30*24*time.Hour:
+		return t(loc, "links.time_days_ago", map[string]string{"count": strconv.Itoa(max(1, int(diff.Hours()/24)))})
+	default:
+		return parsed.Local().Format("2006-01-02")
+	}
+}
+
+func mapActionLinkCardStatus(loc string, run *ghWorkflowRun) (string, string) {
+	st := workflowRunDisplayState(run)
+	switch st {
+	case "success":
+		return t(loc, "links.action_state_passed", nil), "primary"
+	case "failure", "timed_out", "action_required", "startup_failure":
+		return t(loc, "links.action_state_failed", nil), "destructive"
+	case "cancelled", "skipped", "neutral", "stale":
+		return t(loc, "links.action_state_cancelled", nil), "muted"
+	case "queued", "waiting", "pending", "requested":
+		return t(loc, "links.action_state_queued", nil), "amber"
+	default:
+		return t(loc, "links.action_state_running", nil), "amber"
+	}
+}
+
+func formatActionJobsSummary(loc string, jobs []ghActionJob) string {
+	total := len(jobs)
+	if total == 0 {
+		return ""
+	}
+	var passed, failed, running, cancelled int
+	for _, j := range jobs {
+		if isCheckStatusActive(j.Status) {
+			running++
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(j.Conclusion)) {
+		case "success", "neutral", "skipped":
+			passed++
+		case "cancelled", "stale":
+			cancelled++
+		default:
+			failed++
+		}
+	}
+	if failed > 0 {
+		return t(loc, "links.jobs_failed", map[string]string{
+			"failed": strconv.Itoa(failed),
+			"total":  strconv.Itoa(total),
+		})
+	}
+	if running > 0 {
+		return t(loc, "links.jobs_running", map[string]string{
+			"done":  strconv.Itoa(passed),
+			"total": strconv.Itoa(total),
+		})
+	}
+	if cancelled > 0 {
+		return t(loc, "links.jobs_cancelled", map[string]string{
+			"cancelled": strconv.Itoa(cancelled),
+			"total":     strconv.Itoa(total),
+		})
+	}
+	return t(loc, "links.jobs_passed", map[string]string{
+		"passed": strconv.Itoa(passed),
+		"total":  strconv.Itoa(total),
+	})
+}
+
+func formatPRChecksFooter(loc string, runs []ghCheckRun) string {
+	total := len(runs)
+	if total == 0 {
+		return ""
+	}
+	var passed, failed, pending, cancelled int
+	for _, r := range runs {
+		if !strings.EqualFold(r.Status, "completed") {
+			pending++
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(r.Conclusion)) {
+		case "success", "neutral", "skipped":
+			passed++
+		case "cancelled", "stale":
+			cancelled++
+		default:
+			failed++
+		}
+	}
+	if failed > 0 {
+		return t(loc, "links.checks_failed", map[string]string{
+			"failed": strconv.Itoa(failed),
+			"total":  strconv.Itoa(total),
+		})
+	}
+	if pending > 0 {
+		return t(loc, "links.checks_pending", map[string]string{
+			"passed":  strconv.Itoa(passed),
+			"total":   strconv.Itoa(total),
+			"pending": strconv.Itoa(pending),
+		})
+	}
+	if cancelled > 0 {
+		if passed == 0 {
+			return t(loc, "links.checks_all_cancelled", map[string]string{
+				"cancelled": strconv.Itoa(cancelled),
+				"total":     strconv.Itoa(total),
+			})
+		}
+		return t(loc, "links.checks_cancelled", map[string]string{
+			"passed":    strconv.Itoa(passed),
+			"total":     strconv.Itoa(total),
+			"cancelled": strconv.Itoa(cancelled),
+		})
+	}
+	return t(loc, "links.checks_passed", map[string]string{
+		"passed": strconv.Itoa(passed),
+		"total":  strconv.Itoa(total),
+	})
+}
+
+func mapReviewDecisionTone(decision string) string {
+	switch strings.ToUpper(strings.TrimSpace(decision)) {
+	case "APPROVED":
+		return "primary"
+	case "CHANGES_REQUESTED":
+		return "destructive"
+	case "REVIEW_REQUIRED":
+		return "amber"
+	default:
+		return "muted"
+	}
+}
+
+func mapGitHubLabelTone(hexColor, name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case strings.Contains(lower, "bug") || strings.Contains(lower, "security") || strings.Contains(lower, "breaking") || strings.Contains(lower, "p0") || strings.Contains(lower, "critical"):
+		return "destructive"
+	case strings.Contains(lower, "wip") || strings.Contains(lower, "pending") || strings.Contains(lower, "review") || strings.Contains(lower, "perf") || strings.Contains(lower, "p1"):
+		return "amber"
+	case strings.Contains(lower, "feat") || strings.Contains(lower, "enhancement") || strings.Contains(lower, "approved") || strings.Contains(lower, "ready"):
+		return "primary"
+	}
+
+	c := strings.TrimPrefix(strings.TrimSpace(hexColor), "#")
+	if len(c) == 6 {
+		rv, rErr := strconv.ParseUint(c[0:2], 16, 8)
+		gv, gErr := strconv.ParseUint(c[2:4], 16, 8)
+		bv, bErr := strconv.ParseUint(c[4:6], 16, 8)
+		if rErr == nil && gErr == nil && bErr == nil {
+			r, g, b := int(rv), int(gv), int(bv)
+			maxC := max(r, max(g, b))
+			minC := min(r, min(g, b))
+			if maxC-minC < 32 {
+				return "muted"
+			}
+			if r >= g && r >= b {
+				if g > 140 && b < 110 {
+					return "amber"
+				}
+				return "destructive"
+			}
+			if g >= r && g >= b {
+				return "primary"
+			}
+			return "default"
+		}
+	}
+	return "default"
 }
 
 func shortCommitSHA(sha string) string {

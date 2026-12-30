@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -236,6 +237,15 @@ func (p *Plugin) InvokeAction(ctx context.Context, host *pluginsdk.HostClient, r
 	case action == "update_entity_content":
 		return p.handleUpdateEntityContentAction(ctx, host, loc, req)
 
+	case action == "update_entity_comment":
+		return p.handleUpdateEntityCommentAction(ctx, host, loc, req)
+
+	case action == "delete_entity_comment":
+		return p.handleDeleteEntityCommentAction(ctx, host, loc, req)
+
+	case action == "update_pr_review":
+		return p.handleUpdatePullRequestReviewAction(ctx, host, loc, req)
+
 	case action == "merge_pull_request":
 		return p.handleMergePullRequestAction(ctx, host, loc, req)
 
@@ -347,7 +357,7 @@ func (p *Plugin) buildMainEdgeDocument(
 	}
 
 	toolbarChildren := []*pluginv1.ViewNode{
-		buildToolbarAccountButton(loc, configured, accountLogin, accountAvatar),
+		buildToolbarAccountButton(loc, configured, accountMeta, target.WebHost(), accountAvatar),
 		{
 			Id:        "gh-refresh-btn",
 			Kind:      "button",
@@ -469,7 +479,7 @@ func (p *Plugin) buildUnboundEdgeDocument(
 					Kind:  "toolbar",
 					Label: t(loc, "view.unbound_title", nil),
 					Children: []*pluginv1.ViewNode{
-						buildToolbarAccountButton(loc, configured, accountLogin, accountAvatar),
+						buildToolbarAccountButton(loc, configured, accountMeta, ghHost, accountAvatar),
 						{
 							Id:        "gh-refresh-btn",
 							Kind:      "button",
@@ -507,8 +517,23 @@ func (p *Plugin) buildUnboundEdgeDocument(
 	return doc
 }
 
-func buildToolbarAccountButton(loc string, configured bool, accountLogin, accountAvatar string) *pluginv1.ViewNode {
+func buildToolbarAccountButton(loc string, configured bool, accountMeta *pluginv1.PluginAuthAccountMeta, defaultHost, accountAvatar string) *pluginv1.ViewNode {
 	if configured {
+		var (
+			accountLogin string
+			authMethod   string
+			ghHost       = strings.TrimSpace(defaultHost)
+		)
+		if accountMeta != nil {
+			accountLogin = strings.TrimSpace(accountMeta.GetAccountLogin())
+			authMethod = strings.TrimSpace(accountMeta.GetAuthMethod())
+			if h := strings.TrimSpace(accountMeta.GetHost()); h != "" {
+				ghHost = normalizeGitHubHostname(h)
+			}
+		}
+		if ghHost == "" {
+			ghHost = defaultGitHubHost
+		}
 		label := t(loc, "view.account_connected", nil)
 		if accountLogin != "" {
 			label = "@" + accountLogin
@@ -516,6 +541,16 @@ func buildToolbarAccountButton(loc string, configured bool, accountLogin, accoun
 		props := map[string]any{
 			"avatarResolveDataKey": "avatars:resolve",
 			"avatarResolveTarget":  avatarAccountSelfToken,
+			"accountCardDataKey":   "account:profile",
+			"accountLogin":         accountLogin,
+			"accountHost":          ghHost,
+			"authMethod":           authMethod,
+			"authMethodLabel":      formatAuthMethodLabel(loc, authMethod),
+			"disconnectActionId":   "disconnect_auth",
+			"disconnectLabel":      t(loc, "auth.disconnect_btn", nil),
+		}
+		if accountLogin != "" {
+			props["profileWebUrl"] = fmt.Sprintf("https://%s/%s", ghHost, url.PathEscape(accountLogin))
 		}
 		if trimmed := strings.TrimSpace(accountAvatar); trimmed != "" {
 			props["avatarDataUrl"] = trimmed
@@ -1021,6 +1056,22 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, nu
 		sidebarProps["dataParams"] = map[string]string{"repo": slug}
 	}
 
+	moreActionsProps := map[string]any{
+		"icon":                "more-horizontal",
+		"iconOnly":            true,
+		"entityActionsMenu":   true,
+		"entityKind":          "pr",
+		"repo":                slug,
+		"number":              number,
+		"refreshActionId":     "refresh",
+		"refreshLabel":        t(loc, "view.refresh_btn", nil),
+		"toggleDraftActionId": "set_pull_request_draft",
+		"setStateActionId":    "set_entity_state",
+	}
+	if isCrossRepo {
+		moreActionsProps["dataParams"] = map[string]string{"repo": slug}
+	}
+
 	doc := &pluginv1.ViewDocument{
 		ViewId:       viewID,
 		ChromeMode:   edgeChromeMode,
@@ -1049,18 +1100,12 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, nu
 							Tone:       "default",
 						},
 						{
-							Id:   "gh-pr-rail-badge",
-							Kind: "badge",
-							Text: fmt.Sprintf("#%d", number),
-							Tone: "primary",
-						},
-						{
-							Id:        "gh-refresh-btn",
+							Id:        "gh-entity-more-btn",
 							Kind:      "button",
-							Label:     t(loc, "view.refresh_btn", nil),
-							ActionId:  "refresh",
+							Label:     t(loc, "view.more_actions_btn", nil),
+							DataKey:   discussionDataKey,
 							Tone:      "default",
-							PropsJson: `{"icon":"refresh-cw","iconOnly":true}`,
+							PropsJson: mustJSON(moreActionsProps),
 						},
 					},
 				},
@@ -1151,6 +1196,7 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, n
 		"targetNumber":         number,
 		"repo":                 slug,
 		"avatarResolveDataKey": "avatars:resolve",
+		"imageResolveDataKey":  "images:resolve",
 		"polling":              detailPolling,
 	}
 	gitGraphProps := map[string]any{
@@ -1167,12 +1213,19 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, n
 		"bodyTitle":            "",
 		"replyPlaceholder":     t(loc, "view.reply_placeholder", nil),
 		"replySubmitLabel":     t(loc, "view.reply_submit_btn", nil),
-		"replyActionId":        "reply_issue_or_pr",
-		"editContentActionId":  "update_entity_content",
-		"avatarResolveDataKey": "avatars:resolve",
-		"diffTabStateKey":      "detail_tab",
-		"diffTabValue":         "changes",
-		"diffFileStateKey":     "active_file",
+		"replyActionId":         "reply_issue_or_pr",
+		"editContentActionId":   "update_entity_content",
+		"editCommentActionId":   "update_entity_comment",
+		"deleteCommentActionId": "delete_entity_comment",
+		"editReviewActionId":     "update_pr_review",
+		"avatarResolveDataKey":   "avatars:resolve",
+		"imageResolveDataKey":    "images:resolve",
+		"userHovercardDataKey":   "user:hovercard",
+		"entityHovercardDataKey": "entity:hovercard",
+		"diffTabStateKey":        "detail_tab",
+		"diffTabValue":           "changes",
+		"checksTabValue":         "checks",
+		"diffFileStateKey":       "active_file",
 		"diffTargetId":         "pr-diff-viewer",
 		"commitViewIdPrefix":   fmt.Sprintf("commit-%s@", slug),
 		"commitDrillActionId":  "drill_commit",
@@ -1229,9 +1282,10 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, n
 			"detail_tab":     "overview",
 		}),
 		Root: &pluginv1.ViewNode{
-			Id:      "gh-pr-sheet-root",
-			Kind:    "stack",
-			Surface: "base",
+			Id:        "gh-pr-sheet-root",
+			Kind:      "stack",
+			Surface:   "base",
+			PropsJson: mustJSON(map[string]any{"imageResolveDataKey": "images:resolve"}),
 			Children: []*pluginv1.ViewNode{
 				{
 					Id:          "pr-comment-thread",
@@ -1436,6 +1490,21 @@ func (p *Plugin) buildIssueRailDocument(loc, viewID string, target resolvedRepo,
 		sidebarProps["dataParams"] = map[string]string{"repo": slug}
 	}
 
+	moreActionsProps := map[string]any{
+		"icon":              "more-horizontal",
+		"iconOnly":          true,
+		"entityActionsMenu": true,
+		"entityKind":        "issue",
+		"repo":              slug,
+		"number":            number,
+		"refreshActionId":   "refresh",
+		"refreshLabel":      t(loc, "view.refresh_btn", nil),
+		"setStateActionId":  "set_entity_state",
+	}
+	if isCrossRepo {
+		moreActionsProps["dataParams"] = map[string]string{"repo": slug}
+	}
+
 	doc := &pluginv1.ViewDocument{
 		ViewId:       viewID,
 		ChromeMode:   edgeChromeMode,
@@ -1463,18 +1532,12 @@ func (p *Plugin) buildIssueRailDocument(loc, viewID string, target resolvedRepo,
 							Tone:       "default",
 						},
 						{
-							Id:   "gh-issue-rail-badge",
-							Kind: "badge",
-							Text: fmt.Sprintf("#%d", number),
-							Tone: "muted",
-						},
-						{
-							Id:        "gh-refresh-btn",
+							Id:        "gh-entity-more-btn",
 							Kind:      "button",
-							Label:     t(loc, "view.refresh_btn", nil),
-							ActionId:  "refresh",
+							Label:     t(loc, "view.more_actions_btn", nil),
+							DataKey:   discussionDataKey,
 							Tone:      "default",
-							PropsJson: `{"icon":"refresh-cw","iconOnly":true}`,
+							PropsJson: mustJSON(moreActionsProps),
 						},
 					},
 				},
@@ -1503,10 +1566,15 @@ func (p *Plugin) buildIssueSheetDocument(loc, viewID string, target resolvedRepo
 		"bodyTitle":            "",
 		"replyPlaceholder":     t(loc, "view.reply_placeholder", nil),
 		"replySubmitLabel":     t(loc, "view.reply_submit_btn", nil),
-		"replyActionId":        "reply_issue_or_pr",
-		"editContentActionId":  "update_entity_content",
-		"avatarResolveDataKey": "avatars:resolve",
-		"commitViewIdPrefix":   fmt.Sprintf("commit-%s@", slug),
+		"replyActionId":         "reply_issue_or_pr",
+		"editContentActionId":   "update_entity_content",
+		"editCommentActionId":   "update_entity_comment",
+		"deleteCommentActionId":  "delete_entity_comment",
+		"avatarResolveDataKey":   "avatars:resolve",
+		"imageResolveDataKey":    "images:resolve",
+		"userHovercardDataKey":   "user:hovercard",
+		"entityHovercardDataKey": "entity:hovercard",
+		"commitViewIdPrefix":     fmt.Sprintf("commit-%s@", slug),
 		"commitDrillActionId":  "drill_commit",
 		"openItemActionId":     "open_item",
 		"polling": map[string]any{

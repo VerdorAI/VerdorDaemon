@@ -247,3 +247,73 @@ func TestBroker_ListPluginsAndSlashCommandsManifestProjectionBilingual(t *testin
 		t.Fatalf("ListPluginSlashCommands bilingual mismatch: en=%+v zh=%+v", slashEn.GetCommands()[0], slashZh.GetCommands()[0])
 	}
 }
+
+type stubLocaleConfigManager struct {
+	contracts.ConfigManager
+	locale string
+}
+
+func (s *stubLocaleConfigManager) Settings(context.Context) (*contracts.SettingsConfig, error) {
+	return &contracts.SettingsConfig{Locale: s.locale}, nil
+}
+
+func (s *stubLocaleConfigManager) Paths() contracts.Paths {
+	return contracts.Paths{}
+}
+
+func TestBroker_AIToolsFallbackToConfiguredSettingsLocaleWhenContextMissingLocale(t *testing.T) {
+	t.Parallel()
+
+	broker := NewBroker(BrokerConfig{
+		PluginDataDir: t.TempDir(),
+		ConfigManager: &stubLocaleConfigManager{locale: "zh-CN"},
+	})
+	defer func() { _ = broker.Close() }()
+
+	capSrv := &localeCapturePluginServer{}
+	manifest := &Manifest{
+		SchemaVersion: 1,
+		ID:            "verdor-locale-fallback",
+		DisplayName:   "Locale Fallback",
+		Version:       "1.0.0",
+		Runtime:       RuntimeConfig{Kind: "builtin"},
+		Builtin:       testBuiltinDefaultEnabled(),
+		Abilities:     AbilitiesConfig{Provides: []string{pluginsdk.AbilityAITools}},
+		Tools: []ToolConfig{
+			{
+				Name:                 "check",
+				Description:          "Check status",
+				TimelineDefaultTitle: "Checked status",
+			},
+		},
+		I18n: map[string]ManifestI18n{
+			"zh-CN": {
+				Tools:              map[string]string{"check": "检查状态"},
+				ToolTimelineTitles: map[string]string{"check": "已检查状态"},
+			},
+		},
+	}
+	if err := broker.RegisterBuiltin(BuiltinPluginEntry{
+		Manifest: manifest,
+		Server:   capSrv,
+	}); err != nil {
+		t.Fatalf("RegisterBuiltin: %v", err)
+	}
+
+	// 模拟 MCP Bridge / 后台执行链路：ctx 不含 x-verdor-locale 时应自动回落到全局设置中的 zh-CN。
+	specs, err := broker.ListAITools(context.Background(), "")
+	if err != nil {
+		t.Fatalf("ListAITools: %v", err)
+	}
+	if len(specs) != 1 || specs[0].TimelineDefaultTitle != "已检查状态" || specs[0].Description != "检查状态" {
+		t.Fatalf("expected zh-CN localized tool spec from ConfigManager fallback, got %+v", specs)
+	}
+
+	if _, err := broker.ExecuteAITool(context.Background(), "", "", QualifiedToolName("verdor-locale-fallback", "check"), "{}"); err != nil {
+		t.Fatalf("ExecuteAITool: %v", err)
+	}
+	if capSrv.lastReqLocale != "zh-CN" || capSrv.lastCtxLocale != "zh-CN" || capSrv.lastMDLocale != "zh-CN" {
+		t.Fatalf("expected zh-CN locale propagated from ConfigManager fallback, got req=%q ctx=%q md=%q",
+			capSrv.lastReqLocale, capSrv.lastCtxLocale, capSrv.lastMDLocale)
+	}
+}

@@ -2445,9 +2445,10 @@ func (p *Plugin) buildRunSheetDocument(loc, viewID string, target resolvedRepo, 
 			"selectedItemId": canonicalViewID,
 		}),
 		Root: &pluginv1.ViewNode{
-			Id:      "gh-run-sheet-root",
-			Kind:    "stack",
-			Surface: "base",
+			Id:        "gh-run-sheet-root",
+			Kind:      "stack",
+			Surface:   "base",
+			PropsJson: mustJSON(map[string]any{"imageResolveDataKey": "images:resolve"}),
 			Children: []*pluginv1.ViewNode{
 				{
 					Id:    "gh-run-sheet-toolbar",

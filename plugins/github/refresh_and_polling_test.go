@@ -43,16 +43,26 @@ func TestRailViewsIncludeRefreshButtonAndOptInPolling(t *testing.T) {
 	for _, viewID := range []string{
 		"pr-VerdorAI/VerdorDaemon#42:rail",
 		"issue-VerdorAI/VerdorDaemon#7:rail",
-		"commit-VerdorAI/VerdorDaemon@abcdef1:rail",
 	} {
 		resp, err := p.Server().GetView(ctx, &pluginv1.GetViewRequest{ViewId: viewID, Slot: "compact"})
 		if err != nil || resp.GetDocument() == nil {
 			t.Fatalf("GetView(%s) failed: %v", viewID, err)
 		}
-		btn := findViewNodeByID(resp.GetDocument().GetRoot(), "gh-refresh-btn")
-		if btn == nil || btn.GetActionId() != "refresh" {
-			t.Fatalf("expected gh-refresh-btn in %s, got %+v", viewID, btn)
+		moreBtn := findViewNodeByID(resp.GetDocument().GetRoot(), "gh-entity-more-btn")
+		if moreBtn == nil || !strings.Contains(moreBtn.GetPropsJson(), `"refreshActionId":"refresh"`) {
+			t.Fatalf("expected gh-entity-more-btn with refreshActionId in %s, got %+v", viewID, moreBtn)
 		}
+		if findViewNodeByID(resp.GetDocument().GetRoot(), "gh-pr-rail-badge") != nil ||
+			findViewNodeByID(resp.GetDocument().GetRoot(), "gh-issue-rail-badge") != nil {
+			t.Fatalf("rail toolbar in %s must not display redundant #number badge", viewID)
+		}
+	}
+	commitRailResp, err := p.Server().GetView(ctx, &pluginv1.GetViewRequest{ViewId: "commit-VerdorAI/VerdorDaemon@abcdef1:rail", Slot: "compact"})
+	if err != nil || commitRailResp.GetDocument() == nil {
+		t.Fatalf("GetView(commit rail) failed: %v", err)
+	}
+	if btn := findViewNodeByID(commitRailResp.GetDocument().GetRoot(), "gh-refresh-btn"); btn == nil || btn.GetActionId() != "refresh" {
+		t.Fatalf("expected gh-refresh-btn in commit rail, got %+v", btn)
 	}
 
 	// PR 与 Issue 详情节点必须显式声明 opt-in polling；Commit 与主列表严禁声明 polling。

@@ -24,11 +24,17 @@ func TestResolveLinkCardStructuredAuthorDiffStatsAndIssueUpgradeToPR(t *testing.
 			// `/issues/251` 带 pull_request 标记，应自动升格为完整 PR 卡片（适配 `VerdorAI/VerdorDesktop#251` 短代码）
 			return ok(`{"number":251,"title":"feat: chat github polish","body":"Polish cards","state":"open","html_url":"https://github.com/VerdorAI/VerdorDesktop/pull/251","user":{"login":"xiao_lfeng"},"pull_request":{"url":"https://api.github.com/repos/VerdorAI/VerdorDesktop/pulls/251"}}`)
 		case strings.Contains(u, "/repos/VerdorAI/VerdorDesktop/pulls/251"):
-			return ok(`{"number":251,"title":"feat: chat github polish","body":"Polish cards","state":"open","html_url":"https://github.com/VerdorAI/VerdorDesktop/pull/251","user":{"login":"xiao_lfeng"},"head":{"ref":"feat/polish","sha":"abc1234"},"base":{"ref":"main"},"additions":128,"deletions":34,"changed_files":6,"review_decision":"APPROVED"}`)
+			return ok(`{"number":251,"title":"feat: chat github polish","body":"## Summary\n<!-- note -->\nPolish **cards** for [hover](https://verdor.dev)","state":"open","html_url":"https://github.com/VerdorAI/VerdorDesktop/pull/251","user":{"login":"xiao_lfeng"},"head":{"ref":"feat/polish","sha":"abc1234"},"base":{"ref":"main"},"additions":128,"deletions":34,"changed_files":6,"review_decision":"APPROVED","labels":[{"name":"design","color":"1d76db"}],"updated_at":"2026-12-30T06:00:00Z"}`)
+		case strings.Contains(u, "/repos/VerdorAI/VerdorDesktop/commits/abc1234/check-runs"):
+			return ok(`{"total_count":2,"check_runs":[{"name":"lint","status":"completed","conclusion":"success"},{"name":"test","status":"completed","conclusion":"success"}]}`)
 		case strings.Contains(u, "/repos/VerdorAI/VerdorDesktop/issues/77"):
-			return ok(`{"number":77,"title":"Fix i18n keys","body":"Duplicate key bug","state":"closed","state_reason":"completed","comments":4,"labels":[{"name":"bug"},{"name":"i18n"}],"html_url":"https://github.com/VerdorAI/VerdorDesktop/issues/77","user":{"login":"konata"}}`)
+			return ok(`{"number":77,"title":"Fix i18n keys","body":"Duplicate key bug","state":"closed","state_reason":"completed","comments":4,"labels":[{"name":"bug","color":"d73a4a"},{"name":"i18n","color":"0075ca"}],"html_url":"https://github.com/VerdorAI/VerdorDesktop/issues/77","user":{"login":"konata"},"updated_at":"2026-12-30T05:00:00Z"}`)
 		case strings.Contains(u, "/repos/VerdorAI/VerdorDesktop/commits/8a96102d"):
-			return ok(`{"sha":"8a96102d123456","html_url":"https://github.com/VerdorAI/VerdorDesktop/commit/8a96102d123456","commit":{"message":"fix(i18n): merge duplicate sdui key\n\nmore body","author":{"name":"Xiao"}},"author":{"login":"xiao_lfeng"},"stats":{"additions":42,"deletions":9}}`)
+			return ok(`{"sha":"8a96102d123456","html_url":"https://github.com/VerdorAI/VerdorDesktop/commit/8a96102d123456","commit":{"message":"fix(i18n): merge duplicate sdui key\n\nmore body","author":{"name":"Xiao","date":"2026-12-30T07:00:00Z"}},"author":{"login":"xiao_lfeng"},"stats":{"additions":42,"deletions":9}}`)
+		case strings.Contains(u, "/repos/VerdorAI/VerdorDesktop/actions/runs/9001/jobs"):
+			return ok(`{"total_count":2,"jobs":[{"id":1,"name":"unit","status":"completed","conclusion":"success"},{"id":2,"name":"build","status":"completed","conclusion":"success"}]}`)
+		case strings.Contains(u, "/repos/VerdorAI/VerdorDesktop/actions/runs/9001"):
+			return ok(`{"id":9001,"name":"release-desktop","display_title":"VerdorDesktop 四重门禁与公证签名构建","event":"push","status":"completed","conclusion":"success","run_number":42,"head_branch":"v0.9.4","head_sha":"8a96102d123456","actor":{"login":"xiao_lfeng"},"run_started_at":"2026-12-30T07:00:00Z","updated_at":"2026-12-30T07:01:42Z"}`)
 		default:
 			return &pluginv1.HttpFetchResponse{StatusCode: http.StatusNotFound, Body: []byte(`{"message":"Not Found"}`)}
 		}
@@ -54,8 +60,23 @@ func TestResolveLinkCardStructuredAuthorDiffStatsAndIssueUpgradeToPR(t *testing.
 	if prCard.GetDiffStats().GetAdditions() != 128 || prCard.GetDiffStats().GetDeletions() != 34 {
 		t.Fatalf("expected diff stats +128/-34, got %+v", prCard.GetDiffStats())
 	}
+	if prCard.GetLabel() != "VerdorAI/VerdorDesktop · #251" || prCard.GetSubtitle() != "" {
+		t.Fatalf("expected prototype eyebrow label without duplicate subtitle, got label=%q subtitle=%q", prCard.GetLabel(), prCard.GetSubtitle())
+	}
+	if prCard.GetBody() != "" {
+		t.Fatalf("expected empty PR body on hovercard (title + branch flow only), got %q", prCard.GetBody())
+	}
+	if len(prCard.GetFields()) != 1 || prCard.GetFields()[0].GetValue() != "feat/polish → main" {
+		t.Fatalf("expected full head → base branch field on PR card, got %+v", prCard.GetFields())
+	}
+	if prCard.GetFooterText() != "2/2 项检查通过" {
+		t.Fatalf("expected checks passed footer, got %q", prCard.GetFooterText())
+	}
+	if len(prCard.GetBadges()) < 3 || prCard.GetBadges()[2].GetText() != "design" {
+		t.Fatalf("expected PR badges with state + review decision + labels, got %+v", prCard.GetBadges())
+	}
 
-	// 2. 纯 Issue 填充 Author、评论数与标签，图标为 completed(circle-check)
+	// 2. 纯 Issue 填充 Author、评论数底栏与标签徽章（去掉灰色正文描述），图标为 completed(circle-check)
 	issueResp, err := p.ResolveLinkCard(ctx, hc, &pluginv1.ResolveLinkCardRequest{
 		Url:    "https://github.com/VerdorAI/VerdorDesktop/issues/77",
 		Locale: "zh-CN",
@@ -63,11 +84,17 @@ func TestResolveLinkCardStructuredAuthorDiffStatsAndIssueUpgradeToPR(t *testing.
 	if err != nil || !issueResp.GetOk() || issueResp.GetCard() == nil {
 		t.Fatalf("ResolveLinkCard(/issues/77) failed: resp=%+v err=%v", issueResp, err)
 	}
+	if issueResp.GetCard().GetBody() != "" {
+		t.Fatalf("expected empty Issue body on hovercard, got %q", issueResp.GetCard().GetBody())
+	}
 	if issueResp.GetCard().GetAuthor().GetName() != "@konata" {
 		t.Fatalf("expected issue author @konata, got %+v", issueResp.GetCard().GetAuthor())
 	}
-	if len(issueResp.GetCard().GetBadges()) == 0 || issueResp.GetCard().GetBadges()[0].GetIcon() != "circle-check" {
-		t.Fatalf("expected completed issue icon circle-check, got %+v", issueResp.GetCard().GetBadges())
+	if len(issueResp.GetCard().GetBadges()) < 3 || issueResp.GetCard().GetBadges()[0].GetIcon() != "circle-check" || issueResp.GetCard().GetBadges()[1].GetText() != "bug" {
+		t.Fatalf("expected completed issue icon circle-check + label badges, got %+v", issueResp.GetCard().GetBadges())
+	}
+	if issueResp.GetCard().GetFooterText() != "4 条评论" {
+		t.Fatalf("expected issue comments footer, got %q", issueResp.GetCard().GetFooterText())
 	}
 
 	// 3. Commit 填充 Author 与 DiffStats
@@ -80,6 +107,31 @@ func TestResolveLinkCardStructuredAuthorDiffStatsAndIssueUpgradeToPR(t *testing.
 	}
 	if commitResp.GetCard().GetAuthor().GetName() != "@xiao_lfeng" || commitResp.GetCard().GetDiffStats().GetAdditions() != 42 {
 		t.Fatalf("unexpected commit card author/diffStats: author=%+v diff=%+v", commitResp.GetCard().GetAuthor(), commitResp.GetCard().GetDiffStats())
+	}
+
+	// 4. GitHub Actions Run 升级为 Grid 流水线与指标卡（单凹槽四格 + 顶栏状态点 + GitHub Actions 底栏）
+	runResp, err := p.ResolveLinkCard(ctx, hc, &pluginv1.ResolveLinkCardRequest{
+		Url:    "https://github.com/VerdorAI/VerdorDesktop/actions/runs/9001",
+		Locale: "zh-CN",
+	})
+	if err != nil || !runResp.GetOk() || runResp.GetCard() == nil {
+		t.Fatalf("ResolveLinkCard(/actions/runs/9001) failed: resp=%+v err=%v", runResp, err)
+	}
+	runCard := runResp.GetCard()
+	if runCard.GetTemplate() != "grid" {
+		t.Fatalf("expected Actions run card template=grid, got %q", runCard.GetTemplate())
+	}
+	if runCard.GetLabel() != "release-desktop" || runCard.GetEnd() != "v0.9.4" {
+		t.Fatalf("expected workflow name + branch in eyebrow, got label=%q end=%q", runCard.GetLabel(), runCard.GetEnd())
+	}
+	if len(runCard.GetBadges()) == 0 || runCard.GetBadges()[0].GetText() != "全部通过" || runCard.GetBadges()[0].GetTone() != "primary" {
+		t.Fatalf("expected primary passed badge on Actions grid card, got %+v", runCard.GetBadges())
+	}
+	if len(runCard.GetFields()) != 4 || runCard.GetFields()[0].GetValue() != "2 / 2 通过" || runCard.GetFields()[1].GetValue() != "1m 42s" {
+		t.Fatalf("expected 4 recessed grid metric cells, got %+v", runCard.GetFields())
+	}
+	if !strings.HasPrefix(runCard.GetFooterText(), "GitHub Actions · ") {
+		t.Fatalf("expected GitHub Actions relative time footer, got %q", runCard.GetFooterText())
 	}
 }
 

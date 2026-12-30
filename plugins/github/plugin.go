@@ -40,9 +40,11 @@ func loadEmbeddedPluginVersion() string {
 // Plugin 实现官方内置 GitHub 插件的全部公开 Provider 接口（含 [pluginsdk.DataQueryProvider] 与 [pluginsdk.BoardStatusTracker]），
 // 所有外部网络、认证账号、密钥、存储、Git、项目与事件交互均通过按次注入的 [pluginsdk.HostClient] 完成。
 type Plugin struct {
-	server  *pluginsdk.Server
-	dataRev atomic.Uint64
-	avatars *avatarCache
+	server     *pluginsdk.Server
+	dataRev    atomic.Uint64
+	avatars    *avatarCache
+	images     *mediaCache
+	hovercards *hovercardCache
 
 	mu                     sync.Mutex
 	httpCache              map[string]cachedHTTPResponse      // 按凭据指纹 + 方法 + URL + Accept 缓存 GET 响应与 ETag
@@ -54,6 +56,7 @@ type Plugin struct {
 	unavailableCheckRunIDs map[string]struct{}                // 有界负缓存：无权限或不存在的 CheckRun ID（防 5s 403/404 泄漏）
 	completedJobSeenAt     map[string]time.Time               // 单调记录首次观测到 Job 终态的本地时间（消除本机时钟偏移误判归档窗口）
 	rateLimitCooldowns     map[string]rateLimitCooldown       // 按 githubHost + tokenFP 共享的主/次级限流冷却状态
+	rateLimitSnapshots     map[string]map[string]ghRateLimitBucket // 按 githubHost + tokenFP 被动/主动观测的各资源桶实时配额
 	watchedProjectScopes   map[string]bool                    // 记录已动态挂载 events:workspace 监听的项目作用域键
 	lastRefreshAt          time.Time                          // 工作区与 Git HEAD/分支事件触发刷新的防抖时间戳
 	deviceAuth             *deviceAuthSession                 // 单实例 OAuth Device Flow 状态机与后台轮询句柄
@@ -84,6 +87,8 @@ type cachedPRBundle struct {
 func NewPlugin() *Plugin {
 	p := &Plugin{
 		avatars:                newAvatarCache(),
+		images:                 newMediaCache(),
+		hovercards:             newHovercardCache(),
 		httpCache:              make(map[string]cachedHTTPResponse),
 		bundleCache:            make(map[string]cachedPRBundle),
 		sliceSnapshots:         make(map[string]cachedSliceSnapshot),
@@ -93,6 +98,7 @@ func NewPlugin() *Plugin {
 		unavailableCheckRunIDs: make(map[string]struct{}),
 		completedJobSeenAt:     make(map[string]time.Time),
 		rateLimitCooldowns:     make(map[string]rateLimitCooldown),
+		rateLimitSnapshots:     make(map[string]map[string]ghRateLimitBucket),
 		watchedProjectScopes:   make(map[string]bool),
 	}
 	p.dataRev.Store(1)
@@ -185,11 +191,18 @@ func (p *Plugin) resetRuntimeState() {
 	p.unavailableCheckRunIDs = make(map[string]struct{})
 	p.completedJobSeenAt = make(map[string]time.Time)
 	p.rateLimitCooldowns = make(map[string]rateLimitCooldown)
+	p.rateLimitSnapshots = make(map[string]map[string]ghRateLimitBucket)
 	p.watchedProjectScopes = make(map[string]bool)
 	p.lastRefreshAt = time.Time{}
 	p.mu.Unlock()
 	if p.avatars != nil {
 		p.avatars.reset()
+	}
+	if p.images != nil {
+		p.images.reset()
+	}
+	if p.hovercards != nil {
+		p.hovercards.reset()
 	}
 	if cancel != nil {
 		cancel()

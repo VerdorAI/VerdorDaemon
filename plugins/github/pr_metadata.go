@@ -61,19 +61,41 @@ type ghDeploymentItem struct {
 	Creator     string `json:"creator,omitempty"`
 }
 
-// ghPRLifecycleInfo 描述 PR 合并就绪态、跨 Fork 归属、草稿态与一键同步基线分支能力。
+// ghPRLifecycleInfo 描述 PR / Issue 合并就绪态、权限边界、允许的合并模式、检查与审阅门禁及生命周期能力。
 type ghPRLifecycleInfo struct {
-	NodeID                string `json:"nodeId,omitempty"`
-	IsDraft               bool   `json:"isDraft"`
-	IsCrossRepository     bool   `json:"isCrossRepository,omitempty"`
-	HeadRepo              string `json:"headRepo,omitempty"`
-	Mergeable             string `json:"mergeable,omitempty"`
-	MergeStateStatus      string `json:"mergeStateStatus,omitempty"`
-	ViewerCanUpdateBranch bool   `json:"viewerCanUpdateBranch,omitempty"`
-	AutoMergeMethod       string `json:"autoMergeMethod,omitempty"`
-	HeadRef               string `json:"headRef,omitempty"`
-	BaseRef               string `json:"baseRef,omitempty"`
+	NodeID                string    `json:"nodeId,omitempty"`
+	IsDraft               bool      `json:"isDraft"`
+	IsCrossRepository     bool      `json:"isCrossRepository,omitempty"`
+	HeadRepo              string    `json:"headRepo,omitempty"`
+	Mergeable             string    `json:"mergeable,omitempty"`
+	MergeStateStatus      string    `json:"mergeStateStatus,omitempty"`
+	ViewerPermission      string    `json:"viewerPermission,omitempty"`
+	ViewerCanMerge        *bool     `json:"viewerCanMerge,omitempty"`
+	ViewerCanMergeAsAdmin *bool     `json:"viewerCanMergeAsAdmin,omitempty"`
+	ViewerCanUpdateBranch *bool     `json:"viewerCanUpdateBranch,omitempty"`
+	ViewerCanUpdate       *bool     `json:"viewerCanUpdate,omitempty"`
+	ViewerCanClose        *bool     `json:"viewerCanClose,omitempty"`
+	ViewerCanReopen       *bool     `json:"viewerCanReopen,omitempty"`
+	AllowedMergeMethods   *[]string `json:"allowedMergeMethods,omitempty"`
+	CanBeRebased          *bool     `json:"canBeRebased,omitempty"`
+	DeleteBranchOnMerge   *bool     `json:"deleteBranchOnMerge,omitempty"`
+	RepoArchived          bool      `json:"repoArchived,omitempty"`
+	AutoMergeMethod       string    `json:"autoMergeMethod,omitempty"`
+	CheckRollupState      string    `json:"checkRollupState,omitempty"`
+	ChecksTotalCount      int       `json:"checksTotalCount,omitempty"`
+	ChecksPassedCount     int       `json:"checksPassedCount,omitempty"`
+	ChecksFailedCount     int       `json:"checksFailedCount,omitempty"`
+	ChecksPendingCount    int       `json:"checksPendingCount,omitempty"`
+	ChecksWaitingCount    int       `json:"checksWaitingCount,omitempty"`
+	TotalThreadCount      int       `json:"totalThreadCount,omitempty"`
+	ResolvedThreadCount   int       `json:"resolvedThreadCount,omitempty"`
+	UnresolvedThreadCount int       `json:"unresolvedThreadCount,omitempty"`
+	RequiredApprovals     int       `json:"requiredApprovals,omitempty"`
+	HeadRef               string    `json:"headRef,omitempty"`
+	BaseRef               string    `json:"baseRef,omitempty"`
 }
+
+func boolPtr(v bool) *bool { return &v }
 
 // ghCodeOwnerRef 表示单条 CODEOWNERS 规则中的个人或团队归属。
 type ghCodeOwnerRef struct {
@@ -395,13 +417,13 @@ func isOptionalGraphQLErrorPath(pathSegs []any) bool {
 	// repository.<optional>
 	if len(parts) >= 2 && parts[0] == "repository" {
 		switch parts[1] {
-		case "deployments", "codeownersGithub", "codeownersRoot", "codeownersDocs":
+		case "deployments", "codeownersGithub", "codeownersRoot", "codeownersDocs", "deleteBranchOnMerge":
 			return true
 		}
 		// repository.pullRequest.<optional>
 		if parts[1] == "pullRequest" && len(parts) >= 3 {
 			switch parts[2] {
-			case "projectItems", "closingIssuesReferences", "files", "autoMergeRequest", "viewerCanUpdateBranch", "headRepository", "isCrossRepository":
+			case "projectItems", "closingIssuesReferences", "files", "autoMergeRequest", "viewerCanUpdateBranch", "headRepository", "isCrossRepository", "canBeRebased", "baseRef":
 				return true
 			}
 			// 仅放行 User.status（挂载在 author / assignees / requestedReviewer / latestReviews / latestOpinionatedReviews 末端），
@@ -988,13 +1010,130 @@ func (p *Plugin) handleUpdateEntityContentAction(ctx context.Context, host *plug
 	p.invalidateHTTPCache()
 	p.bumpDataRev()
 	viewID := resolveEntityActionViewID(req, target.Slug(), num)
-	p.emitMutationRefresh(ctx, host, req.GetSessionId(), viewID, t(loc, "meta.toast_content_updated", map[string]string{
+	toastKey := "meta.toast_content_updated"
+	if in.Title != nil && in.Body == nil {
+		toastKey = "meta.toast_title_updated"
+	} else if in.Title == nil && in.Body != nil {
+		toastKey = "meta.toast_body_updated"
+	}
+	p.emitMutationRefresh(ctx, host, req.GetSessionId(), viewID, t(loc, toastKey, map[string]string{
 		"repo":   target.Slug(),
 		"number": strconv.Itoa(num),
 	}), true)
 	return &pluginv1.InvokeActionResponse{
 		Ok:         true,
 		ResultJson: mustJSON(patchBody),
+	}, nil
+}
+
+func (p *Plugin) handleUpdateEntityCommentAction(ctx context.Context, host *pluginsdk.HostClient, loc string, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
+	var in struct {
+		CommentID int64  `json:"commentId"`
+		Body      string `json:"body"`
+	}
+	if raw := strings.TrimSpace(req.GetPayloadJson()); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &in); err != nil {
+			return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "meta.err_invalid_payload", nil)}, nil
+		}
+	}
+	if in.CommentID <= 0 {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "meta.err_invalid_comment_id", nil)}, nil
+	}
+	cleanBody := strings.TrimSpace(in.Body)
+	if cleanBody == "" {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "meta.err_empty_comment_body", nil)}, nil
+	}
+	num, owner, repo := p.extractActionRepoAndNumber(ctx, host, req)
+	target, err := p.resolveTargetRepo(ctx, host, owner, repo, "")
+	if err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
+	}
+
+	apiPath := buildRepoPath(target.Owner, target.Repo, fmt.Sprintf("/issues/comments/%d", in.CommentID), nil)
+	if err := p.githubRequestPath(ctx, host, http.MethodPatch, apiPath, nil, map[string]string{"body": in.Body}, nil); err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
+	}
+
+	p.invalidateHTTPCache()
+	p.bumpDataRev()
+	viewID := resolveEntityActionViewID(req, target.Slug(), num)
+	p.emitMutationRefresh(ctx, host, req.GetSessionId(), viewID, t(loc, "meta.toast_comment_updated", nil), true)
+	return &pluginv1.InvokeActionResponse{
+		Ok:         true,
+		ResultJson: mustJSON(map[string]any{"commentId": in.CommentID}),
+	}, nil
+}
+
+func (p *Plugin) handleDeleteEntityCommentAction(ctx context.Context, host *pluginsdk.HostClient, loc string, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
+	var in struct {
+		CommentID int64 `json:"commentId"`
+	}
+	if raw := strings.TrimSpace(req.GetPayloadJson()); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &in); err != nil {
+			return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "meta.err_invalid_payload", nil)}, nil
+		}
+	}
+	if in.CommentID <= 0 {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "meta.err_invalid_comment_id", nil)}, nil
+	}
+	num, owner, repo := p.extractActionRepoAndNumber(ctx, host, req)
+	target, err := p.resolveTargetRepo(ctx, host, owner, repo, "")
+	if err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
+	}
+
+	apiPath := buildRepoPath(target.Owner, target.Repo, fmt.Sprintf("/issues/comments/%d", in.CommentID), nil)
+	if err := p.githubRequestPath(ctx, host, http.MethodDelete, apiPath, nil, nil, nil); err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
+	}
+
+	p.invalidateHTTPCache()
+	p.bumpDataRev()
+	viewID := resolveEntityActionViewID(req, target.Slug(), num)
+	p.emitMutationRefresh(ctx, host, req.GetSessionId(), viewID, t(loc, "meta.toast_comment_deleted", nil), true)
+	return &pluginv1.InvokeActionResponse{
+		Ok:         true,
+		ResultJson: mustJSON(map[string]any{"commentId": in.CommentID, "deleted": true}),
+	}, nil
+}
+
+func (p *Plugin) handleUpdatePullRequestReviewAction(ctx context.Context, host *pluginsdk.HostClient, loc string, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
+	var in struct {
+		ReviewID int64  `json:"reviewId"`
+		Body     string `json:"body"`
+	}
+	if raw := strings.TrimSpace(req.GetPayloadJson()); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &in); err != nil {
+			return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "meta.err_invalid_payload", nil)}, nil
+		}
+	}
+	if in.ReviewID <= 0 {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "meta.err_invalid_comment_id", nil)}, nil
+	}
+	if strings.TrimSpace(in.Body) == "" {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "meta.err_empty_comment_body", nil)}, nil
+	}
+	num, owner, repo := p.extractActionRepoAndNumber(ctx, host, req)
+	if num <= 0 {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "view.err_invalid_pr_number", nil)}, nil
+	}
+	target, err := p.resolveTargetRepo(ctx, host, owner, repo, "")
+	if err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
+	}
+
+	apiPath := buildRepoPath(target.Owner, target.Repo, fmt.Sprintf("/pulls/%d/reviews/%d", num, in.ReviewID), nil)
+	if err := p.githubRequestPath(ctx, host, http.MethodPut, apiPath, nil, map[string]string{"body": in.Body}, nil); err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
+	}
+
+	p.invalidateHTTPCache()
+	p.bumpDataRev()
+	viewID := resolveEntityActionViewID(req, target.Slug(), num)
+	p.emitMutationRefresh(ctx, host, req.GetSessionId(), viewID, t(loc, "meta.toast_review_updated", nil), true)
+	return &pluginv1.InvokeActionResponse{
+		Ok:         true,
+		ResultJson: mustJSON(map[string]any{"reviewId": in.ReviewID}),
 	}, nil
 }
 

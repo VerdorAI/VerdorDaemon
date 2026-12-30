@@ -67,14 +67,14 @@ func TestGitHubBenchmarkToolsProgressAndTimelineCards(t *testing.T) {
 		t.Fatalf("get_pr_checks failed: resp=%+v err=%v", resp1, err)
 	}
 	c1 := resp1.GetTimelineCard()
-	if c1.GetTone() != "destructive" || len(c1.GetActions()) != 1 || c1.GetActions()[0].GetTargetId() != "pr-VerdorAI/VerdorDaemon#251" || len(c1.GetCompactSduiNodes()) != 1 {
+	if c1.GetTone() != "destructive" || len(c1.GetActions()) != 1 || c1.GetActions()[0].GetTargetId() != "pr-VerdorAI/VerdorDaemon#251" || len(c1.GetCompactSduiNodes()) != 1 || len(c1.GetFields()) != 0 {
 		t.Fatalf("unexpected get_pr_checks timeline card: %+v", c1)
 	}
 	if len(mock.progressReports) < 2 || mock.progressReports[0].GetExecutionId() != "nt_gh_checks" {
 		t.Fatalf("expected >=2 progress reports with execution_id, got %d", len(mock.progressReports))
 	}
 
-	// 2. create_pull_request
+	// 2. create_pull_request（校验中文 badge 与零冗余 fields）
 	resp2, err := p.CallTool(ctx, host, &pluginv1.CallToolRequest{
 		ToolName:    "create_pull_request",
 		InputJson:   `{"title":"New PR","head":"feat/plugin-timeline","base":"main"}`,
@@ -82,7 +82,7 @@ func TestGitHubBenchmarkToolsProgressAndTimelineCards(t *testing.T) {
 		Locale:      "zh-CN",
 		ExecutionId: "nt_gh_pr",
 	})
-	if err != nil || !resp2.GetOk() || resp2.GetTimelineCard() == nil || resp2.GetTimelineCard().GetActions()[0].GetTargetId() != "pr-VerdorAI/VerdorDaemon#252" {
+	if err != nil || !resp2.GetOk() || resp2.GetTimelineCard() == nil || resp2.GetTimelineCard().GetActions()[0].GetTargetId() != "pr-VerdorAI/VerdorDaemon#252" || len(resp2.GetTimelineCard().GetFields()) != 0 || resp2.GetTimelineCard().GetBadges()[0].GetLabel() != "开放中" {
 		t.Fatalf("create_pull_request timeline card invalid: resp=%+v err=%v", resp2, err)
 	}
 

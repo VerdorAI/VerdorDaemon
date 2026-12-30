@@ -140,6 +140,117 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 		}, nil
 	}
 
+	if key == "images:resolve" {
+		payload, staleMs, err = p.queryImagesResolveSlice(ctx, host, req.GetParamsJson())
+		if err != nil {
+			return &pluginv1.QueryDataResponse{ErrorMessage: err.Error()}, nil
+		}
+		skipCache := false
+		if uc, ok := payload.(uncacheableSlicePayload); ok {
+			payload = uc.payload
+			skipCache = true
+		}
+		rawJSON, mErr := json.Marshal(payload)
+		if mErr != nil {
+			return &pluginv1.QueryDataResponse{ErrorMessage: mErr.Error()}, nil
+		}
+		if skipCache {
+			return &pluginv1.QueryDataResponse{
+				NotModified:  false,
+				Etag:         "",
+				PayloadJson:  string(rawJSON),
+				StaleAfterMs: 0,
+			}, nil
+		}
+		etag := computeSliceETag(rawJSON)
+		if known := strings.TrimSpace(req.GetKnownEtag()); known != "" && known == etag {
+			return &pluginv1.QueryDataResponse{
+				NotModified:  true,
+				Etag:         etag,
+				StaleAfterMs: staleMs,
+			}, nil
+		}
+		return &pluginv1.QueryDataResponse{
+			NotModified:  false,
+			Etag:         etag,
+			PayloadJson:  string(rawJSON),
+			StaleAfterMs: staleMs,
+		}, nil
+	}
+
+	if key == "user:hovercard" {
+		payload, staleMs, err = p.queryUserHovercardSlice(ctx, host, req.GetParamsJson())
+		if err != nil {
+			return &pluginv1.QueryDataResponse{ErrorMessage: err.Error()}, nil
+		}
+		skipCache := false
+		if uc, ok := payload.(uncacheableSlicePayload); ok {
+			payload = uc.payload
+			skipCache = true
+		}
+		rawJSON, mErr := json.Marshal(payload)
+		if mErr != nil {
+			return &pluginv1.QueryDataResponse{ErrorMessage: mErr.Error()}, nil
+		}
+		if skipCache {
+			return &pluginv1.QueryDataResponse{PayloadJson: string(rawJSON), StaleAfterMs: 0}, nil
+		}
+		etag := computeSliceETag(rawJSON)
+		if known := strings.TrimSpace(req.GetKnownEtag()); known != "" && known == etag {
+			return &pluginv1.QueryDataResponse{NotModified: true, Etag: etag, StaleAfterMs: staleMs}, nil
+		}
+		return &pluginv1.QueryDataResponse{Etag: etag, PayloadJson: string(rawJSON), StaleAfterMs: staleMs}, nil
+	}
+
+	if key == "entity:hovercard" {
+		payload, staleMs, err = p.queryEntityHovercardSlice(ctx, host, loc, req.GetParamsJson())
+		if err != nil {
+			return &pluginv1.QueryDataResponse{ErrorMessage: err.Error()}, nil
+		}
+		skipCache := false
+		if uc, ok := payload.(uncacheableSlicePayload); ok {
+			payload = uc.payload
+			skipCache = true
+		}
+		rawJSON, mErr := json.Marshal(payload)
+		if mErr != nil {
+			return &pluginv1.QueryDataResponse{ErrorMessage: mErr.Error()}, nil
+		}
+		if skipCache {
+			return &pluginv1.QueryDataResponse{PayloadJson: string(rawJSON), StaleAfterMs: 0}, nil
+		}
+		etag := computeSliceETag(rawJSON)
+		if known := strings.TrimSpace(req.GetKnownEtag()); known != "" && known == etag {
+			return &pluginv1.QueryDataResponse{NotModified: true, Etag: etag, StaleAfterMs: staleMs}, nil
+		}
+		return &pluginv1.QueryDataResponse{Etag: etag, PayloadJson: string(rawJSON), StaleAfterMs: staleMs}, nil
+	}
+
+	if key == "account:profile" {
+		payload, staleMs, err = p.queryAccountProfileSlice(ctx, host, loc, req.GetParamsJson())
+		if err != nil {
+			return &pluginv1.QueryDataResponse{ErrorMessage: err.Error()}, nil
+		}
+		rawJSON, mErr := json.Marshal(payload)
+		if mErr != nil {
+			return &pluginv1.QueryDataResponse{ErrorMessage: mErr.Error()}, nil
+		}
+		etag := computeSliceETag(rawJSON)
+		if known := strings.TrimSpace(req.GetKnownEtag()); known != "" && known == etag && !extractBoolField(req.GetParamsJson(), "force") {
+			return &pluginv1.QueryDataResponse{
+				NotModified:  true,
+				Etag:         etag,
+				StaleAfterMs: staleMs,
+			}, nil
+		}
+		return &pluginv1.QueryDataResponse{
+			NotModified:  false,
+			Etag:         etag,
+			PayloadJson:  string(rawJSON),
+			StaleAfterMs: staleMs,
+		}, nil
+	}
+
 	repoHint := extractStringField(req.GetParamsJson(), "repo", "slug")
 	searchQuery := extractStringField(req.GetParamsJson(), "q", "query", "search_query")
 	sessionID := firstNonEmpty(strings.TrimSpace(req.GetSessionId()), extractStringField(req.GetParamsJson(), "_sid"))
@@ -382,12 +493,14 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 			}
 		}
 		res := map[string]any{
-			"repo":      target.Slug(),
-			"number":    num,
-			"state":     prDisplayState(pr),
-			"headSha":   strings.TrimSpace(pr.Head.SHA),
-			"truncated": truncated,
-			"files":     items,
+			"repo":        target.Slug(),
+			"number":      num,
+			"state":       prDisplayState(pr),
+			"headSha":     strings.TrimSpace(pr.Head.SHA),
+			"viewerLogin": p.resolveAuthenticatedLogin(ctx, host),
+			"bodyAuthor":  strings.TrimSpace(pr.User.Login),
+			"truncated":   truncated,
+			"files":       items,
 		}
 		if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
 			res["avatarMap"] = avatarMap
@@ -438,7 +551,7 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 		pr := bundle.PR
 		threadComments := buildThreadCommentSliceItems(bundle.IssueComments)
 		rawItems := cloneRawTimelineItems(bundle.Timeline)
-		attachReviewInlineComments(rawItems, bundle.ReviewComments)
+		rawItems = attachReviewInlineComments(rawItems, bundle.ReviewComments)
 		backfillReviewDismissals(rawItems, bundle.Reviews)
 		timelineEntries := compactTimelineEntries(rawItems)
 		codeOwnerRules := parseCodeOwnersFile(bundle.CodeOwnersRaw)
@@ -513,11 +626,13 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 		}
 		avatarURLs = append(avatarURLs, collectTimelineAvatarURLs(timelineEntries, &reviewsSummary)...)
 
+		_, viewerHasToken := p.readToken(ctx, host)
 		res := map[string]any{
 			"entityKind":          "pr",
 			"repo":                target.Slug(),
 			"number":              pr.Number,
 			"viewerLogin":         p.resolveAuthenticatedLogin(ctx, host),
+			"viewerAuthenticated": viewerHasToken,
 			"url":                 firstNonEmpty(pr.HTMLURL, fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), target.Slug(), pr.Number)),
 			"state":               prDisplayState(pr),
 			"stateLabel":          prLocalizedStateLabel(loc, pr),
@@ -649,6 +764,7 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 	if subKind != "discussion" {
 		return nil, nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "issue:" + rest}))
 	}
+	_, viewerHasToken := p.readToken(ctx, host)
 	var (
 		issue    *ghIssue
 		iErr     error
@@ -656,9 +772,17 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 		comments []ghIssueComment
 		cErr     error
 		degraded bool
+		repoMeta *ghRepoMeta
 		wg       sync.WaitGroup
 	)
 	wg.Add(2)
+	if viewerHasToken {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			repoMeta = p.fetchRepositoryMetaBestEffort(withoutHTTPProbeTracker(ctx), host, target.Owner, target.Repo)
+		}()
+	}
 	go func() {
 		defer wg.Done()
 		issue, iErr = p.fetchIssue(ctx, host, target.Owner, target.Repo, num)
@@ -680,6 +804,11 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 	wg.Wait()
 	if iErr != nil {
 		return nil, nil, iErr
+	}
+	// GitHub 中 PR 与 Issue 共用编号：若 `/issues/{n}` 实际指向 Pull Request，直接委派至完整 PR 讨论切片
+	// （包含审阅与行级批注及真实 entityKind="pr"），避免卡在 Issue 模板中丢失 PR 评审能力。
+	if issue != nil && issue.PullRequest != nil {
+		return p.queryPRSlice(ctx, host, loc, rest, repoHint)
 	}
 	if degraded && cErr != nil {
 		return nil, nil, cErr
@@ -738,30 +867,49 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 		}
 	}
 	avatarURLs = append(avatarURLs, collectTimelineAvatarURLs(timelineEntries, nil)...)
+	viewerLogin := p.resolveAuthenticatedLogin(ctx, host)
+	if viewerLogin == "" && viewerHasToken && repoMeta != nil && repoMeta.Permissions != nil {
+		perms := repoMeta.Permissions
+		if !perms.Admin && !perms.Maintain && !perms.Push && !perms.Triage {
+			viewerLogin = p.resolveAuthenticatedLoginForMe(ctx, host)
+		}
+	}
 	res := map[string]any{
-		"entityKind":       "issue",
-		"repo":             target.Slug(),
-		"number":           issue.Number,
-		"viewerLogin":      p.resolveAuthenticatedLogin(ctx, host),
-		"url":              firstNonEmpty(issue.HTMLURL, fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), target.Slug(), issue.Number)),
-		"state":            stateKey,
-		"stateLabel":       stateLabel,
-		"stateReason":      strings.TrimSpace(issue.StateReason),
-		"title":            issue.Title,
-		"bodyTitle":        issue.Title,
-		"bodyAuthor":       issue.User.Login,
-		"bodyAuthorAvatar": issue.User.AvatarURL,
-		"bodyAuthorRole":   normalizeAuthorAssociation(issue.AuthorAssociation),
-		"bodyCreatedAt":    shortISODate(firstNonEmpty(issue.CreatedAt, issue.UpdatedAt)),
-		"bodyUpdatedAt":    shortISODate(issue.UpdatedAt),
-		"bodyMarkdown":     bodyMD,
-		"bodyRaw":          issue.Body,
-		"labels":           buildLabelSliceItems(issue.Labels),
-		"assignees":        buildUserSliceItems(issue.Assignees),
-		"milestone":        buildMilestoneSliceItem(issue.Milestone),
-		"comments":         buildThreadCommentSliceItems(issueComments),
-		"timeline":         timelineEntries,
-		"timelineMeta":     timelineMeta,
+		"entityKind":          "issue",
+		"repo":                target.Slug(),
+		"number":              issue.Number,
+		"viewerLogin":         viewerLogin,
+		"viewerAuthenticated": viewerHasToken,
+		"url":                 firstNonEmpty(issue.HTMLURL, fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), target.Slug(), issue.Number)),
+		"state":               stateKey,
+		"stateLabel":          stateLabel,
+		"stateReason":         strings.TrimSpace(issue.StateReason),
+		"title":               issue.Title,
+		"bodyTitle":           issue.Title,
+		"bodyAuthor":          issue.User.Login,
+		"bodyAuthorAvatar":    issue.User.AvatarURL,
+		"bodyAuthorRole":      normalizeAuthorAssociation(issue.AuthorAssociation),
+		"bodyCreatedAt":       shortISODate(firstNonEmpty(issue.CreatedAt, issue.UpdatedAt)),
+		"bodyUpdatedAt":       shortISODate(issue.UpdatedAt),
+		"bodyMarkdown":        bodyMD,
+		"bodyRaw":             issue.Body,
+		"labels":              buildLabelSliceItems(issue.Labels),
+		"assignees":           buildUserSliceItems(issue.Assignees),
+		"milestone":           buildMilestoneSliceItem(issue.Milestone),
+		"comments":            buildThreadCommentSliceItems(issueComments),
+		"timeline":            timelineEntries,
+		"timelineMeta":        timelineMeta,
+	}
+	if !viewerHasToken {
+		res["lifecycle"] = &ghPRLifecycleInfo{
+			ViewerCanUpdate: boolPtr(false),
+			ViewerCanClose:  boolPtr(false),
+			ViewerCanReopen: boolPtr(false),
+		}
+	} else if repoMeta != nil && repoMeta.Permissions != nil {
+		issueLifecycle := &ghPRLifecycleInfo{}
+		applyRepoMetaToLifecycle(issueLifecycle, repoMeta, viewerLogin, issue.User.Login, false)
+		res["lifecycle"] = issueLifecycle
 	}
 	if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
 		res["avatarMap"] = avatarMap
@@ -1166,11 +1314,11 @@ func (p *Plugin) queryRefLookup(ctx context.Context, host *pluginsdk.HostClient,
 				openViewID := fmt.Sprintf("pr-%s#%d", lt.slug, num)
 				card := &pluginv1.LinkCard{
 					Template:     "reference",
-					Label:        lt.slug,
-					End:          fmt.Sprintf("#%d", num),
+					Label:        fmt.Sprintf("%s · #%d", lt.slug, num),
+					End:          "",
 					Title:        firstNonEmpty(issue.Title, fmt.Sprintf("Pull Request #%d", num)),
-					Subtitle:     lt.slug,
-					FooterText:   "GitHub",
+					Subtitle:     "",
+					FooterText:   "",
 					CanonicalUrl: canonical,
 					OpenViewId:   openViewID,
 					OpenSheet:    true,
@@ -1179,7 +1327,7 @@ func (p *Plugin) queryRefLookup(ctx context.Context, host *pluginsdk.HostClient,
 				icon := "git-pull-request"
 				iconTone := "success"
 				if pr, prErr := p.fetchPullRequest(ctx, host, lt.owner, lt.repo, num); prErr == nil && pr != nil {
-					populatePRLinkCard(loc, pr, card)
+					populatePRLinkCard(loc, pr, card, nil)
 					if card.Author != nil && strings.TrimSpace(pr.User.AvatarURL) != "" {
 						if dataURL := p.lookupCachedAvatarDataURL(pr.User.AvatarURL); dataURL != "" {
 							card.Author.AvatarDataUrl = dataURL
@@ -1225,11 +1373,11 @@ func (p *Plugin) queryRefLookup(ctx context.Context, host *pluginsdk.HostClient,
 			openViewID := fmt.Sprintf("issue-%s#%d", lt.slug, num)
 			card := &pluginv1.LinkCard{
 				Template:     "reference",
-				Label:        lt.slug,
-				End:          fmt.Sprintf("#%d", num),
+				Label:        fmt.Sprintf("%s · #%d", lt.slug, num),
+				End:          "",
 				Title:        firstNonEmpty(issue.Title, fmt.Sprintf("Issue #%d", num)),
-				Subtitle:     lt.slug,
-				FooterText:   "GitHub",
+				Subtitle:     "",
+				FooterText:   "",
 				CanonicalUrl: canonical,
 				OpenViewId:   openViewID,
 				OpenSheet:    true,

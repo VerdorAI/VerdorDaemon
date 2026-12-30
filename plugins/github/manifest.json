@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "verdor-github",
   "displayName": "GitHub",
+  "icon": "github",
   "version": "0.2.0",
   "description": "连接 GitHub 仓库的 Pull Request、Issue、提交与 CI 检查，提供无框右侧工作台、两栏代码差异审阅、免装 gh 设备码授权、链接卡片直开、看板双向状态跟踪、斜杠指令、# 引用与受审批 AI 工具。",
   "i18n": {
@@ -101,6 +102,11 @@
     "network:api.github.com",
     "network:github.com",
     "network:avatars.githubusercontent.com",
+    "network:user-images.githubusercontent.com",
+    "network:private-user-images.githubusercontent.com",
+    "network:camo.githubusercontent.com",
+    "network:raw.githubusercontent.com",
+    "network:objects.githubusercontent.com",
     "network:*.actions.githubusercontent.com",
     "network:*.blob.core.windows.net",
     "secret:github_token",
@@ -191,7 +197,7 @@
   "rightSide": {
     "register": true,
     "title": "GitHub",
-    "icon": "GitPullRequest",
+    "icon": "github",
     "uiMode": "declarative",
     "chromeMode": "edge",
     "keepAlive": true,

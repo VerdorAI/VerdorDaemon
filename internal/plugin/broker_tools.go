@@ -361,7 +361,7 @@ func (b *Broker) ListAITools(ctx context.Context, workspaceRoot string) ([]contr
 	if !pluginsEnabled {
 		return nil, nil
 	}
-	locale := i18n.LocaleFromContext(ctx)
+	locale := b.resolveBrokerLocale(ctx, "")
 	var out []contracts.PluginToolSpec
 	for _, dp := range all {
 		if b.requireExecutable(dp) != nil || !dp.manifest.HasProvidedAbility(pluginsdk.AbilityAITools) {
@@ -449,7 +449,7 @@ func (b *Broker) ExecuteAIToolRich(ctx context.Context, req contracts.PluginTool
 	callCtx, cancel := context.WithTimeout(ctx, toolCallTimeout)
 	defer cancel()
 
-	loc := resolvePluginLocale(callCtx, "")
+	loc := b.resolveBrokerLocale(callCtx, "")
 	callCtx = withOutgoingPluginLocale(i18n.WithLocale(callCtx, loc), loc)
 	auth := b.resolveAuthForCall(callCtx, dp, req.WorkspaceRoot, req.SessionID)
 	displayName := resolveLanguageNeutralPluginDisplayName(dp.manifest)
@@ -648,6 +648,21 @@ func resolvePluginLocale(ctx context.Context, explicit string) string {
 	return i18n.LocaleFromContext(ctx)
 }
 
+func (b *Broker) resolveBrokerLocale(ctx context.Context, explicit string) string {
+	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
+		return i18n.ResolveLocale(trimmed)
+	}
+	settingsLocale := ""
+	if b != nil && b.cfg.ConfigManager != nil {
+		if cached, ok := b.cfg.ConfigManager.(interface{ CurrentLocale() string }); ok {
+			settingsLocale = cached.CurrentLocale()
+		} else if s, err := b.cfg.ConfigManager.Settings(ctx); err == nil && s != nil {
+			settingsLocale = s.Locale
+		}
+	}
+	return i18n.ExtractRequestLocale(ctx, settingsLocale)
+}
+
 func withOutgoingPluginLocale(ctx context.Context, locale string) context.Context {
 	loc := i18n.ResolveLocale(locale)
 	var md metadata.MD
@@ -661,7 +676,7 @@ func withOutgoingPluginLocale(ctx context.Context, locale string) context.Contex
 }
 
 func (b *Broker) dispatchCallTool(ctx context.Context, dp *discoveredPlugin, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
-	loc := resolvePluginLocale(ctx, req.GetLocale())
+	loc := b.resolveBrokerLocale(ctx, req.GetLocale())
 	req.Locale = loc
 	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())

@@ -74,12 +74,14 @@ type ghPullRequest struct {
 	Number             int          `json:"number"`
 	Title              string       `json:"title"`
 	Body               string       `json:"body"`
+	BodyHTML           string       `json:"body_html,omitempty"`
 	State              string       `json:"state"`
 	Draft              bool         `json:"draft"`
 	Merged             bool         `json:"merged"`
 	MergedAt           string       `json:"merged_at"`
 	Mergeable          *bool        `json:"mergeable,omitempty"`
 	MergeableState     string       `json:"mergeable_state,omitempty"`
+	Rebaseable         *bool        `json:"rebaseable,omitempty"`
 	HTMLURL            string       `json:"html_url"`
 	User               ghUser       `json:"user"`
 	Head               ghBranchRef  `json:"head"`
@@ -119,6 +121,7 @@ type ghReviewComment struct {
 	OriginalLine        int    `json:"original_line,omitempty"`
 	Side                string `json:"side,omitempty"`
 	Body                string `json:"body"`
+	BodyHTML            string `json:"body_html,omitempty"`
 	HTMLURL             string `json:"html_url,omitempty"`
 	CreatedAt           string `json:"created_at,omitempty"`
 	UpdatedAt           string `json:"updated_at,omitempty"`
@@ -132,6 +135,7 @@ type ghReviewComment struct {
 type ghIssueComment struct {
 	ID                int64  `json:"id"`
 	Body              string `json:"body"`
+	BodyHTML          string `json:"body_html,omitempty"`
 	HTMLURL           string `json:"html_url,omitempty"`
 	AuthorAssociation string `json:"author_association,omitempty"`
 	CreatedAt         string `json:"created_at,omitempty"`
@@ -143,6 +147,7 @@ type ghIssue struct {
 	Number            int          `json:"number"`
 	Title             string       `json:"title"`
 	Body              string       `json:"body"`
+	BodyHTML          string       `json:"body_html,omitempty"`
 	State             string       `json:"state"`
 	StateReason       string       `json:"state_reason,omitempty"`
 	HTMLURL           string       `json:"html_url"`
@@ -156,6 +161,22 @@ type ghIssue struct {
 	UpdatedAt         string       `json:"updated_at"`
 	ClosedAt          string       `json:"closed_at,omitempty"`
 	PullRequest       any          `json:"pull_request,omitempty"`
+}
+
+// ghRepoMeta 映射 REST GET /repos/{owner}/{repo} 中的权限与合并模式配置。
+type ghRepoMeta struct {
+	Archived            *bool `json:"archived,omitempty"`
+	AllowMergeCommit    *bool `json:"allow_merge_commit,omitempty"`
+	AllowSquashMerge    *bool `json:"allow_squash_merge,omitempty"`
+	AllowRebaseMerge    *bool `json:"allow_rebase_merge,omitempty"`
+	DeleteBranchOnMerge *bool `json:"delete_branch_on_merge,omitempty"`
+	Permissions         *struct {
+		Admin    bool `json:"admin"`
+		Maintain bool `json:"maintain"`
+		Push     bool `json:"push"`
+		Triage   bool `json:"triage"`
+		Pull     bool `json:"pull"`
+	} `json:"permissions,omitempty"`
 }
 
 type ghCheckRun struct {
@@ -413,6 +434,9 @@ func (tr *hostHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 		respHeader.Set(k, v)
 	}
 	tr.lastHeaders = respHeader
+	if tr.plugin != nil {
+		tr.plugin.recordRateLimitHeaderSnapshot(tr.ghHost, tr.tokenFP, req.URL.String(), respHeader, time.Now())
+	}
 
 	if code == http.StatusNotModified && isGet && hasCached && len(cached.body) > 0 {
 		mergedHdr := cloneHTTPHeader(cached.headers)
@@ -770,8 +794,15 @@ func buildRepoPath(owner, repo, suffix string, query url.Values) string {
 }
 
 func (p *Plugin) githubGetPath(ctx context.Context, host *pluginsdk.HostClient, apiPath string, out any) error {
+	return p.githubGetPathWithAccept(ctx, host, apiPath, "application/vnd.github+json", out)
+}
+
+func (p *Plugin) githubGetPathWithAccept(ctx context.Context, host *pluginsdk.HostClient, apiPath, accept string, out any) error {
 	loc := pluginsdk.LocaleFromContext(ctx)
-	client, _, err := p.newRESTClient(ctx, host, "application/vnd.github+json", 8000)
+	if strings.TrimSpace(accept) == "" {
+		accept = "application/vnd.github+json"
+	}
+	client, _, err := p.newRESTClient(ctx, host, accept, 8000)
 	if err != nil {
 		return err
 	}
@@ -991,9 +1022,36 @@ func (p *Plugin) fetchAuthenticatedUserWithToken(ctx context.Context, host *plug
 	return &user, scopes, nil
 }
 
+func (p *Plugin) fetchAuthenticatedProfileWithHeaders(ctx context.Context, host *pluginsdk.HostClient) (*ghAuthenticatedUserProfile, []string, error) {
+	loc := pluginsdk.LocaleFromContext(ctx)
+	client, tr, err := p.newRESTClient(ctx, host, "application/vnd.github+json", 8000)
+	if err != nil {
+		return nil, nil, err
+	}
+	var user ghAuthenticatedUserProfile
+	if err := client.DoWithContext(ctx, http.MethodGet, "user", nil, &user); err != nil {
+		return nil, nil, wrapGitHubClientError(loc, err)
+	}
+	var scopes []string
+	if tr != nil && tr.lastHeaders != nil {
+		for _, part := range strings.Split(tr.lastHeaders.Get("X-OAuth-Scopes"), ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				scopes = append(scopes, s)
+			}
+		}
+	}
+	return &user, scopes, nil
+}
+
 const prOverviewGraphQLQuery = `
 query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
+    isArchived
+    viewerPermission
+    mergeCommitAllowed
+    squashMergeAllowed
+    rebaseMergeAllowed
+    deleteBranchOnMerge
     codeownersGithub: object(expression: "HEAD:.github/CODEOWNERS") {
       __typename
       ... on Blob { text }
@@ -1029,6 +1087,7 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
       number
       title
       body
+      bodyHTML
       state
       isDraft
       merged
@@ -1037,7 +1096,12 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
       headRepository { nameWithOwner }
       mergeable
       mergeStateStatus
+      canBeRebased
+      viewerCanMergeAsAdmin
       viewerCanUpdateBranch
+      viewerCanUpdate
+      viewerCanClose
+      viewerCanReopen
       autoMergeRequest { mergeMethod }
       url
       createdAt
@@ -1051,6 +1115,12 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
       headRefOid
       baseRefName
       baseRefOid
+      baseRef {
+        branchProtectionRule {
+          requiresApprovingReviews
+          requiredApprovingReviewCount
+        }
+      }
       author {
         login
         avatarUrl
@@ -1105,6 +1175,7 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
         nodes {
           databaseId
           body
+          bodyHTML
           authorAssociation
           createdAt
           url
@@ -1203,6 +1274,7 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
             id
             databaseId
             body
+            bodyHTML
             authorAssociation
             createdAt
             url
@@ -1213,6 +1285,7 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
             databaseId
             state
             body
+            bodyHTML
             authorAssociation
             submittedAt
             createdAt
@@ -1437,6 +1510,7 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
             nodes {
               databaseId
               body
+              bodyHTML
               createdAt
               url
               author { login avatarUrl }
@@ -1449,6 +1523,7 @@ query PullRequestBundle($owner: String!, $repo: String!, $number: Int!) {
         nodes {
           commit {
             statusCheckRollup {
+              state
               contexts(first: 40) {
                 nodes {
                   __typename
@@ -1530,8 +1605,16 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 		reviewsErr   error
 		prReviewsErr error
 		commentsErr  error
+		repoMeta     *ghRepoMeta
 	)
 	untrackedCtx := withoutHTTPProbeTracker(ctx)
+	if hasTok && rawTok != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			repoMeta = p.fetchRepositoryMetaBestEffort(untrackedCtx, host, owner, repo)
+		}()
+	}
 	if pr.Head.SHA != "" {
 		wg.Add(1)
 		go func() {
@@ -1639,16 +1722,36 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 	}
 	targetSlug := owner + "/" + repo
 	isCrossRepo := headRepoSlug != "" && !strings.EqualFold(headRepoSlug, targetSlug)
-	bundle.Lifecycle = &ghPRLifecycleInfo{
+	lifecycle := &ghPRLifecycleInfo{
 		NodeID:            strings.TrimSpace(pr.NodeID),
 		IsDraft:           pr.Draft,
 		IsCrossRepository: isCrossRepo,
 		HeadRepo:          headRepoSlug,
 		Mergeable:         restMergeable,
 		MergeStateStatus:  strings.ToUpper(strings.TrimSpace(pr.MergeableState)),
+		CanBeRebased:      pr.Rebaseable,
 		HeadRef:           strings.TrimSpace(pr.Head.Ref),
 		BaseRef:           strings.TrimSpace(pr.Base.Ref),
 	}
+	if !hasTok || rawTok == "" {
+		lifecycle.ViewerCanMerge = boolPtr(false)
+		lifecycle.ViewerCanMergeAsAdmin = boolPtr(false)
+		lifecycle.ViewerCanUpdateBranch = boolPtr(false)
+		lifecycle.ViewerCanUpdate = boolPtr(false)
+		lifecycle.ViewerCanClose = boolPtr(false)
+		lifecycle.ViewerCanReopen = boolPtr(false)
+	} else {
+		viewerLogin := p.resolveAuthenticatedLogin(untrackedCtx, host)
+		if viewerLogin == "" && repoMeta != nil && repoMeta.Permissions != nil {
+			perms := repoMeta.Permissions
+			if !perms.Admin && !perms.Maintain && !perms.Push && !perms.Triage {
+				viewerLogin = p.resolveAuthenticatedLoginForMe(untrackedCtx, host)
+			}
+		}
+		applyRepoMetaToLifecycle(lifecycle, repoMeta, viewerLogin, pr.User.Login, true)
+	}
+	applyChecksSummaryToLifecycle(lifecycle, bundle.Checks, "")
+	bundle.Lifecycle = lifecycle
 
 	if checksErr != nil {
 		bundle.Partial = true
@@ -1683,7 +1786,13 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	}
 	var resp struct {
 		Repository *struct {
-			CodeownersGithub *struct {
+			IsArchived          bool   `json:"isArchived"`
+			ViewerPermission    string `json:"viewerPermission"`
+			MergeCommitAllowed  *bool  `json:"mergeCommitAllowed"`
+			SquashMergeAllowed  *bool  `json:"squashMergeAllowed"`
+			RebaseMergeAllowed  *bool  `json:"rebaseMergeAllowed"`
+			DeleteBranchOnMerge *bool  `json:"deleteBranchOnMerge"`
+			CodeownersGithub    *struct {
 				Typename string `json:"__typename"`
 				Text     string `json:"text"`
 			} `json:"codeownersGithub"`
@@ -1722,6 +1831,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 				Number                int    `json:"number"`
 				Title                 string `json:"title"`
 				Body                  string `json:"body"`
+				BodyHTML              string `json:"bodyHTML"`
 				State                 string `json:"state"`
 				IsDraft               bool   `json:"isDraft"`
 				Merged                bool   `json:"merged"`
@@ -1732,7 +1842,12 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 				} `json:"headRepository"`
 				Mergeable             string `json:"mergeable"`
 				MergeStateStatus      string `json:"mergeStateStatus"`
-				ViewerCanUpdateBranch bool   `json:"viewerCanUpdateBranch"`
+				CanBeRebased          *bool  `json:"canBeRebased"`
+				ViewerCanMergeAsAdmin *bool  `json:"viewerCanMergeAsAdmin"`
+				ViewerCanUpdateBranch *bool  `json:"viewerCanUpdateBranch"`
+				ViewerCanUpdate       *bool  `json:"viewerCanUpdate"`
+				ViewerCanClose        *bool  `json:"viewerCanClose"`
+				ViewerCanReopen       *bool  `json:"viewerCanReopen"`
 				AutoMergeRequest      *struct {
 					MergeMethod string `json:"mergeMethod"`
 				} `json:"autoMergeRequest"`
@@ -1748,6 +1863,12 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 				HeadRefOid        string `json:"headRefOid"`
 				BaseRefName       string `json:"baseRefName"`
 				BaseRefOid        string `json:"baseRefOid"`
+				BaseRef           *struct {
+					BranchProtectionRule *struct {
+						RequiresApprovingReviews     bool `json:"requiresApprovingReviews"`
+						RequiredApprovingReviewCount int  `json:"requiredApprovingReviewCount"`
+					} `json:"branchProtectionRule"`
+				} `json:"baseRef"`
 				Author            *struct {
 					Login     string        `json:"login"`
 					AvatarURL string        `json:"avatarUrl"`
@@ -1810,6 +1931,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 					Nodes      []struct {
 						DatabaseID        int64  `json:"databaseId"`
 						Body              string `json:"body"`
+						BodyHTML          string `json:"bodyHTML"`
 						AuthorAssociation string `json:"authorAssociation"`
 						CreatedAt         string `json:"createdAt"`
 						URL               string `json:"url"`
@@ -1877,6 +1999,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 							Nodes []struct {
 								DatabaseID int64  `json:"databaseId"`
 								Body       string `json:"body"`
+								BodyHTML   string `json:"bodyHTML"`
 								CreatedAt  string `json:"createdAt"`
 								URL        string `json:"url"`
 								Author     *struct {
@@ -1894,6 +2017,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 					Nodes []struct {
 						Commit struct {
 							StatusCheckRollup *struct {
+								State    string `json:"state"`
 								Contexts struct {
 									Nodes []struct {
 										Typename   string `json:"__typename"`
@@ -1926,6 +2050,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 		return nil, errors.New("pull request not found in graphql response")
 	}
 	node := resp.Repository.PullRequest
+	p.indexBodyHTML(node.Body, node.BodyHTML)
 	state := strings.ToLower(node.State)
 	if state == "merged" {
 		state = "closed"
@@ -1983,6 +2108,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 
 	var issueComments []ghIssueComment
 	for _, c := range node.Comments.Nodes {
+		p.indexBodyHTML(c.Body, c.BodyHTML)
 		var cu ghUser
 		if c.Author != nil {
 			cu = ghUser{Login: c.Author.Login, AvatarURL: c.Author.AvatarURL}
@@ -2000,6 +2126,7 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	var reviewComments []ghReviewComment
 	for _, th := range node.ReviewThreads.Nodes {
 		for _, c := range th.Comments.Nodes {
+			p.indexBodyHTML(c.Body, c.BodyHTML)
 			var cu ghUser
 			if c.Author != nil {
 				cu = ghUser{Login: c.Author.Login, AvatarURL: c.Author.AvatarURL}
@@ -2088,6 +2215,9 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 		nextTimelineCursor = strings.TrimSpace(moreCursor)
 	}
 
+	for _, tn := range allTimelineNodes {
+		p.indexBodyHTML(tn.Body, tn.BodyHTML)
+	}
 	timelineItems := parseGraphQLTimelineItems(allTimelineNodes, ghHost, owner, repo, loc)
 	rawShown := len(allTimelineNodes)
 	rawTotal := max(node.TimelineItems.TotalCount, rawShown)
@@ -2102,9 +2232,13 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	}
 
 	var checks []ghCheckRun
+	rollupState := ""
 	for _, cn := range node.Commits.Nodes {
 		if cn.Commit.StatusCheckRollup == nil {
 			continue
+		}
+		if st := strings.ToUpper(strings.TrimSpace(cn.Commit.StatusCheckRollup.State)); st != "" {
+			rollupState = st
 		}
 		for _, ctxNode := range cn.Commit.StatusCheckRollup.Contexts.Nodes {
 			if ctxNode.Typename == "StatusContext" || (ctxNode.Name == "" && ctxNode.Context != "") {
@@ -2244,6 +2378,25 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	if node.HeadRepository != nil {
 		headRepoSlug = strings.TrimSpace(node.HeadRepository.NameWithOwner)
 	}
+	totalThreads := len(node.ReviewThreads.Nodes)
+	resolvedThreads := 0
+	unresolvedThreads := 0
+	for _, th := range node.ReviewThreads.Nodes {
+		if th.IsResolved {
+			resolvedThreads++
+		} else {
+			unresolvedThreads++
+		}
+	}
+	requiredApprovals := 0
+	if node.BaseRef != nil && node.BaseRef.BranchProtectionRule != nil {
+		bpr := node.BaseRef.BranchProtectionRule
+		if bpr.RequiredApprovingReviewCount > 0 {
+			requiredApprovals = bpr.RequiredApprovingReviewCount
+		} else if bpr.RequiresApprovingReviews {
+			requiredApprovals = 1
+		}
+	}
 	lifecycle := &ghPRLifecycleInfo{
 		NodeID:                strings.TrimSpace(node.ID),
 		IsDraft:               node.IsDraft,
@@ -2251,11 +2404,45 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 		HeadRepo:              headRepoSlug,
 		Mergeable:             strings.ToUpper(strings.TrimSpace(node.Mergeable)),
 		MergeStateStatus:      strings.ToUpper(strings.TrimSpace(node.MergeStateStatus)),
+		ViewerCanMergeAsAdmin: node.ViewerCanMergeAsAdmin,
 		ViewerCanUpdateBranch: node.ViewerCanUpdateBranch,
+		ViewerCanUpdate:       node.ViewerCanUpdate,
+		ViewerCanClose:        node.ViewerCanClose,
+		ViewerCanReopen:       node.ViewerCanReopen,
+		CanBeRebased:          node.CanBeRebased,
+		DeleteBranchOnMerge:   resp.Repository.DeleteBranchOnMerge,
+		RepoArchived:          resp.Repository.IsArchived,
 		AutoMergeMethod:       autoMergeMethod,
+		TotalThreadCount:      totalThreads,
+		ResolvedThreadCount:   resolvedThreads,
+		UnresolvedThreadCount: unresolvedThreads,
+		RequiredApprovals:     requiredApprovals,
 		HeadRef:               strings.TrimSpace(node.HeadRefName),
 		BaseRef:               strings.TrimSpace(node.BaseRefName),
 	}
+	if resp.Repository.IsArchived {
+		lifecycle.ViewerCanMerge = boolPtr(false)
+		lifecycle.ViewerCanMergeAsAdmin = boolPtr(false)
+		lifecycle.ViewerCanUpdateBranch = boolPtr(false)
+		lifecycle.ViewerCanUpdate = boolPtr(false)
+		lifecycle.ViewerCanClose = boolPtr(false)
+		lifecycle.ViewerCanReopen = boolPtr(false)
+	} else if perm := strings.ToUpper(strings.TrimSpace(resp.Repository.ViewerPermission)); perm != "" {
+		lifecycle.ViewerPermission = perm
+		hasWrite := perm == "ADMIN" || perm == "MAINTAIN" || perm == "WRITE"
+		canAdmin := node.ViewerCanMergeAsAdmin != nil && *node.ViewerCanMergeAsAdmin
+		lifecycle.ViewerCanMerge = boolPtr(hasWrite || canAdmin)
+	} else if node.ViewerCanMergeAsAdmin != nil && *node.ViewerCanMergeAsAdmin {
+		lifecycle.ViewerCanMerge = boolPtr(true)
+	}
+	if methods := buildAllowedMergeMethods(
+		resp.Repository.SquashMergeAllowed,
+		resp.Repository.MergeCommitAllowed,
+		resp.Repository.RebaseMergeAllowed,
+	); methods != nil {
+		lifecycle.AllowedMergeMethods = methods
+	}
+	applyChecksSummaryToLifecycle(lifecycle, checks, rollupState)
 
 	return &ghPullRequestBundle{
 		PR:                    pr,
@@ -2342,9 +2529,10 @@ func (p *Plugin) fetchPRTimelinePageGraphQL(
 
 func (p *Plugin) fetchPullRequest(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) (*ghPullRequest, error) {
 	var pr ghPullRequest
-	if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/pulls/%d", number), nil), &pr); err != nil {
+	if err := p.githubGetPathWithAccept(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/pulls/%d", number), nil), "application/vnd.github.full+json", &pr); err != nil {
 		return nil, err
 	}
+	p.indexBodyHTML(pr.Body, pr.BodyHTML)
 	return &pr, nil
 }
 
@@ -2460,8 +2648,11 @@ func (p *Plugin) fetchPullRequestReviewComments(ctx context.Context, host *plugi
 		q.Set("per_page", strconv.Itoa(perPage))
 		q.Set("page", strconv.Itoa(page))
 		var batch []ghReviewComment
-		if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/pulls/%d/comments", number), q), &batch); err != nil {
+		if err := p.githubGetPathWithAccept(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/pulls/%d/comments", number), q), "application/vnd.github.full+json", &batch); err != nil {
 			return nil, err
+		}
+		for _, rc := range batch {
+			p.indexBodyHTML(rc.Body, rc.BodyHTML)
 		}
 		all = append(all, batch...)
 		if len(batch) < perPage {
@@ -2478,8 +2669,11 @@ func (p *Plugin) fetchIssueComments(ctx context.Context, host *pluginsdk.HostCli
 	q := url.Values{}
 	q.Set("per_page", strconv.Itoa(limit))
 	var comments []ghIssueComment
-	if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/issues/%d/comments", number), q), &comments); err != nil {
+	if err := p.githubGetPathWithAccept(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/issues/%d/comments", number), q), "application/vnd.github.full+json", &comments); err != nil {
 		return nil, err
+	}
+	for _, c := range comments {
+		p.indexBodyHTML(c.Body, c.BodyHTML)
 	}
 	return comments, nil
 }
@@ -2488,15 +2682,18 @@ func (p *Plugin) fetchPullRequestReviews(ctx context.Context, host *pluginsdk.Ho
 	q := url.Values{}
 	q.Set("per_page", "100")
 	var reviews []ghPullRequestReview
-	if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/pulls/%d/reviews", number), q), &reviews); err != nil {
+	if err := p.githubGetPathWithAccept(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/pulls/%d/reviews", number), q), "application/vnd.github.full+json", &reviews); err != nil {
 		return nil, err
+	}
+	for _, rv := range reviews {
+		p.indexBodyHTML(rv.Body, rv.BodyHTML)
 	}
 	return reviews, nil
 }
 
 func (p *Plugin) fetchIssueTimelinePage(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number, page int) ([]json.RawMessage, http.Header, error) {
 	loc := pluginsdk.LocaleFromContext(ctx)
-	client, tr, err := p.newRESTClient(ctx, host, "application/vnd.github+json", 8000)
+	client, tr, err := p.newRESTClient(ctx, host, "application/vnd.github.full+json", 8000)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2575,6 +2772,15 @@ func (p *Plugin) fetchIssueTimeline(ctx context.Context, host *pluginsdk.HostCli
 
 	ghHost := p.resolveGitHubHost(ctx, host)
 	loc := pluginsdk.LocaleFromContext(ctx)
+	for _, rawEv := range window {
+		var htmlHolder struct {
+			Body     string `json:"body"`
+			BodyHTML string `json:"body_html"`
+		}
+		if json.Unmarshal(rawEv, &htmlHolder) == nil && htmlHolder.BodyHTML != "" {
+			p.indexBodyHTML(htmlHolder.Body, htmlHolder.BodyHTML)
+		}
+	}
 	items, comments := parseRESTTimelineEvents(window, ghHost, owner, repo, loc)
 	if totalCount < len(window) {
 		totalCount = len(window)
@@ -2611,9 +2817,10 @@ func extractReviewsFromTimelineItems(items []rawTimelineItem) []ghPullRequestRev
 
 func (p *Plugin) fetchIssue(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) (*ghIssue, error) {
 	var issue ghIssue
-	if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/issues/%d", number), nil), &issue); err != nil {
+	if err := p.githubGetPathWithAccept(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/issues/%d", number), nil), "application/vnd.github.full+json", &issue); err != nil {
 		return nil, err
 	}
+	p.indexBodyHTML(issue.Body, issue.BodyHTML)
 	return &issue, nil
 }
 
@@ -2679,4 +2886,330 @@ func (p *Plugin) fetchRepoCommits(ctx context.Context, host *pluginsdk.HostClien
 		return nil, err
 	}
 	return commits, nil
+}
+
+// fetchRepositoryMetaBestEffort 轻量读取仓库合并配置与当前用户权限（走 httpCache 30s + ETag 304，失败静默返回 nil）。
+func (p *Plugin) fetchRepositoryMetaBestEffort(ctx context.Context, host *pluginsdk.HostClient, owner, repo string) *ghRepoMeta {
+	var meta ghRepoMeta
+	if err := p.githubGetPath(withoutHTTPProbeTracker(ctx), host, buildRepoPath(owner, repo, "", nil), &meta); err != nil {
+		return nil
+	}
+	if meta.Archived == nil &&
+		meta.Permissions == nil &&
+		meta.AllowMergeCommit == nil &&
+		meta.AllowSquashMerge == nil &&
+		meta.AllowRebaseMerge == nil &&
+		meta.DeleteBranchOnMerge == nil {
+		return nil
+	}
+	return &meta
+}
+
+func buildAllowedMergeMethods(squashAllowed, mergeAllowed, rebaseAllowed *bool) *[]string {
+	if squashAllowed == nil && mergeAllowed == nil && rebaseAllowed == nil {
+		return nil
+	}
+	methods := make([]string, 0, 3)
+	if squashAllowed != nil && *squashAllowed {
+		methods = append(methods, "squash")
+	}
+	if mergeAllowed != nil && *mergeAllowed {
+		methods = append(methods, "merge")
+	}
+	if rebaseAllowed != nil && *rebaseAllowed {
+		methods = append(methods, "rebase")
+	}
+	return &methods
+}
+
+func applyRepoMetaToLifecycle(lifecycle *ghPRLifecycleInfo, meta *ghRepoMeta, viewerLogin, authorLogin string, isPR bool) {
+	if lifecycle == nil || meta == nil {
+		return
+	}
+	if meta.Archived != nil && *meta.Archived {
+		lifecycle.RepoArchived = true
+		lifecycle.ViewerCanUpdate = boolPtr(false)
+		lifecycle.ViewerCanClose = boolPtr(false)
+		lifecycle.ViewerCanReopen = boolPtr(false)
+		if isPR {
+			lifecycle.ViewerCanMerge = boolPtr(false)
+			lifecycle.ViewerCanMergeAsAdmin = boolPtr(false)
+			lifecycle.ViewerCanUpdateBranch = boolPtr(false)
+		}
+		return
+	}
+	if meta.Permissions != nil {
+		perms := meta.Permissions
+		perm := "READ"
+		switch {
+		case perms.Admin:
+			perm = "ADMIN"
+		case perms.Maintain:
+			perm = "MAINTAIN"
+		case perms.Push:
+			perm = "WRITE"
+		case perms.Triage:
+			perm = "TRIAGE"
+		}
+		lifecycle.ViewerPermission = perm
+		hasWrite := perms.Admin || perms.Maintain || perms.Push
+		hasTriage := hasWrite || perms.Triage
+		isAuthor := strings.TrimSpace(viewerLogin) != "" &&
+			strings.TrimSpace(authorLogin) != "" &&
+			strings.EqualFold(strings.TrimSpace(viewerLogin), strings.TrimSpace(authorLogin))
+		lifecycle.ViewerCanUpdate = boolPtr(hasWrite || isAuthor)
+		lifecycle.ViewerCanClose = boolPtr(hasTriage || isAuthor)
+		lifecycle.ViewerCanReopen = boolPtr(hasTriage || isAuthor)
+		if isPR {
+			lifecycle.ViewerCanMerge = boolPtr(hasWrite)
+			lifecycle.ViewerCanMergeAsAdmin = boolPtr(perms.Admin)
+		}
+	}
+	if isPR {
+		if methods := buildAllowedMergeMethods(meta.AllowSquashMerge, meta.AllowMergeCommit, meta.AllowRebaseMerge); methods != nil {
+			lifecycle.AllowedMergeMethods = methods
+		}
+		if meta.DeleteBranchOnMerge != nil {
+			lifecycle.DeleteBranchOnMerge = meta.DeleteBranchOnMerge
+		}
+	}
+}
+
+func applyChecksSummaryToLifecycle(lifecycle *ghPRLifecycleInfo, checks []ghCheckRun, rollupState string) {
+	if lifecycle == nil {
+		return
+	}
+	normRollup := strings.ToUpper(strings.TrimSpace(rollupState))
+	total := len(checks)
+	failed, pending, waiting := 0, 0, 0
+	for _, c := range checks {
+		st := strings.ToLower(strings.TrimSpace(c.Status))
+		concl := strings.ToLower(strings.TrimSpace(c.Conclusion))
+		if st == "waiting" || concl == "action_required" {
+			waiting++
+			continue
+		}
+		if st != "" && st != "completed" {
+			pending++
+			continue
+		}
+		switch concl {
+		case "failure", "timed_out", "cancelled", "error", "startup_failure", "stale":
+			failed++
+		case "pending", "expected":
+			pending++
+		}
+	}
+	if normRollup == "" && total > 0 {
+		switch {
+		case failed > 0:
+			normRollup = "FAILURE"
+		case waiting > 0 || pending > 0:
+			normRollup = "PENDING"
+		default:
+			normRollup = "SUCCESS"
+		}
+	}
+	lifecycle.CheckRollupState = normRollup
+	lifecycle.ChecksTotalCount = total
+	lifecycle.ChecksPassedCount = max(0, total-failed-pending-waiting)
+	lifecycle.ChecksFailedCount = failed
+	lifecycle.ChecksPendingCount = pending
+	lifecycle.ChecksWaitingCount = waiting
+}
+
+const userHovercardGraphQLQuery = `
+query UserHovercard($login: String!) {
+  user(login: $login) {
+    login
+    name
+    avatarUrl
+    bio
+    company
+    location
+    url
+    repositories(privacy: PUBLIC) { totalCount }
+    followers { totalCount }
+    status {
+      emoji
+      message
+      indicatesLimitedAvailability
+    }
+  }
+}
+`
+
+const entityHovercardGraphQLQuery = `
+query EntityHovercard($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue {
+        number
+        title
+        state
+        stateReason
+        body
+        url
+        createdAt
+        updatedAt
+        author { login avatarUrl }
+        labels(first: 6) { nodes { name color } }
+      }
+      ... on PullRequest {
+        number
+        title
+        state
+        isDraft
+        merged
+        body
+        url
+        createdAt
+        updatedAt
+        additions
+        deletions
+        author { login avatarUrl }
+        labels(first: 6) { nodes { name color } }
+      }
+    }
+  }
+}
+`
+
+func (p *Plugin) fetchUserHovercardGraphQL(ctx context.Context, host *pluginsdk.HostClient, login string) (*ghUserHovercardPayload, bool) {
+	gql, err := p.newGraphQLClient(ctx, host)
+	if err != nil {
+		return nil, false
+	}
+	var resp struct {
+		User *struct {
+			Login        string        `json:"login"`
+			Name         string        `json:"name"`
+			AvatarURL    string        `json:"avatarUrl"`
+			Bio          string        `json:"bio"`
+			Company      string        `json:"company"`
+			Location     string        `json:"location"`
+			URL          string        `json:"url"`
+			Repositories struct {
+				TotalCount int `json:"totalCount"`
+			} `json:"repositories"`
+			Followers struct {
+				TotalCount int `json:"totalCount"`
+			} `json:"followers"`
+			Status *ghUserStatus `json:"status"`
+		} `json:"user"`
+	}
+	if err := gql.DoWithContext(ctx, userHovercardGraphQLQuery, map[string]any{"login": login}, &resp); err != nil || resp.User == nil || strings.TrimSpace(resp.User.Login) == "" {
+		return nil, false
+	}
+	u := resp.User
+	out := &ghUserHovercardPayload{
+		Login:       strings.TrimSpace(u.Login),
+		Name:        strings.TrimSpace(u.Name),
+		AvatarURL:   strings.TrimSpace(u.AvatarURL),
+		Bio:         strings.TrimSpace(u.Bio),
+		Company:     strings.TrimSpace(u.Company),
+		Location:    strings.TrimSpace(u.Location),
+		PublicRepos: u.Repositories.TotalCount,
+		Followers:   u.Followers.TotalCount,
+		WebURL:      strings.TrimSpace(u.URL),
+	}
+	if u.Status != nil {
+		out.StatusBusy = u.Status.IndicatesLimitedAvailability
+		out.StatusEmoji = strings.TrimSpace(u.Status.Emoji)
+		out.StatusMessage = strings.TrimSpace(u.Status.Message)
+	}
+	return out, true
+}
+
+func (p *Plugin) fetchEntityHovercardGraphQL(ctx context.Context, host *pluginsdk.HostClient, loc string, target resolvedRepo, number int) (*ghEntityHovercardPayload, bool) {
+	gql, err := p.newGraphQLClient(ctx, host)
+	if err != nil {
+		return nil, false
+	}
+	var resp struct {
+		Repository *struct {
+			IssueOrPullRequest *struct {
+				Typename    string `json:"__typename"`
+				Number      int    `json:"number"`
+				Title       string `json:"title"`
+				State       string `json:"state"`
+				StateReason string `json:"stateReason"`
+				IsDraft     bool   `json:"isDraft"`
+				Merged      bool   `json:"merged"`
+				Body        string `json:"body"`
+				URL         string `json:"url"`
+				CreatedAt   string `json:"createdAt"`
+				UpdatedAt   string `json:"updatedAt"`
+				Additions   int    `json:"additions"`
+				Deletions   int    `json:"deletions"`
+				Author      *struct {
+					Login     string `json:"login"`
+					AvatarURL string `json:"avatarUrl"`
+				} `json:"author"`
+				Labels struct {
+					Nodes []ghLabel `json:"nodes"`
+				} `json:"labels"`
+			} `json:"issueOrPullRequest"`
+		} `json:"repository"`
+	}
+	vars := map[string]any{"owner": target.Owner, "repo": target.Repo, "number": number}
+	if err := gql.DoWithContext(ctx, entityHovercardGraphQLQuery, vars, &resp); err != nil || resp.Repository == nil || resp.Repository.IssueOrPullRequest == nil {
+		return nil, false
+	}
+	item := resp.Repository.IssueOrPullRequest
+	slug := target.Slug()
+	authorLogin := ""
+	authorAvatar := ""
+	if item.Author != nil {
+		authorLogin = strings.TrimSpace(item.Author.Login)
+		authorAvatar = strings.TrimSpace(item.Author.AvatarURL)
+	}
+	if strings.EqualFold(item.Typename, "PullRequest") {
+		pr := &ghPullRequest{
+			Number: item.Number,
+			State:  strings.ToLower(strings.TrimSpace(item.State)),
+			Draft:  item.IsDraft,
+			Merged: item.Merged,
+		}
+		return &ghEntityHovercardPayload{
+			EntityKind:   "pr",
+			Repo:         slug,
+			Number:       item.Number,
+			Title:        strings.TrimSpace(item.Title),
+			State:        prDisplayState(pr),
+			StateLabel:   prLocalizedStateLabel(loc, pr),
+			Author:       authorLogin,
+			AuthorAvatar: authorAvatar,
+			CreatedAt:    shortISODate(firstNonEmpty(item.CreatedAt, item.UpdatedAt)),
+			BodyExcerpt:  makePlainBodyExcerpt(item.Body, 160),
+			Additions:    item.Additions,
+			Deletions:    item.Deletions,
+			Labels:       buildLabelSliceItems(item.Labels.Nodes),
+			WebURL:       firstNonEmpty(strings.TrimSpace(item.URL), fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), slug, item.Number)),
+			OpenViewID:   formatPRViewID(slug, item.Number),
+		}, true
+	}
+	stateKey := "open"
+	stateLabel := t(loc, "view.state_open", nil)
+	if strings.EqualFold(item.State, "CLOSED") {
+		stateKey = "closed"
+		stateLabel = t(loc, "view.state_closed", nil)
+	}
+	return &ghEntityHovercardPayload{
+		EntityKind:   "issue",
+		Repo:         slug,
+		Number:       item.Number,
+		Title:        strings.TrimSpace(item.Title),
+		State:        stateKey,
+		StateLabel:   stateLabel,
+		StateReason:  strings.ToLower(strings.TrimSpace(item.StateReason)),
+		Author:       authorLogin,
+		AuthorAvatar: authorAvatar,
+		CreatedAt:    shortISODate(firstNonEmpty(item.CreatedAt, item.UpdatedAt)),
+		BodyExcerpt:  makePlainBodyExcerpt(item.Body, 160),
+		Labels:       buildLabelSliceItems(item.Labels.Nodes),
+		WebURL:       firstNonEmpty(strings.TrimSpace(item.URL), fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), slug, item.Number)),
+		OpenViewID:   formatIssueViewID(slug, item.Number),
+	}, true
 }

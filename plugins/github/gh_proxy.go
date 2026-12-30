@@ -723,7 +723,7 @@ func buildGHProxyTimelineCard(locale, cmd, cmdSummary string, resp *pluginv1.Cal
 			"x-circle",
 			"destructive",
 			[]*pluginv1.PluginTimelineBadge{{Label: localizedPair(locale, "失败", "Failed"), Tone: "destructive"}},
-			[]*pluginv1.PluginTimelineField{{Label: localizedPair(locale, "命令", "Command"), Value: "gh " + cmdSummary, Monospace: true}},
+			nil,
 			nil,
 			"",
 			nil,
@@ -760,18 +760,19 @@ func buildGHProxyTimelineCard(locale, cmd, cmdSummary string, resp *pluginv1.Cal
 		icon = "git-commit-horizontal"
 	}
 
-	fields := []*pluginv1.PluginTimelineField{
-		{Label: localizedPair(locale, "命令", "Command"), Value: "gh " + cmdSummary, Monospace: true},
-	}
-	if repoSlug != "" {
-		fields = append(fields, &pluginv1.PluginTimelineField{Label: localizedPair(locale, "仓库", "Repository"), Value: repoSlug, Monospace: true})
-	}
-	if summaryText != "" {
-		fields = append(fields, &pluginv1.PluginTimelineField{Label: localizedPair(locale, "摘要", "Summary"), Value: truncateText(summaryText, 120)})
-	} else if cnt := readJSONInt(data, "count"); cnt > 0 {
-		fields = append(fields, &pluginv1.PluginTimelineField{Label: localizedPair(locale, "数量", "Count"), Value: strconv.Itoa(cnt), Monospace: true})
-	} else if total := readJSONInt(data, "total_count"); total > 0 {
-		fields = append(fields, &pluginv1.PluginTimelineField{Label: localizedPair(locale, "总数", "Total"), Value: strconv.Itoa(total), Monospace: true})
+	var badges []*pluginv1.PluginTimelineBadge
+	if summaryText == "" {
+		if cnt := readJSONInt(data, "count"); cnt > 0 {
+			badges = append(badges, &pluginv1.PluginTimelineBadge{
+				Label: localizedPair(locale, fmt.Sprintf("%d 条", cnt), fmt.Sprintf("%d items", cnt)),
+				Tone:  "muted",
+			})
+		} else if total := readJSONInt(data, "total_count"); total > 0 {
+			badges = append(badges, &pluginv1.PluginTimelineBadge{
+				Label: localizedPair(locale, fmt.Sprintf("%d 条结果", total), fmt.Sprintf("%d results", total)),
+				Tone:  "muted",
+			})
+		}
 	}
 
 	var actions []*pluginv1.PluginTimelineAction
@@ -843,8 +844,8 @@ func buildGHProxyTimelineCard(locale, cmd, cmdSummary string, resp *pluginv1.Cal
 		firstNonEmpty(summaryText, repoSlug),
 		icon,
 		tone,
+		badges,
 		nil,
-		fields,
 		actions,
 		"",
 		nil,

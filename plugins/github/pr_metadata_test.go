@@ -233,7 +233,7 @@ func TestPRDiscussion_GraphQLRichMetadataAndPartialScopeResilience(t *testing.T)
 	if len(payload.Deployments) != 1 || payload.Deployments[0].Environment != "preview" || payload.Deployments[0].TargetURL != "https://preview.verdor.dev/pr-42" {
 		t.Fatalf("unexpected deployments: %+v", payload.Deployments)
 	}
-	if payload.Lifecycle == nil || payload.Lifecycle.NodeID != "PR_kwDO_node42" || !payload.Lifecycle.ViewerCanUpdateBranch || payload.Lifecycle.MergeStateStatus != "BEHIND" {
+	if payload.Lifecycle == nil || payload.Lifecycle.NodeID != "PR_kwDO_node42" || payload.Lifecycle.ViewerCanUpdateBranch == nil || !*payload.Lifecycle.ViewerCanUpdateBranch || payload.Lifecycle.MergeStateStatus != "BEHIND" {
 		t.Fatalf("unexpected lifecycle: %+v", payload.Lifecycle)
 	}
 	if len(payload.CodeOwners) != 2 {
@@ -346,6 +346,9 @@ func TestRepoMetadataOptionsAndWriteActions(t *testing.T) {
 	invoke("update_entity_labels", `{"labels":["bug","urgent"]}`)
 	invoke("update_entity_milestone", `{"milestone":5}`)
 	invoke("update_entity_content", `{"title":"Updated title","body":"Updated markdown"}`)
+	invoke("update_entity_comment", `{"commentId":901,"body":"Edited comment"}`)
+	invoke("delete_entity_comment", `{"commentId":902}`)
+	invoke("update_pr_review", `{"reviewId":301,"body":"Edited review"}`)
 	invoke("set_pull_request_draft", `{"draft":true,"nodeId":"PR_1"}`)
 	invoke("set_entity_state", `{"state":"closed","stateReason":"completed"}`)
 	invoke("update_pull_request_branch", `{}`)
@@ -365,6 +368,9 @@ func TestRepoMetadataOptionsAndWriteActions(t *testing.T) {
 		"POST https://api.github.com/repos/VerdorAI/VerdorDaemon/issues/42/assignees",
 		"PUT https://api.github.com/repos/VerdorAI/VerdorDaemon/issues/42/labels",
 		"PATCH https://api.github.com/repos/VerdorAI/VerdorDaemon/issues/42",
+		"PATCH https://api.github.com/repos/VerdorAI/VerdorDaemon/issues/comments/901",
+		"DELETE https://api.github.com/repos/VerdorAI/VerdorDaemon/issues/comments/902",
+		"PUT https://api.github.com/repos/VerdorAI/VerdorDaemon/pulls/42/reviews/301",
 		"PUT https://api.github.com/repos/VerdorAI/VerdorDaemon/pulls/42/update-branch",
 		"Closes #77",
 		"PUT https://api.github.com/repos/VerdorAI/VerdorDaemon/pulls/42/merge",

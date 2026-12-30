@@ -392,6 +392,20 @@ func (p *DaemonCorePool) executePluginToolWithPolicyRich(
 	toolName := strings.TrimSpace(req.QualifiedName)
 	workspaceRoot := req.WorkspaceRoot
 	inputJSON := req.InputJSON
+	sid := strings.TrimSpace(req.SessionID)
+
+	// MCP Bridge / 外部 Harness 回调链路不携带入站 gRPC x-verdor-locale 元数据；
+	// 优先继承目标会话最近一次用户请求的界面语言（其次回落 Broker 配置语言），确保插件工具标题、进度与动作卡正确本地化。
+	if explicitClientLocaleFromContext(ctx) == "" && sid != "" {
+		p.mu.RLock()
+		actor := p.actors[sid]
+		p.mu.RUnlock()
+		if actor != nil {
+			if clientLoc := strings.TrimSpace(actor.lastRecordedClientLocale()); clientLoc != "" {
+				ctx = i18n.WithLocale(ctx, clientLoc)
+			}
+		}
+	}
 
 	pluginTools, listErr := pluginRT.ListAITools(ctx, workspaceRoot)
 	if listErr != nil {
@@ -416,7 +430,6 @@ func (p *DaemonCorePool) executePluginToolWithPolicyRich(
 		}
 	}
 
-	sid := strings.TrimSpace(req.SessionID)
 	execID := strings.TrimSpace(req.ExecutionID)
 	if execID == "" {
 		if h := contracts.NativeToolExecutionHandleFromContext(ctx); h != nil {

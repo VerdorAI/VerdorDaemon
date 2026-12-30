@@ -32,6 +32,7 @@ type ghPullRequestReview struct {
 	NodeID            string `json:"node_id,omitempty"`
 	User              ghUser `json:"user"`
 	Body              string `json:"body"`
+	BodyHTML          string `json:"body_html,omitempty"`
 	State             string `json:"state"` // APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED | PENDING
 	HTMLURL           string `json:"html_url,omitempty"`
 	CommitID          string `json:"commit_id,omitempty"`
@@ -226,6 +227,7 @@ type gqlTimelineItemNode struct {
 	ID                string          `json:"id,omitempty"`
 	DatabaseID        int64           `json:"databaseId,omitempty"`
 	Body              string          `json:"body,omitempty"`
+	BodyHTML          string          `json:"bodyHTML,omitempty"`
 	State             string          `json:"state,omitempty"`
 	StateReason       string          `json:"stateReason,omitempty"`
 	LockReason        string          `json:"lockReason,omitempty"`
@@ -741,6 +743,7 @@ type restTimelineRawEvent struct {
 	SubmittedAt       string          `json:"submitted_at"`
 	UpdatedAt         string          `json:"updated_at"`
 	Body              string          `json:"body"`
+	BodyHTML          string          `json:"body_html,omitempty"`
 	State             string          `json:"state"`
 	StateReason       string          `json:"state_reason"`
 	LockReason        string          `json:"lock_reason"`
@@ -842,6 +845,7 @@ func parseRESTTimelineEvents(rawEvents []json.RawMessage, webHost, owner, repo, 
 			comments = append(comments, ghIssueComment{
 				ID:                ev.ID,
 				Body:              ev.Body,
+				BodyHTML:          ev.BodyHTML,
 				HTMLURL:           safeWebHTTPURL(ev.HTMLURL),
 				AuthorAssociation: ev.AuthorAssociation,
 				CreatedAt:         ev.CreatedAt,
@@ -1303,20 +1307,16 @@ func cloneRawTimelineItems(items []rawTimelineItem) []rawTimelineItem {
 	return out
 }
 
-// attachReviewInlineComments 按 PullRequestReviewID 以 O(N) 将行级审阅批注反挂至对应 review 卡片，
-// 单条审阅最多挂载 30 条批注，并将 diff 侧别归一为 `"additions"` 或 `"deletions"`。
-func attachReviewInlineComments(items []rawTimelineItem, reviewComments []ghReviewComment) {
-	if len(items) == 0 || len(reviewComments) == 0 {
-		return
+// attachReviewInlineComments 按 PullRequestReviewID 以 O(N) 将行级审阅批注反挂至对应 review 卡片；
+// 对未归属正式审阅的独立行级评论（PullRequestReviewID <= 0，如直接调用行批注接口创建）自动合成为独立审阅条目，
+// 避免在概览讨论流中被静默丢弃或导致 #discussion_r* 定位落空。
+func attachReviewInlineComments(items []rawTimelineItem, reviewComments []ghReviewComment) []rawTimelineItem {
+	if len(reviewComments) == 0 {
+		return items
 	}
 	byReviewID := make(map[int64][]sliceReviewInlineComment)
+	var standalone []rawTimelineItem
 	for _, rc := range reviewComments {
-		if rc.PullRequestReviewID <= 0 {
-			continue
-		}
-		if len(byReviewID[rc.PullRequestReviewID]) >= maxReviewInlineComments {
-			continue
-		}
 		side := "additions"
 		if strings.EqualFold(rc.Side, "LEFT") || strings.EqualFold(rc.Side, "DELETIONS") {
 			side = "deletions"
@@ -1333,7 +1333,7 @@ func attachReviewInlineComments(items []rawTimelineItem, reviewComments []ghRevi
 			startLine = rc.StartLine
 		}
 		ts, ok := parseRFC3339Time(rc.CreatedAt)
-		byReviewID[rc.PullRequestReviewID] = append(byReviewID[rc.PullRequestReviewID], sliceReviewInlineComment{
+		inline := sliceReviewInlineComment{
 			ID:           strconv.FormatInt(rc.ID, 10),
 			Path:         strings.TrimSpace(rc.Path),
 			Line:         line,
@@ -1346,18 +1346,54 @@ func attachReviewInlineComments(items []rawTimelineItem, reviewComments []ghRevi
 			Resolved:     rc.Resolved,
 			Outdated:     rc.Outdated,
 			URL:          safeWebHTTPURL(rc.HTMLURL),
-		})
+		}
+		if rc.PullRequestReviewID <= 0 {
+			if len(standalone) >= maxReviewInlineComments {
+				continue
+			}
+			standalone = append(standalone, rawTimelineItem{
+				OccurredAt: ts,
+				HasTime:    ok,
+				OrigIndex:  len(items) + len(standalone),
+				Entry: sliceTimelineEntry{
+					ID:             fmt.Sprintf("review-standalone-%d", rc.ID),
+					EntryKind:      "review",
+					Author:         inline.Author,
+					AuthorAvatar:   inline.AuthorAvatar,
+					CreatedAt:      inline.CreatedAt,
+					State:          "COMMENTED",
+					URL:            inline.URL,
+					InlineComments: []sliceReviewInlineComment{inline},
+				},
+			})
+			continue
+		}
+		if len(byReviewID[rc.PullRequestReviewID]) >= maxReviewInlineComments {
+			continue
+		}
+		byReviewID[rc.PullRequestReviewID] = append(byReviewID[rc.PullRequestReviewID], inline)
 	}
-	if len(byReviewID) == 0 {
-		return
-	}
-	for i := range items {
-		if items[i].Entry.EntryKind == "review" && items[i].ReviewDatabaseID > 0 {
-			if attached := byReviewID[items[i].ReviewDatabaseID]; len(attached) > 0 {
-				items[i].Entry.InlineComments = attached
+	if len(byReviewID) > 0 {
+		for i := range items {
+			if items[i].Entry.EntryKind == "review" && items[i].ReviewDatabaseID > 0 {
+				if attached := byReviewID[items[i].ReviewDatabaseID]; len(attached) > 0 {
+					items[i].Entry.InlineComments = attached
+				}
 			}
 		}
 	}
+	if len(standalone) > 0 {
+		items = append(items, standalone...)
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].HasTime && items[j].HasTime {
+				if !items[i].OccurredAt.Equal(items[j].OccurredAt) {
+					return items[i].OccurredAt.Before(items[j].OccurredAt)
+				}
+			}
+			return items[i].OrigIndex < items[j].OrigIndex
+		})
+	}
+	return items
 }
 
 // backfillReviewDismissals 建立 reviewID -> *sliceTimelineEntry 索引，遍历 review_dismissed 事件时
