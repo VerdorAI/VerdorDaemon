@@ -2823,8 +2823,14 @@ type HostResourceSummary struct {
 	VerdorTotalCpuPercent float64                `protobuf:"fixed64,5,opt,name=verdor_total_cpu_percent,json=verdorTotalCpuPercent,proto3" json:"verdor_total_cpu_percent,omitempty"`
 	VerdorTotalRssBytes   uint64                 `protobuf:"varint,6,opt,name=verdor_total_rss_bytes,json=verdorTotalRssBytes,proto3" json:"verdor_total_rss_bytes,omitempty"`
 	CpuSampleReady        bool                   `protobuf:"varint,7,opt,name=cpu_sample_ready,json=cpuSampleReady,proto3" json:"cpu_sample_ready,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// 容器/cgroup 内存上限字节数（非容器或无硬限制时为 0）。
+	MemoryLimitBytes uint64 `protobuf:"varint,8,opt,name=memory_limit_bytes,json=memoryLimitBytes,proto3" json:"memory_limit_bytes,omitempty"`
+	// 宿主机主要内存统计口径："private_working_set" | "phys_footprint" | "rss"。
+	MemoryMetricKind string `protobuf:"bytes,9,opt,name=memory_metric_kind,json=memoryMetricKind,proto3" json:"memory_metric_kind,omitempty"`
+	// 本帧是否存在部分进程树截断、降级或权限受限导致的不完整采集。
+	SamplePartial bool `protobuf:"varint,10,opt,name=sample_partial,json=samplePartial,proto3" json:"sample_partial,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HostResourceSummary) Reset() {
@@ -2902,6 +2908,27 @@ func (x *HostResourceSummary) GetVerdorTotalRssBytes() uint64 {
 func (x *HostResourceSummary) GetCpuSampleReady() bool {
 	if x != nil {
 		return x.CpuSampleReady
+	}
+	return false
+}
+
+func (x *HostResourceSummary) GetMemoryLimitBytes() uint64 {
+	if x != nil {
+		return x.MemoryLimitBytes
+	}
+	return 0
+}
+
+func (x *HostResourceSummary) GetMemoryMetricKind() string {
+	if x != nil {
+		return x.MemoryMetricKind
+	}
+	return ""
+}
+
+func (x *HostResourceSummary) GetSamplePartial() bool {
+	if x != nil {
+		return x.SamplePartial
 	}
 	return false
 }
@@ -3306,8 +3333,12 @@ type HarnessRuntimeInstance struct {
 	Sessions               []*HarnessSessionBinding `protobuf:"bytes,19,rep,name=sessions,proto3" json:"sessions,omitempty"`
 	// true 时标识 design/0092 Purpose="ephemeral" 平台辅助专桶。
 	IsEphemeralPlatformPool bool `protobuf:"varint,20,opt,name=is_ephemeral_platform_pool,json=isEphemeralPlatformPool,proto3" json:"is_ephemeral_platform_pool,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// 该智能体实例（及其子树）是否已形成有效 CPU 差分基线；未就绪时前端显示占位符而非假 0.0%。
+	CpuSampleReady bool `protobuf:"varint,21,opt,name=cpu_sample_ready,json=cpuSampleReady,proto3" json:"cpu_sample_ready,omitempty"`
+	// 存活但未能读取到 OS 资源指标时为 true。
+	MetricsUnavailable bool `protobuf:"varint,22,opt,name=metrics_unavailable,json=metricsUnavailable,proto3" json:"metrics_unavailable,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *HarnessRuntimeInstance) Reset() {
@@ -3480,6 +3511,20 @@ func (x *HarnessRuntimeInstance) GetIsEphemeralPlatformPool() bool {
 	return false
 }
 
+func (x *HarnessRuntimeInstance) GetCpuSampleReady() bool {
+	if x != nil {
+		return x.CpuSampleReady
+	}
+	return false
+}
+
+func (x *HarnessRuntimeInstance) GetMetricsUnavailable() bool {
+	if x != nil {
+		return x.MetricsUnavailable
+	}
+	return false
+}
+
 type ManagedProcessMetrics struct {
 	state                  protoimpl.MessageState `protogen:"open.v1"`
 	Pid                    int32                  `protobuf:"varint,1,opt,name=pid,proto3" json:"pid,omitempty"`
@@ -3497,8 +3542,14 @@ type ManagedProcessMetrics struct {
 	DescendantProcessCount uint32                 `protobuf:"varint,13,opt,name=descendant_process_count,json=descendantProcessCount,proto3" json:"descendant_process_count,omitempty"`
 	StartedUnixMs          int64                  `protobuf:"varint,14,opt,name=started_unix_ms,json=startedUnixMs,proto3" json:"started_unix_ms,omitempty"`
 	StateLabel             string                 `protobuf:"bytes,15,opt,name=state_label,json=stateLabel,proto3" json:"state_label,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// 该进程（及其子树）是否已形成有效 CPU 差分基线。
+	CpuSampleReady bool `protobuf:"varint,16,opt,name=cpu_sample_ready,json=cpuSampleReady,proto3" json:"cpu_sample_ready,omitempty"`
+	// 防 PID 复用的平台唯一启动代际标记（用于前端按进程代际隔离历史曲线）。
+	StartTimeMarker string `protobuf:"bytes,17,opt,name=start_time_marker,json=startTimeMarker,proto3" json:"start_time_marker,omitempty"`
+	// 内存等资源采集失败时为 true，前端展示占位符而非假 0 B。
+	MetricsUnavailable bool `protobuf:"varint,18,opt,name=metrics_unavailable,json=metricsUnavailable,proto3" json:"metrics_unavailable,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ManagedProcessMetrics) Reset() {
@@ -3636,6 +3687,27 @@ func (x *ManagedProcessMetrics) GetStateLabel() string {
 	return ""
 }
 
+func (x *ManagedProcessMetrics) GetCpuSampleReady() bool {
+	if x != nil {
+		return x.CpuSampleReady
+	}
+	return false
+}
+
+func (x *ManagedProcessMetrics) GetStartTimeMarker() string {
+	if x != nil {
+		return x.StartTimeMarker
+	}
+	return ""
+}
+
+func (x *ManagedProcessMetrics) GetMetricsUnavailable() bool {
+	if x != nil {
+		return x.MetricsUnavailable
+	}
+	return false
+}
+
 type RuntimeMonitorSnapshot struct {
 	state                   protoimpl.MessageState    `protogen:"open.v1"`
 	SampledUnixMs           int64                     `protobuf:"varint,1,opt,name=sampled_unix_ms,json=sampledUnixMs,proto3" json:"sampled_unix_ms,omitempty"`
@@ -3646,8 +3718,14 @@ type RuntimeMonitorSnapshot struct {
 	Processes               []*ManagedProcessMetrics  `protobuf:"bytes,6,rep,name=processes,proto3" json:"processes,omitempty"`
 	PooledSavedProcessCount uint32                    `protobuf:"varint,7,opt,name=pooled_saved_process_count,json=pooledSavedProcessCount,proto3" json:"pooled_saved_process_count,omitempty"`
 	Truncated               bool                      `protobuf:"varint,8,opt,name=truncated,proto3" json:"truncated,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// 独立标识智能体实例列表是否发生有界裁剪。
+	HarnessesTruncated bool `protobuf:"varint,9,opt,name=harnesses_truncated,json=harnessesTruncated,proto3" json:"harnesses_truncated,omitempty"`
+	// 独立标识受管进程列表是否发生有界裁剪。
+	ProcessesTruncated bool `protobuf:"varint,10,opt,name=processes_truncated,json=processesTruncated,proto3" json:"processes_truncated,omitempty"`
+	// 裁剪前的真实存活外部智能体进程总数。
+	TotalExternalHarnessCount uint32 `protobuf:"varint,11,opt,name=total_external_harness_count,json=totalExternalHarnessCount,proto3" json:"total_external_harness_count,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *RuntimeMonitorSnapshot) Reset() {
@@ -3734,6 +3812,249 @@ func (x *RuntimeMonitorSnapshot) GetTruncated() bool {
 		return x.Truncated
 	}
 	return false
+}
+
+func (x *RuntimeMonitorSnapshot) GetHarnessesTruncated() bool {
+	if x != nil {
+		return x.HarnessesTruncated
+	}
+	return false
+}
+
+func (x *RuntimeMonitorSnapshot) GetProcessesTruncated() bool {
+	if x != nil {
+		return x.ProcessesTruncated
+	}
+	return false
+}
+
+func (x *RuntimeMonitorSnapshot) GetTotalExternalHarnessCount() uint32 {
+	if x != nil {
+		return x.TotalExternalHarnessCount
+	}
+	return 0
+}
+
+type SampleLocalClientProcessesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 待采样的本机客户端进程 PID 列表（单次最多 64 个，服务端严格限定在调用方进程树内）。
+	Pids          []int32 `protobuf:"varint,1,rep,packed,name=pids,proto3" json:"pids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SampleLocalClientProcessesRequest) Reset() {
+	*x = SampleLocalClientProcessesRequest{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SampleLocalClientProcessesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SampleLocalClientProcessesRequest) ProtoMessage() {}
+
+func (x *SampleLocalClientProcessesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SampleLocalClientProcessesRequest.ProtoReflect.Descriptor instead.
+func (*SampleLocalClientProcessesRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *SampleLocalClientProcessesRequest) GetPids() []int32 {
+	if x != nil {
+		return x.Pids
+	}
+	return nil
+}
+
+type LocalClientProcessSample struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Pid             int32                  `protobuf:"varint,1,opt,name=pid,proto3" json:"pid,omitempty"`
+	CpuPercent      float64                `protobuf:"fixed64,2,opt,name=cpu_percent,json=cpuPercent,proto3" json:"cpu_percent,omitempty"`
+	MemoryBytes     uint64                 `protobuf:"varint,3,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	CpuSampleReady  bool                   `protobuf:"varint,4,opt,name=cpu_sample_ready,json=cpuSampleReady,proto3" json:"cpu_sample_ready,omitempty"`
+	StartTimeMarker string                 `protobuf:"bytes,5,opt,name=start_time_marker,json=startTimeMarker,proto3" json:"start_time_marker,omitempty"`
+	StartedUnixMs   int64                  `protobuf:"varint,6,opt,name=started_unix_ms,json=startedUnixMs,proto3" json:"started_unix_ms,omitempty"`
+	// 本进程实际命中的内存统计口径："private_working_set" | "phys_footprint" | "rss"。
+	MemoryMetricKind string `protobuf:"bytes,7,opt,name=memory_metric_kind,json=memoryMetricKind,proto3" json:"memory_metric_kind,omitempty"`
+	MemoryAvailable  bool   `protobuf:"varint,8,opt,name=memory_available,json=memoryAvailable,proto3" json:"memory_available,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *LocalClientProcessSample) Reset() {
+	*x = LocalClientProcessSample{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LocalClientProcessSample) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LocalClientProcessSample) ProtoMessage() {}
+
+func (x *LocalClientProcessSample) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LocalClientProcessSample.ProtoReflect.Descriptor instead.
+func (*LocalClientProcessSample) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *LocalClientProcessSample) GetPid() int32 {
+	if x != nil {
+		return x.Pid
+	}
+	return 0
+}
+
+func (x *LocalClientProcessSample) GetCpuPercent() float64 {
+	if x != nil {
+		return x.CpuPercent
+	}
+	return 0
+}
+
+func (x *LocalClientProcessSample) GetMemoryBytes() uint64 {
+	if x != nil {
+		return x.MemoryBytes
+	}
+	return 0
+}
+
+func (x *LocalClientProcessSample) GetCpuSampleReady() bool {
+	if x != nil {
+		return x.CpuSampleReady
+	}
+	return false
+}
+
+func (x *LocalClientProcessSample) GetStartTimeMarker() string {
+	if x != nil {
+		return x.StartTimeMarker
+	}
+	return ""
+}
+
+func (x *LocalClientProcessSample) GetStartedUnixMs() int64 {
+	if x != nil {
+		return x.StartedUnixMs
+	}
+	return 0
+}
+
+func (x *LocalClientProcessSample) GetMemoryMetricKind() string {
+	if x != nil {
+		return x.MemoryMetricKind
+	}
+	return ""
+}
+
+func (x *LocalClientProcessSample) GetMemoryAvailable() bool {
+	if x != nil {
+		return x.MemoryAvailable
+	}
+	return false
+}
+
+type SampleLocalClientProcessesResponse struct {
+	state            protoimpl.MessageState      `protogen:"open.v1"`
+	SampledUnixMs    int64                       `protobuf:"varint,1,opt,name=sampled_unix_ms,json=sampledUnixMs,proto3" json:"sampled_unix_ms,omitempty"`
+	Os               string                      `protobuf:"bytes,2,opt,name=os,proto3" json:"os,omitempty"`
+	LogicalCpuCores  uint32                      `protobuf:"varint,3,opt,name=logical_cpu_cores,json=logicalCpuCores,proto3" json:"logical_cpu_cores,omitempty"`
+	MemoryMetricKind string                      `protobuf:"bytes,4,opt,name=memory_metric_kind,json=memoryMetricKind,proto3" json:"memory_metric_kind,omitempty"`
+	Samples          []*LocalClientProcessSample `protobuf:"bytes,5,rep,name=samples,proto3" json:"samples,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SampleLocalClientProcessesResponse) Reset() {
+	*x = SampleLocalClientProcessesResponse{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SampleLocalClientProcessesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SampleLocalClientProcessesResponse) ProtoMessage() {}
+
+func (x *SampleLocalClientProcessesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SampleLocalClientProcessesResponse.ProtoReflect.Descriptor instead.
+func (*SampleLocalClientProcessesResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *SampleLocalClientProcessesResponse) GetSampledUnixMs() int64 {
+	if x != nil {
+		return x.SampledUnixMs
+	}
+	return 0
+}
+
+func (x *SampleLocalClientProcessesResponse) GetOs() string {
+	if x != nil {
+		return x.Os
+	}
+	return ""
+}
+
+func (x *SampleLocalClientProcessesResponse) GetLogicalCpuCores() uint32 {
+	if x != nil {
+		return x.LogicalCpuCores
+	}
+	return 0
+}
+
+func (x *SampleLocalClientProcessesResponse) GetMemoryMetricKind() string {
+	if x != nil {
+		return x.MemoryMetricKind
+	}
+	return ""
+}
+
+func (x *SampleLocalClientProcessesResponse) GetSamples() []*LocalClientProcessSample {
+	if x != nil {
+		return x.Samples
+	}
+	return nil
 }
 
 var File_verdor_core_v1_node_proto protoreflect.FileDescriptor
@@ -3972,7 +4293,7 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\x1aWatchRuntimeMonitorRequest\x12\x1f\n" +
 	"\vinterval_ms\x18\x01 \x01(\rR\n" +
 	"intervalMs\x126\n" +
-	"\x17include_child_processes\x18\x02 \x01(\bR\x15includeChildProcesses\"\xab\x02\n" +
+	"\x17include_child_processes\x18\x02 \x01(\bR\x15includeChildProcesses\"\xae\x03\n" +
 	"\x13HostResourceSummary\x12\x0e\n" +
 	"\x02os\x18\x01 \x01(\tR\x02os\x12\x12\n" +
 	"\x04arch\x18\x02 \x01(\tR\x04arch\x12*\n" +
@@ -3980,7 +4301,11 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\x12total_memory_bytes\x18\x04 \x01(\x04R\x10totalMemoryBytes\x127\n" +
 	"\x18verdor_total_cpu_percent\x18\x05 \x01(\x01R\x15verdorTotalCpuPercent\x123\n" +
 	"\x16verdor_total_rss_bytes\x18\x06 \x01(\x04R\x13verdorTotalRssBytes\x12(\n" +
-	"\x10cpu_sample_ready\x18\a \x01(\bR\x0ecpuSampleReady\"m\n" +
+	"\x10cpu_sample_ready\x18\a \x01(\bR\x0ecpuSampleReady\x12,\n" +
+	"\x12memory_limit_bytes\x18\b \x01(\x04R\x10memoryLimitBytes\x12,\n" +
+	"\x12memory_metric_kind\x18\t \x01(\tR\x10memoryMetricKind\x12%\n" +
+	"\x0esample_partial\x18\n" +
+	" \x01(\bR\rsamplePartial\"m\n" +
 	"\x16GoroutineCategoryCount\x12=\n" +
 	"\bcategory\x18\x01 \x01(\x0e2!.verdor.core.v1.GoroutineCategoryR\bcategory\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\rR\x05count\"\x9a\a\n" +
@@ -4022,7 +4347,7 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\x0eis_sub_session\x18\x06 \x01(\bR\fisSubSession\x12*\n" +
 	"\x11parent_session_id\x18\a \x01(\tR\x0fparentSessionId\x12-\n" +
 	"\x13last_active_unix_ms\x18\b \x01(\x03R\x10lastActiveUnixMs\x12;\n" +
-	"\x1ais_ephemeral_platform_task\x18\t \x01(\bR\x17isEphemeralPlatformTask\"\xf9\x06\n" +
+	"\x1ais_ephemeral_platform_task\x18\t \x01(\bR\x17isEphemeralPlatformTask\"\xd4\a\n" +
 	"\x16HarnessRuntimeInstance\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12>\n" +
@@ -4048,7 +4373,9 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\x12idle_since_unix_ms\x18\x11 \x01(\x03R\x0fidleSinceUnixMs\x12/\n" +
 	"\x13cumulative_sessions\x18\x12 \x01(\rR\x12cumulativeSessions\x12A\n" +
 	"\bsessions\x18\x13 \x03(\v2%.verdor.core.v1.HarnessSessionBindingR\bsessions\x12;\n" +
-	"\x1ais_ephemeral_platform_pool\x18\x14 \x01(\bR\x17isEphemeralPlatformPool\"\x9c\x04\n" +
+	"\x1ais_ephemeral_platform_pool\x18\x14 \x01(\bR\x17isEphemeralPlatformPool\x12(\n" +
+	"\x10cpu_sample_ready\x18\x15 \x01(\bR\x0ecpuSampleReady\x12/\n" +
+	"\x13metrics_unavailable\x18\x16 \x01(\bR\x12metricsUnavailable\"\xa3\x05\n" +
 	"\x15ManagedProcessMetrics\x12\x10\n" +
 	"\x03pid\x18\x01 \x01(\x05R\x03pid\x12\x12\n" +
 	"\x04pgid\x18\x02 \x01(\x05R\x04pgid\x12\x12\n" +
@@ -4069,7 +4396,10 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\x18descendant_process_count\x18\r \x01(\rR\x16descendantProcessCount\x12&\n" +
 	"\x0fstarted_unix_ms\x18\x0e \x01(\x03R\rstartedUnixMs\x12\x1f\n" +
 	"\vstate_label\x18\x0f \x01(\tR\n" +
-	"stateLabel\"\xbe\x03\n" +
+	"stateLabel\x12(\n" +
+	"\x10cpu_sample_ready\x18\x10 \x01(\bR\x0ecpuSampleReady\x12*\n" +
+	"\x11start_time_marker\x18\x11 \x01(\tR\x0fstartTimeMarker\x12/\n" +
+	"\x13metrics_unavailable\x18\x12 \x01(\bR\x12metricsUnavailable\"\xe1\x04\n" +
 	"\x16RuntimeMonitorSnapshot\x12&\n" +
 	"\x0fsampled_unix_ms\x18\x01 \x01(\x03R\rsampledUnixMs\x12\x1f\n" +
 	"\vinterval_ms\x18\x02 \x01(\rR\n" +
@@ -4079,7 +4409,29 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\tharnesses\x18\x05 \x03(\v2&.verdor.core.v1.HarnessRuntimeInstanceR\tharnesses\x12C\n" +
 	"\tprocesses\x18\x06 \x03(\v2%.verdor.core.v1.ManagedProcessMetricsR\tprocesses\x12;\n" +
 	"\x1apooled_saved_process_count\x18\a \x01(\rR\x17pooledSavedProcessCount\x12\x1c\n" +
-	"\ttruncated\x18\b \x01(\bR\ttruncated*\xf7\x01\n" +
+	"\ttruncated\x18\b \x01(\bR\ttruncated\x12/\n" +
+	"\x13harnesses_truncated\x18\t \x01(\bR\x12harnessesTruncated\x12/\n" +
+	"\x13processes_truncated\x18\n" +
+	" \x01(\bR\x12processesTruncated\x12?\n" +
+	"\x1ctotal_external_harness_count\x18\v \x01(\rR\x19totalExternalHarnessCount\"7\n" +
+	"!SampleLocalClientProcessesRequest\x12\x12\n" +
+	"\x04pids\x18\x01 \x03(\x05R\x04pids\"\xc7\x02\n" +
+	"\x18LocalClientProcessSample\x12\x10\n" +
+	"\x03pid\x18\x01 \x01(\x05R\x03pid\x12\x1f\n" +
+	"\vcpu_percent\x18\x02 \x01(\x01R\n" +
+	"cpuPercent\x12!\n" +
+	"\fmemory_bytes\x18\x03 \x01(\x04R\vmemoryBytes\x12(\n" +
+	"\x10cpu_sample_ready\x18\x04 \x01(\bR\x0ecpuSampleReady\x12*\n" +
+	"\x11start_time_marker\x18\x05 \x01(\tR\x0fstartTimeMarker\x12&\n" +
+	"\x0fstarted_unix_ms\x18\x06 \x01(\x03R\rstartedUnixMs\x12,\n" +
+	"\x12memory_metric_kind\x18\a \x01(\tR\x10memoryMetricKind\x12)\n" +
+	"\x10memory_available\x18\b \x01(\bR\x0fmemoryAvailable\"\xfa\x01\n" +
+	"\"SampleLocalClientProcessesResponse\x12&\n" +
+	"\x0fsampled_unix_ms\x18\x01 \x01(\x03R\rsampledUnixMs\x12\x0e\n" +
+	"\x02os\x18\x02 \x01(\tR\x02os\x12*\n" +
+	"\x11logical_cpu_cores\x18\x03 \x01(\rR\x0flogicalCpuCores\x12,\n" +
+	"\x12memory_metric_kind\x18\x04 \x01(\tR\x10memoryMetricKind\x12B\n" +
+	"\asamples\x18\x05 \x03(\v2(.verdor.core.v1.LocalClientProcessSampleR\asamples*\xf7\x01\n" +
 	"\x11DaemonInstallKind\x12#\n" +
 	"\x1fDAEMON_INSTALL_KIND_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eDAEMON_INSTALL_KIND_STANDALONE\x10\x01\x12%\n" +
@@ -4122,7 +4474,7 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"'MANAGED_PROCESS_CATEGORY_BACKGROUND_PTY\x10\x03\x12#\n" +
 	"\x1fMANAGED_PROCESS_CATEGORY_PLUGIN\x10\x04\x12)\n" +
 	"%MANAGED_PROCESS_CATEGORY_EXTERNAL_MCP\x10\x05\x12\"\n" +
-	"\x1eMANAGED_PROCESS_CATEGORY_OTHER\x10\x062\xc1\r\n" +
+	"\x1eMANAGED_PROCESS_CATEGORY_OTHER\x10\x062\xc7\x0e\n" +
 	"\vNodeService\x12P\n" +
 	"\tHandshake\x12 .verdor.core.v1.HandshakeRequest\x1a!.verdor.core.v1.HandshakeResponse\x12\\\n" +
 	"\rListHarnesses\x12$.verdor.core.v1.ListHarnessesRequest\x1a%.verdor.core.v1.ListHarnessesResponse\x12\\\n" +
@@ -4139,7 +4491,8 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\x16RevokeDirectCredential\x12-.verdor.core.v1.RevokeDirectCredentialRequest\x1a..verdor.core.v1.RevokeDirectCredentialResponse\x12q\n" +
 	"\x14CreateDirectPairLink\x12+.verdor.core.v1.CreateDirectPairLinkRequest\x1a,.verdor.core.v1.CreateDirectPairLinkResponse\x12\x80\x01\n" +
 	"\x19GetRuntimeMonitorSnapshot\x120.verdor.core.v1.GetRuntimeMonitorSnapshotRequest\x1a1.verdor.core.v1.GetRuntimeMonitorSnapshotResponse\x12k\n" +
-	"\x13WatchRuntimeMonitor\x12*.verdor.core.v1.WatchRuntimeMonitorRequest\x1a&.verdor.core.v1.RuntimeMonitorSnapshot0\x01B\xb5\x01\n" +
+	"\x13WatchRuntimeMonitor\x12*.verdor.core.v1.WatchRuntimeMonitorRequest\x1a&.verdor.core.v1.RuntimeMonitorSnapshot0\x01\x12\x83\x01\n" +
+	"\x1aSampleLocalClientProcesses\x121.verdor.core.v1.SampleLocalClientProcessesRequest\x1a2.verdor.core.v1.SampleLocalClientProcessesResponseB\xb5\x01\n" +
 	"\x12com.verdor.core.v1B\tNodeProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -4155,7 +4508,7 @@ func file_verdor_core_v1_node_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_node_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_verdor_core_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 42)
+var file_verdor_core_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
 var file_verdor_core_v1_node_proto_goTypes = []any{
 	(DaemonInstallKind)(0),                     // 0: verdor.core.v1.DaemonInstallKind
 	(DaemonUpdateStage)(0),                     // 1: verdor.core.v1.DaemonUpdateStage
@@ -4204,26 +4557,29 @@ var file_verdor_core_v1_node_proto_goTypes = []any{
 	(*HarnessRuntimeInstance)(nil),             // 44: verdor.core.v1.HarnessRuntimeInstance
 	(*ManagedProcessMetrics)(nil),              // 45: verdor.core.v1.ManagedProcessMetrics
 	(*RuntimeMonitorSnapshot)(nil),             // 46: verdor.core.v1.RuntimeMonitorSnapshot
-	nil,                                        // 47: verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
-	(*HarnessInfo)(nil),                        // 48: verdor.core.v1.HarnessInfo
-	(HarnessKind)(0),                           // 49: verdor.core.v1.HarnessKind
-	(*SessionConfigOption)(nil),                // 50: verdor.core.v1.SessionConfigOption
-	(*HarnessAuthMethod)(nil),                  // 51: verdor.core.v1.HarnessAuthMethod
-	(*HarnessCapabilities)(nil),                // 52: verdor.core.v1.HarnessCapabilities
-	(HarnessAuthStage)(0),                      // 53: verdor.core.v1.HarnessAuthStage
-	(HarnessInstallStage)(0),                   // 54: verdor.core.v1.HarnessInstallStage
+	(*SampleLocalClientProcessesRequest)(nil),  // 47: verdor.core.v1.SampleLocalClientProcessesRequest
+	(*LocalClientProcessSample)(nil),           // 48: verdor.core.v1.LocalClientProcessSample
+	(*SampleLocalClientProcessesResponse)(nil), // 49: verdor.core.v1.SampleLocalClientProcessesResponse
+	nil,                         // 50: verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
+	(*HarnessInfo)(nil),         // 51: verdor.core.v1.HarnessInfo
+	(HarnessKind)(0),            // 52: verdor.core.v1.HarnessKind
+	(*SessionConfigOption)(nil), // 53: verdor.core.v1.SessionConfigOption
+	(*HarnessAuthMethod)(nil),   // 54: verdor.core.v1.HarnessAuthMethod
+	(*HarnessCapabilities)(nil), // 55: verdor.core.v1.HarnessCapabilities
+	(HarnessAuthStage)(0),       // 56: verdor.core.v1.HarnessAuthStage
+	(HarnessInstallStage)(0),    // 57: verdor.core.v1.HarnessInstallStage
 }
 var file_verdor_core_v1_node_proto_depIdxs = []int32{
 	0,  // 0: verdor.core.v1.HandshakeResponse.install_kind:type_name -> verdor.core.v1.DaemonInstallKind
-	48, // 1: verdor.core.v1.ListHarnessesResponse.harnesses:type_name -> verdor.core.v1.HarnessInfo
-	49, // 2: verdor.core.v1.WarmupHarnessRequest.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	47, // 3: verdor.core.v1.WarmupHarnessRequest.harness_options:type_name -> verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
-	49, // 4: verdor.core.v1.WarmupHarnessResponse.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	50, // 5: verdor.core.v1.WarmupHarnessResponse.config_options:type_name -> verdor.core.v1.SessionConfigOption
-	51, // 6: verdor.core.v1.WarmupHarnessResponse.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
-	52, // 7: verdor.core.v1.WarmupHarnessResponse.capabilities:type_name -> verdor.core.v1.HarnessCapabilities
-	53, // 8: verdor.core.v1.StartHarnessAuthResponse.stage:type_name -> verdor.core.v1.HarnessAuthStage
-	54, // 9: verdor.core.v1.InstallHarnessResponse.stage:type_name -> verdor.core.v1.HarnessInstallStage
+	51, // 1: verdor.core.v1.ListHarnessesResponse.harnesses:type_name -> verdor.core.v1.HarnessInfo
+	52, // 2: verdor.core.v1.WarmupHarnessRequest.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	50, // 3: verdor.core.v1.WarmupHarnessRequest.harness_options:type_name -> verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
+	52, // 4: verdor.core.v1.WarmupHarnessResponse.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	53, // 5: verdor.core.v1.WarmupHarnessResponse.config_options:type_name -> verdor.core.v1.SessionConfigOption
+	54, // 6: verdor.core.v1.WarmupHarnessResponse.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
+	55, // 7: verdor.core.v1.WarmupHarnessResponse.capabilities:type_name -> verdor.core.v1.HarnessCapabilities
+	56, // 8: verdor.core.v1.StartHarnessAuthResponse.stage:type_name -> verdor.core.v1.HarnessAuthStage
+	57, // 9: verdor.core.v1.InstallHarnessResponse.stage:type_name -> verdor.core.v1.HarnessInstallStage
 	21, // 10: verdor.core.v1.CheckHarnessCatalogUpdatesResponse.entries:type_name -> verdor.core.v1.HarnessCatalogVersionEntry
 	0,  // 11: verdor.core.v1.CheckDaemonUpdateResponse.install_kind:type_name -> verdor.core.v1.DaemonInstallKind
 	1,  // 12: verdor.core.v1.UpdateDaemonResponse.stage:type_name -> verdor.core.v1.DaemonUpdateStage
@@ -4233,7 +4589,7 @@ var file_verdor_core_v1_node_proto_depIdxs = []int32{
 	46, // 16: verdor.core.v1.GetRuntimeMonitorSnapshotResponse.snapshot:type_name -> verdor.core.v1.RuntimeMonitorSnapshot
 	2,  // 17: verdor.core.v1.GoroutineCategoryCount.category:type_name -> verdor.core.v1.GoroutineCategory
 	41, // 18: verdor.core.v1.DaemonRuntimeMetrics.goroutine_breakdown:type_name -> verdor.core.v1.GoroutineCategoryCount
-	49, // 19: verdor.core.v1.HarnessRuntimeInstance.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	52, // 19: verdor.core.v1.HarnessRuntimeInstance.harness_kind:type_name -> verdor.core.v1.HarnessKind
 	3,  // 20: verdor.core.v1.HarnessRuntimeInstance.topology:type_name -> verdor.core.v1.HarnessTopologyKind
 	4,  // 21: verdor.core.v1.HarnessRuntimeInstance.lifecycle:type_name -> verdor.core.v1.HarnessRuntimeLifecycle
 	43, // 22: verdor.core.v1.HarnessRuntimeInstance.sessions:type_name -> verdor.core.v1.HarnessSessionBinding
@@ -4242,43 +4598,46 @@ var file_verdor_core_v1_node_proto_depIdxs = []int32{
 	42, // 25: verdor.core.v1.RuntimeMonitorSnapshot.daemon:type_name -> verdor.core.v1.DaemonRuntimeMetrics
 	44, // 26: verdor.core.v1.RuntimeMonitorSnapshot.harnesses:type_name -> verdor.core.v1.HarnessRuntimeInstance
 	45, // 27: verdor.core.v1.RuntimeMonitorSnapshot.processes:type_name -> verdor.core.v1.ManagedProcessMetrics
-	6,  // 28: verdor.core.v1.NodeService.Handshake:input_type -> verdor.core.v1.HandshakeRequest
-	8,  // 29: verdor.core.v1.NodeService.ListHarnesses:input_type -> verdor.core.v1.ListHarnessesRequest
-	10, // 30: verdor.core.v1.NodeService.WarmupHarness:input_type -> verdor.core.v1.WarmupHarnessRequest
-	23, // 31: verdor.core.v1.NodeService.CheckDaemonUpdate:input_type -> verdor.core.v1.CheckDaemonUpdateRequest
-	25, // 32: verdor.core.v1.NodeService.UpdateDaemon:input_type -> verdor.core.v1.UpdateDaemonRequest
-	12, // 33: verdor.core.v1.NodeService.StartHarnessAuth:input_type -> verdor.core.v1.StartHarnessAuthRequest
-	14, // 34: verdor.core.v1.NodeService.LogoutHarness:input_type -> verdor.core.v1.LogoutHarnessRequest
-	16, // 35: verdor.core.v1.NodeService.InstallHarness:input_type -> verdor.core.v1.InstallHarnessRequest
-	18, // 36: verdor.core.v1.NodeService.UninstallHarness:input_type -> verdor.core.v1.UninstallHarnessRequest
-	20, // 37: verdor.core.v1.NodeService.CheckHarnessCatalogUpdates:input_type -> verdor.core.v1.CheckHarnessCatalogUpdatesRequest
-	28, // 38: verdor.core.v1.NodeService.IssueDirectCredential:input_type -> verdor.core.v1.IssueDirectCredentialRequest
-	31, // 39: verdor.core.v1.NodeService.ListDirectCredentials:input_type -> verdor.core.v1.ListDirectCredentialsRequest
-	33, // 40: verdor.core.v1.NodeService.RevokeDirectCredential:input_type -> verdor.core.v1.RevokeDirectCredentialRequest
-	35, // 41: verdor.core.v1.NodeService.CreateDirectPairLink:input_type -> verdor.core.v1.CreateDirectPairLinkRequest
-	37, // 42: verdor.core.v1.NodeService.GetRuntimeMonitorSnapshot:input_type -> verdor.core.v1.GetRuntimeMonitorSnapshotRequest
-	39, // 43: verdor.core.v1.NodeService.WatchRuntimeMonitor:input_type -> verdor.core.v1.WatchRuntimeMonitorRequest
-	7,  // 44: verdor.core.v1.NodeService.Handshake:output_type -> verdor.core.v1.HandshakeResponse
-	9,  // 45: verdor.core.v1.NodeService.ListHarnesses:output_type -> verdor.core.v1.ListHarnessesResponse
-	11, // 46: verdor.core.v1.NodeService.WarmupHarness:output_type -> verdor.core.v1.WarmupHarnessResponse
-	24, // 47: verdor.core.v1.NodeService.CheckDaemonUpdate:output_type -> verdor.core.v1.CheckDaemonUpdateResponse
-	26, // 48: verdor.core.v1.NodeService.UpdateDaemon:output_type -> verdor.core.v1.UpdateDaemonResponse
-	13, // 49: verdor.core.v1.NodeService.StartHarnessAuth:output_type -> verdor.core.v1.StartHarnessAuthResponse
-	15, // 50: verdor.core.v1.NodeService.LogoutHarness:output_type -> verdor.core.v1.LogoutHarnessResponse
-	17, // 51: verdor.core.v1.NodeService.InstallHarness:output_type -> verdor.core.v1.InstallHarnessResponse
-	19, // 52: verdor.core.v1.NodeService.UninstallHarness:output_type -> verdor.core.v1.UninstallHarnessResponse
-	22, // 53: verdor.core.v1.NodeService.CheckHarnessCatalogUpdates:output_type -> verdor.core.v1.CheckHarnessCatalogUpdatesResponse
-	29, // 54: verdor.core.v1.NodeService.IssueDirectCredential:output_type -> verdor.core.v1.IssueDirectCredentialResponse
-	32, // 55: verdor.core.v1.NodeService.ListDirectCredentials:output_type -> verdor.core.v1.ListDirectCredentialsResponse
-	34, // 56: verdor.core.v1.NodeService.RevokeDirectCredential:output_type -> verdor.core.v1.RevokeDirectCredentialResponse
-	36, // 57: verdor.core.v1.NodeService.CreateDirectPairLink:output_type -> verdor.core.v1.CreateDirectPairLinkResponse
-	38, // 58: verdor.core.v1.NodeService.GetRuntimeMonitorSnapshot:output_type -> verdor.core.v1.GetRuntimeMonitorSnapshotResponse
-	46, // 59: verdor.core.v1.NodeService.WatchRuntimeMonitor:output_type -> verdor.core.v1.RuntimeMonitorSnapshot
-	44, // [44:60] is the sub-list for method output_type
-	28, // [28:44] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	48, // 28: verdor.core.v1.SampleLocalClientProcessesResponse.samples:type_name -> verdor.core.v1.LocalClientProcessSample
+	6,  // 29: verdor.core.v1.NodeService.Handshake:input_type -> verdor.core.v1.HandshakeRequest
+	8,  // 30: verdor.core.v1.NodeService.ListHarnesses:input_type -> verdor.core.v1.ListHarnessesRequest
+	10, // 31: verdor.core.v1.NodeService.WarmupHarness:input_type -> verdor.core.v1.WarmupHarnessRequest
+	23, // 32: verdor.core.v1.NodeService.CheckDaemonUpdate:input_type -> verdor.core.v1.CheckDaemonUpdateRequest
+	25, // 33: verdor.core.v1.NodeService.UpdateDaemon:input_type -> verdor.core.v1.UpdateDaemonRequest
+	12, // 34: verdor.core.v1.NodeService.StartHarnessAuth:input_type -> verdor.core.v1.StartHarnessAuthRequest
+	14, // 35: verdor.core.v1.NodeService.LogoutHarness:input_type -> verdor.core.v1.LogoutHarnessRequest
+	16, // 36: verdor.core.v1.NodeService.InstallHarness:input_type -> verdor.core.v1.InstallHarnessRequest
+	18, // 37: verdor.core.v1.NodeService.UninstallHarness:input_type -> verdor.core.v1.UninstallHarnessRequest
+	20, // 38: verdor.core.v1.NodeService.CheckHarnessCatalogUpdates:input_type -> verdor.core.v1.CheckHarnessCatalogUpdatesRequest
+	28, // 39: verdor.core.v1.NodeService.IssueDirectCredential:input_type -> verdor.core.v1.IssueDirectCredentialRequest
+	31, // 40: verdor.core.v1.NodeService.ListDirectCredentials:input_type -> verdor.core.v1.ListDirectCredentialsRequest
+	33, // 41: verdor.core.v1.NodeService.RevokeDirectCredential:input_type -> verdor.core.v1.RevokeDirectCredentialRequest
+	35, // 42: verdor.core.v1.NodeService.CreateDirectPairLink:input_type -> verdor.core.v1.CreateDirectPairLinkRequest
+	37, // 43: verdor.core.v1.NodeService.GetRuntimeMonitorSnapshot:input_type -> verdor.core.v1.GetRuntimeMonitorSnapshotRequest
+	39, // 44: verdor.core.v1.NodeService.WatchRuntimeMonitor:input_type -> verdor.core.v1.WatchRuntimeMonitorRequest
+	47, // 45: verdor.core.v1.NodeService.SampleLocalClientProcesses:input_type -> verdor.core.v1.SampleLocalClientProcessesRequest
+	7,  // 46: verdor.core.v1.NodeService.Handshake:output_type -> verdor.core.v1.HandshakeResponse
+	9,  // 47: verdor.core.v1.NodeService.ListHarnesses:output_type -> verdor.core.v1.ListHarnessesResponse
+	11, // 48: verdor.core.v1.NodeService.WarmupHarness:output_type -> verdor.core.v1.WarmupHarnessResponse
+	24, // 49: verdor.core.v1.NodeService.CheckDaemonUpdate:output_type -> verdor.core.v1.CheckDaemonUpdateResponse
+	26, // 50: verdor.core.v1.NodeService.UpdateDaemon:output_type -> verdor.core.v1.UpdateDaemonResponse
+	13, // 51: verdor.core.v1.NodeService.StartHarnessAuth:output_type -> verdor.core.v1.StartHarnessAuthResponse
+	15, // 52: verdor.core.v1.NodeService.LogoutHarness:output_type -> verdor.core.v1.LogoutHarnessResponse
+	17, // 53: verdor.core.v1.NodeService.InstallHarness:output_type -> verdor.core.v1.InstallHarnessResponse
+	19, // 54: verdor.core.v1.NodeService.UninstallHarness:output_type -> verdor.core.v1.UninstallHarnessResponse
+	22, // 55: verdor.core.v1.NodeService.CheckHarnessCatalogUpdates:output_type -> verdor.core.v1.CheckHarnessCatalogUpdatesResponse
+	29, // 56: verdor.core.v1.NodeService.IssueDirectCredential:output_type -> verdor.core.v1.IssueDirectCredentialResponse
+	32, // 57: verdor.core.v1.NodeService.ListDirectCredentials:output_type -> verdor.core.v1.ListDirectCredentialsResponse
+	34, // 58: verdor.core.v1.NodeService.RevokeDirectCredential:output_type -> verdor.core.v1.RevokeDirectCredentialResponse
+	36, // 59: verdor.core.v1.NodeService.CreateDirectPairLink:output_type -> verdor.core.v1.CreateDirectPairLinkResponse
+	38, // 60: verdor.core.v1.NodeService.GetRuntimeMonitorSnapshot:output_type -> verdor.core.v1.GetRuntimeMonitorSnapshotResponse
+	46, // 61: verdor.core.v1.NodeService.WatchRuntimeMonitor:output_type -> verdor.core.v1.RuntimeMonitorSnapshot
+	49, // 62: verdor.core.v1.NodeService.SampleLocalClientProcesses:output_type -> verdor.core.v1.SampleLocalClientProcessesResponse
+	46, // [46:63] is the sub-list for method output_type
+	29, // [29:46] is the sub-list for method input_type
+	29, // [29:29] is the sub-list for extension type_name
+	29, // [29:29] is the sub-list for extension extendee
+	0,  // [0:29] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_node_proto_init() }
@@ -4293,7 +4652,7 @@ func file_verdor_core_v1_node_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_node_proto_rawDesc), len(file_verdor_core_v1_node_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   42,
+			NumMessages:   45,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

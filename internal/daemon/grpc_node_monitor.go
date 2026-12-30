@@ -4,6 +4,7 @@ import (
 	"context"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -80,4 +81,37 @@ func (s *NodeServer) WatchRuntimeMonitor(
 			}
 		}
 	}
+}
+
+// SampleLocalClientProcesses 仅允许本机 UDS/Named Pipe 来源调用，且强制校验内核核验的本机对端 PID，
+// 仅放行调用方自身及其子孙进程树，返回与宿主机任务管理器/活动监视器一致的原生只读资源采样（design/0101）。
+func (s *NodeServer) SampleLocalClientProcesses(
+	ctx context.Context,
+	req *corev1.SampleLocalClientProcessesRequest,
+) (*corev1.SampleLocalClientProcessesResponse, error) {
+	if s == nil || s.runtimeMonitor == nil {
+		return nil, status.Error(codes.Unimplemented, "runtime monitor is not configured")
+	}
+	if contracts.RequestOriginFromContext(ctx) != contracts.OriginLocalUDS {
+		return nil, status.Error(codes.PermissionDenied, "SampleLocalClientProcesses is restricted to local transport")
+	}
+	peerInfo, ok := contracts.LocalPeerInfoFromContext(ctx)
+	if !ok || !peerInfo.Verified || peerInfo.PID <= 0 {
+		return nil, status.Error(codes.PermissionDenied, "verified local peer PID is required")
+	}
+	rawPIDs := req.GetPids()
+	if len(rawPIDs) > 64 {
+		return nil, status.Error(codes.InvalidArgument, "too many pids requested (max 64)")
+	}
+	pids := make([]int, 0, len(rawPIDs))
+	for _, p := range rawPIDs {
+		if p > 0 {
+			pids = append(pids, int(p))
+		}
+	}
+	resp, err := s.runtimeMonitor.SampleLocalClientProcesses(ctx, int(peerInfo.PID), pids)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return resp, nil
 }

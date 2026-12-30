@@ -110,9 +110,8 @@ func (p *ManagedProcess) Wait() error {
 	}
 	defer func() {
 		if p.supervisor != nil {
-			p.supervisor.Untrack(p.Record.PID)
-		}
-		if p.job != nil {
+			p.supervisor.untrackManaged(p)
+		} else if p.job != nil {
 			_ = p.job.Close()
 		}
 	}()
@@ -122,19 +121,21 @@ func (p *ManagedProcess) Wait() error {
 	return p.Cmd.Wait()
 }
 
-// Kill 终止当前受管进程所属的进程组（Windows 下同时关闭关联的 Job Object）。
+// Kill 终止当前受管进程所属的进程组（Windows 下优先通过关联 Job Object 原子清理整树，避免按裸 PID 二次强杀）。
 // 对 nil 接收器调用直接返回 nil。
 func (p *ManagedProcess) Kill() error {
 	if p == nil {
 		return nil
 	}
-	if p.job != nil {
-		_ = p.job.Close()
-	}
 	if p.supervisor != nil {
 		return p.supervisor.KillGroup(p.Record.PGID)
 	}
-	return killProcessGroup(p.Record.PGID, DefaultGracePeriod)
+	if p.job != nil {
+		if err := p.job.Close(); err == nil {
+			return nil
+		}
+	}
+	return killVerifiedProcessGroup(p.Record.PID, p.Record.PGID, p.Record.StartTimeMarker, DefaultGracePeriod)
 }
 
 // SetGracePeriod 覆盖升级为 SIGKILL 之前的优雅等待宽限时长。
@@ -210,6 +211,25 @@ func (s *ProcessSupervisor) Untrack(pid int) {
 	}
 }
 
+// untrackManaged 仅当追踪表中仍登记着同一 *ManagedProcess 实例时才移除记录，
+// 防止已退出进程的延迟 Wait 误删或误关复用同一 PID 的新一代受管进程句柄（P0-01）。
+func (s *ProcessSupervisor) untrackManaged(target *ManagedProcess) {
+	if target == nil {
+		return
+	}
+	s.mu.Lock()
+	cur, ok := s.procs[target.Record.PID]
+	matched := ok && cur == target
+	if matched {
+		delete(s.procs, target.Record.PID)
+		_ = s.persistLocked()
+	}
+	s.mu.Unlock()
+	if target.job != nil {
+		_ = target.job.Close()
+	}
+}
+
 // Snapshot 返回当前所有受管进程元数据记录的拷贝切片。
 func (s *ProcessSupervisor) Snapshot() []ProcessRecord {
 	s.mu.Lock()
@@ -221,7 +241,8 @@ func (s *ProcessSupervisor) Snapshot() []ProcessRecord {
 	return out
 }
 
-// KillGroup 先尝试优雅终止、超时后强杀指定进程组（Unix 下作用于 -pgid），并清理关联的追踪记录与平台句柄。
+// KillGroup 先尝试优雅终止、超时后强杀指定进程组（Unix 下作用于 -pgid；Windows 下优先关闭关联 Job Object
+// 并在无 Job 兜底时按 StartTimeMarker 同句柄核验后终止），随后清理关联追踪记录。
 // 当 pgid 小于等于 0 时直接返回 nil。
 func (s *ProcessSupervisor) KillGroup(pgid int) error {
 	if pgid <= 0 {
@@ -229,32 +250,52 @@ func (s *ProcessSupervisor) KillGroup(pgid int) error {
 	}
 	s.mu.Lock()
 	grace := s.gracePeriod
-	var jobs []platformJobHandle
-	var toDelete []int
-	for pid, mp := range s.procs {
+	var targets []*ManagedProcess
+	for _, mp := range s.procs {
 		if mp.Record.PGID == pgid {
-			if mp.job != nil {
-				jobs = append(jobs, mp.job)
-			}
-			toDelete = append(toDelete, pid)
+			targets = append(targets, mp)
 		}
 	}
 	s.mu.Unlock()
 
-	for _, j := range jobs {
-		_ = j.Close()
+	var errs []error
+	killedByJob := false
+	var fallbackTarget *ManagedProcess
+	for _, mp := range targets {
+		if mp.job != nil {
+			if err := mp.job.Close(); err == nil {
+				killedByJob = true
+			} else {
+				errs = append(errs, err)
+			}
+		} else if fallbackTarget == nil {
+			fallbackTarget = mp
+		}
 	}
-	err := killProcessGroup(pgid, grace)
 
-	if len(toDelete) > 0 {
+	if !killedByJob {
+		if fallbackTarget != nil {
+			if err := killVerifiedProcessGroup(fallbackTarget.Record.PID, pgid, fallbackTarget.Record.StartTimeMarker, grace); err != nil {
+				errs = append(errs, err)
+			}
+		} else if len(targets) == 0 {
+			if err := killProcessGroup(pgid, grace); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+
+	if len(targets) > 0 {
 		s.mu.Lock()
-		for _, pid := range toDelete {
-			delete(s.procs, pid)
+		for _, mp := range targets {
+			if cur, ok := s.procs[mp.Record.PID]; ok && cur == mp {
+				delete(s.procs, mp.Record.PID)
+			}
 		}
 		_ = s.persistLocked()
 		s.mu.Unlock()
 	}
-	return err
+	return errors.Join(errs...)
 }
 
 // KillBySession 终止所有归属于 sessionID 的受管进程组，并按 PGID 去重后返回成功清理的进程组数量及合并错误。
@@ -277,18 +318,25 @@ func (s *ProcessSupervisor) KillBySession(sessionID string) (int, error) {
 	killed := 0
 	seenPGID := make(map[int]struct{})
 	for _, mp := range targets {
+		jobClosed := false
 		if mp.job != nil {
-			_ = mp.job.Close()
+			if err := mp.job.Close(); err == nil {
+				jobClosed = true
+			} else {
+				errs = append(errs, err)
+			}
 		}
 		if _, dup := seenPGID[mp.Record.PGID]; !dup {
 			seenPGID[mp.Record.PGID] = struct{}{}
-			if err := killProcessGroup(mp.Record.PGID, grace); err != nil {
+			if jobClosed {
+				killed++
+			} else if err := killVerifiedProcessGroup(mp.Record.PID, mp.Record.PGID, mp.Record.StartTimeMarker, grace); err != nil {
 				errs = append(errs, err)
 			} else {
 				killed++
 			}
 		}
-		s.Untrack(mp.Record.PID)
+		s.untrackManaged(mp)
 	}
 	return killed, errors.Join(errs...)
 }
@@ -306,23 +354,30 @@ func (s *ProcessSupervisor) KillAll() error {
 	var errs []error
 	seenPGID := make(map[int]struct{})
 	for _, mp := range targets {
+		jobClosed := false
 		if mp.job != nil {
-			_ = mp.job.Close()
-		}
-		if _, dup := seenPGID[mp.Record.PGID]; !dup {
-			seenPGID[mp.Record.PGID] = struct{}{}
-			if err := killProcessGroup(mp.Record.PGID, grace); err != nil {
+			if err := mp.job.Close(); err == nil {
+				jobClosed = true
+			} else {
 				errs = append(errs, err)
 			}
 		}
-		s.Untrack(mp.Record.PID)
+		if _, dup := seenPGID[mp.Record.PGID]; !dup {
+			seenPGID[mp.Record.PGID] = struct{}{}
+			if !jobClosed {
+				if err := killVerifiedProcessGroup(mp.Record.PID, mp.Record.PGID, mp.Record.StartTimeMarker, grace); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		}
+		s.untrackManaged(mp)
 	}
 	return errors.Join(errs...)
 }
 
-// ReapOrphans 读取状态目录中历史守护代际留存的进程记录，核验进程组存活状态与平台启动时间标记后终止残余孤儿进程组，
-// 防止因 PID 复用误杀无关进程。清理完成后会用当前代际的活跃进程列表重写状态文件。
-// 若状态文件不存在或 JSON 已损坏，均返回 0, nil 以确保不会阻断守护进程启动。
+// ReapOrphans 读取状态目录中历史守护代际留存的进程记录，严格要求正向核验进程启动时间标记后才终止残余孤儿进程组，
+// 防止因操作系统复用 PID/PGID 或启动标记读取失败而误杀无关进程（fail-closed，P0-01）。
+// 清理完成后会用当前代际的活跃进程列表重写状态文件；若状态文件不存在或 JSON 已损坏，返回 0, nil。
 func (s *ProcessSupervisor) ReapOrphans(ctx context.Context, currentEpoch string) (int, error) {
 	if s.statePath == "" {
 		return 0, nil
@@ -354,6 +409,10 @@ func (s *ProcessSupervisor) ReapOrphans(ctx context.Context, currentEpoch string
 		if rec.DaemonEpoch == currentEpoch || rec.PID <= 0 {
 			continue
 		}
+		// 跨代际破坏性清理严守 fail-closed：缺少原始启动标记时拒绝盲杀。
+		if rec.StartTimeMarker == "" {
+			continue
+		}
 		pgid := rec.PGID
 		if pgid <= 0 {
 			pgid = rec.PID
@@ -361,13 +420,11 @@ func (s *ProcessSupervisor) ReapOrphans(ctx context.Context, currentEpoch string
 		if !isProcessGroupAlive(pgid) {
 			continue
 		}
-		// 若记录了启动时间标记则与系统实时值比对，避免因操作系统复用 PID 而误杀新进程。
-		if rec.StartTimeMarker != "" {
-			if curMarker := readProcessStartMarker(rec.PID); curMarker != "" && curMarker != rec.StartTimeMarker {
-				continue
-			}
+		// 必须正向核验当前进程启动标记与记录严格一致；读取失败（空字符串）或不一致一律跳过。
+		if !verifyProcessIdentity(rec.PID, pgid, rec.StartTimeMarker) {
+			continue
 		}
-		if err := killProcessGroup(pgid, grace); err != nil {
+		if err := killVerifiedProcessGroup(rec.PID, pgid, rec.StartTimeMarker, grace); err != nil {
 			errs = append(errs, err)
 			continue
 		}

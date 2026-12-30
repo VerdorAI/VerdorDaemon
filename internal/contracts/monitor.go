@@ -21,6 +21,9 @@ type RuntimeMonitor interface {
 	// Subscribe 按请求的采样周期订阅实时只读快照流，返回容量有界（drop-oldest）的快照通道与幂等取消函数。
 	// 当最后一个订阅者取消或 ctx 结束时，底层采样循环立即收敛退出实现零后台能耗。
 	Subscribe(ctx context.Context, intervalMs uint32, includeChildProcesses bool) (<-chan *corev1.RuntimeMonitorSnapshot, func(), error)
+	// SampleLocalClientProcesses 仅面向本机 UDS/Named Pipe 调用方，严格限定在 callerPID 及其子孙进程树内
+	// 执行只读原生内存与归一化 CPU% 采样（Windows PrivateWorkingSet / macOS phys_footprint / Linux RSS）。
+	SampleLocalClientProcesses(ctx context.Context, callerPID int, pids []int) (*corev1.SampleLocalClientProcessesResponse, error)
 }
 
 // PooledHarnessSnapshot 描述一条存活中的池化外部智能体进程连接（如 acpMuxPool / codexMuxPool）的只读快照。

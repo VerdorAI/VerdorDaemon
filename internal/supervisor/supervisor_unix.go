@@ -5,6 +5,7 @@ package supervisor
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -89,16 +90,52 @@ func killProcessGroup(pgid int, gracePeriod time.Duration) error {
 	return nil
 }
 
-// readProcessStartMarker 通过 ps 查询进程精确启动时间戳，供守护进程跨代际重启时校验 PID 是否发生复用。
-func readProcessStartMarker(pid int) string {
+// readLegacyPSLStartMarker 仅用于兼容历史旧版守护进程写入的 `ps -o lstart=` 启动时间戳字符串，
+// 固定 LC_ALL=C 避免受系统语言环境干扰。
+func readLegacyPSLStartMarker(pid int) string {
 	if pid <= 0 {
 		return ""
 	}
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output()
+	cmd := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "lstart=")
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func verifyProcessIdentity(pid, expectedPGID int, expectedMarker string) bool {
+	if pid <= 0 || expectedMarker == "" {
+		return false
+	}
+	if expectedPGID > 0 {
+		if curPGID, err := syscall.Getpgid(pid); err != nil || curPGID != expectedPGID {
+			return false
+		}
+	}
+	if cur := readProcessStartMarker(pid); cur != "" {
+		if cur == expectedMarker {
+			return true
+		}
+	}
+	// 兼容从旧版升级前留存的空格分隔 `ps lstart` 格式，同样严守正向匹配。
+	if strings.Contains(expectedMarker, " ") {
+		if legacy := readLegacyPSLStartMarker(pid); legacy != "" && legacy == expectedMarker {
+			return true
+		}
+	}
+	return false
+}
+
+func killVerifiedProcessGroup(pid, pgid int, expectedMarker string, gracePeriod time.Duration) error {
+	if pgid <= 0 {
+		return nil
+	}
+	if pid > 0 && expectedMarker != "" && !verifyProcessIdentity(pid, pgid, expectedMarker) {
+		return nil
+	}
+	return killProcessGroup(pgid, gracePeriod)
 }
 
 func attachProcessToJob(_ int) (platformJobHandle, error) {
@@ -109,4 +146,9 @@ func attachProcessToJob(_ int) (platformJobHandle, error) {
 // 在 Unix 平台上返回 (nil, false)，由调用方直接通过系统进程组接口（如 Darwin kern.proc.pgrp 或 Linux /proc）查询（design/0101）。
 func (s *ProcessSupervisor) GroupProcessIDs(_, _ int) ([]int, bool) {
 	return nil, false
+}
+
+// GroupProcessIDsWithStatus 查询受管进程所在平台进程组成员并报告是否发生上限截断。
+func (s *ProcessSupervisor) GroupProcessIDsWithStatus(_, _ int) ([]int, bool, bool) {
+	return nil, false, false
 }

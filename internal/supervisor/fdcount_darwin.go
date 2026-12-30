@@ -36,26 +36,37 @@ func ProcessOpenFDCount(pid int) (int, bool) {
 	if estCount < 0 {
 		return 0, false
 	}
-	// 预留少量并发增长余量，确保返回精确的当前已打开句柄数而非仅表容量上限。
+	// 预留并发增长余量；若首次填满缓冲则倍增槽位重试一次防止高并发 FD 增长被静默截断（P2-03）。
 	slots := estCount + 64
-	buf := make([]uint64, slots)
-	actualBytes, _, errno := syscall.Syscall6(
-		unix.SYS_PROC_INFO,
-		darwinProcInfoCallPIDInfo,
-		uintptr(pid),
-		darwinProcPIDListFDs,
-		0,
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(len(buf)*darwinProcFDInfoSize),
-	)
-	if errno != 0 {
-		return 0, false
+	for attempt := 0; attempt < 2; attempt++ {
+		buf := make([]uint64, slots)
+		bufBytes := uintptr(len(buf) * darwinProcFDInfoSize)
+		actualBytes, _, errno := syscall.Syscall6(
+			unix.SYS_PROC_INFO,
+			darwinProcInfoCallPIDInfo,
+			uintptr(pid),
+			darwinProcPIDListFDs,
+			0,
+			uintptr(unsafe.Pointer(&buf[0])),
+			bufBytes,
+		)
+		if errno != 0 {
+			return 0, false
+		}
+		if actualBytes == bufBytes && attempt == 0 && slots < 1<<20 {
+			slots *= 2
+			continue
+		}
+		if actualBytes%darwinProcFDInfoSize != 0 {
+			return 0, false
+		}
+		actualCount := int(actualBytes) / darwinProcFDInfoSize
+		if actualCount < 0 {
+			return 0, false
+		}
+		return actualCount, true
 	}
-	actualCount := int(actualBytes) / darwinProcFDInfoSize
-	if actualCount < 0 {
-		return 0, false
-	}
-	return actualCount, true
+	return 0, false
 }
 
 // ==============================

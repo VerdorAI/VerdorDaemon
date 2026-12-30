@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"runtime"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
 type fakeOSInspector struct {
@@ -18,6 +20,7 @@ type fakeOSInspector struct {
 	host         hostStaticInfo
 	daemonPGID   int
 	procs        map[int]osProcSample
+	rawValidity  bool // 为 true 时保留用例显式指定的 CPUTimeValid / MemoryAvailable，否则默认二者为 true
 	pgrpMembers  map[int][]int
 	ppidChildren map[int][]int
 	groupQueries []int
@@ -26,11 +29,21 @@ type fakeOSInspector struct {
 func (f *fakeOSInspector) HostInfo() hostStaticInfo { return f.host }
 func (f *fakeOSInspector) DaemonPGID() int          { return f.daemonPGID }
 
-func (f *fakeOSInspector) SamplePID(pid int, _ *osFrameCache) (osProcSample, bool) {
+func (f *fakeOSInspector) SamplePID(pid int, _ *osFrameCache, needFD bool) (osProcSample, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s, ok := f.procs[pid]
-	return s, ok
+	if !ok {
+		return osProcSample{}, false
+	}
+	if !f.rawValidity {
+		s.CPUTimeValid = true
+		s.MemoryAvailable = true
+	}
+	if !needFD {
+		s.OpenFDs = -1
+	}
+	return s, true
 }
 
 func (f *fakeOSInspector) GroupPIDs(pgid int, _ *osFrameCache) []int {
@@ -200,9 +213,9 @@ func TestSamplerTwoSourceJoinAndEphemeralAndBambooNoDoubleCount(t *testing.T) {
 		t.Fatalf("bamboo must have zero pid/rss/cpu: %+v", bamboo)
 	}
 
-	// 推进 2 秒并增加 CPU 时间，验证第二帧 cpu_sample_ready=true 及准确百分比。
+	// 推进 2 秒并增加 CPU 时间，验证第二帧 cpu_sample_ready=true 及按 8 核整机归一化百分比。
 	now = now.Add(2 * time.Second)
-	insp.procs[100] = osProcSample{PID: 100, PPID: 1, PGID: 100, StartTimeMarker: "d1", CPUTimeSeconds: 1.5, RSSBytes: 50 << 20} // +0.5s / 2s = 25%
+	insp.procs[100] = osProcSample{PID: 100, PPID: 1, PGID: 100, StartTimeMarker: "d1", CPUTimeSeconds: 1.5, RSSBytes: 50 << 20} // +0.5s / (2s * 8 cores) = 3.125%
 	insp.procs[301] = osProcSample{PID: 301, PPID: 100, PGID: 301, StartTimeMarker: "ded1-reused", CPUTimeSeconds: 9.0, RSSBytes: 80 << 20} // PID 复用应归零重置
 	snap2, err := s.GetSnapshot(context.Background(), true)
 	if err != nil {
@@ -211,12 +224,18 @@ func TestSamplerTwoSourceJoinAndEphemeralAndBambooNoDoubleCount(t *testing.T) {
 	if !snap2.GetHost().GetCpuSampleReady() {
 		t.Fatal("frame 2 must report cpu_sample_ready=true")
 	}
-	if math.Abs(snap2.GetDaemon().GetCpuPercent()-25.0) > 1e-6 {
-		t.Fatalf("daemon cpu = %f, want 25.0", snap2.GetDaemon().GetCpuPercent())
+	if math.Abs(snap2.GetDaemon().GetCpuPercent()-3.125) > 1e-6 {
+		t.Fatalf("daemon cpu = %f, want 3.125", snap2.GetDaemon().GetCpuPercent())
 	}
 	for _, h := range snap2.GetHarnesses() {
-		if h.GetInstanceId() == "dedicated:claude-code:301" && h.GetCpuPercent() != 0 {
-			t.Fatalf("reused PID should reset cpu to 0, got %f", h.GetCpuPercent())
+		if strings.HasPrefix(h.GetInstanceId(), "dedicated:claude-code:301") {
+			if h.GetCpuPercent() != 0 || h.GetCpuSampleReady() {
+				t.Fatalf("reused PID should reset cpu to 0 & ready=false, got cpu=%f ready=%v id=%q",
+					h.GetCpuPercent(), h.GetCpuSampleReady(), h.GetInstanceId())
+			}
+			if h.GetInstanceId() != "dedicated:claude-code:301:ded1-reused" {
+				t.Fatalf("expected dedicated instance id to embed StartTimeMarker, got %q", h.GetInstanceId())
+			}
 		}
 	}
 }
@@ -455,4 +474,296 @@ func TestSamplerShortDeltaPreservesCPUBaselineAndIncludeChildrenConsistency(t *t
 	delete(s.subs, 1)
 	delete(s.subs, 2)
 	s.subMu.Unlock()
+}
+
+func TestComputeCPUPercentNormalizedAndCreationGuard(t *testing.T) {
+	// 24 核机单核 74.2%（2 秒累计 1.484s CPU）应归一化为 74.2 / 24 ≈ 3.091667%。
+	got24 := computeCPUPercent(1.484, 2.0, 24)
+	want24 := (1.484 / (2.0 * 24.0)) * 100.0
+	if math.Abs(got24-want24) > 1e-6 {
+		t.Fatalf("24-core normalized CPU = %f, want %f", got24, want24)
+	}
+	// 全核打满超抖动应钳位至 100%。
+	if capped := computeCPUPercent(50.0, 2.0, 24); capped != 100.0 {
+		t.Fatalf("clamped CPU = %f, want 100.0", capped)
+	}
+	// 逻辑核心为 0 时按单核兜底且钳位至 100%。
+	if fallback := computeCPUPercent(0.5, 1.0, 0); math.Abs(fallback-50.0) > 1e-6 {
+		t.Fatalf("0-core fallback CPU = %f, want 50.0", fallback)
+	}
+
+	// 验证 Windows 防 PID 复用孤儿误挂：只保留 childCT >= parentCT 且可访问的子孙。
+	ppidChildren := map[int][]int{
+		100: {200, 300, 400},
+		200: {201, 202},
+		300: {301},
+	}
+	creation := map[int]uint64{
+		100: 1000, // 新启动的根进程（复用了旧 PID 100）
+		200: 1010, // 合法子进程（晚于 100）
+		201: 1020, // 合法孙进程（晚于 200）
+		202: 995,  // PID 复用误挂的旧孤儿（早于 200）
+		300: 500,  // PID 复用误挂的旧孤儿（早于 100），其子树 301 也应一并剪除
+		301: 1500, // 挂在被剪枝节点 300 下的进程
+		// 400 模拟无权访问/已退出的进程
+	}
+	desc, partial := collectDescendantsWithCreationGuard(100, ppidChildren, func(pid int) (uint64, bool) {
+		ct, ok := creation[pid]
+		return ct, ok
+	})
+	if len(desc) != 2 || desc[0] != 200 || desc[1] != 201 {
+		t.Fatalf("guarded descendants = %v, want [200 201]", desc)
+	}
+	if !partial {
+		t.Fatal("expected partial=true when child 400 creation time is unreadable")
+	}
+}
+
+func TestSamplerCPUBaselineIsolationExpiryAndConcurrentCancel(t *testing.T) {
+	now := time.Unix(1_700_001_000, 0)
+	insp := &fakeOSInspector{
+		host:       hostStaticInfo{OS: "darwin", Arch: "arm64", LogicalCPUCores: 4, TotalMemoryBytes: 16 << 30},
+		daemonPGID: 100,
+		procs: map[int]osProcSample{
+			100: {PID: 100, PPID: 1, PGID: 100, StartTimeMarker: "d1", CPUTimeSeconds: 1.0, RSSBytes: 32 << 20, OpenFDs: 8},
+			200: {PID: 200, PPID: 100, PGID: 200, StartTimeMarker: "h1", CPUTimeSeconds: 2.0, RSSBytes: 64 << 20, OpenFDs: 6},
+			201: {PID: 201, PPID: 200, PGID: 200, StartTimeMarker: "h1c", CPUTimeSeconds: 0.5, RSSBytes: 16 << 20, OpenFDs: 4},
+		},
+		pgrpMembers: map[int][]int{
+			200: {200, 201},
+		},
+	}
+	s := NewSampler(SamplerConfig{
+		daemonPID: 100,
+		StartedAt: now.Add(-time.Minute),
+		Harnesses: fakeHarnessProvider{snaps: []contracts.PooledHarnessSnapshot{{
+			InstanceID: "pool:200",
+			ProviderID: "codex",
+			PID:        200,
+			PGID:       200,
+			Lifecycle:  corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_ACTIVE,
+		}}},
+		NowFunc:   func() time.Time { return now },
+		inspector: insp,
+	})
+
+	// 1. 完整帧建立 100/200/201 基线。
+	if _, err := s.GetSnapshot(context.Background(), true); err != nil {
+		t.Fatalf("frame1: %v", err)
+	}
+	// 2. 插入一帧 includeChildProcesses=false，绝不能误删子进程 201 的 CPU 基线。
+	now = now.Add(1 * time.Second)
+	insp.procs[100] = osProcSample{PID: 100, PPID: 1, PGID: 100, StartTimeMarker: "d1", CPUTimeSeconds: 1.2, RSSBytes: 32 << 20}
+	insp.procs[200] = osProcSample{PID: 200, PPID: 100, PGID: 200, StartTimeMarker: "h1", CPUTimeSeconds: 2.4, RSSBytes: 64 << 20}
+	insp.procs[201] = osProcSample{PID: 201, PPID: 200, PGID: 200, StartTimeMarker: "h1c", CPUTimeSeconds: 0.9, RSSBytes: 16 << 20}
+	if _, err := s.GetSnapshot(context.Background(), false); err != nil {
+		t.Fatalf("frameFalse: %v", err)
+	}
+	// 3. 下一完整帧：子进程 201 基线完好，+0.8s / (2s * 4 cores) = 10%，叠加主进程 200 增量得出稳定 CPU。
+	now = now.Add(1 * time.Second)
+	insp.procs[100] = osProcSample{PID: 100, PPID: 1, PGID: 100, StartTimeMarker: "d1", CPUTimeSeconds: 1.4, RSSBytes: 32 << 20}
+	insp.procs[200] = osProcSample{PID: 200, PPID: 100, PGID: 200, StartTimeMarker: "h1", CPUTimeSeconds: 2.8, RSSBytes: 64 << 20}
+	insp.procs[201] = osProcSample{PID: 201, PPID: 200, PGID: 200, StartTimeMarker: "h1c", CPUTimeSeconds: 1.3, RSSBytes: 16 << 20}
+	snap, err := s.GetSnapshot(context.Background(), true)
+	if err != nil {
+		t.Fatalf("frameTrue: %v", err)
+	}
+	if len(snap.GetHarnesses()) != 1 || !snap.GetHarnesses()[0].GetCpuSampleReady() {
+		t.Fatalf("expected harness cpu ready, got %+v", snap.GetHarnesses())
+	}
+	// 200: +0.4s / (1s*4) = 10%; 201: +0.8s / (2s*4) = 10% -> tree = 20%
+	if math.Abs(snap.GetHarnesses()[0].GetCpuPercent()-20.0) > 1e-6 {
+		t.Fatalf("harness tree cpu = %f, want 20.0 (child baseline preserved)", snap.GetHarnesses()[0].GetCpuPercent())
+	}
+
+	// 4. 超过 30s 暂停后重采：基线过期，必须重置并返回 cpu_sample_ready=false。
+	now = now.Add(35 * time.Second)
+	insp.procs[100] = osProcSample{PID: 100, PPID: 1, PGID: 100, StartTimeMarker: "d1", CPUTimeSeconds: 5.0, RSSBytes: 32 << 20}
+	insp.procs[200] = osProcSample{PID: 200, PPID: 100, PGID: 200, StartTimeMarker: "h1", CPUTimeSeconds: 10.0, RSSBytes: 64 << 20}
+	insp.procs[201] = osProcSample{PID: 201, PPID: 200, PGID: 200, StartTimeMarker: "h1c", CPUTimeSeconds: 5.0, RSSBytes: 16 << 20}
+	snapExpired, err := s.GetSnapshot(context.Background(), true)
+	if err != nil {
+		t.Fatalf("frameExpired: %v", err)
+	}
+	if snapExpired.GetHost().GetCpuSampleReady() || snapExpired.GetHarnesses()[0].GetCpuSampleReady() {
+		t.Fatalf("expected expired baseline (>30s) to reset cpu_sample_ready=false")
+	}
+
+	// 5. Subscribe 并发 ctx 取消与显式 cancel 竞态回归（-race 下应零数据竞争）。
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancelCtx := context.WithCancel(context.Background())
+			defer cancelCtx()
+			_, unsub, err := s.Subscribe(ctx, 1000, false)
+			if err != nil {
+				return
+			}
+			go cancelCtx()
+			unsub()
+		}()
+	}
+	wg.Wait()
+	if s.ActiveSubscriberCount() != 0 {
+		t.Fatalf("expected 0 active subscribers after concurrent cancels, got %d", s.ActiveSubscriberCount())
+	}
+}
+
+func TestSamplerLocalClientProcessesOwnershipAndDelta(t *testing.T) {
+	now := time.Unix(1_700_002_000, 0)
+	insp := &fakeOSInspector{
+		host:       hostStaticInfo{OS: "windows", Arch: "amd64", LogicalCPUCores: 8, TotalMemoryBytes: 32 << 30, MemoryMetricKind: memMetricKindPrivateWorkingSet},
+		daemonPGID: 100,
+		procs: map[int]osProcSample{
+			100: {PID: 100, PPID: 1, PGID: 100, StartTimeMarker: "d1", CPUTimeSeconds: 1.0, RSSBytes: 50 << 20},
+			500: {PID: 500, PPID: 1, PGID: 500, StartTimeMarker: "desk-main", CPUTimeSeconds: 2.0, RSSBytes: 120 << 20, MemoryMetricKind: memMetricKindPrivateWorkingSet},
+			501: {PID: 501, PPID: 500, PGID: 500, StartTimeMarker: "desk-gpu", CPUTimeSeconds: 1.0, RSSBytes: 80 << 20, MemoryMetricKind: memMetricKindPrivateWorkingSet},
+			502: {PID: 502, PPID: 501, PGID: 500, StartTimeMarker: "desk-helper", CPUTimeSeconds: 0.5, RSSBytes: 12 << 20, MemoryMetricKind: memMetricKindPrivateWorkingSet},
+			999: {PID: 999, PPID: 1, PGID: 999, StartTimeMarker: "other-user-proc", CPUTimeSeconds: 9.0, RSSBytes: 500 << 20},
+		},
+		ppidChildren: map[int][]int{
+			500: {501},
+			501: {502},
+		},
+	}
+	s := NewSampler(SamplerConfig{
+		daemonPID: 100,
+		inspector: insp,
+		NowFunc:   func() time.Time { return now },
+	})
+
+	// 首帧：仅允许调用方 500 及其子孙 501/502；无关进程 999 必须被静默过滤。
+	resp1, err := s.SampleLocalClientProcesses(context.Background(), 500, []int{500, 501, 502, 999, 501})
+	if err != nil {
+		t.Fatalf("SampleLocalClientProcesses frame1: %v", err)
+	}
+	if len(resp1.GetSamples()) != 3 {
+		t.Fatalf("expected 3 owned client samples (excluding 999 & dup), got %d", len(resp1.GetSamples()))
+	}
+	for _, item := range resp1.GetSamples() {
+		if item.GetPid() == 999 {
+			t.Fatal("security violation: sampled non-descendant PID 999")
+		}
+		if item.GetCpuSampleReady() {
+			t.Fatalf("frame1 client sample pid=%d should have cpu_sample_ready=false", item.GetPid())
+		}
+		if !item.GetMemoryAvailable() || item.GetMemoryMetricKind() != memMetricKindPrivateWorkingSet {
+			t.Fatalf("unexpected memory fields on pid=%d: %+v", item.GetPid(), item)
+		}
+	}
+
+	// 第二帧推进 2 秒：502 CPU +0.8s / (2s * 8 cores) = 5.0%。
+	now = now.Add(2 * time.Second)
+	insp.procs[502] = osProcSample{PID: 502, PPID: 501, PGID: 500, StartTimeMarker: "desk-helper", CPUTimeSeconds: 1.3, RSSBytes: 14 << 20, MemoryMetricKind: memMetricKindPrivateWorkingSet}
+	resp2, err := s.SampleLocalClientProcesses(context.Background(), 500, []int{500, 502})
+	if err != nil {
+		t.Fatalf("SampleLocalClientProcesses frame2: %v", err)
+	}
+	var gotHelper *corev1.LocalClientProcessSample
+	for _, item := range resp2.GetSamples() {
+		if item.GetPid() == 502 {
+			gotHelper = item
+		}
+	}
+	if gotHelper == nil || !gotHelper.GetCpuSampleReady() || math.Abs(gotHelper.GetCpuPercent()-5.0) > 1e-6 {
+		t.Fatalf("unexpected helper sample frame2: %+v", gotHelper)
+	}
+}
+
+func TestSamplerSupervisorMarkerMismatchWindowsSoftMaxFDsAndTruncation(t *testing.T) {
+	now := time.Unix(1_700_003_000, 0)
+	insp := &fakeOSInspector{
+		host:       hostStaticInfo{OS: "windows", Arch: "amd64", LogicalCPUCores: 8, TotalMemoryBytes: 32 << 30, MemoryMetricKind: memMetricKindPrivateWorkingSet},
+		daemonPGID: 100,
+		procs: map[int]osProcSample{
+			100: {PID: 100, PPID: 1, PGID: 100, StartTimeMarker: "d1", RSSBytes: 50 << 20, OpenFDs: 420},
+			888: {PID: 888, PPID: 1, PGID: 888, StartTimeMarker: "reused-new-marker", RSSBytes: 300 << 20},
+		},
+	}
+
+	// 构造超出 MaxHarnessInstances(128) 但未超过 MaxManagedProcesses(256) 的 134 个池化实例
+	// （其中 1 个挂 20 个临时平台任务，验证真实节省数不受 16 上限截断）。
+	const totalPoolCount = MaxHarnessInstances + 6
+	snaps := make([]contracts.PooledHarnessSnapshot, 0, totalPoolCount)
+	for i := 0; i < totalPoolCount; i++ {
+		pid := 1000 + i
+		insp.procs[pid] = osProcSample{
+			PID:             pid,
+			PPID:            100,
+			PGID:            pid,
+			StartTimeMarker: fmt.Sprintf("m-%d", pid),
+			RSSBytes:        uint64(10+i) << 20,
+			OpenFDs:         500,
+		}
+		h := contracts.PooledHarnessSnapshot{
+			InstanceID:  fmt.Sprintf("pool:codex:%d", pid),
+			ProviderID:  "codex",
+			DisplayName: "Codex",
+			Lifecycle:   corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_IDLE,
+			PID:         pid,
+			PGID:        pid,
+			SoftMaxFDs:  1024, // Windows 下必须被抑制清零
+		}
+		if i == 0 {
+			h.Lifecycle = corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_ACTIVE
+			h.IsEphemeralPlatform = true
+			h.EphemeralActiveCount = 20 // 真实并发 20 -> 节省 19 个进程（展示占位仅 16）
+		}
+		snaps = append(snaps, h)
+	}
+
+	sup, err := supervisor.NewProcessSupervisor("", "ep-test")
+	if err != nil {
+		t.Fatalf("NewProcessSupervisor: %v", err)
+	}
+	mp, err := sup.TrackExternalProcess(888, 888, "pty", "", "stale-pty")
+	if err != nil {
+		t.Fatalf("TrackExternalProcess: %v", err)
+	}
+	mp.Record.StartTimeMarker = "old-expected-marker"
+
+	s := NewSampler(SamplerConfig{
+		daemonPID:  100,
+		inspector:  insp,
+		Supervisor: sup,
+		Harnesses:  fakeHarnessProvider{snaps: snaps},
+		NowFunc:    func() time.Time { return now },
+	})
+
+	snap, err := s.GetSnapshot(context.Background(), true)
+	if err != nil {
+		t.Fatalf("GetSnapshot: %v", err)
+	}
+	// 1. Supervisor StartTimeMarker 不匹配的 888 不应出现在进程表中。
+	for _, p := range snap.GetProcesses() {
+		if p.GetPid() == 888 {
+			t.Fatal("reused PID 888 with mismatched StartTimeMarker must be excluded")
+		}
+	}
+	// 2. 外部智能体截断标志独立：134 > 128 -> HarnessesTruncated=true，Processes(135 <= 256) -> ProcessesTruncated=false。
+	if !snap.GetHarnessesTruncated() || snap.GetProcessesTruncated() || !snap.GetTruncated() {
+		t.Fatalf("truncation flags = (h:%v, p:%v, all:%v), want (true, false, true)",
+			snap.GetHarnessesTruncated(), snap.GetProcessesTruncated(), snap.GetTruncated())
+	}
+	if snap.GetTotalExternalHarnessCount() != totalPoolCount {
+		t.Fatalf("total_external_harness_count = %d, want %d", snap.GetTotalExternalHarnessCount(), totalPoolCount)
+	}
+	// 3. 活跃的 1000 号实例（含 20 个临时任务）必须被保留且节省计数为 19；Windows SoftMaxFDs 必须为 0。
+	if snap.GetPooledSavedProcessCount() != 19 {
+		t.Fatalf("pooled_saved_process_count = %d, want 19 (uncapped ephemeral count)", snap.GetPooledSavedProcessCount())
+	}
+	foundActive := false
+	for _, h := range snap.GetHarnesses() {
+		if h.GetSoftMaxFds() != 0 {
+			t.Fatalf("windows host must suppress SoftMaxFDs, got %d on %s", h.GetSoftMaxFds(), h.GetInstanceId())
+		}
+		if h.GetPid() == 1000 {
+			foundActive = true
+		}
+	}
+	if !foundActive {
+		t.Fatal("active harness pid=1000 should be retained by priority truncation")
+	}
 }

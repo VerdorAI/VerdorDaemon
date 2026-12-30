@@ -16,12 +16,27 @@ import (
 )
 
 type stubRuntimeMonitor struct {
-	mu           sync.Mutex
-	lastInclude  bool
-	lastInterval uint32
-	canceled     atomic.Bool
-	snap         *corev1.RuntimeMonitorSnapshot
-	streamSnaps  []*corev1.RuntimeMonitorSnapshot
+	mu             sync.Mutex
+	lastInclude    bool
+	lastInterval   uint32
+	lastCallerPID  int
+	lastClientPIDs []int
+	canceled       atomic.Bool
+	snap           *corev1.RuntimeMonitorSnapshot
+	streamSnaps    []*corev1.RuntimeMonitorSnapshot
+	localResp      *corev1.SampleLocalClientProcessesResponse
+}
+
+func (m *stubRuntimeMonitor) SampleLocalClientProcesses(_ context.Context, callerPID int, pids []int) (*corev1.SampleLocalClientProcessesResponse, error) {
+	m.mu.Lock()
+	m.lastCallerPID = callerPID
+	m.lastClientPIDs = append([]int(nil), pids...)
+	resp := m.localResp
+	m.mu.Unlock()
+	if resp == nil {
+		resp = &corev1.SampleLocalClientProcessesResponse{}
+	}
+	return resp, nil
 }
 
 func (m *stubRuntimeMonitor) GetSnapshot(_ context.Context, includeChildProcesses bool) (*corev1.RuntimeMonitorSnapshot, error) {
@@ -102,6 +117,32 @@ func TestNodeServerRuntimeMonitorRPCs(t *testing.T) {
 	}
 	if !stub.canceled.Load() {
 		t.Fatal("expected WatchRuntimeMonitor to invoke subscribe cancel on exit")
+	}
+
+	// SampleLocalClientProcesses 安全护栏：远端来源与未核验对端一律拒绝，仅放行已核验本机 UDS。
+	if _, err := srv.SampleLocalClientProcesses(context.Background(), &corev1.SampleLocalClientProcessesRequest{Pids: []int32{100}}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("missing origin code = %v, want PermissionDenied", status.Code(err))
+	}
+	remoteCtx := contracts.WithRequestOrigin(context.Background(), contracts.OriginDirectTLS)
+	if _, err := srv.SampleLocalClientProcesses(remoteCtx, &corev1.SampleLocalClientProcessesRequest{Pids: []int32{100}}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("remote origin code = %v, want PermissionDenied", status.Code(err))
+	}
+	localNoPeer := contracts.WithRequestOrigin(context.Background(), contracts.OriginLocalUDS)
+	if _, err := srv.SampleLocalClientProcesses(localNoPeer, &corev1.SampleLocalClientProcessesRequest{Pids: []int32{100}}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("unverified local peer code = %v, want PermissionDenied", status.Code(err))
+	}
+	stub.localResp = &corev1.SampleLocalClientProcessesResponse{
+		Os:               "darwin",
+		MemoryMetricKind: "phys_footprint",
+		Samples:          []*corev1.LocalClientProcessSample{{Pid: 500, MemoryBytes: 1024, MemoryAvailable: true}},
+	}
+	localVerified := contracts.WithLocalPeerInfo(localNoPeer, contracts.LocalPeerInfo{PID: 500, Verified: true})
+	localResp, err := srv.SampleLocalClientProcesses(localVerified, &corev1.SampleLocalClientProcessesRequest{Pids: []int32{500, 501}})
+	if err != nil {
+		t.Fatalf("SampleLocalClientProcesses local verified: %v", err)
+	}
+	if stub.lastCallerPID != 500 || len(stub.lastClientPIDs) != 2 || localResp.GetMemoryMetricKind() != "phys_footprint" {
+		t.Fatalf("unexpected local sampling forwarding: caller=%d pids=%v resp=%+v", stub.lastCallerPID, stub.lastClientPIDs, localResp)
 	}
 }
 

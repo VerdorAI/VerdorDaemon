@@ -35,6 +35,7 @@ const (
 	NodeService_CreateDirectPairLink_FullMethodName       = "/verdor.core.v1.NodeService/CreateDirectPairLink"
 	NodeService_GetRuntimeMonitorSnapshot_FullMethodName  = "/verdor.core.v1.NodeService/GetRuntimeMonitorSnapshot"
 	NodeService_WatchRuntimeMonitor_FullMethodName        = "/verdor.core.v1.NodeService/WatchRuntimeMonitor"
+	NodeService_SampleLocalClientProcesses_FullMethodName = "/verdor.core.v1.NodeService/SampleLocalClientProcesses"
 )
 
 // NodeServiceClient is the client API for NodeService service.
@@ -62,6 +63,9 @@ type NodeServiceClient interface {
 	// WatchRuntimeMonitor 按客户端请求的采样周期持续推送只读运行时快照；客户端断开即刻停止采集（design/0101）。
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchRuntimeMonitor(ctx context.Context, in *WatchRuntimeMonitorRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RuntimeMonitorSnapshot], error)
+	// SampleLocalClientProcesses 仅允许本机 UDS/Named Pipe 调用，严格限定在内核核验的调用方进程树内，
+	// 返回与宿主机任务管理器/活动监视器一致的原生内存与整机归一化 CPU% 只读采样（design/0101）。
+	SampleLocalClientProcesses(ctx context.Context, in *SampleLocalClientProcessesRequest, opts ...grpc.CallOption) (*SampleLocalClientProcessesResponse, error)
 }
 
 type nodeServiceClient struct {
@@ -268,6 +272,16 @@ func (c *nodeServiceClient) WatchRuntimeMonitor(ctx context.Context, in *WatchRu
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type NodeService_WatchRuntimeMonitorClient = grpc.ServerStreamingClient[RuntimeMonitorSnapshot]
 
+func (c *nodeServiceClient) SampleLocalClientProcesses(ctx context.Context, in *SampleLocalClientProcessesRequest, opts ...grpc.CallOption) (*SampleLocalClientProcessesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SampleLocalClientProcessesResponse)
+	err := c.cc.Invoke(ctx, NodeService_SampleLocalClientProcesses_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NodeServiceServer is the server API for NodeService service.
 // All implementations must embed UnimplementedNodeServiceServer
 // for forward compatibility.
@@ -293,6 +307,9 @@ type NodeServiceServer interface {
 	// WatchRuntimeMonitor 按客户端请求的采样周期持续推送只读运行时快照；客户端断开即刻停止采集（design/0101）。
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchRuntimeMonitor(*WatchRuntimeMonitorRequest, grpc.ServerStreamingServer[RuntimeMonitorSnapshot]) error
+	// SampleLocalClientProcesses 仅允许本机 UDS/Named Pipe 调用，严格限定在内核核验的调用方进程树内，
+	// 返回与宿主机任务管理器/活动监视器一致的原生内存与整机归一化 CPU% 只读采样（design/0101）。
+	SampleLocalClientProcesses(context.Context, *SampleLocalClientProcessesRequest) (*SampleLocalClientProcessesResponse, error)
 	mustEmbedUnimplementedNodeServiceServer()
 }
 
@@ -350,6 +367,9 @@ func (UnimplementedNodeServiceServer) GetRuntimeMonitorSnapshot(context.Context,
 }
 func (UnimplementedNodeServiceServer) WatchRuntimeMonitor(*WatchRuntimeMonitorRequest, grpc.ServerStreamingServer[RuntimeMonitorSnapshot]) error {
 	return status.Error(codes.Unimplemented, "method WatchRuntimeMonitor not implemented")
+}
+func (UnimplementedNodeServiceServer) SampleLocalClientProcesses(context.Context, *SampleLocalClientProcessesRequest) (*SampleLocalClientProcessesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SampleLocalClientProcesses not implemented")
 }
 func (UnimplementedNodeServiceServer) mustEmbedUnimplementedNodeServiceServer() {}
 func (UnimplementedNodeServiceServer) testEmbeddedByValue()                     {}
@@ -632,6 +652,24 @@ func _NodeService_WatchRuntimeMonitor_Handler(srv interface{}, stream grpc.Serve
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type NodeService_WatchRuntimeMonitorServer = grpc.ServerStreamingServer[RuntimeMonitorSnapshot]
 
+func _NodeService_SampleLocalClientProcesses_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SampleLocalClientProcessesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).SampleLocalClientProcesses(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_SampleLocalClientProcesses_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).SampleLocalClientProcesses(ctx, req.(*SampleLocalClientProcessesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // NodeService_ServiceDesc is the grpc.ServiceDesc for NodeService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -686,6 +724,10 @@ var NodeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetRuntimeMonitorSnapshot",
 			Handler:    _NodeService_GetRuntimeMonitorSnapshot_Handler,
+		},
+		{
+			MethodName: "SampleLocalClientProcesses",
+			Handler:    _NodeService_SampleLocalClientProcesses_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

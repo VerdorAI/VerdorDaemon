@@ -26,13 +26,15 @@ const (
 	MinSampleIntervalMs uint32 = 1000
 	// MaxSampleIntervalMs 是服务端强制钳位的最大采样周期（10 秒）。
 	MaxSampleIntervalMs uint32 = 10000
-	// MaxManagedProcesses 是单帧快照中受管进程列表的硬上限（256），超限裁剪并置 truncated = true。
+	// MaxManagedProcesses 是单帧快照中受管进程列表的硬上限（256），超限裁剪并置 processes_truncated = true。
 	MaxManagedProcesses = 256
-	// MaxHarnessInstances 是单帧快照中智能体实例列表的硬上限（128），超限裁剪并置 truncated = true。
+	// MaxHarnessInstances 是单帧快照中智能体实例列表的硬上限（128），超限裁剪并置 harnesses_truncated = true。
 	MaxHarnessInstances = 128
 
-	subscriberChannelCapacity = 2  // 每订阅者 drop-oldest 有界缓冲容量
-	maxEphemeralTaskBindings  = 16 // 单个平台临时专桶最多展开的占位绑定条目上限
+	subscriberChannelCapacity = 2   // 每订阅者 drop-oldest 有界缓冲容量
+	maxEphemeralTaskBindings  = 16  // 单个平台临时专桶最多展开的占位绑定条目上限
+	maxOSProbesPerFrame       = 512 // 单帧 OS 进程探针硬预算，防止极端子进程爆炸拖慢采样循环
+	maxLocalClientPIDs        = 64  // 单次 SampleLocalClientProcesses 允许请求的最大 PID 数
 )
 
 // SamplerConfig 定义构造 [Sampler] 所需的只读探针、子系统协程计数器与运行元信息。
@@ -74,9 +76,13 @@ type Sampler struct {
 	daemonWatcherBase  uint32
 	nowFn              func() time.Time
 	inspector          osProcessInspector
+	goMetrics          goRuntimeMetricsTracker
 
-	sampleMu   sync.Mutex                            // 串行化单帧采样与 CPU 差值基线更新
-	cpuHistory map[cpuBaselineKey]cpuBaselineSample  // 按 (pid, startTimeMarker) 维护的上一帧累计 CPU 秒数
+	sampleMu   sync.Mutex                           // 串行化单帧采样与 Daemon 侧 CPU 差值基线更新
+	cpuHistory map[cpuBaselineKey]cpuBaselineSample // 按 (pid, startTimeMarker) 维护的上一帧累计 CPU 秒数
+
+	clientSampleMu   sync.Mutex                           // 独立保护本机客户端进程树采样基线，绝不与 Daemon 侧互相污染
+	clientCPUHistory map[cpuBaselineKey]cpuBaselineSample // SampleLocalClientProcesses 专用 CPU 基线
 
 	subMu       sync.Mutex
 	nextSubID   uint64
@@ -133,6 +139,7 @@ func NewSampler(cfg SamplerConfig) *Sampler {
 		nowFn:              nowFn,
 		inspector:          inspector,
 		cpuHistory:         make(map[cpuBaselineKey]cpuBaselineSample),
+		clientCPUHistory:   make(map[cpuBaselineKey]cpuBaselineSample),
 		subs:               make(map[uint64]*monitorSubscriber),
 	}
 }
@@ -150,6 +157,91 @@ func (s *Sampler) GetSnapshot(ctx context.Context, includeChildProcesses bool) (
 		return prepareSubscriberSnapshot(snap, DefaultSampleIntervalMs, false), nil
 	}
 	return snap, nil
+}
+
+// SampleLocalClientProcesses 实现 [contracts.RuntimeMonitor]，仅面向经本机传输层核验的对端 callerPID，
+// 严格校验每个请求 PID 均属于 callerPID 自身或其直接/间接子孙进程，返回与宿主机任务管理器/活动监视器一致的
+// 原生内存（Windows PrivateWorkingSet / macOS phys_footprint / Linux RSS）与整机归一化 CPU% 快照。
+func (s *Sampler) SampleLocalClientProcesses(
+	ctx context.Context,
+	callerPID int,
+	pids []int,
+) (*corev1.SampleLocalClientProcessesResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if callerPID <= 0 {
+		return nil, fmt.Errorf("invalid caller pid")
+	}
+
+	s.clientSampleMu.Lock()
+	defer s.clientSampleMu.Unlock()
+
+	now := s.nowFn()
+	hostInfo := s.inspector.HostInfo()
+	logicalCores := hostInfo.LogicalCPUCores
+	if logicalCores == 0 {
+		if c := s.goMetrics.sample().LogicalCPUCores; c > 0 {
+			logicalCores = c
+		}
+	}
+
+	frame := newOSFrameCache()
+	allowed := map[int]struct{}{callerPID: {}}
+	for _, desc := range s.inspector.DescendantPIDsByPPID(callerPID, frame) {
+		if desc > 0 {
+			allowed[desc] = struct{}{}
+		}
+	}
+
+	seenReq := make(map[int]struct{}, len(pids))
+	live := make(map[int]osProcSample, len(pids))
+	outSamples := make([]*corev1.LocalClientProcessSample, 0, len(pids))
+
+	for _, pid := range pids {
+		if len(outSamples) >= maxLocalClientPIDs {
+			break
+		}
+		if pid <= 0 {
+			continue
+		}
+		if _, dup := seenReq[pid]; dup {
+			continue
+		}
+		seenReq[pid] = struct{}{}
+		if _, permitted := allowed[pid]; !permitted {
+			continue
+		}
+		raw, ok := s.inspector.SamplePID(pid, frame, false)
+		if !ok {
+			continue
+		}
+		live[pid] = raw
+		cpuPct, cpuReady := computeAndRecordCPUInMap(s.clientCPUHistory, raw, now, logicalCores)
+		outSamples = append(outSamples, &corev1.LocalClientProcessSample{
+			Pid:              int32(pid),
+			CpuPercent:       cpuPct,
+			MemoryBytes:      raw.RSSBytes,
+			CpuSampleReady:   cpuReady,
+			StartTimeMarker:  raw.StartTimeMarker,
+			StartedUnixMs:    raw.StartedUnixMs,
+			MemoryMetricKind: raw.MemoryMetricKind,
+			MemoryAvailable:  raw.MemoryAvailable,
+		})
+	}
+
+	pruneStaleCPUHistory(s.clientCPUHistory, live, now, true)
+
+	return &corev1.SampleLocalClientProcessesResponse{
+		SampledUnixMs:    now.UnixMilli(),
+		Os:               hostInfo.OS,
+		LogicalCpuCores:  logicalCores,
+		MemoryMetricKind: hostInfo.MemoryMetricKind,
+		Samples:          outSamples,
+	}, nil
 }
 
 // Subscribe 实现 [contracts.RuntimeMonitor]，接入按需共享采样循环并返回容量为 2 的 drop-oldest
@@ -194,19 +286,18 @@ func (s *Sampler) Subscribe(
 	}
 	s.subMu.Unlock()
 
-	var (
-		cancelOnce sync.Once
-		stopAfter  func() bool
-	)
-	cancel := func() {
+	// 将 ctx 取消回调与调用方显式 cancel 分离，消除 context.AfterFunc 异步触发读取 stopAfter 的数据竞争（P1-13/P1-16）。
+	var cancelOnce sync.Once
+	cleanup := func() {
 		cancelOnce.Do(func() {
-			if stopAfter != nil {
-				stopAfter()
-			}
 			s.removeSubscriber(sub)
 		})
 	}
-	stopAfter = context.AfterFunc(ctx, cancel)
+	stopAfter := context.AfterFunc(ctx, cleanup)
+	cancel := func() {
+		stopAfter()
+		cleanup()
+	}
 
 	return sub.ch, cancel, nil
 }
@@ -226,7 +317,10 @@ const (
 	// minCPUSampleDeltaSeconds 约束两次 OS CPU 累计时间差分所需的最小时间窗口，
 	// 防止并发/高频 GetSnapshot 或新订阅首帧在 < 200ms 内覆写基线或触发 jiffy 抖动毛刺。
 	minCPUSampleDeltaSeconds = 0.2
-	minSharedLoopWait        = 50 * time.Millisecond
+	// maxCPUBaselineAge 约束 CPU 基线最长有效窗口（30 秒），防止暂停或长时间关闭窗口后再打开时
+	// 将数十分钟的历史累计平均 CPU 误报为当前实时占用（P1-06/P1-11）。
+	maxCPUBaselineAge = 30 * time.Second
+	minSharedLoopWait = 50 * time.Millisecond
 )
 
 type cpuBaselineKey struct {
@@ -316,6 +410,10 @@ func (s *Sampler) removeSubscriber(sub *monitorSubscriber) {
 	sub.closeChannel()
 	if waitDone != nil {
 		<-waitDone
+		// 最后一个订阅者退出停表后清理旧 CPU 基线，避免长时间暂停/重开后首帧展示历史长期均值（P1-11）。
+		s.sampleMu.Lock()
+		clear(s.cpuHistory)
+		s.sampleMu.Unlock()
 	}
 }
 
@@ -454,10 +552,13 @@ func prepareSubscriberSnapshot(base *corev1.RuntimeMonitorSnapshot, intervalMs u
 		return nil
 	}
 	cloned := &corev1.RuntimeMonitorSnapshot{
-		SampledUnixMs:           base.SampledUnixMs,
-		IntervalMs:              intervalMs,
-		PooledSavedProcessCount: base.PooledSavedProcessCount,
-		Truncated:               base.Truncated,
+		SampledUnixMs:             base.SampledUnixMs,
+		IntervalMs:                intervalMs,
+		PooledSavedProcessCount:   base.PooledSavedProcessCount,
+		Truncated:                 base.Truncated,
+		HarnessesTruncated:        base.HarnessesTruncated,
+		ProcessesTruncated:        base.ProcessesTruncated,
+		TotalExternalHarnessCount: base.TotalExternalHarnessCount,
 	}
 	if h := base.Host; h != nil {
 		cloned.Host = &corev1.HostResourceSummary{
@@ -468,6 +569,9 @@ func prepareSubscriberSnapshot(base *corev1.RuntimeMonitorSnapshot, intervalMs u
 			VerdorTotalCpuPercent: h.VerdorTotalCpuPercent,
 			VerdorTotalRssBytes:   h.VerdorTotalRssBytes,
 			CpuSampleReady:        h.CpuSampleReady,
+			MemoryLimitBytes:      h.MemoryLimitBytes,
+			MemoryMetricKind:      h.MemoryMetricKind,
+			SamplePartial:         h.SamplePartial,
 		}
 	}
 	if d := base.Daemon; d != nil {
@@ -533,6 +637,8 @@ func prepareSubscriberSnapshot(base *corev1.RuntimeMonitorSnapshot, intervalMs u
 				IdleSinceUnixMs:         inst.IdleSinceUnixMs,
 				CumulativeSessions:      inst.CumulativeSessions,
 				IsEphemeralPlatformPool: inst.IsEphemeralPlatformPool,
+				CpuSampleReady:          inst.CpuSampleReady,
+				MetricsUnavailable:      inst.MetricsUnavailable,
 			}
 			if len(inst.Sessions) > 0 {
 				ic.Sessions = make([]*corev1.HarnessSessionBinding, 0, len(inst.Sessions))
@@ -579,6 +685,9 @@ func prepareSubscriberSnapshot(base *corev1.RuntimeMonitorSnapshot, intervalMs u
 				DescendantProcessCount: p.DescendantProcessCount,
 				StartedUnixMs:          p.StartedUnixMs,
 				StateLabel:             p.StateLabel,
+				CpuSampleReady:         p.CpuSampleReady,
+				StartTimeMarker:        p.StartTimeMarker,
+				MetricsUnavailable:     p.MetricsUnavailable,
 			}
 			if len(p.SessionIds) > 0 {
 				pc.SessionIds = append([]string(nil), p.SessionIds...)
@@ -601,7 +710,7 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 
 	now := s.nowFn()
 	hostInfo := s.inspector.HostInfo()
-	goMetrics := sampleGoRuntimeMetrics(s.daemonPID)
+	goMetrics := s.goMetrics.sample()
 	if hostInfo.LogicalCPUCores == 0 {
 		hostInfo.LogicalCPUCores = goMetrics.LogicalCPUCores
 	}
@@ -626,33 +735,49 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 		}
 	}
 
-	// 2. 单帧共享 OS 采样缓存 + 防双计全局 seenPID 集合。
+	// 2. 单帧共享 OS 采样缓存 + 防双计全局 seenPID 集合 + OS 探针硬预算。
 	frame := newOSFrameCache()
 	daemonPID := s.daemonPID
 	daemonPGID := s.inspector.DaemonPGID()
 	sampledCache := make(map[int]sampledPIDMetrics)
 	seenPID := make(map[int]struct{})
 	var (
-		totalCPU       float64
-		totalRSS       uint64
-		anyCPUReady    bool
-		logicalCores   = hostInfo.LogicalCPUCores
+		totalCPU      float64
+		totalRSS      uint64
+		anyCPUReady   bool
+		samplePartial bool
+		logicalCores  = hostInfo.LogicalCPUCores
 	)
 
-	getSampled := func(pid int) (sampledPIDMetrics, bool) {
+	getSampled := func(pid int, needFD bool) (sampledPIDMetrics, bool) {
 		if pid <= 0 {
 			return sampledPIDMetrics{}, false
 		}
 		if cached, ok := sampledCache[pid]; ok {
+			if !needFD || cached.sample.OpenFDs >= 0 {
+				return cached, true
+			}
+			// 之前曾以 needFD=false 采样过该 PID，现作为根进程需要 FD 时仅补采 FD 不重复刷新 CPU 基线。
+			if fdCount, fdOK := supervisor.ProcessOpenFDCount(pid); fdOK {
+				cached.sample.OpenFDs = int32(fdCount)
+				sampledCache[pid] = cached
+			}
 			return cached, true
 		}
-		raw, ok := s.inspector.SamplePID(pid, frame)
+		if len(sampledCache) >= maxOSProbesPerFrame {
+			samplePartial = true
+			return sampledPIDMetrics{}, false
+		}
+		raw, ok := s.inspector.SamplePID(pid, frame, needFD)
 		if !ok {
 			return sampledPIDMetrics{}, false
 		}
-		cpuPct, ready := s.computeAndRecordCPU(raw, now, logicalCores)
+		cpuPct, ready := computeAndRecordCPUInMap(s.cpuHistory, raw, now, logicalCores)
 		if ready {
 			anyCPUReady = true
+		}
+		if !raw.MemoryAvailable {
+			samplePartial = true
 		}
 		m := sampledPIDMetrics{
 			sample:     raw,
@@ -664,11 +789,22 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 	}
 
 	// 聚合单个受管根进程及其子孙树资源；遵守 pgid != daemonPID && pgid != daemonPGID 护栏，
-	// 并通过全局 seenPID 确保 Verdor 合计 CPU/RSS 物理零双计。
-	aggregateProcessTree := func(rootPID, hintPGID int) (root sampledPIDMetrics, treeCPU float64, treeRSS uint64, descCount uint32, alive bool) {
-		root, alive = getSampled(rootPID)
+	// 仅对根进程采 FD、子孙进程跳过 FD 扫描，并通过全局 seenPID 确保 Verdor 合计 CPU/RSS 物理零双计。
+	aggregateProcessTree := func(rootPID, hintPGID int, expectedMarker string) (
+		root sampledPIDMetrics,
+		treeCPU float64,
+		treeRSS uint64,
+		descCount uint32,
+		treeCPUReady bool,
+		alive bool,
+	) {
+		root, alive = getSampled(rootPID, true)
 		if !alive {
-			return sampledPIDMetrics{}, 0, 0, 0, false
+			return sampledPIDMetrics{}, 0, 0, 0, false, false
+		}
+		// 若调用方持有注册期 StartTimeMarker（如 Supervisor ProcessRecord），先验证身份匹配再归因（P1-11）。
+		if expectedMarker != "" && root.sample.StartTimeMarker != "" && expectedMarker != root.sample.StartTimeMarker {
+			return sampledPIDMetrics{}, 0, 0, 0, false, false
 		}
 		effectivePGID := root.sample.PGID
 		if effectivePGID <= 0 {
@@ -677,7 +813,11 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 
 		treePIDs := []int{rootPID}
 		if includeChildProcesses {
-			treePIDs = s.collectSafeTreePIDs(rootPID, effectivePGID, daemonPID, daemonPGID, frame)
+			var treePartial bool
+			treePIDs, treePartial = s.collectSafeTreePIDs(rootPID, effectivePGID, daemonPID, daemonPGID, frame)
+			if treePartial {
+				samplePartial = true
+			}
 		}
 
 		localSeen := make(map[int]struct{}, len(treePIDs))
@@ -690,30 +830,44 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 			}
 			localSeen[pid] = struct{}{}
 
-			m, ok := getSampled(pid)
+			m, ok := getSampled(pid, pid == rootPID)
 			if !ok {
 				continue
 			}
+			if m.cpuReady {
+				treeCPUReady = true
+			}
 			treeCPU += m.cpuPercent
-			treeRSS += m.sample.RSSBytes
+			if m.sample.MemoryAvailable {
+				treeRSS += m.sample.RSSBytes
+			}
 			if pid != rootPID {
 				descCount++
 			}
 			if _, globalDup := seenPID[pid]; !globalDup {
 				seenPID[pid] = struct{}{}
 				totalCPU += m.cpuPercent
-				totalRSS += m.sample.RSSBytes
+				if m.sample.MemoryAvailable {
+					totalRSS += m.sample.RSSBytes
+				}
 			}
 		}
-		return root, treeCPU, treeRSS, descCount, true
+		if treeCPU > 100.0 {
+			treeCPU = 100.0
+		}
+		return root, treeCPU, treeRSS, descCount, treeCPUReady, true
 	}
 
-	// 3. 采样 Daemon 自身（仅统计 Daemon 单进程，不把子进程归入 Daemon 行避免与受管进程重复）。
-	daemonSample, daemonAlive := getSampled(daemonPID)
+	// 3. 采样 Daemon 自身（单点采集含 FD，不再在 goroutines.go 重复查询 FD）。
+	daemonSample, daemonAlive := getSampled(daemonPID, true)
 	if daemonAlive {
 		seenPID[daemonPID] = struct{}{}
 		totalCPU += daemonSample.cpuPercent
-		totalRSS += daemonSample.sample.RSSBytes
+		if daemonSample.sample.MemoryAvailable {
+			totalRSS += daemonSample.sample.RSSBytes
+		}
+	} else {
+		samplePartial = true
 	}
 
 	// 4. 两源正交汇合：池化连接 × 活跃 Actor × 独占外部会话 × 内生 Bamboo。
@@ -733,23 +887,28 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 	if elapsed := now.Sub(s.startedAt); elapsed > 0 {
 		uptimeSec = uint64(elapsed.Seconds())
 	}
-	daemonOpenFDs := goMetrics.OpenFDs
+	daemonOpenFDs := int32(-1)
 	if daemonAlive && daemonSample.sample.OpenFDs >= 0 {
 		daemonOpenFDs = daemonSample.sample.OpenFDs
+	} else if n, ok := supervisor.ProcessOpenFDCount(daemonPID); ok {
+		daemonOpenFDs = int32(n)
 	}
 	procByPID[daemonPID] = &corev1.ManagedProcessMetrics{
-		Pid:           int32(daemonPID),
-		Pgid:          int32(daemonPGID),
-		Ppid:          int32(daemonSample.sample.PPID),
-		Category:      corev1.ManagedProcessCategory_MANAGED_PROCESS_CATEGORY_DAEMON,
-		Label:         "VerdorDaemon",
-		ProviderId:    "verdor-daemon",
-		CpuPercent:    daemonSample.cpuPercent,
-		RssBytes:      daemonSample.sample.RSSBytes,
-		OpenFds:       daemonOpenFDs,
-		ThreadCount:   daemonSample.sample.ThreadCount,
-		StartedUnixMs: daemonStartedMs,
-		StateLabel:    "running",
+		Pid:                int32(daemonPID),
+		Pgid:               int32(daemonPGID),
+		Ppid:               int32(daemonSample.sample.PPID),
+		Category:           corev1.ManagedProcessCategory_MANAGED_PROCESS_CATEGORY_DAEMON,
+		Label:              "VerdorDaemon",
+		ProviderId:         "verdor-daemon",
+		CpuPercent:         daemonSample.cpuPercent,
+		RssBytes:           daemonSample.sample.RSSBytes,
+		OpenFds:            daemonOpenFDs,
+		ThreadCount:        daemonSample.sample.ThreadCount,
+		StartedUnixMs:      daemonStartedMs,
+		StateLabel:         "running",
+		CpuSampleReady:     daemonSample.cpuReady,
+		StartTimeMarker:    daemonSample.sample.StartTimeMarker,
+		MetricsUnavailable: !daemonAlive || !daemonSample.sample.MemoryAvailable,
 	}
 
 	harnesses := make([]*corev1.HarnessRuntimeInstance, 0, len(pooledSnaps)+len(poolStats.ActiveActors)+1)
@@ -757,13 +916,14 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 		pooledSavedCount    uint32
 		harnessIOGoroutines uint32
 	)
+	isWindowsHost := hostInfo.OS == "windows"
 
 	// 4.1 池化智能体实例（POOLED，保留 0 会话 IDLE / DRAINING 连接与 design/0092 平台临时专桶）。
 	for _, p := range pooledSnaps {
 		if p.PID <= 0 {
 			continue
 		}
-		root, treeCPU, treeRSS, descCount, alive := aggregateProcessTree(p.PID, p.PGID)
+		root, treeCPU, treeRSS, descCount, treeCPUReady, alive := aggregateProcessTree(p.PID, p.PGID, "")
 		if !alive {
 			continue
 		}
@@ -791,7 +951,9 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 			}
 		}
 
+		realLogicalBindings := uint32(len(bindings))
 		if p.IsEphemeralPlatform && p.EphemeralActiveCount > 0 {
+			realLogicalBindings += p.EphemeralActiveCount
 			ephemCount := int(p.EphemeralActiveCount)
 			if ephemCount > maxEphemeralTaskBindings {
 				ephemCount = maxEphemeralTaskBindings
@@ -806,8 +968,9 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 			}
 		}
 
-		if len(bindings) > 1 {
-			pooledSavedCount += uint32(len(bindings) - 1)
+		// 使用裁剪前的真实并发绑定数核算复用节省进程数，避免受 16 条占位展示上限影响（P2-12）。
+		if realLogicalBindings > 1 {
+			pooledSavedCount += realLogicalBindings - 1
 		}
 
 		estG := p.EstimatedGoroutines
@@ -820,35 +983,42 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 		if pgid <= 0 {
 			pgid = p.PGID
 		}
-		startedMs := p.StartedUnixMs
+		startedMs := root.sample.StartedUnixMs
 		if startedMs == 0 {
-			startedMs = root.sample.StartedUnixMs
+			startedMs = p.StartedUnixMs
+		}
+		// Windows 下句柄数不对应 Unix FD 软限制，严禁下发 Unix softMaxFDs 引发虚假红色告警（P1-14）。
+		softMaxFDs := p.SoftMaxFDs
+		if isWindowsHost {
+			softMaxFDs = 0
 		}
 		displayName := sanitizeMonitorText(p.DisplayName)
 		if displayName == "" {
 			displayName = sanitizeMonitorText(p.ProviderID)
 		}
 		inst := &corev1.HarnessRuntimeInstance{
-			InstanceId:             p.InstanceID,
-			HarnessKind:            p.HarnessKind,
-			ProviderId:             p.ProviderID,
-			DisplayName:            displayName,
-			AccountLabel:           sanitizeMonitorText(accountLabel),
-			Topology:               corev1.HarnessTopologyKind_HARNESS_TOPOLOGY_KIND_POOLED,
-			Lifecycle:              p.Lifecycle,
-			Pid:                    int32(p.PID),
-			Pgid:                   int32(pgid),
-			DescendantProcessCount: descCount,
-			CpuPercent:             treeCPU,
-			RssBytes:               treeRSS,
-			OpenFds:                root.sample.OpenFDs,
-			SoftMaxFds:             p.SoftMaxFDs,
-			BucketScopeLabel:       sanitizeMonitorPathText(p.BucketScopeLabel),
-			StartedUnixMs:          startedMs,
-			IdleSinceUnixMs:        p.IdleSinceUnixMs,
-			CumulativeSessions:     p.CumulativeSessions,
-			Sessions:               bindings,
+			InstanceId:              p.InstanceID,
+			HarnessKind:             p.HarnessKind,
+			ProviderId:              p.ProviderID,
+			DisplayName:             displayName,
+			AccountLabel:            sanitizeMonitorText(accountLabel),
+			Topology:                corev1.HarnessTopologyKind_HARNESS_TOPOLOGY_KIND_POOLED,
+			Lifecycle:               p.Lifecycle,
+			Pid:                     int32(p.PID),
+			Pgid:                    int32(pgid),
+			DescendantProcessCount:  descCount,
+			CpuPercent:              treeCPU,
+			RssBytes:                treeRSS,
+			OpenFds:                 root.sample.OpenFDs,
+			SoftMaxFds:              softMaxFDs,
+			BucketScopeLabel:        sanitizeMonitorPathText(p.BucketScopeLabel),
+			StartedUnixMs:           startedMs,
+			IdleSinceUnixMs:         p.IdleSinceUnixMs,
+			CumulativeSessions:      p.CumulativeSessions,
+			Sessions:                bindings,
 			IsEphemeralPlatformPool: p.IsEphemeralPlatform,
+			CpuSampleReady:          treeCPUReady,
+			MetricsUnavailable:      !root.sample.MemoryAvailable,
 		}
 		harnesses = append(harnesses, inst)
 		harnessByPID[p.PID] = inst
@@ -869,6 +1039,9 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 			DescendantProcessCount: descCount,
 			StartedUnixMs:          startedMs,
 			StateLabel:             lifecycleStateLabel(p.Lifecycle),
+			CpuSampleReady:         treeCPUReady,
+			StartTimeMarker:        root.sample.StartTimeMarker,
+			MetricsUnavailable:     !root.sample.MemoryAvailable,
 		}
 	}
 
@@ -905,7 +1078,7 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 			continue
 		}
 
-		root, treeCPU, treeRSS, descCount, alive := aggregateProcessTree(act.ExclusivePID, act.ExclusivePGID)
+		root, treeCPU, treeRSS, descCount, treeCPUReady, alive := aggregateProcessTree(act.ExclusivePID, act.ExclusivePGID, "")
 		if !alive {
 			continue
 		}
@@ -925,6 +1098,9 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 		}
 		lifecycle := corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_ACTIVE
 		instID := fmt.Sprintf("dedicated:%s:%d", act.ProviderID, act.ExclusivePID)
+		if root.sample.StartTimeMarker != "" {
+			instID = fmt.Sprintf("dedicated:%s:%d:%s", act.ProviderID, act.ExclusivePID, root.sample.StartTimeMarker)
+		}
 		inst := &corev1.HarnessRuntimeInstance{
 			InstanceId:             instID,
 			HarnessKind:            act.HarnessKind,
@@ -942,6 +1118,8 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 			StartedUnixMs:          startedMs,
 			CumulativeSessions:     1,
 			Sessions:               []*corev1.HarnessSessionBinding{buildSessionBinding(act)},
+			CpuSampleReady:         treeCPUReady,
+			MetricsUnavailable:     !root.sample.MemoryAvailable,
 		}
 		harnesses = append(harnesses, inst)
 		harnessByPID[act.ExclusivePID] = inst
@@ -966,6 +1144,9 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 			DescendantProcessCount: descCount,
 			StartedUnixMs:          startedMs,
 			StateLabel:             lifecycleStateLabel(lifecycle),
+			CpuSampleReady:         treeCPUReady,
+			StartTimeMarker:        root.sample.StartTimeMarker,
+			MetricsUnavailable:     !root.sample.MemoryAvailable,
 		}
 	}
 
@@ -996,10 +1177,11 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 			StartedUnixMs:      daemonStartedMs,
 			CumulativeSessions: uint32(len(bindings)),
 			Sessions:           bindings,
+			CpuSampleReady:     true,
 		})
 	}
 
-	// 5. 补齐 ProcessSupervisor 托管进程（后台 PTY、短命平台推理进程与其他受管命令）。
+	// 5. 补齐 ProcessSupervisor 托管进程（后台 PTY、短命平台推理进程与其他受管命令），带 StartTimeMarker 身份核验。
 	for _, rec := range supervisorRecs {
 		if rec.PID <= 0 || rec.PID == daemonPID {
 			continue
@@ -1007,7 +1189,7 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 		if _, exists := procByPID[rec.PID]; exists {
 			continue
 		}
-		root, treeCPU, treeRSS, descCount, alive := aggregateProcessTree(rec.PID, rec.PGID)
+		root, treeCPU, treeRSS, descCount, treeCPUReady, alive := aggregateProcessTree(rec.PID, rec.PGID, rec.StartTimeMarker)
 		if !alive {
 			continue
 		}
@@ -1045,6 +1227,9 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 			DescendantProcessCount: descCount,
 			StartedUnixMs:          startedMs,
 			StateLabel:             "running",
+			CpuSampleReady:         treeCPUReady,
+			StartTimeMarker:        root.sample.StartTimeMarker,
+			MetricsUnavailable:     !root.sample.MemoryAvailable,
 		}
 	}
 
@@ -1056,7 +1241,7 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 		if _, exists := procByPID[ext.PID]; exists {
 			continue
 		}
-		root, treeCPU, treeRSS, descCount, alive := aggregateProcessTree(ext.PID, ext.PGID)
+		root, treeCPU, treeRSS, descCount, treeCPUReady, alive := aggregateProcessTree(ext.PID, ext.PGID, "")
 		if !alive {
 			continue
 		}
@@ -1064,9 +1249,9 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 		if pgid <= 0 {
 			pgid = ext.PGID
 		}
-		startedMs := ext.StartedUnixMs
+		startedMs := root.sample.StartedUnixMs
 		if startedMs == 0 {
-			startedMs = root.sample.StartedUnixMs
+			startedMs = ext.StartedUnixMs
 		}
 		label := sanitizeMonitorText(ext.Label)
 		if label == "" {
@@ -1090,28 +1275,52 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 			DescendantProcessCount: descCount,
 			StartedUnixMs:          startedMs,
 			StateLabel:             stateLabel,
+			CpuSampleReady:         treeCPUReady,
+			StartTimeMarker:        root.sample.StartTimeMarker,
+			MetricsUnavailable:     !root.sample.MemoryAvailable,
 		}
 	}
 
-	// 7. 清理本帧未再出现的历史 CPU 基线键，防止已退出 PID 长期滞留内存。
-	s.pruneCPUHistory(sampledCache)
+	// 7. 仅在完整覆盖帧（includeChildProcesses == true）时按本帧存活集清理 CPU 基线，
+	// 避免精简查询（includeChildProcesses == false）误删后代进程基线（P1-05/Q-11）。
+	liveRaw := make(map[int]osProcSample, len(sampledCache))
+	for pid, m := range sampledCache {
+		liveRaw[pid] = m.sample
+	}
+	pruneStaleCPUHistory(s.cpuHistory, liveRaw, now, includeChildProcesses)
 
-	// 8. 确定性排序并执行有界截断（<= 128 Harnesses, <= 256 Processes）。
+	// 8. 统计裁剪前真实存活外部智能体总数，并按活跃度 + CPU/RAM 优先级执行有界裁剪（P1-18/P2-10），
+	// 再按稳定展示顺序输出。
+	var totalExternalHarnessCount uint32
+	for _, h := range harnesses {
+		if h.Topology != corev1.HarnessTopologyKind_HARNESS_TOPOLOGY_KIND_IN_PROCESS && h.Pid > 0 {
+			totalExternalHarnessCount++
+		}
+	}
+
+	harnessesTruncated := false
+	if len(harnesses) > MaxHarnessInstances {
+		sortHarnessesByRetentionPriority(harnesses)
+		harnesses = harnesses[:MaxHarnessInstances]
+		harnessesTruncated = true
+	}
 	sortHarnesses(harnesses)
+
 	processes := make([]*corev1.ManagedProcessMetrics, 0, len(procByPID))
 	for _, p := range procByPID {
 		processes = append(processes, p)
 	}
+	processesTruncated := false
+	if len(processes) > MaxManagedProcesses {
+		sortProcessesByRetentionPriority(processes)
+		processes = processes[:MaxManagedProcesses]
+		processesTruncated = true
+	}
 	sortManagedProcesses(processes)
 
-	truncated := false
-	if len(harnesses) > MaxHarnessInstances {
-		harnesses = harnesses[:MaxHarnessInstances]
-		truncated = true
-	}
-	if len(processes) > MaxManagedProcesses {
-		processes = processes[:MaxManagedProcesses]
-		truncated = true
+	truncated := harnessesTruncated || processesTruncated
+	if frame.tablePartial {
+		samplePartial = true
 	}
 
 	// 9. 汇总六大运行域无冻结协程分布（六域之和恒等于 goroutines_total）。
@@ -1147,19 +1356,24 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 	cpuReady := daemonSample.cpuReady || (anyCPUReady && !daemonAlive)
 	if !cpuReady {
 		totalCPU = 0
+	} else if totalCPU > 100.0 {
+		totalCPU = 100.0
 	}
 
 	return &corev1.RuntimeMonitorSnapshot{
 		SampledUnixMs: now.UnixMilli(),
 		IntervalMs:    clampIntervalMs(intervalMs),
 		Host: &corev1.HostResourceSummary{
-			Os:                   hostInfo.OS,
-			Arch:                 hostInfo.Arch,
-			LogicalCpuCores:      hostInfo.LogicalCPUCores,
-			TotalMemoryBytes:     hostInfo.TotalMemoryBytes,
+			Os:                    hostInfo.OS,
+			Arch:                  hostInfo.Arch,
+			LogicalCpuCores:       hostInfo.LogicalCPUCores,
+			TotalMemoryBytes:      hostInfo.TotalMemoryBytes,
 			VerdorTotalCpuPercent: totalCPU,
-			VerdorTotalRssBytes:  totalRSS,
-			CpuSampleReady:       cpuReady,
+			VerdorTotalRssBytes:   totalRSS,
+			CpuSampleReady:        cpuReady,
+			MemoryLimitBytes:      hostInfo.MemoryLimitBytes,
+			MemoryMetricKind:      hostInfo.MemoryMetricKind,
+			SamplePartial:         samplePartial,
 		},
 		Daemon: &corev1.DaemonRuntimeMetrics{
 			Pid:                    int32(daemonPID),
@@ -1185,55 +1399,91 @@ func (s *Sampler) sampleOnce(ctx context.Context, intervalMs uint32, includeChil
 			RunningBackgroundTasks: runningTasks,
 			WatchStreamCount:       poolStats.WatchStreamCount,
 		},
-		Harnesses:               harnesses,
-		Processes:               processes,
-		PooledSavedProcessCount: pooledSavedCount,
-		Truncated:               truncated,
+		Harnesses:                 harnesses,
+		Processes:                 processes,
+		PooledSavedProcessCount:   pooledSavedCount,
+		Truncated:                 truncated,
+		HarnessesTruncated:        harnessesTruncated,
+		ProcessesTruncated:        processesTruncated,
+		TotalExternalHarnessCount: totalExternalHarnessCount,
 	}
 }
 
-func (s *Sampler) computeAndRecordCPU(sample osProcSample, now time.Time, logicalCores uint32) (float64, bool) {
+func computeAndRecordCPUInMap(
+	history map[cpuBaselineKey]cpuBaselineSample,
+	sample osProcSample,
+	fallbackNow time.Time,
+	logicalCores uint32,
+) (float64, bool) {
+	if !sample.CPUTimeValid {
+		return 0, false
+	}
+	sampleTime := sample.SampledAt
+	if sampleTime.IsZero() {
+		sampleTime = fallbackNow
+	}
 	key := cpuBaselineKey{
 		pid:             sample.PID,
 		startTimeMarker: sample.StartTimeMarker,
 	}
-	prev, ok := s.cpuHistory[key]
+	prev, ok := history[key]
 	if !ok {
-		s.cpuHistory[key] = cpuBaselineSample{
+		history[key] = cpuBaselineSample{
 			cpuSeconds: sample.CPUTimeSeconds,
-			sampledAt:  now,
+			sampledAt:  sampleTime,
 		}
 		return 0, false
 	}
-	dt := now.Sub(prev.sampledAt).Seconds()
+	dtDur := sampleTime.Sub(prev.sampledAt)
+	dt := dtDur.Seconds()
 	if dt < minCPUSampleDeltaSeconds {
 		// 时间间隔过短（< 200ms 或并发同毫秒采样）：保留原有基线时间戳不覆写，
 		// 复用上一帧已就绪的 CPU%（若尚未就绪则继续保持 false），防止短间隔抖动与假归零。
 		return prev.lastCPUPercent, prev.hasReady
 	}
+	// 基线已超过最大有效窗口（如暂停或关闭窗口超过 30 秒后重开）：重新建立基线并返回未就绪，
+	// 防止输出跨越数分钟的陈旧平均 CPU%（P1-06/P1-11）。
+	if dtDur > maxCPUBaselineAge {
+		history[key] = cpuBaselineSample{
+			cpuSeconds: sample.CPUTimeSeconds,
+			sampledAt:  sampleTime,
+		}
+		return 0, false
+	}
 	deltaCPU := sample.CPUTimeSeconds - prev.cpuSeconds
 	if deltaCPU < 0 {
-		s.cpuHistory[key] = cpuBaselineSample{
+		history[key] = cpuBaselineSample{
 			cpuSeconds: sample.CPUTimeSeconds,
-			sampledAt:  now,
+			sampledAt:  sampleTime,
 		}
 		return 0, false
 	}
 	pct := computeCPUPercent(deltaCPU, dt, logicalCores)
-	s.cpuHistory[key] = cpuBaselineSample{
+	history[key] = cpuBaselineSample{
 		cpuSeconds:     sample.CPUTimeSeconds,
-		sampledAt:      now,
+		sampledAt:      sampleTime,
 		lastCPUPercent: pct,
 		hasReady:       true,
 	}
 	return pct, true
 }
 
-func (s *Sampler) pruneCPUHistory(live map[int]sampledPIDMetrics) {
-	for k := range s.cpuHistory {
-		m, ok := live[k.pid]
-		if !ok || m.sample.StartTimeMarker != k.startTimeMarker {
-			delete(s.cpuHistory, k)
+func pruneStaleCPUHistory(
+	history map[cpuBaselineKey]cpuBaselineSample,
+	live map[int]osProcSample,
+	now time.Time,
+	fullCoverage bool,
+) {
+	for k, entry := range history {
+		if now.Sub(entry.sampledAt) > maxCPUBaselineAge {
+			delete(history, k)
+			continue
+		}
+		if fullCoverage {
+			m, ok := live[k.pid]
+			if !ok || m.StartTimeMarker != k.startTimeMarker {
+				delete(history, k)
+			}
 		}
 	}
 }
@@ -1242,14 +1492,15 @@ func (s *Sampler) pruneCPUHistory(live map[int]sampledPIDMetrics) {
 //   - 仅当 rootPGID > 0 && rootPGID != daemonPID && rootPGID != daemonPGID 时，才允许按 PGID 枚举整组进程；
 //   - 若子进程与 Daemon 同组（例如未设置 Setsid 的 GrpcSupervisor 插件或 stdioMCPClient），
 //     强制仅按 PPID 递归归集其子孙进程，严禁扫入 Daemon 或同组无关兄弟进程；
-//   - 在 Windows 下同时合并 [supervisor.ProcessSupervisor.GroupProcessIDs] 返回的 Job Object 成员。
+//   - 在 Windows 下同时合并 [supervisor.ProcessSupervisor.GroupProcessIDsWithStatus] 返回的 Job Object 成员，
+//     并在 Job 截断时向上游反馈 partial = true。
 func (s *Sampler) collectSafeTreePIDs(
 	rootPID int,
 	rootPGID int,
 	daemonPID int,
 	daemonPGID int,
 	frame *osFrameCache,
-) []int {
+) (pids []int, partial bool) {
 	seen := map[int]struct{}{rootPID: {}}
 	out := []int{rootPID}
 	addPID := func(pid int) {
@@ -1264,7 +1515,10 @@ func (s *Sampler) collectSafeTreePIDs(
 	}
 
 	if s.supervisor != nil {
-		if jobPIDs, ok := s.supervisor.GroupProcessIDs(rootPID, rootPGID); ok {
+		if jobPIDs, ok, jobTruncated := s.supervisor.GroupProcessIDsWithStatus(rootPID, rootPGID); ok {
+			if jobTruncated {
+				partial = true
+			}
 			for _, pid := range jobPIDs {
 				addPID(pid)
 			}
@@ -1280,7 +1534,7 @@ func (s *Sampler) collectSafeTreePIDs(
 	for _, pid := range s.inspector.DescendantPIDsByPPID(rootPID, frame) {
 		addPID(pid)
 	}
-	return out
+	return out, partial
 }
 
 func buildSessionBinding(act contracts.ActiveSessionRuntimeInfo) *corev1.HarnessSessionBinding {
@@ -1353,6 +1607,53 @@ func sanitizeMonitorPathText(raw string) string {
 	}
 	cleaned, _ := redact.SanitizeTextWithOptions(trimmed, redact.Options{MaskHomeDir: true})
 	return cleaned
+}
+
+func harnessRetentionRank(lc corev1.HarnessRuntimeLifecycle) int {
+	switch lc {
+	case corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_ACTIVE:
+		return 0
+	case corev1.HarnessRuntimeLifecycle_HARNESS_RUNTIME_LIFECYCLE_DRAINING:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func sortHarnessesByRetentionPriority(list []*corev1.HarnessRuntimeInstance) {
+	sort.Slice(list, func(i, j int) bool {
+		ri, rj := harnessRetentionRank(list[i].Lifecycle), harnessRetentionRank(list[j].Lifecycle)
+		if ri != rj {
+			return ri < rj
+		}
+		if len(list[i].Sessions) != len(list[j].Sessions) {
+			return len(list[i].Sessions) > len(list[j].Sessions)
+		}
+		if list[i].CpuPercent != list[j].CpuPercent {
+			return list[i].CpuPercent > list[j].CpuPercent
+		}
+		if list[i].RssBytes != list[j].RssBytes {
+			return list[i].RssBytes > list[j].RssBytes
+		}
+		return list[i].InstanceId < list[j].InstanceId
+	})
+}
+
+func sortProcessesByRetentionPriority(list []*corev1.ManagedProcessMetrics) {
+	sort.Slice(list, func(i, j int) bool {
+		iDaemon := list[i].Category == corev1.ManagedProcessCategory_MANAGED_PROCESS_CATEGORY_DAEMON
+		jDaemon := list[j].Category == corev1.ManagedProcessCategory_MANAGED_PROCESS_CATEGORY_DAEMON
+		if iDaemon != jDaemon {
+			return iDaemon
+		}
+		if list[i].CpuPercent != list[j].CpuPercent {
+			return list[i].CpuPercent > list[j].CpuPercent
+		}
+		if list[i].RssBytes != list[j].RssBytes {
+			return list[i].RssBytes > list[j].RssBytes
+		}
+		return list[i].Pid < list[j].Pid
+	})
 }
 
 func sortHarnesses(list []*corev1.HarnessRuntimeInstance) {

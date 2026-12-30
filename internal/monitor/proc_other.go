@@ -33,7 +33,7 @@ func (f *fallbackProcessInspector) DaemonPGID() int {
 	return os.Getpid()
 }
 
-func (f *fallbackProcessInspector) SamplePID(_ int, _ *osFrameCache) (osProcSample, bool) {
+func (f *fallbackProcessInspector) SamplePID(_ int, _ *osFrameCache, _ bool) (osProcSample, bool) {
 	return osProcSample{}, false
 }
 

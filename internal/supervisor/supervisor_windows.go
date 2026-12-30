@@ -39,14 +39,15 @@ func (j *windowsJobHandle) Close() error {
 }
 
 // processIDs 查询绑定到当前 Windows Job Object 的全部存活成员进程 PID 列表（design/0101）。
-func (j *windowsJobHandle) processIDs() ([]int, bool) {
+// 若成员持续增长导致达到重试或容量上限仍返回 ERROR_MORE_DATA，truncated 为 true 提示调用方标记部分采样。
+func (j *windowsJobHandle) processIDs() (pids []int, ok bool, truncated bool) {
 	if j == nil {
-		return nil, false
+		return nil, false, false
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.handle == 0 {
-		return nil, false
+		return nil, false, false
 	}
 
 	// Win32 JOBOBJECT_BASIC_PROCESS_ID_LIST 头部为两个 uint32（共 8 字节），其后紧跟 ULONG_PTR 数组。
@@ -61,8 +62,9 @@ func (j *windowsJobHandle) processIDs() ([]int, bool) {
 		NumberOfProcessIdsInList  uint32
 	}
 
+	const maxCapacity = 4096
 	capacity := 64
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < 3; attempt++ {
 		buf := make([]uintptr, headerElems+capacity)
 		byteLen := uint32(len(buf) * ptrSize)
 		var retLen uint32
@@ -74,10 +76,10 @@ func (j *windowsJobHandle) processIDs() ([]int, bool) {
 			&retLen,
 		)
 		hdr := (*jobBasicPIDListHeader)(unsafe.Pointer(&buf[0]))
-		if err == windows.ERROR_MORE_DATA && attempt == 0 {
-			needed := int(hdr.NumberOfAssignedProcesses) + 16
-			if needed > 4096 {
-				needed = 4096
+		if err == windows.ERROR_MORE_DATA && attempt < 2 {
+			needed := int(hdr.NumberOfAssignedProcesses) + 32
+			if needed > maxCapacity {
+				needed = maxCapacity
 			}
 			if needed > capacity {
 				capacity = needed
@@ -85,8 +87,9 @@ func (j *windowsJobHandle) processIDs() ([]int, bool) {
 			}
 		}
 		if err != nil && err != windows.ERROR_MORE_DATA {
-			return nil, false
+			return nil, false, false
 		}
+		isTruncated := err == windows.ERROR_MORE_DATA || hdr.NumberOfAssignedProcesses > hdr.NumberOfProcessIdsInList
 		count := int(hdr.NumberOfProcessIdsInList)
 		if count < 0 {
 			count = 0
@@ -94,22 +97,28 @@ func (j *windowsJobHandle) processIDs() ([]int, bool) {
 		if maxElems := len(buf) - headerElems; count > maxElems {
 			count = maxElems
 		}
-		pids := make([]int, 0, count)
+		out := make([]int, 0, count)
 		for i := 0; i < count; i++ {
 			if memberPID := int(buf[headerElems+i]); memberPID > 0 {
-				pids = append(pids, memberPID)
+				out = append(out, memberPID)
 			}
 		}
-		return pids, true
+		return out, true, isTruncated
 	}
-	return nil, false
+	return nil, false, false
 }
 
 // GroupProcessIDs 查询 Windows 下与受管进程 pid 绑定到同一 Job Object 的全部成员进程 PID 列表（design/0101）。
 // 若 s 为 nil、目标 pid 未受监管或未关联有效 Job Object，则返回 (nil, false)。
-func (s *ProcessSupervisor) GroupProcessIDs(pid, _ int) ([]int, bool) {
+func (s *ProcessSupervisor) GroupProcessIDs(pid, pgid int) ([]int, bool) {
+	pids, ok, _ := s.GroupProcessIDsWithStatus(pid, pgid)
+	return pids, ok
+}
+
+// GroupProcessIDsWithStatus 查询 Windows Job Object 成员并额外回报是否因容量/并发增长触发截断（P1-08）。
+func (s *ProcessSupervisor) GroupProcessIDsWithStatus(pid, _ int) ([]int, bool, bool) {
 	if s == nil || pid <= 0 {
-		return nil, false
+		return nil, false, false
 	}
 	s.mu.Lock()
 	mp, ok := s.procs[pid]
@@ -119,7 +128,7 @@ func (s *ProcessSupervisor) GroupProcessIDs(pid, _ int) ([]int, bool) {
 	}
 	s.mu.Unlock()
 	if jh == nil {
-		return nil, false
+		return nil, false, false
 	}
 	return jh.processIDs()
 }
@@ -146,6 +155,12 @@ func isProcessGroupAlive(pgid int) bool {
 	if pgid <= 0 {
 		return false
 	}
+	// 优先以 SYNCHRONIZE 零超时等待检查准确存活态，避免 STILL_ACTIVE(259) 退出码歧义（P1-12）。
+	if h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pgid)); err == nil {
+		defer windows.CloseHandle(h)
+		ev, wErr := windows.WaitForSingleObject(h, 0)
+		return wErr == nil && ev == uint32(windows.WAIT_TIMEOUT)
+	}
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pgid))
 	if err != nil {
 		return false
@@ -170,6 +185,46 @@ func killProcessGroup(pgid int, _ time.Duration) error {
 	return windows.TerminateProcess(h, 1)
 }
 
+func readProcessStartMarkerFromHandle(h windows.Handle) string {
+	var creation, exit, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", creation.HighDateTime, creation.LowDateTime)
+}
+
+func verifyProcessIdentity(pid, _ int, expectedMarker string) bool {
+	if pid <= 0 || expectedMarker == "" {
+		return false
+	}
+	cur := readProcessStartMarker(pid)
+	return cur != "" && cur == expectedMarker
+}
+
+// killVerifiedProcessGroup 在单一进程句柄上先核验 GetProcessTimes 创建时间标记再调用 TerminateProcess，
+// 彻底消除“先核验、后重新按裸 PID 打开强杀”的 TOCTOU 竞态误杀风险（P0-01）。
+func killVerifiedProcessGroup(pid, pgid int, expectedMarker string, _ time.Duration) error {
+	targetPID := pid
+	if targetPID <= 0 {
+		targetPID = pgid
+	}
+	if targetPID <= 0 {
+		return nil
+	}
+	if expectedMarker == "" {
+		return killProcessGroup(targetPID, 0)
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE, false, uint32(targetPID))
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(h)
+	if cur := readProcessStartMarkerFromHandle(h); cur == "" || cur != expectedMarker {
+		return nil
+	}
+	return windows.TerminateProcess(h, 1)
+}
+
 func readProcessStartMarker(pid int) string {
 	if pid <= 0 {
 		return ""
@@ -179,11 +234,7 @@ func readProcessStartMarker(pid int) string {
 		return ""
 	}
 	defer windows.CloseHandle(h)
-	var creation, exit, kernel, user windows.Filetime
-	if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%d:%d", creation.HighDateTime, creation.LowDateTime)
+	return readProcessStartMarkerFromHandle(h)
 }
 
 // attachProcessToJob 创建配置了 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 标志的 Windows Job Object 并将 pid 绑入其中，

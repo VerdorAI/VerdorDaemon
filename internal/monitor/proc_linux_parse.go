@@ -13,18 +13,41 @@ import (
 // ==============================
 
 const (
-	linuxAuxvATClkTck      = 17  // Linux ELF auxv AT_CLKTCK
+	linuxAuxvATClkTck         = 17  // Linux ELF auxv AT_CLKTCK
 	linuxDefaultClkTck uint64 = 100 // 常规 Linux 内核 USER_HZ 兜底值
+)
+
+type linuxChildrenReadStatus int
+
+const (
+	linuxChildrenUnavailable linuxChildrenReadStatus = iota
+	linuxChildrenPartial
+	linuxChildrenComplete
 )
 
 type linuxProcStatInfo struct {
 	Comm            string
+	State           byte // proc(5) 第 3 列进程状态（R/S/D/Z/T/X 等）
 	PPID            int
 	PGID            int
 	CPUTimeSeconds  float64
 	ThreadCount     int32
+	StartTimeTicks  uint64 // 第 22 列原始 ticks，配合 /proc/stat btime 换算真实 StartedUnixMs
 	StartTimeMarker string
 	RSSBytes        uint64
+}
+
+// isDeadOrZombie 判断解析出的 Linux 进程状态是否属于已死亡或无存活工作线程的僵尸进程（Q-08）。
+func (s linuxProcStatInfo) isDeadOrZombie() bool {
+	switch s.State {
+	case 'X', 'x':
+		return true
+	case 'Z':
+		// 兼容极少数多线程主线程先退出而工作线程仍活跃的场景：仅当线程数 <= 1 时视为僵尸。
+		return s.ThreadCount <= 1
+	default:
+		return false
+	}
 }
 
 // parseLinuxProcStat 解析 `/proc/<pid>/stat` 单行文本。
@@ -42,9 +65,10 @@ func parseLinuxProcStat(raw string, clkTck uint64, pageSize int) (linuxProcStatI
 
 	fields := strings.Fields(raw[rparen+1:])
 	// fields[0] 对应 proc(5) 第 3 列 state；第 24 列 rss 位于 fields[21]。
-	if len(fields) < 22 {
+	if len(fields) < 22 || len(fields[0]) == 0 {
 		return linuxProcStatInfo{}, false
 	}
+	state := fields[0][0]
 	ppid, err1 := strconv.Atoi(fields[1])
 	pgrp, err2 := strconv.Atoi(fields[2])
 	utime, err3 := strconv.ParseUint(fields[11], 10, 64)
@@ -69,13 +93,105 @@ func parseLinuxProcStat(raw string, clkTck uint64, pageSize int) (linuxProcStatI
 
 	return linuxProcStatInfo{
 		Comm:            comm,
+		State:           state,
 		PPID:            ppid,
 		PGID:            pgrp,
 		CPUTimeSeconds:  float64(utime+stime) / float64(clkTck),
 		ThreadCount:     int32(numThreads),
+		StartTimeTicks:  startTime,
 		StartTimeMarker: strconv.FormatUint(startTime, 10),
 		RSSBytes:        rssBytes,
 	}, true
+}
+
+// computeLinuxStartedUnixMs 结合 `/proc/stat` 的 `btime`（秒）与进程 `starttime`（ticks）计算真实启动毫秒时间戳（Q-07）。
+func computeLinuxStartedUnixMs(bootTimeSec int64, startTicks uint64, clkTck uint64) int64 {
+	if bootTimeSec <= 0 || clkTck == 0 {
+		return 0
+	}
+	secs := startTicks / clkTck
+	remTicks := startTicks % clkTck
+	ms := (bootTimeSec + int64(secs)) * 1000
+	ms += int64((remTicks * 1000) / clkTck)
+	return ms
+}
+
+// parseLinuxBootTimeSec 解析 `/proc/stat` 中的 `btime <unix_sec>` 行。
+func parseLinuxBootTimeSec(raw string) int64 {
+	for _, line := range strings.Split(raw, "\n") {
+		if !strings.HasPrefix(line, "btime ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return 0
+		}
+		sec, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || sec <= 0 {
+			return 0
+		}
+		return sec
+	}
+	return 0
+}
+
+// parseLinuxCPUListCount 解析 `/sys/devices/system/cpu/online`（如 `"0-15"` 或 `"0-3,8-11"`）的在线逻辑核心总数（Q-05）。
+func parseLinuxCPUListCount(raw string) uint32 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	var total uint32
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if dash := strings.IndexByte(part, '-'); dash >= 0 {
+			lo, err1 := strconv.Atoi(strings.TrimSpace(part[:dash]))
+			hi, err2 := strconv.Atoi(strings.TrimSpace(part[dash+1:]))
+			if err1 != nil || err2 != nil || lo < 0 || hi < lo {
+				return 0
+			}
+			total += uint32(hi - lo + 1)
+		} else {
+			idx, err := strconv.Atoi(part)
+			if err != nil || idx < 0 {
+				return 0
+			}
+			total++
+		}
+	}
+	return total
+}
+
+// parseLinuxCgroupV2Path 从 `/proc/self/cgroup` 提取 cgroup v2 统一层级相对路径（形如 `0::/docker/...`）。
+func parseLinuxCgroupV2Path(raw string) (string, bool) {
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "0::") {
+			continue
+		}
+		rel := strings.TrimSpace(strings.TrimPrefix(line, "0::"))
+		if rel == "" {
+			return "/", true
+		}
+		return rel, true
+	}
+	return "", false
+}
+
+// parseLinuxCgroupMemoryMax 解析 cgroup v2 `memory.max`（数字字节数或 `"max"` 无限制）。
+func parseLinuxCgroupMemoryMax(raw string) uint64 {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "max" {
+		return 0
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || v == 0 {
+		return 0
+	}
+	return v
 }
 
 // parseLinuxProcStatmRSS 解析 `/proc/<pid>/statm` 第 2 列（常驻页数）并乘以页大小返回字节数。
@@ -157,21 +273,23 @@ func parseLinuxChildrenPIDs(raw string) []int {
 }
 
 // collectLinuxChildrenTreeFromRoot 从 `<procRoot>/<pid>/task/*/children` 遍历一个进程全部线程
-// （主线程与全部 worker 线程）衍生的子孙进程树（P0-2 修复）。
-// 当 rootPID 无法读取任何 `<tid>/children`（例如内核未启用 CONFIG_PROC_CHILDREN）时返回 ok=false，
-// 交由调用方回退至全表 `/proc/<pid>/stat` PPID 扫描。
-func collectLinuxChildrenTreeFromRoot(procRoot string, rootPID int) ([]int, bool) {
+// 衍生的子孙进程树，并精确区分 complete / partial / unavailable 三态（Q-09）：
+// 当任一线程或深层节点的 children 读取失败时返回 partial，调用方将合并全表 PPID 映射避免静默漏采。
+func collectLinuxChildrenTreeFromRoot(procRoot string, rootPID int) ([]int, linuxChildrenReadStatus) {
 	if rootPID <= 0 {
-		return nil, false
+		return nil, linuxChildrenUnavailable
 	}
-	readAllTaskChildren := func(pid int) ([]int, bool) {
+	readAllTaskChildren := func(pid int) ([]int, linuxChildrenReadStatus) {
 		taskDir := filepath.Join(procRoot, strconv.Itoa(pid), "task")
 		entries, err := os.ReadDir(taskDir)
 		if err != nil || len(entries) == 0 {
-			return nil, false
+			return nil, linuxChildrenUnavailable
 		}
-		var kids []int
-		readAny := false
+		var (
+			kids       []int
+			readOK     int
+			readFailed int
+		)
 		for _, entry := range entries {
 			if !entry.IsDir() {
 				continue
@@ -182,20 +300,28 @@ func collectLinuxChildrenTreeFromRoot(procRoot string, rootPID int) ([]int, bool
 			}
 			raw, rErr := os.ReadFile(filepath.Join(taskDir, tid, "children"))
 			if rErr != nil {
+				readFailed++
 				continue
 			}
-			readAny = true
+			readOK++
 			if parsed := parseLinuxChildrenPIDs(string(raw)); len(parsed) > 0 {
 				kids = append(kids, parsed...)
 			}
 		}
-		return kids, readAny
+		if readOK == 0 {
+			return nil, linuxChildrenUnavailable
+		}
+		if readFailed > 0 {
+			return kids, linuxChildrenPartial
+		}
+		return kids, linuxChildrenComplete
 	}
 
-	firstKids, ok := readAllTaskChildren(rootPID)
-	if !ok {
-		return nil, false
+	firstKids, rootStatus := readAllTaskChildren(rootPID)
+	if rootStatus == linuxChildrenUnavailable {
+		return nil, linuxChildrenUnavailable
 	}
+	overallStatus := rootStatus
 
 	visited := map[int]struct{}{rootPID: {}}
 	queue := firstKids
@@ -213,9 +339,13 @@ func collectLinuxChildrenTreeFromRoot(procRoot string, rootPID int) ([]int, bool
 		visited[cur] = struct{}{}
 		out = append(out, cur)
 
-		if kids, kOK := readAllTaskChildren(cur); kOK && len(kids) > 0 {
+		kids, kStatus := readAllTaskChildren(cur)
+		if kStatus != linuxChildrenComplete {
+			overallStatus = linuxChildrenPartial
+		}
+		if len(kids) > 0 {
 			queue = append(queue, kids...)
 		}
 	}
-	return out, true
+	return out, overallStatus
 }

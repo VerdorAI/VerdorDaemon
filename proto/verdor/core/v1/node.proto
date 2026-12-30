@@ -27,6 +27,9 @@ service NodeService {
   // WatchRuntimeMonitor 按客户端请求的采样周期持续推送只读运行时快照；客户端断开即刻停止采集（design/0101）。
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   rpc WatchRuntimeMonitor(WatchRuntimeMonitorRequest) returns (stream RuntimeMonitorSnapshot);
+  // SampleLocalClientProcesses 仅允许本机 UDS/Named Pipe 调用，严格限定在内核核验的调用方进程树内，
+  // 返回与宿主机任务管理器/活动监视器一致的原生内存与整机归一化 CPU% 只读采样（design/0101）。
+  rpc SampleLocalClientProcesses(SampleLocalClientProcessesRequest) returns (SampleLocalClientProcessesResponse);
 }
 
 enum DaemonInstallKind {
@@ -351,6 +354,12 @@ message HostResourceSummary {
   double verdor_total_cpu_percent = 5;
   uint64 verdor_total_rss_bytes = 6;
   bool cpu_sample_ready = 7;
+  // 容器/cgroup 内存上限字节数（非容器或无硬限制时为 0）。
+  uint64 memory_limit_bytes = 8;
+  // 宿主机主要内存统计口径："private_working_set" | "phys_footprint" | "rss"。
+  string memory_metric_kind = 9;
+  // 本帧是否存在部分进程树截断、降级或权限受限导致的不完整采集。
+  bool sample_partial = 10;
 }
 
 message GoroutineCategoryCount {
@@ -422,6 +431,10 @@ message HarnessRuntimeInstance {
   repeated HarnessSessionBinding sessions = 19;
   // true 时标识 design/0092 Purpose="ephemeral" 平台辅助专桶。
   bool is_ephemeral_platform_pool = 20;
+  // 该智能体实例（及其子树）是否已形成有效 CPU 差分基线；未就绪时前端显示占位符而非假 0.0%。
+  bool cpu_sample_ready = 21;
+  // 存活但未能读取到 OS 资源指标时为 true。
+  bool metrics_unavailable = 22;
 }
 
 message ManagedProcessMetrics {
@@ -440,6 +453,12 @@ message ManagedProcessMetrics {
   uint32 descendant_process_count = 13;
   int64 started_unix_ms = 14;
   string state_label = 15;
+  // 该进程（及其子树）是否已形成有效 CPU 差分基线。
+  bool cpu_sample_ready = 16;
+  // 防 PID 复用的平台唯一启动代际标记（用于前端按进程代际隔离历史曲线）。
+  string start_time_marker = 17;
+  // 内存等资源采集失败时为 true，前端展示占位符而非假 0 B。
+  bool metrics_unavailable = 18;
 }
 
 message RuntimeMonitorSnapshot {
@@ -451,4 +470,35 @@ message RuntimeMonitorSnapshot {
   repeated ManagedProcessMetrics processes = 6;
   uint32 pooled_saved_process_count = 7;
   bool truncated = 8;
+  // 独立标识智能体实例列表是否发生有界裁剪。
+  bool harnesses_truncated = 9;
+  // 独立标识受管进程列表是否发生有界裁剪。
+  bool processes_truncated = 10;
+  // 裁剪前的真实存活外部智能体进程总数。
+  uint32 total_external_harness_count = 11;
+}
+
+message SampleLocalClientProcessesRequest {
+  // 待采样的本机客户端进程 PID 列表（单次最多 64 个，服务端严格限定在调用方进程树内）。
+  repeated int32 pids = 1;
+}
+
+message LocalClientProcessSample {
+  int32 pid = 1;
+  double cpu_percent = 2;
+  uint64 memory_bytes = 3;
+  bool cpu_sample_ready = 4;
+  string start_time_marker = 5;
+  int64 started_unix_ms = 6;
+  // 本进程实际命中的内存统计口径："private_working_set" | "phys_footprint" | "rss"。
+  string memory_metric_kind = 7;
+  bool memory_available = 8;
+}
+
+message SampleLocalClientProcessesResponse {
+  int64 sampled_unix_ms = 1;
+  string os = 2;
+  uint32 logical_cpu_cores = 3;
+  string memory_metric_kind = 4;
+  repeated LocalClientProcessSample samples = 5;
 }

@@ -24,12 +24,21 @@
 //   - PGID 隔离护栏：仅当受管根进程满足 `pgid > 0 && pgid != daemonPID && pgid != daemonPGID` 时，
 //     才按进程组聚合整组子孙进程；与 Daemon 共享 PGID 的外部插件（GrpcSupervisor）与外部 stdio MCP
 //     子进程强制改按 PPID 递归归集，配合每帧全局 `seenPID` 集合彻底杜绝跨实体重复累加；
-//   - macOS（darwin）：经 `unix.SysctlUint64("hw.tbfrequency")` 与 `SYS_PROC_INFO(PROC_PIDTASKALLINFO)`、
-//     `kern.proc.pgrp` 纯 Go 零 CGO 采集，绝不调用需要 CGO 的 `mach_timebase_info`；
-//   - Linux（linux）：解析 `/proc/self/auxv` 的 `AT_CLKTCK` 与 `/proc/<pid>/stat`（先以 `LastIndexByte(')')`
-//     定位进程名尾括号再切分字段），子进程优先递归读取 `/proc/<pid>/task/<pid>/children`；
-//   - Windows（windows）：经 `golang.org/x/sys/windows` 与 [supervisor.ProcessSupervisor.GroupProcessIDs]
-//     结合单次 `CreateToolhelp32Snapshot` 完成 Job Object 与非 Job 子树采样。
+//   - 统一整机 CPU% 归一化口径：所有平台均按 `deltaCPU / (deltaWall * logicalCores) * 100` 计算并钳位至 `[0, 100]`，
+//     与 Windows 任务管理器及 Electron `app.getAppMetrics()` 保持同一整机逻辑核心时间占比基准，避免跨源混加产生 N 倍错位；
+//   - 零 STW Go 运行时采样：通过 Go 标准库 `runtime/metrics.Read` 读取堆/栈/GC 周期与停顿直方图，替代会触发 STW 的 `runtime.ReadMemStats`；
+//   - macOS（darwin）：经 `unix.SysctlUint64("hw.tbfrequency")`、`SYS_PROC_INFO(PROC_PIDTASKALLINFO)` 与
+//     `SYS_PROC_INFO(PROC_INFO_CALL_PIDRUSAGE=9, RUSAGE_INFO_V4)` 采集与活动监视器一致的 `ri_phys_footprint`（回退 RSS），
+//     并单帧一次 `kern.proc.all` 构建 PPID/PGID 双索引且过滤 `SZOMB` 僵尸；
+//   - Linux（linux）：解析 `/proc/self/auxv` 的 `AT_CLKTCK`、`/proc/stat` `btime`（计算 `StartedUnixMs`）、
+//     `/sys/devices/system/cpu/online`、cgroup v2 `memory.max` 与 `/proc/<pid>/stat`（过滤 `Z`/`X` 僵尸），
+//     子进程遍历 `/proc/<pid>/task/*/children` 并在部分失败时自动合并回退全表 PPID；
+//   - Windows（windows）：经 `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)` 跨越 >64 核 Processor Groups，
+//     优先采集 `PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize`（回退 `NtQueryInformationProcess(ProcessVmCounters)` 的
+//     `VM_COUNTERS_EX2.PrivateWorkingSetSize` 及 `WorkingSetSize`）对齐任务管理器专用工作集，辅以 `GetProcessHandleCount`、
+//     [supervisor.ProcessSupervisor.GroupProcessIDsWithStatus] 与带 `CreationTime` 防 PID 复用校验的 `CreateToolhelp32Snapshot`；
+//   - 本机客户端进程树只读采样（`SampleLocalClientProcesses`）：严格限定 `OriginLocalUDS` 与内核核验对端进程树内，
+//     为桌面端 Electron 与原生助手提供与宿主机完全一致的原生内存与归一化 CPU% 指标。
 //
 // # 并发与安全边界
 //
