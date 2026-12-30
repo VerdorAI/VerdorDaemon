@@ -41,7 +41,8 @@ func IsMCPProxyToolName(rawToolName string) bool {
 //
 // 处理顺序严格固定：
 //  1. 检测并穿透 `call_mcp_tool` / `use_mcp_tool` / `mcp_call` / `use_tool` 代理壳；
-//  2. 剥离 `mcp__verdor-core__`、`verdor-core/`、`verdor-core:`、`verdor-core.` 与 ACP 前导执行动词；
+//  2. 剥离 `mcp__verdor-core__`、`mcp_verdor-core_`（Antigravity Eager 单下划线形态）、
+//     `verdor-core/`、`verdor-core:`、`verdor-core.` 与 ACP 前导执行动词；
 //  3. 查表归类为 `VERDOR_NATIVE` / `VERDOR_PLUGIN` / `EXTERNAL_MCP` / `HARNESS_BUILTIN`。
 func Unwrap(rawToolName, rawInputJSON string) UnwrappedTool {
 	name := strings.TrimSpace(rawToolName)
@@ -158,7 +159,8 @@ func Unwrap(rawToolName, rawInputJSON string) UnwrappedTool {
 // 规范化规则（design/0093 §工作方式.4）：
 //   - 空串、`"null"`、`"{}"` 统一归约为同一空对象摘要；
 //   - 使用 `json.Decoder` + `UseNumber()` 保留大整数精度（防 `float64` 丢精度）；
-//   - 递归按字典序稳定排序对象键，并剔除值为 `null` 的可选对象键。
+//   - 递归按字典序稳定排序对象键，剔除值为 `null` 的可选对象键，并忽略根对象中
+//     外部引擎注入的 UI 摘要元字段（如 Antigravity Eager MCP 工具自动追加的 `toolSummary`）。
 func CanonicalArgsHash(rawJSON string) string {
 	trimmed := strings.TrimSpace(rawJSON)
 	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
@@ -175,7 +177,7 @@ func CanonicalArgsHash(rawJSON string) string {
 		return emptyObjectHash
 	}
 	var buf bytes.Buffer
-	writeCanonicalValue(&buf, val)
+	writeCanonicalValue(&buf, val, 0)
 	if buf.String() == "{}" {
 		return emptyObjectHash
 	}
@@ -262,6 +264,11 @@ func peelTransportPrefix(rawName, proxyServer string) (cleaned string, fromVerdo
 		}
 	}
 
+	// 处理 Antigravity Eager MCP 单下划线前缀 `mcp_verdor-core_<rest>` / `mcp_verdor-core_<hex>_<rest>` / `mcp_verdor-core-<suffix>_<rest>`
+	if tail, ok := peelSingleUnderscoreVerdorCorePrefix(s, lower); ok {
+		return strings.TrimSpace(tail), true, ""
+	}
+
 	// 处理 Codex `verdor-core/<tool>`、冒号 `verdor-core:<tool>`、点号 `verdor-core.<tool>` 或双下划线 `verdor-core__<tool>`
 	for _, sep := range []string{"__", "/", ":", "."} {
 		if idx := strings.Index(s, sep); idx > 0 && idx+len(sep) < len(s) {
@@ -278,6 +285,55 @@ func peelTransportPrefix(rawName, proxyServer string) (cleaned string, fromVerdo
 	}
 
 	return strings.TrimSpace(s), fromVerdorCore, externalServer
+}
+
+func isHexToken(s string) bool {
+	if len(s) < 6 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func peelSingleUnderscoreVerdorCorePrefix(raw, lower string) (string, bool) {
+	const prefix = "mcp_verdor-core"
+	if !strings.HasPrefix(lower, prefix) || len(raw) <= len(prefix)+1 {
+		return "", false
+	}
+	after := raw[len(prefix):]
+	var rest string
+	switch after[0] {
+	case '_':
+		rest = strings.TrimPrefix(after[1:], "_")
+	case '-':
+		sep := strings.IndexByte(after[1:], '_')
+		if sep <= 0 || sep+2 >= len(after) {
+			return "", false
+		}
+		rest = strings.TrimPrefix(after[sep+2:], "_")
+	default:
+		return "", false
+	}
+	if rest == "" {
+		return "", false
+	}
+	// 兼容带实例十六进制哈希后缀的形式（如 `mcp_verdor-core_6b1df96e_verdor_read_skill`）
+	if !IsKnownBuiltin(rest) &&
+		!strings.HasPrefix(strings.ToLower(rest), "plugin__") &&
+		!strings.HasPrefix(strings.ToLower(rest), "mcp__") {
+		if sep := strings.IndexByte(rest, '_'); sep > 0 && sep+1 < len(rest) && isHexToken(rest[:sep]) {
+			candidate := strings.TrimPrefix(rest[sep+1:], "_")
+			if candidate != "" {
+				return candidate, true
+			}
+		}
+	}
+	return rest, true
 }
 
 func parsePluginQualifiedName(name string) (pluginID, toolName string, ok bool) {
@@ -349,7 +405,7 @@ func extractProxyPayload(inputJSON string) (toolName, serverName, argsJSON strin
 	return toolName, serverName, argsJSON
 }
 
-func writeCanonicalValue(buf *bytes.Buffer, v any) {
+func writeCanonicalValue(buf *bytes.Buffer, v any, depth int) {
 	switch tv := v.(type) {
 	case nil:
 		buf.WriteString("null")
@@ -379,13 +435,18 @@ func writeCanonicalValue(buf *bytes.Buffer, v any) {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
-			writeCanonicalValue(buf, elem)
+			writeCanonicalValue(buf, elem, depth+1)
 		}
 		buf.WriteByte(']')
 	case map[string]any:
 		keys := make([]string, 0, len(tv))
 		for k, mv := range tv {
 			if mv == nil {
+				continue
+			}
+			// 忽略外部引擎（如 Antigravity Eager MCP 工具）注入顶层入参的 UI 摘要元字段，
+			// 避免与 mcpbridge 实收参数计算 L1 归并哈希时产生假失配。
+			if depth == 0 && k == "toolSummary" {
 				continue
 			}
 			keys = append(keys, k)
@@ -399,7 +460,7 @@ func writeCanonicalValue(buf *bytes.Buffer, v any) {
 			kb, _ := json.Marshal(k)
 			buf.Write(kb)
 			buf.WriteByte(':')
-			writeCanonicalValue(buf, tv[k])
+			writeCanonicalValue(buf, tv[k], depth+1)
 		}
 		buf.WriteByte('}')
 	default:

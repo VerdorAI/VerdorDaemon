@@ -244,6 +244,70 @@ func TestHibernateGuardBlocksWhileNativeToolInFlightAndPurifyPrefersCanonicalNam
 	}
 }
 
+func TestCorrelatorConcurrentEagerSingleUnderscoreSkillsWithToolSummary(t *testing.T) {
+	c := newNativeToolCorrelator()
+
+	// 并发两路 Antigravity Eager 单下划线 verdor_read_skill（Harness 带 toolSummary，mcpbridge 不带 toolSummary）
+	u1 := nativetool.Unwrap("mcp_verdor-core_verdor_read_skill", `{"name":"go-doc","toolSummary":"Read go-doc skill"}`)
+	u2 := nativetool.Unwrap("mcp_verdor-core_verdor_read_skill", `{"name":"git-commit","toolSummary":"Read git-commit skill"}`)
+	if u1.Origin != corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE || u1.CanonicalName != "verdor_read_skill" {
+		t.Fatalf("unexpected unwrap u1: %+v", u1)
+	}
+	if u2.Origin != corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE || u2.CanonicalName != "verdor_read_skill" {
+		t.Fatalf("unexpected unwrap u2: %+v", u2)
+	}
+	_, _ = c.OnHarnessToolStarted("tc_skill_1", "tc_skill_1", "", "", u1, false)
+	_, _ = c.OnHarnessToolStarted("tc_skill_2", "tc_skill_2", "", "", u2, false)
+
+	// 乱序先完成第二个技能，验证 L1 精确绑定而非被 toolSummary 击穿或串绑
+	slot2, _, emit2 := c.OnNativeEvent(contracts.NativeToolEvent{
+		Kind:          contracts.NativeToolEventCompleted,
+		ExecutionID:   "nt_skill_2",
+		CanonicalName: "verdor_read_skill",
+		RawArgsJSON:   `{"name":"git-commit"}`,
+		Meta: &corev1.ToolInvocationMeta{
+			Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+			CanonicalName: "verdor_read_skill",
+			ServerId:      "verdor",
+			NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SKILL,
+			NativeAction:  "read",
+			Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+			Detail: &corev1.ToolInvocationMeta_Skill{
+				Skill: &corev1.SkillToolDetail{Action: "read", SkillName: "git-commit", ContentBytes: 4096},
+			},
+		},
+	})
+	if slot2 == nil || slot2.toolCallID != "tc_skill_2" || !emit2 {
+		t.Fatalf("expected L1 bind to tc_skill_2, got slot=%+v emit=%v", slot2, emit2)
+	}
+	slot1, _, emit1 := c.OnNativeEvent(contracts.NativeToolEvent{
+		Kind:          contracts.NativeToolEventCompleted,
+		ExecutionID:   "nt_skill_1",
+		CanonicalName: "verdor_read_skill",
+		RawArgsJSON:   `{"name":"go-doc"}`,
+		Meta: &corev1.ToolInvocationMeta{
+			Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+			CanonicalName: "verdor_read_skill",
+			ServerId:      "verdor",
+			NativeDomain:  corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SKILL,
+			NativeAction:  "read",
+			Phase:         corev1.NativeToolPhase_NATIVE_TOOL_PHASE_SUCCEEDED,
+			Detail: &corev1.ToolInvocationMeta_Skill{
+				Skill: &corev1.SkillToolDetail{Action: "read", SkillName: "go-doc", ContentBytes: 8192},
+			},
+		},
+	})
+	if slot1 == nil || slot1.toolCallID != "tc_skill_1" || !emit1 {
+		t.Fatalf("expected L1 bind to tc_skill_1, got slot=%+v emit=%v", slot1, emit1)
+	}
+	if got := c.MetaForSlot("tc_skill_1").GetSkill().GetContentBytes(); got != 8192 {
+		t.Fatalf("tc_skill_1 ContentBytes = %d, want 8192", got)
+	}
+	if got := c.MetaForSlot("tc_skill_2").GetSkill().GetContentBytes(); got != 4096 {
+		t.Fatalf("tc_skill_2 ContentBytes = %d, want 4096", got)
+	}
+}
+
 type nativeTestHarness struct {
 	kind   corev1.HarnessKind
 	events chan contracts.CanonicalEvent

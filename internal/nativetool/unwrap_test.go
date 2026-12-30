@@ -167,6 +167,50 @@ func TestUnwrapSixHarnesses(t *testing.T) {
 			wantViaVerdor: true,
 		},
 		{
+			name:          "antigravity eager single-underscore verdor_read_skill",
+			rawTool:       "mcp_verdor-core_verdor_read_skill",
+			rawArgs:       `{"name":"git-commit","toolSummary":"Read git-commit skill"}`,
+			wantOrigin:    corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+			wantCanonical: "verdor_read_skill",
+			wantServer:    "verdor",
+			wantDomain:    corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SKILL,
+			wantAction:    "read",
+			wantViaVerdor: true,
+		},
+		{
+			name:          "antigravity eager single-underscore default_api prefixed with hex hash",
+			rawTool:       "default_api:mcp_verdor-core_6b1df96e_verdor_list_skills",
+			rawArgs:       `{"toolSummary":"List enabled skills"}`,
+			wantOrigin:    corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
+			wantCanonical: "verdor_list_skills",
+			wantServer:    "verdor",
+			wantDomain:    corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SKILL,
+			wantAction:    "list",
+			wantViaVerdor: true,
+		},
+		{
+			name:           "antigravity eager single-underscore verdor plugin",
+			rawTool:        "mcp_verdor-core_plugin__verdor-github__get_issue",
+			rawArgs:        `{"number":42,"toolSummary":"Get GitHub issue"}`,
+			wantOrigin:     corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_PLUGIN,
+			wantCanonical:  "plugin__verdor-github__get_issue",
+			wantServer:     "verdor-github",
+			wantAction:     "get_issue",
+			wantPluginID:   "verdor-github",
+			wantPluginTool: "get_issue",
+			wantViaVerdor:  true,
+		},
+		{
+			name:          "antigravity eager single-underscore managed external mcp",
+			rawTool:       "mcp_verdor-core_mcp__stitch__list_projects",
+			rawArgs:       `{"toolSummary":"List Stitch projects"}`,
+			wantOrigin:    corev1.ToolOrigin_TOOL_ORIGIN_EXTERNAL_MCP,
+			wantCanonical: "mcp__stitch__list_projects",
+			wantServer:    "stitch",
+			wantAction:    "list_projects",
+			wantViaVerdor: true,
+		},
+		{
 			name:          "harness builtin read_file",
 			rawTool:       "read_file",
 			rawArgs:       `{"path":"README.md"}`,
@@ -227,6 +271,14 @@ func TestCanonicalArgsHash(t *testing.T) {
 	h2 := CanonicalArgsHash(`{"a":"hi","b":1}`)
 	if h1 != h2 {
 		t.Fatalf("expected canonical hash match, got %s vs %s", h1, h2)
+	}
+
+	// 忽略引擎注入根对象的 UI 摘要元字段 toolSummary（保证并发 Eager MCP 调用 L1 哈希精确一致）
+	if CanonicalArgsHash(`{"name":"go-doc","toolSummary":"Read go-doc skill"}`) != CanonicalArgsHash(`{"name":"go-doc"}`) {
+		t.Fatal("CanonicalArgsHash must ignore top-level toolSummary injected by external harnesses")
+	}
+	if !IsEmptyArgsJSON(`{"toolSummary":"List skills"}`) {
+		t.Fatal("object containing only top-level toolSummary must normalize to empty args")
 	}
 
 	// 大整数不因 float64 丢精度而碰撞

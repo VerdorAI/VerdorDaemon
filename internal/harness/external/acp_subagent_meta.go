@@ -126,6 +126,9 @@ func normalizeHeuristicToolName(raw string) string {
 	if candidate == "" {
 		return ""
 	}
+	if strings.HasPrefix(candidate, "mcp_verdor-core_") {
+		candidate = strings.TrimLeft(candidate[len("mcp_verdor-core_"):], "_")
+	}
 	if idx := strings.LastIndex(candidate, "__"); idx >= 0 && idx+2 < len(candidate) {
 		candidate = candidate[idx+2:]
 	}

@@ -110,6 +110,40 @@ func TestReconcileExternalApprovalToolCallID(t *testing.T) {
 		}
 	})
 
+	t.Run("matches Antigravity eager single-underscore verdor-core tools ignoring toolSummary", func(t *testing.T) {
+		a := &SessionActor{
+			activeToolCalls: map[string]struct{}{
+				contracts.ToolCallSlotKey("", "call-eager-1"): {},
+				contracts.ToolCallSlotKey("", "call-eager-2"): {},
+			},
+			boundApprovalToolCallIDs: make(map[string]string),
+			acc: turnAccumulator{
+				blocks: []*corev1.ContentBlock{
+					{Block: &corev1.ContentBlock_ToolUse{ToolUse: &corev1.ToolUseContentBlock{
+						ToolCallId: "call-eager-1",
+						ToolName:   "mcp_verdor-core_plugin__docker__restart",
+						InputJson:  `{"id":"web","toolSummary":"Restart web container"}`,
+					}}},
+					{Block: &corev1.ContentBlock_ToolUse{ToolUse: &corev1.ToolUseContentBlock{
+						ToolCallId: "call-eager-2",
+						ToolName:   "mcp_verdor-core_plugin__docker__restart",
+						InputJson:  `{"id":"db","toolSummary":"Restart db container"}`,
+					}}},
+				},
+			},
+		}
+		rec := &contracts.ApprovalRecord{
+			ApprovalID: "apr-eager-db",
+			ToolCallID: "tc_plg_fake",
+			ToolName:   "plugin__docker__restart",
+			InputJSON:  `{"id":"db"}`,
+		}
+		a.reconcileExternalApprovalToolCallID(rec)
+		if rec.ToolCallID != "call-eager-2" {
+			t.Fatalf("rec.ToolCallID = %q, want call-eager-2", rec.ToolCallID)
+		}
+	})
+
 	t.Run("does not steal unrelated active tool call when no name matches", func(t *testing.T) {
 		a := &SessionActor{
 			activeToolCalls: map[string]struct{}{

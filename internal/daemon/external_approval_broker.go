@@ -10,6 +10,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/nativetool"
 )
 
 // ==============================
@@ -363,6 +364,12 @@ func normalizeComparableToolName(name string) string {
 
 func stripToolNamespacePrefix(name string) string {
 	n := normalizeComparableToolName(name)
+	if n == "" {
+		return ""
+	}
+	if u := nativetool.Unwrap(n, "{}"); u.ViaVerdorCoreMCP && u.CanonicalName != "" {
+		n = strings.ToLower(strings.TrimSpace(u.CanonicalName))
+	}
 	// 兼容 default_api:foo / verdor-core:foo / server/foo
 	if idx := strings.LastIndexAny(n, ":/"); idx >= 0 && idx+1 < len(n) {
 		n = n[idx+1:]
@@ -434,28 +441,12 @@ func extractWrappedMCPToolCall(inputJSON string) (toolName, serverName, argsJSON
 }
 
 func jsonPayloadsEquivalent(a, b string) bool {
-	na, okA := canonicalJSONString(a)
-	nb, okB := canonicalJSONString(b)
-	if !okA || !okB {
+	ta := strings.TrimSpace(a)
+	tb := strings.TrimSpace(b)
+	if ta == "" || tb == "" || !json.Valid([]byte(ta)) || !json.Valid([]byte(tb)) {
 		return false
 	}
-	return na == nb
-}
-
-func canonicalJSONString(raw string) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", false
-	}
-	var val any
-	if err := json.Unmarshal([]byte(trimmed), &val); err != nil {
-		return "", false
-	}
-	buf, err := json.Marshal(val)
-	if err != nil {
-		return "", false
-	}
-	return string(buf), true
+	return nativetool.CanonicalArgsHash(ta) == nativetool.CanonicalArgsHash(tb)
 }
 
 // registerAndPublishExternalApproval 统一登记外部工具审批记录并发布跨端通知（有活跃 Actor 走 Actor 串行回溯，否则直接落 Broker + NoticeBus）。

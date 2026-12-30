@@ -142,6 +142,8 @@ export default function verdorBridge(pi) {
     const prefixes = [
       `mcp__${serverName.toLowerCase()}__`,
       "mcp__verdor-core__",
+      `mcp_${serverName.toLowerCase()}_`,
+      "mcp_verdor-core_",
       `${serverName.toLowerCase()}/`,
       "verdor-core/",
       `${serverName.toLowerCase()}:`,
@@ -149,7 +151,8 @@ export default function verdorBridge(pi) {
     ];
     for (const pfx of prefixes) {
       if (lower.startsWith(pfx)) {
-        return { managed: true, shortName: lower.slice(pfx.length) };
+        const rest = lower.slice(pfx.length).replace(/^_+/, "");
+        return { managed: true, shortName: rest };
       }
     }
     if (lower.startsWith("mcp__verdor-core_")) {
