@@ -3,7 +3,6 @@ package github
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -16,7 +15,6 @@ import (
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
-	"github.com/cli/go-gh/v2/pkg/api"
 )
 
 // ==============================
@@ -450,12 +448,12 @@ func isIgnorablePartialGraphQLError(err error) bool {
 	if err == nil {
 		return true
 	}
-	var gqlErr *api.GraphQLError
-	if !errors.As(err, &gqlErr) || len(gqlErr.Errors) == 0 {
+	paths, ok := extractGraphQLErrorPaths(err)
+	if !ok {
 		return false
 	}
-	for _, item := range gqlErr.Errors {
-		if !isOptionalGraphQLErrorPath(item.Path) {
+	for _, pathSegs := range paths {
+		if !isOptionalGraphQLErrorPath(pathSegs) {
 			return false
 		}
 	}

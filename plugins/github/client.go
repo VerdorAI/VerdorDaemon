@@ -3213,3 +3213,17 @@ func (p *Plugin) fetchEntityHovercardGraphQL(ctx context.Context, host *pluginsd
 		OpenViewID:   formatIssueViewID(slug, item.Number),
 	}, true
 }
+
+// extractGraphQLErrorPaths 将 go-gh 的 GraphQLError 边界收敛在 client.go 内，
+// 供同包元数据降级逻辑判断局部字段错误路径而不扩散第三方 pkg/api 依赖（plugins/import_boundary_test.go）。
+func extractGraphQLErrorPaths(err error) ([][]any, bool) {
+	var gqlErr *api.GraphQLError
+	if !errors.As(err, &gqlErr) || len(gqlErr.Errors) == 0 {
+		return nil, false
+	}
+	paths := make([][]any, 0, len(gqlErr.Errors))
+	for _, item := range gqlErr.Errors {
+		paths = append(paths, item.Path)
+	}
+	return paths, true
+}

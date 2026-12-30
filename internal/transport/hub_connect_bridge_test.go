@@ -232,6 +232,7 @@ func TestConnectHTTP1HandlerProcedureCoverageAndValidation(t *testing.T) {
 		"/verdor.core.v1.NodeService/InstallHarness",
 		"/verdor.core.v1.NodeService/StartHarnessAuth",
 		"/verdor.core.v1.NodeService/UpdateDaemon",
+		"/verdor.core.v1.NodeService/WatchRuntimeMonitor",
 		"/verdor.core.v1.NoticeService/WatchNotices",
 		"/verdor.core.v1.SessionService/CreateSessionStream",
 		"/verdor.core.v1.SessionService/GenerateContinuationSummary",
