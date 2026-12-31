@@ -183,8 +183,11 @@ func TestVirtualProjectGitOperationsViaMount(t *testing.T) {
 	}
 
 	stagedStatus, err := mgr.StageWorkspaceFiles(ctx, projDir, []string{"repo-git/README.md"}, false)
-	if err != nil || len(stagedStatus.GetChanges()) == 0 || !stagedStatus.GetChanges()[0].GetStaged() {
+	if err != nil || len(stagedStatus.GetChanges()) == 0 || stagedStatus.GetChanges()[0].GetPath() != "README.md" {
 		t.Fatalf("StageWorkspaceFiles via projDir failed: %v %v", stagedStatus, err)
+	}
+	if porcelain := testGit(t, gitRepo, "", "status", "--porcelain=v1"); !strings.Contains(porcelain, "M  README.md") {
+		t.Fatalf("StageWorkspaceFiles did not update real git index: %q", porcelain)
 	}
 
 	var _ corev1.WorkspaceServiceServer = NewWorkspaceServiceHandler(mgr, nil)

@@ -35,7 +35,7 @@ func TestGetFileDiffVariants(t *testing.T) {
 		limit, adds, deletes, hunks uint32
 	}{
 		{name: "staged", file: "README.md", staged: true, marker: "+# Staged", limit: 1024, adds: 1, deletes: 1, hunks: 1},
-		{name: "unstaged", file: "README.md", marker: "+working edit", limit: 1024, adds: 1, hunks: 1},
+		{name: "unified_worktree", file: "README.md", marker: "+working edit", limit: 1024, adds: 2, deletes: 1, hunks: 1},
 		{name: "untracked", file: "新文件.txt", marker: "+second", limit: 1024, adds: 2, hunks: 1},
 		{name: "binary", file: "bitmap.bin", marker: "Binary files", binary: true, limit: 1024},
 		{name: "deleted", file: "internal/service/auth.go", marker: "-package service", limit: 1024, deletes: 1, hunks: 1},
@@ -87,7 +87,7 @@ func TestGetFileDiffRenameAndConflict(t *testing.T) {
 			t.Fatalf("discard unresolved conflict: %v", err)
 		}
 		status, err := m.StageWorkspaceFiles(ctx, root, []string{"README.md"}, false)
-		if err != nil || len(status.GetChanges()) != 1 || status.GetChanges()[0].GetStatus() != "M." {
+		if err != nil || len(status.GetChanges()) != 1 || status.GetChanges()[0].GetStatus() != "M" {
 			t.Fatalf("stage conflict resolution: %v, %v", status, err)
 		}
 	})
@@ -106,8 +106,14 @@ func TestWorkspaceGitWriteLifecycle(t *testing.T) {
 
 	for _, unstage := range []bool{false, true, false} {
 		status, err := m.StageWorkspaceFiles(ctx, root, nil, unstage)
-		if err != nil || len(status.GetChanges()) != 1 || status.GetChanges()[0].GetStaged() == unstage {
+		if err != nil || len(status.GetChanges()) != 1 {
 			t.Fatalf("unstage=%t: %v, %v", unstage, status, err)
+		}
+		porcelain := testGit(t, root, "", "status", "--porcelain=v1")
+		wantStaged := !unstage
+		gotStaged := strings.HasPrefix(porcelain, "A")
+		if gotStaged != wantStaged {
+			t.Fatalf("unstage=%t: real porcelain=%q", unstage, porcelain)
 		}
 	}
 	if _, _, err := m.CommitWorkspaceChanges(ctx, root, " \n", false); !errors.Is(err, contracts.ErrInvalidArgument) {
@@ -122,18 +128,21 @@ func TestWorkspaceGitWriteLifecycle(t *testing.T) {
 	writeFixture(t, root, "untouched.md", []byte("untracked companion"))
 	writeFixture(t, root, ":(glob)*.md", []byte("literal name"))
 	status, err = m.StageWorkspaceFiles(ctx, root, []string{"--message", ":(glob)*.md"}, false)
-	if err != nil || len(status.GetChanges()) != 3 || status.GetChanges()[2].GetPath() != "untouched.md" ||
-		status.GetChanges()[2].GetStaged() {
+	if err != nil || len(status.GetChanges()) != 3 {
 		t.Fatalf("literal path selection: %v, %v", status, err)
+	}
+	porcelain := testGit(t, root, "", "status", "--porcelain=v1")
+	if !strings.Contains(porcelain, "?? untouched.md") {
+		t.Fatalf("expected untouched.md to remain untracked in real index: %q", porcelain)
 	}
 	writeFixture(t, root, "--message", []byte("unsaved working edit\n"))
 	status, err = m.DiscardWorkspaceFiles(ctx, root, []string{"untouched.md", "--message"})
-	if err != nil || len(status.GetChanges()) != 2 || !status.GetChanges()[0].GetStaged() {
+	if err != nil || len(status.GetChanges()) != 1 || status.GetChanges()[0].GetPath() != ":(glob)*.md" {
 		t.Fatalf("discard worktree changes: %v, %v", status, err)
 	}
 	got, err := os.ReadFile(filepath.Join(root, "--message"))
-	if err != nil || !bytes.Equal(got, []byte("staged edit\n")) {
-		t.Fatalf("restored index contents: %q, %v", got, err)
+	if err != nil || !bytes.Equal(got, []byte("initial fixture\n")) {
+		t.Fatalf("restored HEAD contents: %q, %v", got, err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "untouched.md")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("untracked file survived discard: %v", err)
@@ -211,12 +220,10 @@ func TestGitStatusPopulatesNumstatAndUntrackedCounts(t *testing.T) {
 		byPath[c.GetPath()] = i
 	}
 
+	// 统一 HEAD ↔ Worktree 净统计：原 1 行被替换为 3 行，合并显示为 +3 / -1。
 	readme := status.GetChanges()[byPath["README.md"]]
-	if !readme.GetHasStagedStats() || readme.GetStagedAdditions() != 1 || readme.GetStagedDeletions() != 1 {
-		t.Fatalf("unexpected staged stats for README.md: %+v", readme)
-	}
-	if !readme.GetHasStats() || readme.GetAdditions() != 2 || readme.GetDeletions() != 0 {
-		t.Fatalf("unexpected unstaged stats for README.md: %+v", readme)
+	if !readme.GetHasStats() || readme.GetAdditions() != 3 || readme.GetDeletions() != 1 || readme.GetStaged() {
+		t.Fatalf("unexpected unified stats for README.md: %+v", readme)
 	}
 
 	added := status.GetChanges()[byPath["added_notes.txt"]]

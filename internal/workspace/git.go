@@ -149,7 +149,29 @@ func (m *Manager) computeGitStatus(ctx context.Context, root string) (*corev1.Ge
 		}
 	}
 	if len(resp.Changes) > 0 {
-		m.populateGitChangeStats(ctx, root, relPrefix, resp.Changes)
+		var conflicts, nonConflicts []*corev1.GitFileChange
+		for _, ch := range resp.Changes {
+			if ch == nil {
+				continue
+			}
+			if isUnmergedStatus(ch.GetStatus()) {
+				conflicts = append(conflicts, ch)
+			} else {
+				nonConflicts = append(nonConflicts, ch)
+			}
+		}
+		if unified, ok := computeUnifiedWorktreeChanges(ctx, topLevel, relPrefix, resp.HeadCommit, nonConflicts); ok {
+			if len(conflicts) > 0 {
+				m.populateGitChangeStats(ctx, root, relPrefix, conflicts)
+			}
+			combined := make([]*corev1.GitFileChange, 0, len(conflicts)+len(unified))
+			combined = append(combined, conflicts...)
+			combined = append(combined, unified...)
+			resp.Changes = combined
+			resp.Dirty = len(resp.Changes) > 0
+		} else {
+			m.populateGitChangeStats(ctx, root, relPrefix, resp.Changes)
+		}
 	}
 	// BUG 0114：由 Daemon 权威查询未推送提交列表（@{u}..HEAD），消除客户端从聊天时间线启发式拼凑。
 	if resp.Ahead > 0 {
@@ -618,7 +640,7 @@ func (m *Manager) GetFileDiff(ctx context.Context, workspaceRoot, relativePath s
 	}
 
 	args := []string{"--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U" + strconv.FormatUint(uint64(contextLines), 10)}
-	noIndex := !staged && change.GetStatus() == "??"
+	noIndex := false
 	switch {
 	case staged:
 		args = append(args, "--cached")
@@ -630,12 +652,54 @@ func (m *Manager) GetFileDiff(ctx context.Context, workspaceRoot, relativePath s
 			args = append(args, "--find-renames")
 			paths = append(paths, oldPaths...)
 		}
-	case noIndex:
-		args = append(args, "--no-index")
-		paths = []string{"/dev/null", filepath.Join(root.Name(), filepath.FromSlash(rel))}
 	case isUnmergedStatus(change.GetStatus()):
 		// 普通补丁格式保留工作区冲突标记，也可由 go-gitdiff 解析统计。
 		args = append(args, "--ours")
+	default:
+		// 统一工作区视图（HEAD ↔ Worktree）：自动支持未暂存跨目录重命名与已暂存合并差异，
+		// 全程不触碰用户真实的 `.git/index`。
+		_, topLevel := m.isGitRepoCached(ctx, root.Name())
+		if topLevel == "" {
+			topLevel = root.Name()
+		}
+		relPrefix := computeTopLevelRelPrefix(topLevel, root.Name())
+		headCommit := status.GetHeadCommit()
+		if headCommit == "" {
+			headCommit, _ = readHeadCommit(ctx, topLevel)
+		}
+
+		if change != nil && change.GetOldPath() != "" && strings.HasPrefix(change.GetStatus(), "R") {
+			oldPaths, err := validateGitFiles(root, []string{change.GetOldPath()})
+			if err != nil {
+				return nil, err
+			}
+			patch, err := buildVirtualRenamePatch(
+				ctx,
+				topLevel,
+				headCommit,
+				joinTopLevelRel(relPrefix, oldPaths[0]),
+				joinTopLevelRel(relPrefix, rel),
+				contextLines,
+			)
+			if err != nil {
+				return nil, err
+			}
+			return parsedFileDiff(patch, maxBytes)
+		}
+
+		isNewFile := headCommit == "" ||
+			(change != nil && (change.GetStatus() == "??" || change.GetStatus() == "A")) ||
+			!isPathPresentInHead(ctx, topLevel, headCommit, joinTopLevelRel(relPrefix, rel))
+		if isNewFile {
+			if _, statErr := root.Lstat(rel); errors.Is(statErr, os.ErrNotExist) {
+				return parsedFileDiff("", maxBytes)
+			}
+			noIndex = true
+			args = append(args, "--no-index")
+			paths = []string{"/dev/null", filepath.Join(root.Name(), filepath.FromSlash(rel))}
+		} else {
+			args = append(args, "HEAD")
+		}
 	}
 	args = append(append(args, "--"), paths...)
 	patch, stderr, err := runGit(ctx, root.Name(), args...)
@@ -705,8 +769,10 @@ func (m *Manager) StageWorkspaceFiles(ctx context.Context, workspaceRoot string,
 	return status, nil
 }
 
-// DiscardWorkspaceFiles 恢复指定文件的工作区内容，保留暂存区，移除未跟踪文件。
-// 空 paths 返回 [contracts.ErrInvalidArgument]；执行前校验所有路径及索引归属。
+// DiscardWorkspaceFiles 按统一 HEAD ↔ Worktree 视图丢弃指定文件变更：
+// 对存在于 HEAD 的文件恢复至 HEAD（含同步清理该路径在索引中的残余变更，绝不波及其他文件）；
+// 对重命名文件恢复原路径并移除新路径；对新建/未跟踪文件移除索引记录（若存在）与磁盘文件。
+// 未解决的合并冲突禁止直接丢弃并返回 [contracts.ErrPreconditionFailed]；空 paths 返回 [contracts.ErrInvalidArgument]。
 func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot string, paths []string) (*corev1.GetGitStatusResponse, error) {
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("%w: paths must contain at least one file", contracts.ErrInvalidArgument)
@@ -718,11 +784,15 @@ func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot strin
 		return nil, err
 	}
 	defer root.Close()
-	if ok, _ := isGitRepo(ctx, root.Name()); !ok || ctx.Err() != nil {
+	ok, topLevel := isGitRepo(ctx, root.Name())
+	if !ok || ctx.Err() != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		return nil, newNotGitRepoError(workspaceRoot)
+	}
+	if topLevel == "" {
+		topLevel = root.Name()
 	}
 	files, err := validateGitFiles(root, adjustedPaths)
 	if err != nil {
@@ -736,54 +806,123 @@ func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot strin
 	}
 	tracked := make(map[string]bool)
 	for _, file := range strings.Split(index, "\x00") {
-		tracked[file] = true
+		if file != "" {
+			tracked[file] = true
+		}
 	}
-	// 破坏性丢弃操作必须使用强一致 Git 状态识别未跟踪文件，严禁消费展示层长缓存。
+	// 破坏性丢弃操作必须使用强一致 Git 状态识别冲突、重命名与新建文件，严禁消费展示层长缓存。
 	status, err := m.gitStatusFresh(ctx, root.Name())
 	if err != nil {
 		return nil, err
 	}
-	untracked := make(map[string]bool)
+	changeByPath := make(map[string]*corev1.GitFileChange, len(status.GetChanges()))
 	for _, change := range status.GetChanges() {
-		if change.GetStatus() == "??" {
-			untracked[change.GetPath()] = true
+		if change != nil && change.GetPath() != "" {
+			changeByPath[change.GetPath()] = change
 		}
 	}
 
-	var restore, remove []string
+	relPrefix := computeTopLevelRelPrefix(topLevel, root.Name())
+	headCommit := status.GetHeadCommit()
+	if headCommit == "" {
+		headCommit, _ = readHeadCommit(ctx, topLevel)
+	}
+
+	var (
+		restoreFromHead  []string
+		unstageAndRemove []string
+		notifyPaths      []string
+	)
+	seenRestore := make(map[string]bool)
+	seenRemove := make(map[string]bool)
+	seenNotify := make(map[string]bool)
+	addRestore := func(p string) {
+		if !seenRestore[p] {
+			seenRestore[p] = true
+			restoreFromHead = append(restoreFromHead, p)
+		}
+	}
+	addRemove := func(p string) {
+		if !seenRemove[p] {
+			seenRemove[p] = true
+			unstageAndRemove = append(unstageAndRemove, p)
+		}
+	}
+	addNotify := func(p string) {
+		if !seenNotify[p] {
+			seenNotify[p] = true
+			notifyPaths = append(notifyPaths, p)
+		}
+	}
+
 	for _, file := range files {
-		switch {
-		case tracked[file]:
-			restore = append(restore, file)
-		case untracked[file]:
-			remove = append(remove, file)
-		default:
-			return nil, fmt.Errorf("%w: no tracked or untracked file at %q", contracts.ErrNotFound, file)
+		ch := changeByPath[file]
+		if ch != nil && isUnmergedStatus(ch.GetStatus()) {
+			return nil, contracts.NewCodedError(
+				contracts.ErrPreconditionFailed,
+				contracts.ReasonGitConflict,
+				fmt.Sprintf("cannot discard unresolved conflict %q", file),
+				nil,
+			)
 		}
-	}
-	if len(restore) > 0 {
-		if err := runGitWrite(ctx, root.Name(), []string{"restore", "--worktree"}, restore); err != nil {
-			return nil, err
-		}
-	}
-	for _, file := range remove {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		info, err := root.Lstat(file)
-		if errors.Is(err, os.ErrNotExist) {
+		addNotify(file)
+
+		if ch != nil && ch.GetOldPath() != "" && strings.HasPrefix(ch.GetStatus(), "R") {
+			oldValidated, vErr := validateGitFiles(root, []string{ch.GetOldPath()})
+			if vErr != nil {
+				return nil, vErr
+			}
+			oldFile := oldValidated[0]
+			addNotify(oldFile)
+			if oldFile != file {
+				addRemove(file)
+			}
+			addRestore(oldFile)
 			continue
 		}
-		if err != nil {
-			return nil, workspacePathError(err)
+
+		if isPathPresentInHead(ctx, topLevel, headCommit, joinTopLevelRel(relPrefix, file)) {
+			addRestore(file)
+			continue
 		}
-		if info.IsDir() {
-			return nil, fmt.Errorf("%w: %q became a directory", contracts.ErrPreconditionFailed, file)
+		if tracked[file] || (ch != nil && (ch.GetStatus() == "??" || ch.GetStatus() == "A")) {
+			addRemove(file)
+			continue
 		}
-		if err := root.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, workspacePathError(err)
+		return nil, fmt.Errorf("%w: no tracked or untracked file at %q", contracts.ErrNotFound, file)
+	}
+
+	// 先移除新建或重命名新路径，再从 HEAD 恢复原路径，避免大小写不敏感文件系统（macOS APFS）
+	// 在仅改大小写重命名时误删刚恢复的原文件。
+	if len(unstageAndRemove) > 0 {
+		if err := runGitUnstagePathsIfTracked(ctx, root.Name(), unstageAndRemove); err != nil {
+			return nil, err
+		}
+		for _, file := range unstageAndRemove {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			info, err := root.Lstat(file)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, workspacePathError(err)
+			}
+			if info.IsDir() {
+				return nil, fmt.Errorf("%w: %q became a directory", contracts.ErrPreconditionFailed, file)
+			}
+			if err := root.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, workspacePathError(err)
+			}
 		}
 	}
+	if len(restoreFromHead) > 0 {
+		if err := runGitWrite(ctx, root.Name(), []string{"restore", "--source=HEAD", "--staged", "--worktree"}, restoreFromHead); err != nil {
+			return nil, err
+		}
+	}
+
 	m.gitCache.invalidateStatus(root.Name())
 	nextStatus, err := m.gitStatusFresh(ctx, root.Name())
 	if err != nil {
@@ -791,7 +930,7 @@ func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot strin
 	}
 	m.NotifyDiffChanged(WorkspaceDiffChangeEvent{
 		WorkspaceRoot: root.Name(),
-		ChangedPaths:  files,
+		ChangedPaths:  notifyPaths,
 		GitChanged:    true,
 	})
 	m.notifyLocalMutation(root.Name())

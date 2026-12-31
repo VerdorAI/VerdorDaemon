@@ -46,7 +46,7 @@ func TestGetFileDiffContentsWorkspaceAndStagedAndUnborn(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Unstaged: Index :0: vs Worktree，必须返回 new_sha256
+		// Unified worktree view (!staged): HEAD vs Worktree，必须返回 new_sha256
 		unstaged, err := m.GetFileDiffContents(ctx, &corev1.GetFileDiffContentsRequest{
 			WorkspaceRoot: root,
 			RelativePath:  "README.md",
@@ -55,8 +55,8 @@ func TestGetFileDiffContentsWorkspaceAndStagedAndUnborn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if unstaged.GetOldContent() != "staged content\n" || unstaged.GetNewContent() != "staged content\nworktree line\n" {
-			t.Fatalf("unexpected unstaged contents: old=%q new=%q", unstaged.GetOldContent(), unstaged.GetNewContent())
+		if unstaged.GetOldContent() != "# Demo\n" || unstaged.GetNewContent() != "staged content\nworktree line\n" {
+			t.Fatalf("unexpected unified worktree contents: old=%q new=%q", unstaged.GetOldContent(), unstaged.GetNewContent())
 		}
 		if unstaged.GetNewSha256() == "" || unstaged.GetOldMissing() || unstaged.GetNewMissing() {
 			t.Fatalf("expected non-empty new_sha256 and both present, got sha=%q oldMiss=%v newMiss=%v",

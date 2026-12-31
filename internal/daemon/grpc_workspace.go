@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -398,12 +400,7 @@ func (s *WorkspaceServer) SuggestCommitMessage(ctx context.Context, req *corev1.
 		}, nil
 	}
 
-	var staged []*corev1.GitFileChange
-	for _, ch := range gitStatus.GetChanges() {
-		if ch != nil && ch.GetStaged() {
-			staged = append(staged, ch)
-		}
-	}
+	staged := listRealStagedChanges(ctx, targetRoot, gitStatus)
 	if len(staged) == 0 {
 		if s.commitRunner != nil && prefer != "plugin" {
 			s.commitRunner.RecordActivity(platformai.ActivityRecord{
@@ -723,6 +720,77 @@ func fallbackWorkspaceAlias(root string) string {
 		return ""
 	}
 	return base
+}
+
+// listRealStagedChanges 以只读方式读取真实 `.git/index` 中的已暂存文件列表，
+// 使 SuggestCommitMessage 在 GitStatus 转为统一 HEAD ↔ Worktree 视图后仍严格仅对真实已暂存变更生成提交说明。
+func listRealStagedChanges(
+	ctx context.Context,
+	targetRoot string,
+	fallbackStatus *corev1.GetGitStatusResponse,
+) []*corev1.GitFileChange {
+	cmd := utility.NewHiddenCommandContext(
+		ctx,
+		"git",
+		"-C", targetRoot,
+		"--no-optional-locks",
+		"diff",
+		"--cached",
+		"--no-ext-diff",
+		"--no-textconv",
+		"--no-color",
+		"-M",
+		"--name-status",
+		"-z",
+		"--relative",
+	)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Run(); err != nil {
+		var staged []*corev1.GitFileChange
+		for _, ch := range fallbackStatus.GetChanges() {
+			if ch != nil && ch.GetStaged() {
+				staged = append(staged, ch)
+			}
+		}
+		return staged
+	}
+	records := strings.Split(stdout.String(), "\x00")
+	out := make([]*corev1.GitFileChange, 0, len(records)/2)
+	for i := 0; i < len(records); i++ {
+		code := records[i]
+		if code == "" {
+			continue
+		}
+		if (strings.HasPrefix(code, "R") || strings.HasPrefix(code, "C")) && i+2 < len(records) {
+			oldP := records[i+1]
+			newP := records[i+2]
+			i += 2
+			if newP != "" {
+				out = append(out, &corev1.GitFileChange{
+					Path:    newP,
+					OldPath: oldP,
+					Status:  code[:1],
+					Staged:  true,
+				})
+			}
+			continue
+		}
+		if i+1 >= len(records) {
+			break
+		}
+		p := records[i+1]
+		i++
+		if p != "" {
+			out = append(out, &corev1.GitFileChange{
+				Path:   p,
+				Status: code[:1],
+				Staged: true,
+			})
+		}
+	}
+	return out
 }
 
 func (s *WorkspaceServer) collectStagedCommitMaterial(

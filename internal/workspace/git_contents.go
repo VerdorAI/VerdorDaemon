@@ -257,21 +257,41 @@ func (m *Manager) getWorkspaceFileDiffContents(
 		return resp, nil
 	}
 
-	// 工作树实时态（Index :0: vs Worktree 磁盘文件）：提供 new_sha256 供乐观锁直接编辑
+	// 统一工作区视图（HEAD vs Worktree 磁盘文件）：自动解析未暂存重命名原路径并提供 new_sha256 供乐观锁校验
+	oldRel := rel
+	if rawOld := strings.TrimSpace(req.GetOldRelativePath()); rawOld != "" {
+		oldRel, err = validateCommitDiffPath(rawOld)
+		if err != nil {
+			return nil, err
+		}
+	} else if change != nil && strings.TrimSpace(change.GetOldPath()) != "" {
+		oldRel, err = validateCommitDiffPath(change.GetOldPath())
+		if err != nil {
+			return nil, err
+		}
+	}
+	oldTopRel := joinTopLevelRel(relPrefix, oldRel)
+
 	resp := &corev1.GetFileDiffContentsResponse{
 		OldLabel: "HEAD",
 		NewLabel: "Worktree",
 	}
 
-	stages, err := readGitIndexStages(ctx, topLevel, topRel)
+	headCommit, err := readHeadCommit(ctx, topLevel)
 	if err != nil {
 		return nil, err
 	}
-	oldRes, err := readGitIndexStageBlobBounded(ctx, topLevel, topRel, 0, stages, sideLimit)
-	if err != nil {
-		return nil, err
+
+	var oldRes boundedBlobResult
+	if headCommit == "" {
+		resp.OldMissing = true
+	} else {
+		oldRes, err = readGitTreeBlobBounded(ctx, topLevel, headCommit, oldTopRel, sideLimit)
+		if err != nil {
+			return nil, err
+		}
+		resp.OldMissing = oldRes.missing
 	}
-	resp.OldMissing = oldRes.missing
 
 	newRes, newSha, err := readWorktreeFileBounded(root, rel, sideLimit)
 	if err != nil {
