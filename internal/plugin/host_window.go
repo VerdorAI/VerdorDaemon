@@ -172,6 +172,10 @@ func (h *HostCallbackHub) OpenPluginWindowForAuth(
 	}
 
 	sessionID := strings.TrimSpace(req.GetSessionId())
+	if auth.Scope.IsDraftScope && sessionID != "" {
+		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH,
+			"session_id is forbidden in welcome draft scope")
+	}
 	if bound := strings.TrimSpace(auth.Scope.BoundSessionID); bound != "" {
 		if sessionID != "" && sessionID != bound {
 			return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH,

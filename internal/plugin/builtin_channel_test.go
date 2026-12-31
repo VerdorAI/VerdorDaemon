@@ -52,7 +52,7 @@ func boolStr(v bool) string {
 
 type stubScopeAndProject struct{}
 
-func (s *stubScopeAndProject) ResolveInvocationScope(_ context.Context, workspaceRoot, sessionID string) (InvocationScope, error) {
+func (s *stubScopeAndProject) ResolveInvocationScope(_ context.Context, workspaceRoot, sessionID string, _ []string) (InvocationScope, error) {
 	return InvocationScope{
 		ProjectID:       "proj-" + strings.TrimSpace(sessionID),
 		BoundSessionID:  strings.TrimSpace(sessionID),

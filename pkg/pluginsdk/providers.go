@@ -120,6 +120,13 @@ type ArtifactTypeProvider interface {
 	ExportArtifact(ctx context.Context, host *HostClient, req *pluginv1.ExportArtifactRequest) (*pluginv1.ExportArtifactResponse, error)
 }
 
+// ActivationEvaluator 由在 manifest.json 显式声明 rightSide.activation.dynamicCheck=true 的插件可选实现，
+// 基于宿主透传的脱敏逻辑上下文（不含宿主机物理路径）判定右侧栏页签激活态（design/0102）。
+type ActivationEvaluator interface {
+	// EvaluateActivation 返回当前上下文下该插件页签是否可激活、失活原因与建议缓存窗口。
+	EvaluateActivation(ctx context.Context, host *HostClient, req *pluginv1.EvaluateActivationRequest) (*pluginv1.EvaluateActivationResponse, error)
+}
+
 // ==============================
 // 服务运行配置
 // ==============================
@@ -144,6 +151,7 @@ type ServeConfig struct {
 	ArtifactTypes ArtifactTypeProvider  // [AbilityArtifactType] 能力实现；为 nil 时对应回调返回 Unimplemented
 	DataQueries   DataQueryProvider     // 可选切片数据查询实现；为 nil 时回退检测 Views 是否实现 DataQueryProvider，否则返回 Unimplemented
 	BoardTracker  BoardStatusTracker    // 可选会话级看板状态双向登记实现；为 nil 时回退检测 BoardStatus 是否实现 BoardStatusTracker，否则返回 Unimplemented
+	Activation    ActivationEvaluator   // 可选动态激活态判定实现（design/0102）；为 nil 时回退检测 Views 是否实现 ActivationEvaluator，否则返回 Unimplemented
 
 	OnHandshake func(ctx context.Context, host *HostClient, req *pluginv1.HandshakeRequest) error // 握手建连完成后的可选钩子，返回错误将导致 Handshake 失败
 	Stdout      io.Writer                                                                         // 输出首行握手串的目标写入器，为 nil 时默认使用 os.Stdout

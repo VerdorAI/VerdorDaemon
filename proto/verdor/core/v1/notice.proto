@@ -197,6 +197,7 @@ message PluginUiEffectNotice {
   PluginUiNavigateTarget navigate_target = 11;
   bool refresh_board_status = 12;
   string session_id = 13;
+  bool refresh_activation = 14;
 }
 
 message PluginViewPatchedNotice {

@@ -86,6 +86,12 @@ type PluginWindowServer interface {
 	ReportPluginWindowState(ctx context.Context, req *corev1.ReportPluginWindowStateRequest) (*corev1.ReportPluginWindowStateResponse, error)
 }
 
+// PluginActivationServer 抽象开放插件静态与动态激活态批量评估 RPC（design/0102）。
+type PluginActivationServer interface {
+	// EvaluatePluginActivations 批量评估当前上下文下启用插件的右侧栏激活状态。
+	EvaluatePluginActivations(ctx context.Context, req *corev1.EvaluatePluginActivationsRequest) (*corev1.EvaluatePluginActivationsResponse, error)
+}
+
 // PluginMarketServer 抽象插件多源市场引擎向 [PluginServer] 暴露的 8 个市场 RPC（design/0037）。
 type PluginMarketServer interface {
 	// ListMarketSources 返回已配置的市场源列表及运行态同步摘要。
@@ -529,6 +535,19 @@ func (s *PluginServer) ReportPluginWindowState(ctx context.Context, req *corev1.
 		return ws.ReportPluginWindowState(ctx, req)
 	}
 	return nil, status.Error(codes.Unimplemented, "plugin window state service unavailable")
+}
+
+// EvaluatePluginActivations 批量评估当前上下文下启用插件的右侧栏激活状态（design/0102）。
+func (s *PluginServer) EvaluatePluginActivations(ctx context.Context, req *corev1.EvaluatePluginActivationsRequest) (*corev1.EvaluatePluginActivationsResponse, error) {
+	if as, ok := s.runtime.(PluginActivationServer); ok && as != nil {
+		if req != nil && strings.TrimSpace(req.GetLocale()) == "" {
+			cloned := proto.Clone(req).(*corev1.EvaluatePluginActivationsRequest)
+			cloned.Locale = i18n.LocaleFromContext(ctx)
+			req = cloned
+		}
+		return as.EvaluatePluginActivations(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin activation evaluation service unavailable")
 }
 
 // ==============================

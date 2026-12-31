@@ -24,6 +24,15 @@ type artifactUploadOwnerRecord struct {
 	updatedAt time.Time
 }
 
+// rejectArtifactInDraftScope 在显式携带草稿项目挂载的欢迎态返回 FAILED_PRECONDITION；
+// 无挂载空草稿或未绑定独立产物查看器则由后续 requireArtifact(Read)Scope 返回 SCOPE_MISMATCH 严格拦截。
+func rejectArtifactInDraftScope(auth *PluginSessionAuth) error {
+	if auth != nil && auth.Scope.IsDraftScope && len(auth.Scope.DraftMounts) > 0 {
+		return rejectIfDraftScope(auth)
+	}
+	return nil
+}
+
 // ==============================
 // 导出 host.artifact@v1 全 Unary 作用域回调处理器（design/0071 · spec/0005 §4.3）
 // ==============================
@@ -47,6 +56,9 @@ func (h *HostCallbackHub) ListScopedArtifacts(ctx context.Context, req *pluginv1
 // ListScopedArtifactsForAuth 列举当前授权作用域（ProjectID / BoundSessionID）内的未删除产物摘要列表。
 func (h *HostCallbackHub) ListScopedArtifactsForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ListScopedArtifactsRequest) (*pluginv1.ListScopedArtifactsResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectArtifactInDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostArtifact, "artifact:read") {
@@ -113,6 +125,9 @@ func (h *HostCallbackHub) GetScopedArtifactForAuth(ctx context.Context, auth *Pl
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectArtifactInDraftScope(auth); err != nil {
+		return nil, err
+	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostArtifact, "artifact:read") {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
 			fmt.Sprintf("plugin %q lacks artifact:read permission (host.artifact@v1)", auth.PluginID))
@@ -153,6 +168,9 @@ func (h *HostCallbackHub) GetScopedArtifactVersion(ctx context.Context, req *plu
 // GetScopedArtifactVersionForAuth 核验目标产物归属当前授权作用域后返回指定版本的元数据与文件清单。
 func (h *HostCallbackHub) GetScopedArtifactVersionForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.GetScopedArtifactVersionRequest) (*pluginv1.GetScopedArtifactVersionResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectArtifactInDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostArtifact, "artifact:read") {
@@ -204,6 +222,9 @@ func (h *HostCallbackHub) ReadArtifactBlobChunk(ctx context.Context, req *plugin
 //  2. 请求的 blob_sha256 必须真实隶属于该 artifact_id 的某一版本文件清单，彻底封堵跨产物凭哈希撞库读取。
 func (h *HostCallbackHub) ReadArtifactBlobChunkForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ReadArtifactBlobChunkRequest) (*pluginv1.ReadArtifactBlobChunkResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectArtifactInDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostArtifact, "artifact:read") {
@@ -277,6 +298,9 @@ func (h *HostCallbackHub) UploadPluginArtifactBlobChunk(ctx context.Context, req
 // UploadPluginArtifactBlobChunkForAuth 以全 Unary 幂等分片方式向 CAS 上传大对象字节片（单片 ≤ 1 MiB）。
 func (h *HostCallbackHub) UploadPluginArtifactBlobChunkForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.UploadPluginArtifactBlobChunkRequest) (*pluginv1.UploadPluginArtifactBlobChunkResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectArtifactInDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostArtifact, "artifact:write") {
@@ -357,6 +381,9 @@ func (h *HostCallbackHub) CreatePluginArtifactForAuth(ctx context.Context, auth 
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectArtifactInDraftScope(auth); err != nil {
+		return nil, err
+	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostArtifact, "artifact:write") {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
 			fmt.Sprintf("plugin %q lacks artifact:write permission (host.artifact@v1)", auth.PluginID))
@@ -419,6 +446,9 @@ func (h *HostCallbackHub) UpdatePluginArtifact(ctx context.Context, req *pluginv
 // 拒绝经由本接口绕过审批静默写回，返回 PLUGIN_ERROR_CODE_APPROVAL_REQUIRED 引导走 host.workspace@v1 两阶段审批。
 func (h *HostCallbackHub) UpdatePluginArtifactForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.UpdatePluginArtifactRequest) (*pluginv1.UpdatePluginArtifactResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectArtifactInDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostArtifact, "artifact:write") {
@@ -500,6 +530,9 @@ func (h *HostCallbackHub) ListScopedCommentsForAuth(ctx context.Context, auth *P
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectArtifactInDraftScope(auth); err != nil {
+		return nil, err
+	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostArtifact, "artifact:read") &&
 		!auth.hasAbilityAndPermission(pluginsdk.AbilityHostArtifact, "artifact:comment") {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
@@ -556,6 +589,9 @@ func (h *HostCallbackHub) ReplyScopedCommentForAuth(ctx context.Context, auth *P
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectArtifactInDraftScope(auth); err != nil {
+		return nil, err
+	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostArtifact, "artifact:comment") {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
 			fmt.Sprintf("plugin %q lacks artifact:comment permission (host.artifact@v1)", auth.PluginID))
@@ -607,6 +643,9 @@ func (h *HostCallbackHub) ResolveScopedComment(ctx context.Context, req *pluginv
 // ResolveScopedCommentForAuth 在核验评论线程隶属于当前授权作用域产物后切换其已解决状态。
 func (h *HostCallbackHub) ResolveScopedCommentForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ResolveScopedCommentRequest) (*pluginv1.ResolveScopedCommentResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectArtifactInDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostArtifact, "artifact:comment") {

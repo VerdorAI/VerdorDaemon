@@ -22,6 +22,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin"
 	"github.com/VerdorAI/VerdorDaemon/internal/project"
 	"github.com/VerdorAI/VerdorDaemon/internal/usage"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
 
@@ -48,8 +49,9 @@ func (r *Runtime) buildPluginDomainProviders(
 		artifactsFacade = r.artifactSvc
 	}
 	return plugin.HostDomainProviders{
-		ScopeResolver:    adapter,
-		SessionReader:    adapter,
+		ScopeResolver:      adapter,
+		ActivationResolver: adapter,
+		SessionReader:      adapter,
 		ProjectReader:    adapter,
 		WorkspaceReader:  adapter,
 		GitReader:        adapter,
@@ -150,10 +152,17 @@ type pluginHostAdapter struct {
 // 1. PluginScopeResolver（调用作用域绑定真源）
 // ==============================
 
-// ResolveInvocationScope 实现 [plugin.PluginScopeResolver]，依据会话或工作区根路径解析本次插件调用授权的项目与挂载白名单。
-func (a *pluginHostAdapter) ResolveInvocationScope(ctx context.Context, workspaceRoot, sessionID string) (plugin.InvocationScope, error) {
+// ResolveInvocationScope 实现 [plugin.PluginScopeResolver]，依据会话、欢迎草稿仓库列表或工作区根路径
+// 解析本次插件调用授权的项目与挂载白名单（含欢迎态只读草稿多仓作用域，design/0102）。
+func (a *pluginHostAdapter) ResolveInvocationScope(ctx context.Context, workspaceRoot, sessionID string, repoIDs []string) (plugin.InvocationScope, error) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" && len(repoIDs) > 0 {
+		scope, _ := a.resolveDraftRepoScope(ctx, repoIDs)
+		return scope, nil
+	}
+
 	scope := plugin.InvocationScope{
-		BoundSessionID: strings.TrimSpace(sessionID),
+		BoundSessionID: sid,
 	}
 	if a.runtime.corePool != nil && scope.BoundSessionID != "" {
 		if snap, err := a.runtime.corePool.GetSessionSnapshot(ctx, &corev1.GetSessionSnapshotRequest{
@@ -168,10 +177,17 @@ func (a *pluginHostAdapter) ResolveInvocationScope(ctx context.Context, workspac
 		}
 	}
 	if scope.ProjectID == "" && a.projectMgr != nil && strings.TrimSpace(workspaceRoot) != "" {
-		if pid, mount, _, err := a.projectMgr.ResolveAuthorizedMountPath(ctx, workspaceRoot); err == nil && pid != "" {
-			scope.ProjectID = pid
-			if mount != nil && mount.MountID != "" && !slices.Contains(scope.AllowedMountIDs, mount.MountID) {
-				scope.AllowedMountIDs = append(scope.AllowedMountIDs, mount.MountID)
+		var homeOverride string
+		if a.runtime != nil && a.runtime.deps.Config != nil {
+			homeOverride = a.runtime.deps.Config.Paths().HomeDir
+		}
+		homeDir := utility.ResolveCanonicalHomeDir(homeOverride)
+		if sid != "" || homeDir == "" || !utility.SameWorkspacePath(workspaceRoot, homeDir) {
+			if pid, mount, _, err := a.projectMgr.ResolveAuthorizedMountPath(ctx, workspaceRoot); err == nil && pid != "" {
+				scope.ProjectID = pid
+				if mount != nil && mount.MountID != "" && !slices.Contains(scope.AllowedMountIDs, mount.MountID) {
+					scope.AllowedMountIDs = append(scope.AllowedMountIDs, mount.MountID)
+				}
 			}
 		}
 	}
@@ -185,6 +201,142 @@ func (a *pluginHostAdapter) ResolveInvocationScope(ctx context.Context, workspac
 		}
 	}
 	return scope, nil
+}
+
+// ResolveActivationTargets 实现 [plugin.PluginActivationResolver]，解析静态与动态激活评估所需的权威作用域
+// 及真实物理仓库根列表（虚拟项目取各活跃挂载 ActiveTargetPath；欢迎态仅取已校验 repo_ids 的 OriginRootPath，绝不将 $HOME 当项目根）。
+func (a *pluginHostAdapter) ResolveActivationTargets(
+	ctx context.Context,
+	workspaceRoot, sessionID string,
+	repoIDs []string,
+	isWelcome bool,
+) (plugin.InvocationScope, []plugin.ActivationMountTarget, error) {
+	if isWelcome {
+		if len(repoIDs) == 0 {
+			return plugin.InvocationScope{IsDraftScope: true}, nil, nil
+		}
+		scope, targets := a.resolveDraftRepoScope(ctx, repoIDs)
+		return scope, targets, nil
+	}
+
+	scope, err := a.ResolveInvocationScope(ctx, workspaceRoot, sessionID, nil)
+	if err != nil {
+		return scope, nil, err
+	}
+
+	var targets []plugin.ActivationMountTarget
+	if scope.ProjectID != "" && a.projectMgr != nil {
+		if details, pErr := a.projectMgr.GetProject(ctx, scope.ProjectID); pErr == nil && details != nil {
+			for _, m := range details.Mounts {
+				if m == nil || m.Status == contracts.MountStatusDetached || strings.TrimSpace(m.ActiveTargetPath) == "" {
+					continue
+				}
+				physRoot := filepath.Clean(m.ActiveTargetPath)
+				isGit, hostKind := project.DetectGitRepoHostKind(physRoot)
+				targets = append(targets, plugin.ActivationMountTarget{
+					MountID:      m.MountID,
+					PhysicalRoot: physRoot,
+					IsGitRepo:    isGit,
+					GitHostKind:  hostKind,
+				})
+			}
+		}
+		return scope, targets, nil
+	}
+
+	// 兼容未绑定虚拟项目的存量单工作区会话，但严格排除宿主机 $HOME 无项目自由会话根。
+	ws := strings.TrimSpace(workspaceRoot)
+	if ws == "" && scope.BoundSessionID != "" && a.runtime.corePool != nil {
+		if snap, sErr := a.runtime.corePool.GetSessionSnapshot(ctx, &corev1.GetSessionSnapshotRequest{SessionId: scope.BoundSessionID}); sErr == nil && snap != nil && snap.GetSession() != nil {
+			ws = strings.TrimSpace(snap.GetSession().GetWorkspaceRoot())
+		}
+	}
+	if ws != "" {
+		var homeOverride string
+		if a.runtime != nil && a.runtime.deps.Config != nil {
+			homeOverride = a.runtime.deps.Config.Paths().HomeDir
+		}
+		homeDir := utility.ResolveCanonicalHomeDir(homeOverride)
+		if homeDir == "" || !utility.SameWorkspacePath(ws, homeDir) {
+			physRoot := filepath.Clean(ws)
+			isGit, hostKind := project.DetectGitRepoHostKind(physRoot)
+			targets = append(targets, plugin.ActivationMountTarget{
+				MountID:      "workspace",
+				PhysicalRoot: physRoot,
+				IsGitRepo:    isGit,
+				GitHostKind:  hostKind,
+			})
+		}
+	}
+	return scope, targets, nil
+}
+
+const maxDraftScopeRepoIDs = 64
+
+func (a *pluginHostAdapter) resolveDraftRepoScope(ctx context.Context, rawRepoIDs []string) (plugin.InvocationScope, []plugin.ActivationMountTarget) {
+	scope := plugin.InvocationScope{
+		IsDraftScope: true,
+	}
+	if a.runtime == nil || a.runtime.deps.Store == nil || len(rawRepoIDs) == 0 {
+		return scope, nil
+	}
+
+	seen := make(map[string]struct{}, min(len(rawRepoIDs), maxDraftScopeRepoIDs))
+	targets := make([]plugin.ActivationMountTarget, 0, min(len(rawRepoIDs), maxDraftScopeRepoIDs))
+	for _, rawID := range rawRepoIDs {
+		repoID := strings.TrimSpace(rawID)
+		if repoID == "" {
+			continue
+		}
+		if _, dup := seen[repoID]; dup {
+			continue
+		}
+		seen[repoID] = struct{}{}
+		if len(seen) > maxDraftScopeRepoIDs {
+			break
+		}
+		repo, err := a.runtime.deps.Store.GetRegisteredRepo(ctx, repoID)
+		if err != nil || repo == nil || strings.TrimSpace(repo.OriginRootPath) == "" {
+			continue
+		}
+		mountID := "draft:" + repo.RepoID
+		alias := strings.TrimSpace(repo.DisplayName)
+		if alias == "" {
+			alias = filepath.Base(repo.OriginRootPath)
+		}
+		physRoot := filepath.Clean(repo.OriginRootPath)
+		var (
+			branch   string
+			isGit    bool
+			hostKind string
+		)
+		if repo.GitMeta != nil {
+			branch = strings.TrimSpace(repo.GitMeta.CurrentBranch)
+			isGit = repo.GitMeta.IsGitRepo
+			hostKind = strings.ToLower(strings.TrimSpace(repo.GitMeta.HostKind))
+			if hostKind == "none" {
+				hostKind = ""
+			}
+		} else {
+			isGit, hostKind = project.DetectGitRepoHostKind(physRoot)
+		}
+		scope.AllowedMountIDs = append(scope.AllowedMountIDs, mountID)
+		scope.DraftMounts = append(scope.DraftMounts, &pluginv1.PluginProjectMount{
+			MountId:      mountID,
+			MountAlias:   alias,
+			Status:       contracts.MountStatusActive,
+			IsWorktree:   false,
+			ActiveBranch: branch,
+			SortOrder:    uint32(len(scope.DraftMounts)),
+		})
+		targets = append(targets, plugin.ActivationMountTarget{
+			MountID:      mountID,
+			PhysicalRoot: physRoot,
+			IsGitRepo:    isGit,
+			GitHostKind:  hostKind,
+		})
+	}
+	return scope, targets
 }
 
 // ==============================
@@ -482,6 +634,23 @@ func (a *pluginHostAdapter) GetProjectTopology(ctx context.Context, projectID st
 // ==============================
 
 func (a *pluginHostAdapter) resolveMountTarget(ctx context.Context, projectID, mountID string) (targetPath, mountAlias string, isWorktree bool, err error) {
+	// 欢迎态多项目只读草稿作用域（mountID == "draft:<repo_id>"）：从已登记项目库解析真实物理根，
+	// 挂载 ID 白名单归属已由 HostCallbackHub.resolveMountID 先行校验（design/0102）。
+	if projectID == "" && strings.HasPrefix(mountID, "draft:") {
+		repoID := strings.TrimSpace(strings.TrimPrefix(mountID, "draft:"))
+		if repoID == "" || a.runtime == nil || a.runtime.deps.Store == nil {
+			return "", "", false, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_NOT_FOUND, "draft mount repo not found"))
+		}
+		repo, rErr := a.runtime.deps.Store.GetRegisteredRepo(ctx, repoID)
+		if rErr != nil || repo == nil || strings.TrimSpace(repo.OriginRootPath) == "" {
+			return "", "", false, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_NOT_FOUND, "draft mount repo not found"))
+		}
+		alias := strings.TrimSpace(repo.DisplayName)
+		if alias == "" {
+			alias = filepath.Base(repo.OriginRootPath)
+		}
+		return filepath.Clean(repo.OriginRootPath), alias, false, nil
+	}
 	if a.projectMgr == nil {
 		return "", "", false, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "project manager unavailable"))
 	}

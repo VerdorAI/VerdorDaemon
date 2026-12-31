@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -519,12 +521,15 @@ func watchPaths(root *os.Root, relativeDirs []string, includeGitDir bool) (map[s
 		}
 	}
 	truncated := false
+	validUserDirs := 0
+	var firstSkippedErr error
 	for _, input := range relativeDirs {
 		rel, err := workspacePath(input, true)
 		if err != nil {
 			return nil, false, false, err
 		}
 		if _, exists := dirs[rel]; exists {
+			validUserDirs++
 			continue
 		}
 		if len(dirs) == maxWatchedDirs {
@@ -532,9 +537,25 @@ func watchPaths(root *os.Root, relativeDirs []string, includeGitDir bool) (map[s
 			continue
 		}
 		if err := validateWatchDirectory(root, rel); err != nil {
+			// 非根子目录遇软链、无权或瞬时消失时局部跳过，绝不连坐中断整棵根（如 $HOME）监听（design/0102）。
+			if rel != "." && isSkippableSubdirWatchError(err) {
+				slog.Debug("workspace watch skipped non-root subdirectory",
+					"root", root.Name(),
+					"rel", rel,
+					"error", err,
+				)
+				if firstSkippedErr == nil {
+					firstSkippedErr = err
+				}
+				continue
+			}
 			return nil, false, false, err
 		}
 		dirs[rel] = false
+		validUserDirs++
+	}
+	if len(relativeDirs) > 0 && validUserDirs == 0 && firstSkippedErr != nil {
+		return nil, false, false, firstSkippedErr
 	}
 	return dirs, hasGitMeta, truncated, nil
 }
@@ -752,6 +773,20 @@ func validateWatchDirectory(root *os.Root, rel string) error {
 	return nil
 }
 
+// isSkippableSubdirWatchError 报告非根子目录监听遇到的错误是否属于可局部跳过的软链、权限或消失异常（design/0102）。
+func isSkippableSubdirWatchError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, contracts.ErrNotFound) ||
+		errors.Is(err, syscall.EACCES) ||
+		errors.Is(err, syscall.EPERM) ||
+		errors.Is(err, syscall.ENOENT) ||
+		errors.Is(err, syscall.ELOOP)
+}
+
 func updateWatchPaths(root *os.Root, current *workspaceWatch, paths map[string]bool) error {
 	active := make(map[string]bool)
 	for _, rel := range current.watcher.WatchList() {
@@ -766,10 +801,29 @@ func updateWatchPaths(root *os.Root, current *workspaceWatch, paths map[string]b
 			continue
 		}
 		if err := validateWatchDirectory(root, rel); err != nil {
+			if rel != "." && isSkippableSubdirWatchError(err) {
+				slog.Debug("workspace watch update skipped non-root subdirectory",
+					"root", root.Name(),
+					"rel", rel,
+					"error", err,
+				)
+				delete(paths, rel)
+				continue
+			}
 			return err
 		}
 		if err := current.watcher.Add(rel); err != nil {
-			return workspacePathError(err)
+			wErr := workspacePathError(err)
+			if rel != "." && isSkippableSubdirWatchError(wErr) {
+				slog.Debug("workspace watch add skipped non-root subdirectory",
+					"root", root.Name(),
+					"rel", rel,
+					"error", wErr,
+				)
+				delete(paths, rel)
+				continue
+			}
+			return wErr
 		}
 	}
 	return nil

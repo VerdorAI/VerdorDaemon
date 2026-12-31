@@ -117,6 +117,9 @@ func (h *HostCallbackHub) ProposeWorkspaceEditForAuth(ctx context.Context, auth 
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectIfDraftScope(auth); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, "propose workspace edit request is required")
 	}
@@ -264,6 +267,9 @@ func (h *HostCallbackHub) ApplyApprovedWorkspaceEditForAuth(ctx context.Context,
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectIfDraftScope(auth); err != nil {
+		return nil, err
+	}
 	if req == nil || strings.TrimSpace(req.GetProposalId()) == "" || strings.TrimSpace(req.GetApprovalId()) == "" {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, "proposal_id and approval_id are required")
 	}
@@ -347,6 +353,9 @@ func (h *HostCallbackHub) RequestGitOperation(ctx context.Context, req *pluginv1
 // 强制精确路径集、HEAD 一致性校验与宿主独立审批确认（无 approval_id 时创建审批单并返回 APPROVAL_REQUIRED）。
 func (h *HostCallbackHub) RequestGitOperationForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.RequestGitOperationRequest) (*pluginv1.RequestGitOperationResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectIfDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if req == nil {

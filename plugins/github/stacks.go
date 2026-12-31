@@ -226,7 +226,7 @@ func (p *Plugin) queryRepoStacksWithSearch(
 	sessionID string,
 	rawQuery string,
 ) (any, error) {
-	parsed := parseGitHubSearchQuery(rawQuery)
+	parsed := parseGitHubSearchQueryForSession(rawQuery, sessionID, false)
 	accountLogin := p.resolveAuthenticatedLogin(ctx, host)
 	if parsed.UsesMe && accountLogin == "" {
 		accountLogin = p.resolveAuthenticatedLoginForMe(ctx, host)

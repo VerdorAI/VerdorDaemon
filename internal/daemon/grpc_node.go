@@ -11,6 +11,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -58,6 +59,7 @@ type NodeServerConfig struct {
 	DaemonID             string                                                  // 守护进程永久节点标识
 	DaemonEpoch          string                                                  // 当前守护进程启动纪元标识
 	Hostname             string                                                  // 宿主机名称；为空时尝试通过 os.Hostname 与配置回退解析
+	HomeDir              string                                                  // 可选宿主机用户主目录覆写（为空时经 utility.ResolveCanonicalHomeDir 解析，design/0102）
 	DaemonVersion        string                                                  // 守护进程版本号；为空时回退为 "0.1.0-dev"
 	Ephemeral            bool                                                    // 标识当前是否运行在 Electron 临时边车模式（--ephemeral）
 	Capabilities         []string                                                // 自定义能力标识列表；为空时使用 [DefaultDaemonCapabilities] 副本
@@ -83,6 +85,7 @@ type NodeServer struct {
 	daemonID             string
 	daemonEpoch          string
 	hostname             string
+	homeDir              string
 	daemonVersion        string
 	ephemeral            bool
 	capabilities         []string
@@ -125,6 +128,7 @@ func NewNodeServer(cfg NodeServerConfig) *NodeServer {
 		daemonID:             cfg.DaemonID,
 		daemonEpoch:          cfg.DaemonEpoch,
 		hostname:             hostname,
+		homeDir:              strings.TrimSpace(cfg.HomeDir),
 		daemonVersion:        ver,
 		ephemeral:            cfg.Ephemeral,
 		capabilities:         caps,
@@ -178,6 +182,7 @@ func (s *NodeServer) Handshake(ctx context.Context, _ *corev1.HandshakeRequest) 
 		RemoteUpdateAllowed: remoteUpdateAllowed,
 		ActiveTurnCount:     s.activeTurnCount(),
 		RunningTaskCount:    s.runningTaskCount(),
+		HomeDir:             utility.ResolveCanonicalHomeDir(s.homeDir),
 	}, nil
 }
 

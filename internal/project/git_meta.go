@@ -352,6 +352,23 @@ func DetectGitRemoteIdentity(rootDir string) (remoteHost, remoteSlug string) {
 	return parseGitRemoteHostAndSlug(remoteURL)
 }
 
+// DetectGitRepoHostKind 以零子进程开销探测本地目录是否为 Git 仓库并识别托管平台标识
+//（`"github"` / `"gitlab"` / `"gitea"` / `"bitbucket"` / `"local"`；非 Git 仓库返回 `false, ""`，design/0102）。
+func DetectGitRepoHostKind(rootDir string) (isGitRepo bool, hostKind string) {
+	gitDir, commonDir, ok := resolveLocalGitDirsRaw(rootDir)
+	if !ok {
+		return false, ""
+	}
+	remoteURL := readGitPrimaryRemoteURL(commonDir)
+	if remoteURL == "" && commonDir != gitDir {
+		remoteURL = readGitPrimaryRemoteURL(gitDir)
+	}
+	if host, _, _, _ := parseGitRemoteURL(remoteURL); host != "" {
+		return true, host
+	}
+	return true, "local"
+}
+
 func resolveLocalGitDirsRaw(rootDir string) (gitDir, commonDir string, ok bool) {
 	dotGit := filepath.Join(strings.TrimSpace(rootDir), ".git")
 	info, err := os.Lstat(dotGit)

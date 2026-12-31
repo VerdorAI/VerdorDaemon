@@ -17,6 +17,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -49,6 +50,7 @@ type ManagerConfig struct {
 	NetworkProxy      *netproxy.Manager             // 可选统一网络代理管理器，用于新派生 PTY/命令按作用域注入代理环境变量
 	NoticePublisher   NoticePublisher               // 任务状态变更通知发布器；为 nil 时不发布全局通知
 	DaemonEpoch       string                        // 当前守护进程启动纪元标识，写入订阅心跳帧与持久化任务记录中
+	HomeDir           string                        // 可选宿主机用户主目录覆写，供无项目态用户终端默认工作目录解析（design/0102）
 	HeartbeatInterval time.Duration                 // 流订阅心跳发送间隔；小于等于 0 时回退为 25 秒
 	RingBufferBytes   int                           // 单个任务输出环形缓冲区容量；小于等于 0 时采用 [DefaultRingBufferBytes]，否则钳位在最小与最大值之间
 }
@@ -89,10 +91,11 @@ type StartSessionPtySpec struct {
 type BackgroundManager struct {
 	corev1.UnimplementedBackgroundServiceServer
 
-	supervisor        *supervisor.ProcessSupervisor // 进程组追踪与级联查杀器
-	workspace         contracts.WorkspaceManager    // 工作区根目录合法性校验器
+	supervisor        *supervisor.ProcessSupervisor    // 进程组追踪与级联查杀器
+	workspace         contracts.WorkspaceManager       // 工作区根目录合法性校验器
 	proxyMgr          atomic.Pointer[netproxy.Manager] // 可选守护进程统一网络代理管理器（nil-safe）
-	heartbeatInterval time.Duration                 // 订阅流心跳周期
+	homeDir           string                           // 可选宿主机用户主目录覆写（design/0102）
+	heartbeatInterval time.Duration                    // 订阅流心跳周期
 	ringBufferBytes   int                           // 单任务字节环形缓冲区容量
 
 	nextSubID atomic.Uint64 // 递增分配订阅者 ID 的原子计数器
@@ -136,6 +139,7 @@ func NewBackgroundManager(cfg ManagerConfig) *BackgroundManager {
 		workspace:         cfg.Workspace,
 		noticePublisher:   cfg.NoticePublisher,
 		daemonEpoch:       cfg.DaemonEpoch,
+		homeDir:           strings.TrimSpace(cfg.HomeDir),
 		heartbeatInterval: hb,
 		ringBufferBytes:   ringBytes,
 		promoteDelay:      defaultPromoteDelay,
@@ -284,7 +288,7 @@ func (m *BackgroundManager) CreateUserTerminal(ctx context.Context, req *corev1.
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
 
-	wsRoot := req.GetWorkspaceRoot()
+	wsRoot := strings.TrimSpace(req.GetWorkspaceRoot())
 	if wsRoot != "" && m.workspace != nil {
 		resolved, err := m.workspace.ValidateRoot(ctx, wsRoot)
 		if err != nil {
@@ -292,7 +296,11 @@ func (m *BackgroundManager) CreateUserTerminal(ctx context.Context, req *corev1.
 		}
 		wsRoot = resolved
 	} else if wsRoot == "" {
-		wsRoot, _ = os.Getwd()
+		if home := utility.ResolveCanonicalHomeDir(m.homeDir); home != "" {
+			wsRoot = home
+		} else {
+			wsRoot, _ = os.Getwd()
+		}
 	}
 
 	shellPath := req.GetShell()

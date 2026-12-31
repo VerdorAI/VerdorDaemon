@@ -35,8 +35,11 @@ type GrpcSupervisorConfig struct {
 // GrpcSupervisor 通过本地 UDS 或回环 TCP 按需监管外部 go-grpc-plugins 子进程，
 // 负责握手协议协商、空闲子进程回收以及 60 秒内连续 3 次崩溃熔断保护。
 type GrpcSupervisor struct {
-	cfg      GrpcSupervisorConfig // 监督器运行时配置
-	callback *HostCallbackHub     // 宿主能力反向代理中心，用于签发/吊销子进程回调令牌
+	cfg             GrpcSupervisorConfig // 监督器运行时配置
+	callback        *HostCallbackHub     // 宿主能力反向代理中心，用于签发/吊销子进程回调令牌
+	lifecycleCtx    context.Context      // 绑定监督器生命周期的根上下文（仅 Close 取消，与单次调用短超时解耦，design/0102）
+	lifecycleCancel context.CancelFunc   // 关闭监督器时取消所有在途冷启动握手的触发器
+	startWG         sync.WaitGroup       // 追踪后台单飞冷启动握手协程，保障 Close 零泄漏退出
 
 	proxyMu  sync.RWMutex      // 保护动态注入的 proxyMgr
 	proxyMgr *netproxy.Manager // 可选全链路网络代理中枢
@@ -69,12 +72,15 @@ func NewGrpcSupervisor(callback *HostCallbackHub, cfg GrpcSupervisorConfig) *Grp
 		cfg.SocketDir = os.TempDir()
 	}
 
+	lcCtx, lcCancel := context.WithCancel(context.Background())
 	s := &GrpcSupervisor{
-		cfg:        cfg,
-		callback:   callback,
-		proxyMgr:   cfg.NetworkProxy,
-		procs:      make(map[string]*managedGrpcProcess),
-		stopReaper: make(chan struct{}),
+		cfg:             cfg,
+		callback:        callback,
+		lifecycleCtx:    lcCtx,
+		lifecycleCancel: lcCancel,
+		proxyMgr:        cfg.NetworkProxy,
+		procs:           make(map[string]*managedGrpcProcess),
+		stopReaper:      make(chan struct{}),
 	}
 	go s.reapIdleLoop()
 	return s
@@ -130,7 +136,8 @@ func (s *GrpcSupervisor) ResetCircuit(workspaceRoot, pluginID string) {
 }
 
 // EnsureClient 返回指定插件已连接的 [pluginv1.VerdorPluginServiceClient]；
-// 若子进程尚未启动或入口发生变更，则按需拉起并完成握手；若处于熔断状态则直接拒绝启动。
+// 若子进程尚未启动或入口/授权修订号发生变更，则以绑定监督器生命周期的独立单飞协程拉起并完成握手，
+// 调用方短超时（如 1500ms 激活评估）仅退出等待而绝不误杀启动中子进程或计入崩溃熔断（design/0102）。
 func (s *GrpcSupervisor) EnsureClient(
 	ctx context.Context,
 	auth *PluginSessionAuth,
@@ -138,6 +145,15 @@ func (s *GrpcSupervisor) EnsureClient(
 ) (pluginv1.VerdorPluginServiceClient, *pluginv1.HandshakeResponse, error) {
 	if auth == nil || auth.Manifest == nil {
 		return nil, nil, errors.New("grpc plugin auth is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if s.lifecycleCtx.Err() != nil {
+		return nil, nil, errors.New("grpc supervisor closed")
 	}
 	key := procKey(auth.WorkspaceRoot, auth.PluginID)
 
@@ -153,29 +169,63 @@ func (s *GrpcSupervisor) EnsureClient(
 	}
 	s.mu.Unlock()
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	for {
+		p.mu.Lock()
+		if s.lifecycleCtx.Err() != nil {
+			p.mu.Unlock()
+			return nil, nil, errors.New("grpc supervisor closed")
+		}
+		if p.tripped {
+			cause := p.trippedCause
+			p.mu.Unlock()
+			return nil, nil, fmt.Errorf("plugin %q disabled by crash circuit breaker: %s", auth.PluginID, cause)
+		}
 
-	if p.tripped {
-		return nil, nil, fmt.Errorf("plugin %q disabled by crash circuit breaker: %s", auth.PluginID, p.trippedCause)
-	}
-
-	if p.running && p.client != nil && p.entrypoint == entrypoint {
-		revMatch := p.auth != nil && p.auth.Scope.GrantRevision == auth.Scope.GrantRevision
-		if revMatch {
-			if s.callback != nil && p.token != "" {
-				s.callback.UpdateTokenScope(p.token, auth.Scope)
+		if p.running && p.client != nil && p.entrypoint == entrypoint {
+			revMatch := p.auth != nil && p.auth.Scope.GrantRevision == auth.Scope.GrantRevision
+			if revMatch {
+				if s.callback != nil && p.token != "" {
+					s.callback.UpdateTokenScope(p.token, auth.Scope)
+				}
+				p.auth = auth
+				p.lastUsed = time.Now()
+				client, hs := p.client, p.handshake
+				p.mu.Unlock()
+				return client, hs, nil
 			}
-			p.auth = auth
-			p.lastUsed = time.Now()
-			return p.client, p.handshake, nil
+		}
+
+		if p.starting != nil {
+			flight := p.starting
+			sameTarget := flight.entrypoint == entrypoint && flight.grantRev == auth.Scope.GrantRevision
+			if !sameTarget {
+				flight.cancel()
+			}
+			p.mu.Unlock()
+
+			select {
+			case <-flight.done:
+				if sameTarget && flight.err != nil {
+					return nil, nil, flight.err
+				}
+				continue
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+		}
+
+		flight := s.startSingleFlightLocked(p, auth, entrypoint)
+		p.mu.Unlock()
+
+		select {
+		case <-flight.done:
+			if flight.err != nil {
+				return nil, nil, flight.err
+			}
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
 		}
 	}
-
-	if err := s.startLocked(ctx, p, auth, entrypoint); err != nil {
-		return nil, nil, err
-	}
-	return p.client, p.handshake, nil
 }
 
 // GetArtifactTypeGuidance 以受控超时调用 gRPC 插件的 `GetArtifactTypeGuidance` 回调（继承 60s/3 次崩溃熔断保护）。
@@ -391,9 +441,14 @@ func (s *GrpcSupervisor) StopPlugin(workspaceRoot, pluginID string) {
 	p.mu.Unlock()
 }
 
-// Close 停止后台空闲回收协程，并优雅关闭所有受管的外部 gRPC 插件子进程。
+// Close 停止后台空闲回收协程，取消在途冷启动握手，并优雅关闭所有受管的外部 gRPC 插件子进程。
 func (s *GrpcSupervisor) Close() error {
-	s.stopOnce.Do(func() { close(s.stopReaper) })
+	s.stopOnce.Do(func() {
+		if s.lifecycleCancel != nil {
+			s.lifecycleCancel()
+		}
+		close(s.stopReaper)
+	})
 	s.mu.Lock()
 	all := make([]*managedGrpcProcess, 0, len(s.procs))
 	for _, p := range s.procs {
@@ -406,6 +461,7 @@ func (s *GrpcSupervisor) Close() error {
 		s.stopProcessLocked(p)
 		p.mu.Unlock()
 	}
+	s.startWG.Wait()
 	return nil
 }
 

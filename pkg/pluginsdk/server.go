@@ -366,6 +366,21 @@ func (s *Server) UntrackBoardStatus(ctx context.Context, req *pluginv1.UntrackBo
 	return tracker.UntrackBoardStatus(ctx, s.hostForContext(ctx), req)
 }
 
+// EvaluateActivation 将动态激活态判定委派给已注册的 [ActivationEvaluator]（或实现了该接口的 [ViewProvider]）。
+// 未实现时返回 gRPC codes.Unimplemented，由宿主回落至静态规则结果（design/0102）。
+func (s *Server) EvaluateActivation(ctx context.Context, req *pluginv1.EvaluateActivationRequest) (*pluginv1.EvaluateActivationResponse, error) {
+	eval := s.cfg.Activation
+	if eval == nil && s.cfg.Views != nil {
+		if ae, ok := s.cfg.Views.(ActivationEvaluator); ok {
+			eval = ae
+		}
+	}
+	if eval == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not implement EvaluateActivation")
+	}
+	return eval.EvaluateActivation(ctx, s.hostForContext(ctx), req)
+}
+
 // ==============================
 // 私有能力推导辅助函数
 // ==============================

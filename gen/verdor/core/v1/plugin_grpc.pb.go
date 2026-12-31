@@ -58,6 +58,7 @@ const (
 	PluginService_SetExternalCapabilityDecision_FullMethodName = "/verdor.core.v1.PluginService/SetExternalCapabilityDecision"
 	PluginService_ReadPluginAssetChunk_FullMethodName          = "/verdor.core.v1.PluginService/ReadPluginAssetChunk"
 	PluginService_ReportPluginWindowState_FullMethodName       = "/verdor.core.v1.PluginService/ReportPluginWindowState"
+	PluginService_EvaluatePluginActivations_FullMethodName     = "/verdor.core.v1.PluginService/EvaluatePluginActivations"
 )
 
 // PluginServiceClient is the client API for PluginService service.
@@ -166,6 +167,9 @@ type PluginServiceClient interface {
 	// ReportPluginWindowState reports redacted metadata of open plugin-owned independent windows
 	// from a client host back to VerdorDaemon for host.window@v1 ListPluginWindows (design/0091).
 	ReportPluginWindowState(ctx context.Context, in *ReportPluginWindowStateRequest, opts ...grpc.CallOption) (*ReportPluginWindowStateResponse, error)
+	// EvaluatePluginActivations evaluates daemon-backed static activation rules (files/settings/secrets)
+	// and optional dynamicCheck hooks for enabled plugins in batch (design/0102).
+	EvaluatePluginActivations(ctx context.Context, in *EvaluatePluginActivationsRequest, opts ...grpc.CallOption) (*EvaluatePluginActivationsResponse, error)
 }
 
 type pluginServiceClient struct {
@@ -566,6 +570,16 @@ func (c *pluginServiceClient) ReportPluginWindowState(ctx context.Context, in *R
 	return out, nil
 }
 
+func (c *pluginServiceClient) EvaluatePluginActivations(ctx context.Context, in *EvaluatePluginActivationsRequest, opts ...grpc.CallOption) (*EvaluatePluginActivationsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EvaluatePluginActivationsResponse)
+	err := c.cc.Invoke(ctx, PluginService_EvaluatePluginActivations_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PluginServiceServer is the server API for PluginService service.
 // All implementations must embed UnimplementedPluginServiceServer
 // for forward compatibility.
@@ -672,6 +686,9 @@ type PluginServiceServer interface {
 	// ReportPluginWindowState reports redacted metadata of open plugin-owned independent windows
 	// from a client host back to VerdorDaemon for host.window@v1 ListPluginWindows (design/0091).
 	ReportPluginWindowState(context.Context, *ReportPluginWindowStateRequest) (*ReportPluginWindowStateResponse, error)
+	// EvaluatePluginActivations evaluates daemon-backed static activation rules (files/settings/secrets)
+	// and optional dynamicCheck hooks for enabled plugins in batch (design/0102).
+	EvaluatePluginActivations(context.Context, *EvaluatePluginActivationsRequest) (*EvaluatePluginActivationsResponse, error)
 	mustEmbedUnimplementedPluginServiceServer()
 }
 
@@ -798,6 +815,9 @@ func (UnimplementedPluginServiceServer) ReadPluginAssetChunk(context.Context, *R
 }
 func (UnimplementedPluginServiceServer) ReportPluginWindowState(context.Context, *ReportPluginWindowStateRequest) (*ReportPluginWindowStateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReportPluginWindowState not implemented")
+}
+func (UnimplementedPluginServiceServer) EvaluatePluginActivations(context.Context, *EvaluatePluginActivationsRequest) (*EvaluatePluginActivationsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method EvaluatePluginActivations not implemented")
 }
 func (UnimplementedPluginServiceServer) mustEmbedUnimplementedPluginServiceServer() {}
 func (UnimplementedPluginServiceServer) testEmbeddedByValue()                       {}
@@ -1522,6 +1542,24 @@ func _PluginService_ReportPluginWindowState_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PluginService_EvaluatePluginActivations_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EvaluatePluginActivationsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).EvaluatePluginActivations(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_EvaluatePluginActivations_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).EvaluatePluginActivations(ctx, req.(*EvaluatePluginActivationsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PluginService_ServiceDesc is the grpc.ServiceDesc for PluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1684,6 +1722,10 @@ var PluginService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReportPluginWindowState",
 			Handler:    _PluginService_ReportPluginWindowState_Handler,
+		},
+		{
+			MethodName: "EvaluatePluginActivations",
+			Handler:    _PluginService_EvaluatePluginActivations_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

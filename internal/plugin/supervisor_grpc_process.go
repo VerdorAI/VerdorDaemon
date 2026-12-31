@@ -26,6 +26,14 @@ import (
 // 私有受管子进程实例与生命周期管理
 // ==============================
 
+type grpcStartFlight struct {
+	done       chan struct{}
+	cancel     context.CancelFunc // 仅由 StopPlugin / Close 或配置代次切换触发，严禁由调用方短超时取消
+	entrypoint string
+	grantRev   uint64
+	err        error
+}
+
 type managedGrpcProcess struct {
 	mu sync.Mutex // 保护该插件进程启停、连接、令牌与熔断状态字段的互斥锁
 
@@ -36,6 +44,7 @@ type managedGrpcProcess struct {
 	entrypoint    string             // 最近一次启动的二进制绝对路径
 	dataDir       string             // 插件持久化数据与工作目录
 	auth          *PluginSessionAuth // 绑定给当前进程的权限上下文
+	starting      *grpcStartFlight   // 在途冷启动单飞句柄（design/0102）
 
 	cmd          *exec.Cmd                          // 运行中的外部插件进程句柄
 	conn         *grpc.ClientConn                   // 与插件服务建立的本地 gRPC 客户端连接
@@ -52,177 +61,279 @@ type managedGrpcProcess struct {
 	trippedCause string                             // 触发熔断的原因摘要
 }
 
-func (s *GrpcSupervisor) startLocked(
-	ctx context.Context,
+// startSingleFlightLocked 停止旧进程并在独立后台协程中按监督器 HandshakeTimeout 执行单飞冷启动握手（design/0102）。
+// 调用方必须持有 p.mu。
+func (s *GrpcSupervisor) startSingleFlightLocked(
 	p *managedGrpcProcess,
 	auth *PluginSessionAuth,
 	entrypoint string,
-) error {
+) *grpcStartFlight {
 	s.stopProcessLocked(p)
 
-	if err := os.MkdirAll(auth.DataDir, 0o700); err != nil {
-		return fmt.Errorf("create plugin data dir: %w", err)
+	startCtx, startCancel := context.WithTimeout(s.lifecycleCtx, s.cfg.HandshakeTimeout)
+	flight := &grpcStartFlight{
+		done:       make(chan struct{}),
+		cancel:     startCancel,
+		entrypoint: entrypoint,
+		grantRev:   auth.Scope.GrantRevision,
 	}
-	if err := os.MkdirAll(s.cfg.SocketDir, 0o700); err != nil {
-		return fmt.Errorf("create plugin socket dir: %w", err)
+	p.starting = flight
+
+	authSnap := *auth
+	authSnap.GrantedPermissions = append([]string(nil), auth.GrantedPermissions...)
+	authSnap.Scope.AllowedMountIDs = append([]string(nil), auth.Scope.AllowedMountIDs...)
+	authSnap.Scope.DraftMounts = cloneDraftMounts(auth.Scope.DraftMounts)
+
+	s.startWG.Add(1)
+	go s.runStartFlight(p, flight, startCtx, startCancel, &authSnap, entrypoint)
+	return flight
+}
+
+func (s *GrpcSupervisor) runStartFlight(
+	p *managedGrpcProcess,
+	flight *grpcStartFlight,
+	startCtx context.Context,
+	startCancel context.CancelFunc,
+	auth *PluginSessionAuth,
+	entrypoint string,
+) {
+	defer s.startWG.Done()
+	defer startCancel()
+
+	var (
+		cmd         *exec.Cmd
+		conn        *grpc.ClientConn
+		client      pluginv1.VerdorPluginServiceClient
+		token       string
+		hsResp      *pluginv1.HandshakeResponse
+		startErr    error
+		recordCrash bool
+		crashReason string
+	)
+
+	finishFailure := func(err error, crash bool, reason string) {
+		startErr = err
+		recordCrash = crash
+		crashReason = reason
+	}
+
+	if err := os.MkdirAll(auth.DataDir, 0o700); err != nil {
+		finishFailure(fmt.Errorf("create plugin data dir: %w", err), false, "")
+	} else if err := os.MkdirAll(s.cfg.SocketDir, 0o700); err != nil {
+		finishFailure(fmt.Errorf("create plugin socket dir: %w", err), false, "")
+	} else {
+		var callbackEndpoint string
+		if s.callback != nil {
+			callbackEndpoint = s.callback.Endpoint()
+			if callbackEndpoint == "" {
+				var cbErr error
+				callbackEndpoint, cbErr = s.callback.Start(s.cfg.SocketDir)
+				if cbErr != nil {
+					finishFailure(fmt.Errorf("start host callback hub: %w", cbErr), false, "")
+				}
+			}
+			if startErr == nil {
+				var tokErr error
+				token, tokErr = s.callback.IssueToken(auth)
+				if tokErr != nil {
+					finishFailure(fmt.Errorf("issue plugin callback token: %w", tokErr), false, "")
+				}
+			}
+		}
+
+		if startErr == nil {
+			cmd = utility.NewHiddenCommand(entrypoint)
+			cmd.Dir = auth.DataDir
+			cmd.Env = append(buildGrpcPluginChildEnv(os.Environ(), auth, s.currentNetworkProxy()),
+				fmt.Sprintf("%s=%s", pluginsdk.EnvMagicCookie, pluginsdk.DefaultMagicCookieValue),
+				fmt.Sprintf("%s=%d", pluginsdk.EnvProtocolVersion, pluginsdk.ProtocolVersion),
+				fmt.Sprintf("%s=%s", pluginsdk.EnvDataDir, auth.DataDir),
+				fmt.Sprintf("%s=%s", pluginsdk.EnvSocketDir, s.cfg.SocketDir),
+			)
+
+			stdoutPipe, pipeErr := cmd.StdoutPipe()
+			if pipeErr != nil {
+				s.revokeToken(token)
+				token = ""
+				finishFailure(fmt.Errorf("stdout pipe: %w", pipeErr), false, "")
+			} else if stderrPipe, seErr := cmd.StderrPipe(); seErr != nil {
+				s.revokeToken(token)
+				token = ""
+				finishFailure(fmt.Errorf("stderr pipe: %w", seErr), false, "")
+			} else if execErr := cmd.Start(); execErr != nil {
+				s.revokeToken(token)
+				token = ""
+				finishFailure(fmt.Errorf("start grpc plugin %q: %w", auth.PluginID, execErr), false, "")
+			} else {
+				// 持续排空 stderr，防止子进程因管道缓冲区写满而死锁。
+				go func() {
+					_, _ = io.Copy(io.Discard, stderrPipe)
+				}()
+
+				lineCh := make(chan string, 1)
+				errCh := make(chan error, 1)
+				reader := bufio.NewReader(stdoutPipe)
+				go func() {
+					line, rerr := reader.ReadString('\n')
+					if rerr != nil && strings.TrimSpace(line) == "" {
+						errCh <- rerr
+						return
+					}
+					lineCh <- strings.TrimSpace(line)
+					// 握手行读取完成后继续排空子进程后续标准输出。
+					_, _ = io.Copy(io.Discard, reader)
+				}()
+
+				var hsLine string
+				select {
+				case hsLine = <-lineCh:
+				case rerr := <-errCh:
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					s.revokeToken(token)
+					token = ""
+					finishFailure(fmt.Errorf("plugin %q exited before emitting handshake: %w", auth.PluginID, rerr), true, fmt.Sprintf("exited before handshake: %v", rerr))
+				case <-startCtx.Done():
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					s.revokeToken(token)
+					token = ""
+					// 仅当独立 HandshakeTimeout 真正超时（而非宿主主动 Stop/Close 取消）时才计入崩溃熔断。
+					timedOut := errors.Is(startCtx.Err(), context.DeadlineExceeded) && s.lifecycleCtx.Err() == nil
+					finishFailure(fmt.Errorf("plugin %q handshake timed out", auth.PluginID), timedOut, "handshake stdout timeout")
+				}
+
+				if startErr == nil {
+					protoVer, transportKind, endpoint, parseErr := pluginsdk.ParseHandshakeLine(hsLine)
+					if parseErr != nil {
+						_ = cmd.Process.Kill()
+						_ = cmd.Wait()
+						s.revokeToken(token)
+						token = ""
+						finishFailure(parseErr, true, parseErr.Error())
+					} else if protoVer != pluginsdk.ProtocolVersion {
+						_ = cmd.Process.Kill()
+						_ = cmd.Wait()
+						s.revokeToken(token)
+						token = ""
+						finishFailure(fmt.Errorf("plugin %q protocol version %d unsupported (expected %d)", auth.PluginID, protoVer, pluginsdk.ProtocolVersion), false, "")
+					} else {
+						var dialErr error
+						conn, dialErr = dialPluginEndpoint(transportKind, endpoint)
+						if dialErr != nil {
+							_ = cmd.Process.Kill()
+							_ = cmd.Wait()
+							s.revokeToken(token)
+							token = ""
+							finishFailure(fmt.Errorf("dial plugin %q (%s %s): %w", auth.PluginID, transportKind, endpoint, dialErr), true, dialErr.Error())
+						} else {
+							client = pluginv1.NewVerdorPluginServiceClient(conn)
+							var hsErr error
+							hsResp, hsErr = client.Handshake(startCtx, &pluginv1.HandshakeRequest{
+								HostProtocolVersion:  pluginsdk.ProtocolVersion,
+								HostVersion:          s.cfg.HostVersion,
+								PluginId:             auth.PluginID,
+								DataDir:              auth.DataDir,
+								HostAbilities:        HostSupportedAbilities,
+								HostCallbackEndpoint: callbackEndpoint,
+								PluginToken:          token,
+							})
+							if hsErr != nil {
+								_ = conn.Close()
+								conn = nil
+								_ = cmd.Process.Kill()
+								_ = cmd.Wait()
+								s.revokeToken(token)
+								token = ""
+								intentionalCancel := errors.Is(startCtx.Err(), context.Canceled) || s.lifecycleCtx.Err() != nil
+								finishFailure(fmt.Errorf("plugin %q Handshake RPC failed: %w", auth.PluginID, hsErr), !intentionalCancel, hsErr.Error())
+							} else if !hsResp.GetCompatible() {
+								_ = conn.Close()
+								conn = nil
+								_ = cmd.Process.Kill()
+								_ = cmd.Wait()
+								s.revokeToken(token)
+								token = ""
+								reason := hsResp.GetIncompatibilityReason()
+								if reason == "" {
+									reason = "incompatible protocol version; please upgrade plugin SDK or VerdorDaemon"
+								}
+								finishFailure(errors.New(reason), false, "")
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 
 	var (
-		callbackEndpoint string
-		token            string
-		err              error
+		trippedNow bool
+		tripCause  string
+		pluginID   string
+		wsRoot     string
 	)
-	if s.callback != nil {
-		callbackEndpoint = s.callback.Endpoint()
-		if callbackEndpoint == "" {
-			callbackEndpoint, err = s.callback.Start(s.cfg.SocketDir)
-			if err != nil {
-				return fmt.Errorf("start host callback hub: %w", err)
+
+	p.mu.Lock()
+	if startErr == nil && (startCtx.Err() != nil || s.lifecycleCtx.Err() != nil) {
+		// 握手刚完成但监督器正在主动停机或切换代次：清理新子进程且绝不计入崩溃。
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if cmd != nil && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+		s.revokeToken(token)
+		startErr = context.Canceled
+		recordCrash = false
+	}
+
+	if startErr == nil {
+		exitedCh := make(chan struct{})
+		p.manifest = auth.Manifest
+		p.entrypoint = entrypoint
+		p.dataDir = auth.DataDir
+		p.auth = auth
+		p.cmd = cmd
+		p.conn = conn
+		p.client = client
+		p.token = token
+		p.handshake = hsResp
+		now := time.Now()
+		p.startedAt = now
+		p.lastUsed = now
+		p.running = true
+		p.stopping = false
+		p.exitedCh = exitedCh
+		if p.starting == flight {
+			p.starting = nil
+		}
+		flight.err = nil
+		go s.watchExit(p, cmd, exitedCh)
+	} else {
+		if recordCrash && s.lifecycleCtx.Err() == nil && !errors.Is(startCtx.Err(), context.Canceled) {
+			prevTripped := p.tripped
+			s.recordCrashLocked(p, crashReason)
+			if !prevTripped && p.tripped {
+				trippedNow = true
+				tripCause = p.trippedCause
+				pluginID = p.pluginID
+				wsRoot = p.workspaceRoot
 			}
 		}
-		token, err = s.callback.IssueToken(auth)
-		if err != nil {
-			return fmt.Errorf("issue plugin callback token: %w", err)
+		if p.starting == flight {
+			p.starting = nil
 		}
+		flight.err = startErr
 	}
+	p.mu.Unlock()
 
-	cmd := utility.NewHiddenCommand(entrypoint)
-	cmd.Dir = auth.DataDir
-	cmd.Env = append(buildGrpcPluginChildEnv(os.Environ(), auth, s.currentNetworkProxy()),
-		fmt.Sprintf("%s=%s", pluginsdk.EnvMagicCookie, pluginsdk.DefaultMagicCookieValue),
-		fmt.Sprintf("%s=%d", pluginsdk.EnvProtocolVersion, pluginsdk.ProtocolVersion),
-		fmt.Sprintf("%s=%s", pluginsdk.EnvDataDir, auth.DataDir),
-		fmt.Sprintf("%s=%s", pluginsdk.EnvSocketDir, s.cfg.SocketDir),
-	)
+	close(flight.done)
 
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		s.revokeToken(token)
-		return fmt.Errorf("stdout pipe: %w", err)
+	if trippedNow && s.cfg.OnCircuitTrip != nil {
+		s.cfg.OnCircuitTrip(pluginID, wsRoot, tripCause)
 	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		s.revokeToken(token)
-		return fmt.Errorf("stderr pipe: %w", err)
-	}
-
-	if err := cmd.Start(); err != nil {
-		s.revokeToken(token)
-		return fmt.Errorf("start grpc plugin %q: %w", auth.PluginID, err)
-	}
-
-	// 持续排空 stderr，防止子进程因管道缓冲区写满而死锁。
-	go func() {
-		_, _ = io.Copy(io.Discard, stderrPipe)
-	}()
-
-	lineCh := make(chan string, 1)
-	errCh := make(chan error, 1)
-	reader := bufio.NewReader(stdoutPipe)
-	go func() {
-		line, rerr := reader.ReadString('\n')
-		if rerr != nil && strings.TrimSpace(line) == "" {
-			errCh <- rerr
-			return
-		}
-		lineCh <- strings.TrimSpace(line)
-		// 握手行读取完成后继续排空子进程后续标准输出。
-		_, _ = io.Copy(io.Discard, reader)
-	}()
-
-	hsCtx, cancel := context.WithTimeout(ctx, s.cfg.HandshakeTimeout)
-	defer cancel()
-
-	var hsLine string
-	select {
-	case hsLine = <-lineCh:
-	case rerr := <-errCh:
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		s.revokeToken(token)
-		s.recordCrashLocked(p, fmt.Sprintf("exited before handshake: %v", rerr))
-		return fmt.Errorf("plugin %q exited before emitting handshake: %w", auth.PluginID, rerr)
-	case <-hsCtx.Done():
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		s.revokeToken(token)
-		s.recordCrashLocked(p, "handshake stdout timeout")
-		return fmt.Errorf("plugin %q handshake timed out", auth.PluginID)
-	}
-
-	protoVer, transportKind, endpoint, err := pluginsdk.ParseHandshakeLine(hsLine)
-	if err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		s.revokeToken(token)
-		s.recordCrashLocked(p, err.Error())
-		return err
-	}
-	if protoVer != pluginsdk.ProtocolVersion {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		s.revokeToken(token)
-		return fmt.Errorf("plugin %q protocol version %d unsupported (expected %d)", auth.PluginID, protoVer, pluginsdk.ProtocolVersion)
-	}
-
-	conn, err := dialPluginEndpoint(transportKind, endpoint)
-	if err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		s.revokeToken(token)
-		s.recordCrashLocked(p, err.Error())
-		return fmt.Errorf("dial plugin %q (%s %s): %w", auth.PluginID, transportKind, endpoint, err)
-	}
-
-	client := pluginv1.NewVerdorPluginServiceClient(conn)
-	hsResp, err := client.Handshake(hsCtx, &pluginv1.HandshakeRequest{
-		HostProtocolVersion:  pluginsdk.ProtocolVersion,
-		HostVersion:          s.cfg.HostVersion,
-		PluginId:             auth.PluginID,
-		DataDir:              auth.DataDir,
-		HostAbilities:        HostSupportedAbilities,
-		HostCallbackEndpoint: callbackEndpoint,
-		PluginToken:          token,
-	})
-	if err != nil {
-		_ = conn.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		s.revokeToken(token)
-		s.recordCrashLocked(p, err.Error())
-		return fmt.Errorf("plugin %q Handshake RPC failed: %w", auth.PluginID, err)
-	}
-	if !hsResp.GetCompatible() {
-		_ = conn.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		s.revokeToken(token)
-		reason := hsResp.GetIncompatibilityReason()
-		if reason == "" {
-			reason = "incompatible protocol version; please upgrade plugin SDK or VerdorDaemon"
-		}
-		return errors.New(reason)
-	}
-
-	exitedCh := make(chan struct{})
-	p.manifest = auth.Manifest
-	p.entrypoint = entrypoint
-	p.dataDir = auth.DataDir
-	p.auth = auth
-	p.cmd = cmd
-	p.conn = conn
-	p.client = client
-	p.token = token
-	p.handshake = hsResp
-	now := time.Now()
-	p.startedAt = now
-	p.lastUsed = now
-	p.running = true
-	p.stopping = false
-	p.exitedCh = exitedCh
-
-	go s.watchExit(p, cmd, exitedCh)
-	return nil
 }
 
 func (s *GrpcSupervisor) watchExit(p *managedGrpcProcess, cmd *exec.Cmd, exitedCh chan struct{}) {
@@ -272,6 +383,13 @@ func (s *GrpcSupervisor) watchExit(p *managedGrpcProcess, cmd *exec.Cmd, exitedC
 }
 
 func (s *GrpcSupervisor) stopProcessLocked(p *managedGrpcProcess) {
+	if p.starting != nil {
+		flight := p.starting
+		flight.cancel()
+		p.mu.Unlock()
+		<-flight.done
+		p.mu.Lock()
+	}
 	if !p.running || p.cmd == nil {
 		if p.conn != nil {
 			_ = p.conn.Close()

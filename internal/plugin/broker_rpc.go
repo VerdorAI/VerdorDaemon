@@ -906,13 +906,15 @@ func (b *Broker) SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecr
 		b.callback.invalidateGHCLIAuthCache()
 	}
 	statuses := b.buildPluginSecretKeyStatuses(ctx, dp)
+	b.InvalidateActivationCache(dp.manifest.ID)
 
 	if b.cfg.Notices != nil {
 		b.cfg.Notices.PublishPluginUiEffect(&corev1.PluginUiEffectNotice{
-			PluginId:      dp.manifest.ID,
-			WorkspaceRoot: dp.workspaceRoot,
-			ViewId:        "main",
-			RefreshView:   true,
+			PluginId:          dp.manifest.ID,
+			WorkspaceRoot:     dp.workspaceRoot,
+			ViewId:            "main",
+			RefreshView:       true,
+			RefreshActivation: true,
 		})
 	}
 	b.notifyPluginsChanged()
@@ -989,7 +991,8 @@ func (b *Broker) GetPluginView(ctx context.Context, req *corev1.GetPluginViewReq
 	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "plugin_id is required")
 	}
-	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
+	wsRoot := b.resolveEffectiveDraftWorkspaceRoot(ctx, req.GetWorkspaceRoot(), req.GetSessionId(), req.GetRepoIds())
+	dp, err := b.findPlugin(ctx, wsRoot, req.GetPluginId())
 	if err != nil {
 		return nil, err
 	}
@@ -1017,7 +1020,7 @@ func (b *Broker) GetPluginView(ctx context.Context, req *corev1.GetPluginViewReq
 		KnownLayoutHash: req.GetKnownLayoutHash(),
 		KnownDataRev:    req.GetKnownDataRev(),
 		Slot:            slot,
-		WorkspaceRoot:   req.GetWorkspaceRoot(),
+		WorkspaceRoot:   wsRoot,
 		SessionId:       req.GetSessionId(),
 		Cursor:          req.GetCursor(),
 		PageSize:        pageSize,
@@ -1031,7 +1034,7 @@ func (b *Broker) GetPluginView(ctx context.Context, req *corev1.GetPluginViewReq
 	callCtx, cancel := context.WithTimeout(ctx, viewFetchTimeout)
 	defer cancel()
 
-	pResp, err := b.dispatchGetView(callCtx, dp, pReq)
+	pResp, err := b.dispatchGetView(callCtx, dp, pReq, req.GetRepoIds())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "plugin %q GetView failed: %v", dp.manifest.ID, err)
 	}
@@ -1063,7 +1066,8 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" || strings.TrimSpace(req.GetActionId()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "plugin_id and action_id are required")
 	}
-	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
+	wsRoot := b.resolveEffectiveDraftWorkspaceRoot(ctx, req.GetWorkspaceRoot(), req.GetSessionId(), req.GetRepoIds())
+	dp, err := b.findPlugin(ctx, wsRoot, req.GetPluginId())
 	if err != nil {
 		return nil, err
 	}
@@ -1077,7 +1081,7 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 		PayloadJson:   req.GetPayloadJson(),
 		StateJson:     req.GetStateJson(),
 		SessionId:     req.GetSessionId(),
-		WorkspaceRoot: req.GetWorkspaceRoot(),
+		WorkspaceRoot: wsRoot,
 		Cursor:        req.GetCursor(),
 		PageSize:      req.GetPageSize(),
 		Locale:        resolvePluginLocale(ctx, ""),
@@ -1090,7 +1094,7 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 	callCtx, cancel := context.WithTimeout(ctx, actionInvokeTimeout)
 	defer cancel()
 
-	pResp, err := b.dispatchInvokeAction(callCtx, dp, pReq)
+	pResp, err := b.dispatchInvokeAction(callCtx, dp, pReq, req.GetRepoIds())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "plugin %q InvokeAction failed: %v", dp.manifest.ID, err)
 	}
@@ -1105,7 +1109,9 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 
 	var navTarget *corev1.PluginUiNavigateTarget
 	if pResp.GetNavigateTarget() != nil {
-		auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+		auth := b.resolveAuthForCall(ctx, dp, wsRoot, req.GetSessionId(), req.GetRepoIds()...)
+		auth = b.attachArtifactViewScope(ctx, dp, auth, req.GetViewId())
+		auth = enforceUnboundDraftSandbox(auth, req.GetSessionId())
 		validatedNav, navErr := validateAndConvertNavigateTarget(ctx, auth, pResp.GetNavigateTarget(), false)
 		if navErr != nil {
 			return nil, navErr
@@ -1140,7 +1146,8 @@ func (b *Broker) QueryPluginData(ctx context.Context, req *corev1.QueryPluginDat
 	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" || strings.TrimSpace(req.GetDataKey()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "plugin_id and data_key are required")
 	}
-	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
+	wsRoot := b.resolveEffectiveDraftWorkspaceRoot(ctx, req.GetWorkspaceRoot(), req.GetSessionId(), req.GetRepoIds())
+	dp, err := b.findPlugin(ctx, wsRoot, req.GetPluginId())
 	if err != nil {
 		return nil, err
 	}
@@ -1155,7 +1162,7 @@ func (b *Broker) QueryPluginData(ctx context.Context, req *corev1.QueryPluginDat
 	}
 
 	pReq := &pluginv1.QueryDataRequest{
-		WorkspaceRoot: req.GetWorkspaceRoot(),
+		WorkspaceRoot: wsRoot,
 		SessionId:     req.GetSessionId(),
 		DataKey:       strings.TrimSpace(req.GetDataKey()),
 		ParamsJson:    req.GetParamsJson(),
@@ -1166,7 +1173,7 @@ func (b *Broker) QueryPluginData(ctx context.Context, req *corev1.QueryPluginDat
 	callCtx, cancel := context.WithTimeout(ctx, dataQueryTimeout)
 	defer cancel()
 
-	pResp, err := b.dispatchQueryData(callCtx, dp, pReq)
+	pResp, err := b.dispatchQueryData(callCtx, dp, pReq, req.GetRepoIds())
 	if err != nil {
 		if status.Code(err) == codes.Unimplemented || errors.Is(err, ErrWasmExportNotFound) {
 			return nil, status.Errorf(codes.Unimplemented, "plugin %q does not implement QueryData", dp.manifest.ID)
@@ -1302,9 +1309,13 @@ func (b *Broker) ListPluginBoardStatus(ctx context.Context, req *corev1.ListPlug
 }
 
 // TrackPluginBoardStatus 向提供 `board.status@v1` 的指定插件登记当前会话的看板追踪状态项（如人工拖拽置顶或显式关联）。
+// 强制要求 session_id 非空，杜绝无会话草稿态污染全局看板追踪键（design/0102）。
 func (b *Broker) TrackPluginBoardStatus(ctx context.Context, req *corev1.TrackPluginBoardStatusRequest) (*corev1.TrackPluginBoardStatusResponse, error) {
 	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "plugin_id is required")
+	}
+	if strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
 	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
 	if err != nil {
@@ -1369,9 +1380,13 @@ func (b *Broker) TrackPluginBoardStatus(ctx context.Context, req *corev1.TrackPl
 }
 
 // UntrackPluginBoardStatus 从提供 `board.status@v1` 的指定插件移除当前会话中已登记的看板追踪状态项。
+// 强制要求 session_id 非空，杜绝无会话草稿态污染全局看板追踪键（design/0102）。
 func (b *Broker) UntrackPluginBoardStatus(ctx context.Context, req *corev1.UntrackPluginBoardStatusRequest) (*corev1.UntrackPluginBoardStatusResponse, error) {
 	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" || strings.TrimSpace(req.GetItemId()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "plugin_id and item_id are required")
+	}
+	if strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
 	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
 	if err != nil {

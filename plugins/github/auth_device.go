@@ -705,6 +705,53 @@ func (p *Plugin) saveOAuthClientIDAction(ctx context.Context, host *pluginsdk.Ho
 	}, nil
 }
 
+// saveGitHubHostAction 保存自建 GitHub Enterprise 主机名；输入空串或默认 "github.com" 时自动删除
+// `github_host` 设置键，防止静态激活规则分支 2 将所有非 GitHub 仓库误判为可激活（design/0102）。
+func (p *Plugin) saveGitHubHostAction(ctx context.Context, host *pluginsdk.HostClient, loc string, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
+	if host == nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: t(loc, "client.err_host_unavailable", nil)}, nil
+	}
+	rawHost := extractStringField(req.GetPayloadJson(), "host", "githubHost", "github_host", "value")
+	if rawHost == "" {
+		rawHost = extractStringField(req.GetStateJson(), "githubHostInput", "githubHost", "github_host")
+	}
+	normHost := ""
+	if strings.TrimSpace(rawHost) != "" {
+		normHost = normalizeGitHubHostname(rawHost)
+	}
+
+	var err error
+	toast := t(loc, "auth.toast_github_host_reset", nil)
+	if normHost == "" || strings.EqualFold(normHost, defaultGitHubHost) {
+		_, err = host.Storage().DeleteSetting(ctx, &pluginv1.DeleteSettingRequest{Key: settingGitHubHostKey})
+	} else {
+		raw, _ := json.Marshal(normHost)
+		_, err = host.Storage().SetSetting(ctx, &pluginv1.SetSettingRequest{
+			Key:       settingGitHubHostKey,
+			ValueJson: string(raw),
+		})
+		toast = t(loc, "auth.toast_github_host_saved", map[string]string{"host": normHost})
+	}
+	if err != nil {
+		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
+	}
+	p.replaceDeviceAuthSession(nil)
+	p.invalidateHTTPCache()
+	p.bumpDataRev()
+	_ = host.EmitUiEffect(ctx, &pluginv1.EmitUiEffectRequest{
+		ViewId:            "main",
+		RefreshView:       true,
+		RefreshActivation: true,
+		ToastMessage:      toast,
+		ToastLevel:        "info",
+	})
+	viewResp, _ := p.GetView(ctx, host, &pluginv1.GetViewRequest{ViewId: "main", Slot: "compact", Locale: loc})
+	return &pluginv1.InvokeActionResponse{
+		Ok:              true,
+		UpdatedDocument: viewResp.GetDocument(),
+	}, nil
+}
+
 func formatAuthMethodLabel(loc, method string) string {
 	switch strings.ToLower(strings.TrimSpace(method)) {
 	case "oauth_device", "oauth_pkce":

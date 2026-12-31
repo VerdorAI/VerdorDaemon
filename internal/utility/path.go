@@ -1,9 +1,42 @@
 package utility
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 )
+
+// ResolveCanonicalHomeDir 返回规范化后的宿主机用户主目录绝对路径（design/0102）。
+//
+// 当 override 非空时优先校验 override，否则调用 os.UserHomeDir()；
+// 依次执行绝对路径校验、filepath.EvalSymlinks 与 os.Stat IsDir 核验，任意环节失败返回空字符串。
+func ResolveCanonicalHomeDir(override string) string {
+	raw := strings.TrimSpace(override)
+	if raw == "" {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		raw = strings.TrimSpace(h)
+	}
+	if raw == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(raw)
+	if !filepath.IsAbs(cleaned) {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(cleaned)
+	if err != nil {
+		return ""
+	}
+	resolved = filepath.Clean(resolved)
+	info, err := os.Stat(resolved)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	return resolved
+}
 
 // HasParentSegment 按正斜杠或反斜杠分段，检查原路径是否包含独立的 .. 段。
 func HasParentSegment(raw string) bool {

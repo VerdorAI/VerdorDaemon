@@ -11,10 +11,24 @@ import (
 // 导出插件宿主窄领域只读接口（Wave 1）
 // ==============================
 
-// PluginScopeResolver 将调用入口提供的 (workspaceRoot, sessionID) 解析为权威 [InvocationScope]，
-// 绑定真实 ProjectID、BoundSessionID 与 AllowedMountIDs，禁止插件跨作用域越权。
+// PluginScopeResolver 将调用入口提供的 (workspaceRoot, sessionID, repoIDs) 解析为权威 [InvocationScope]，
+// 绑定真实 ProjectID、BoundSessionID 与 AllowedMountIDs（或欢迎态只读 DraftMounts），禁止插件跨作用域越权。
 type PluginScopeResolver interface {
-	ResolveInvocationScope(ctx context.Context, workspaceRoot, sessionID string) (InvocationScope, error)
+	ResolveInvocationScope(ctx context.Context, workspaceRoot, sessionID string, repoIDs []string) (InvocationScope, error)
+}
+
+// ActivationMountTarget 描述宿主侧静态激活求值使用的单个已授权真实物理仓库根及其 Git 宿主元数据（design/0102）。
+// 仅在宿主内部求值使用，严禁将 PhysicalRoot 透传给任何插件或客户端响应。
+type ActivationMountTarget struct {
+	MountID      string // 挂载标识（活跃会话挂载 ID 或欢迎草稿 "draft:<repo_id>"）
+	PhysicalRoot string // 经宿主授权校验的真实物理仓库根路径（供 os.OpenRoot 只读 Stat）
+	IsGitRepo    bool   // 目标目录是否为有效 Git 仓库（含 Worktree）
+	GitHostKind  string // 归一化托管平台标识："github" | "gitlab" | "gitea" | "bitbucket" | "local" | ""
+}
+
+// PluginActivationResolver 为插件静态与动态激活评估提供权威作用域与真实物理仓库根列表（design/0102）。
+type PluginActivationResolver interface {
+	ResolveActivationTargets(ctx context.Context, workspaceRoot, sessionID string, repoIDs []string, isWelcome bool) (InvocationScope, []ActivationMountTarget, error)
 }
 
 // PluginSessionReader 为 `host.session_read@v1` 提供脱敏只读会话投影，
@@ -103,8 +117,9 @@ type PluginWorkspaceWatcherBridge interface {
 // HostDomainProviders 聚合由 internal/app 装配并注入 [HostCallbackHub] 的全部窄领域接口。
 // 严禁将 *daemon.DaemonCorePool 等重型核心类型直接传入 internal/plugin。
 type HostDomainProviders struct {
-	ScopeResolver    PluginScopeResolver
-	SessionReader    PluginSessionReader
+	ScopeResolver      PluginScopeResolver
+	ActivationResolver PluginActivationResolver
+	SessionReader      PluginSessionReader
 	ProjectReader    PluginProjectReader
 	WorkspaceReader  PluginWorkspaceReader
 	GitReader        PluginGitReader

@@ -15,7 +15,7 @@ type stubConformanceDomains struct{}
 
 var _ plugin.PluginGitHistoryReader = (*stubConformanceDomains)(nil)
 
-func (s *stubConformanceDomains) ResolveInvocationScope(_ context.Context, _, sessionID string) (plugin.InvocationScope, error) {
+func (s *stubConformanceDomains) ResolveInvocationScope(_ context.Context, _, sessionID string, _ []string) (plugin.InvocationScope, error) {
 	return plugin.InvocationScope{
 		ProjectID:       "proj-1",
 		BoundSessionID:  strings.TrimSpace(sessionID),

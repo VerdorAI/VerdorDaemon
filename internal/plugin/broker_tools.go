@@ -628,13 +628,26 @@ func (b *Broker) precompileWasmPlugin(ctx context.Context, dp *discoveredPlugin)
 	return b.wasmRT.Precompile(ctx, dp.entrypoint)
 }
 
-func (b *Broker) resolveAuthForCall(ctx context.Context, dp *discoveredPlugin, workspaceRoot, sessionID string) *PluginSessionAuth {
+func (b *Broker) resolveEffectiveDraftWorkspaceRoot(ctx context.Context, workspaceRoot, sessionID string, repoIDs []string) string {
+	wsRoot := strings.TrimSpace(workspaceRoot)
+	if wsRoot != "" || strings.TrimSpace(sessionID) != "" || len(repoIDs) == 0 {
+		return wsRoot
+	}
+	if resolver := b.callback.domainProviders().ActivationResolver; resolver != nil {
+		if _, targets, err := resolver.ResolveActivationTargets(ctx, "", "", normalizeDraftRepoIDs(repoIDs), true); err == nil && len(targets) > 0 {
+			return strings.TrimSpace(targets[0].PhysicalRoot)
+		}
+	}
+	return ""
+}
+
+func (b *Broker) resolveAuthForCall(ctx context.Context, dp *discoveredPlugin, workspaceRoot, sessionID string, repoIDs ...string) *PluginSessionAuth {
 	auth := dp.sessionAuth()
 	if strings.TrimSpace(sessionID) != "" {
 		auth.Scope.BoundSessionID = strings.TrimSpace(sessionID)
 	}
 	if resolver := b.callback.domainProviders().ScopeResolver; resolver != nil {
-		if scope, err := resolver.ResolveInvocationScope(ctx, workspaceRoot, sessionID); err == nil {
+		if scope, err := resolver.ResolveInvocationScope(ctx, workspaceRoot, sessionID, normalizeDraftRepoIDs(repoIDs)); err == nil {
 			auth = auth.WithInvocationScope(scope)
 		}
 	}
@@ -1057,6 +1070,9 @@ func (b *Broker) attachArtifactViewScope(ctx context.Context, dp *discoveredPlug
 	if b == nil || b.callback == nil || dp == nil || dp.manifest == nil || auth == nil {
 		return auth
 	}
+	if auth.Scope.IsDraftScope {
+		return auth
+	}
 	artID, ok := parseArtifactViewID(viewID)
 	if !ok || !dp.manifest.HasProvidedAbility(pluginsdk.AbilityArtifactType) {
 		return auth
@@ -1087,12 +1103,32 @@ func (b *Broker) attachArtifactViewScope(ctx context.Context, dp *discoveredPlug
 	})
 }
 
-func (b *Broker) dispatchGetView(ctx context.Context, dp *discoveredPlugin, req *pluginv1.GetViewRequest) (*pluginv1.GetViewResponse, error) {
+// enforceUnboundDraftSandbox 确保无会话、无项目、无独立产物绑定的调用（如无项目 Welcome 阶段）
+// 同样受草稿只读沙箱（rejectIfDraftScope 与空挂载白名单）硬约束，彻底杜绝无会话越权读全库（design/0102）。
+func enforceUnboundDraftSandbox(auth *PluginSessionAuth, sessionID string) *PluginSessionAuth {
+	if auth == nil || auth.Scope.IsDraftScope {
+		return auth
+	}
+	if strings.TrimSpace(sessionID) != "" ||
+		strings.TrimSpace(auth.Scope.BoundSessionID) != "" ||
+		strings.TrimSpace(auth.Scope.ProjectID) != "" ||
+		strings.TrimSpace(auth.Scope.TargetArtifactID) != "" {
+		return auth
+	}
+	return auth.WithInvocationScope(InvocationScope{
+		IsDraftScope:    true,
+		AllowedMountIDs: auth.Scope.AllowedMountIDs,
+		DraftMounts:     auth.Scope.DraftMounts,
+	})
+}
+
+func (b *Broker) dispatchGetView(ctx context.Context, dp *discoveredPlugin, req *pluginv1.GetViewRequest, repoIDs []string) (*pluginv1.GetViewResponse, error) {
 	loc := resolvePluginLocale(ctx, req.GetLocale())
 	req.Locale = loc
 	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
-	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId(), repoIDs...)
 	auth = b.attachArtifactViewScope(ctx, dp, auth, req.GetViewId())
+	auth = enforceUnboundDraftSandbox(auth, req.GetSessionId())
 	if dp.builtinServer != nil {
 		return dp.builtinServer.GetView(b.withBuiltinHost(ctx, auth), req)
 	}
@@ -1199,12 +1235,13 @@ func resolveStaticViewPathForManifest(m *Manifest, viewID string) string {
 	return ""
 }
 
-func (b *Broker) dispatchInvokeAction(ctx context.Context, dp *discoveredPlugin, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
+func (b *Broker) dispatchInvokeAction(ctx context.Context, dp *discoveredPlugin, req *pluginv1.InvokeActionRequest, repoIDs []string) (*pluginv1.InvokeActionResponse, error) {
 	loc := resolvePluginLocale(ctx, req.GetLocale())
 	req.Locale = loc
 	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
-	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId(), repoIDs...)
 	auth = b.attachArtifactViewScope(ctx, dp, auth, req.GetViewId())
+	auth = enforceUnboundDraftSandbox(auth, req.GetSessionId())
 	if dp.builtinServer != nil {
 		return dp.builtinServer.InvokeAction(b.withBuiltinHost(ctx, auth), req)
 	}
@@ -1304,11 +1341,12 @@ func (b *Broker) dispatchBoardStatus(ctx context.Context, dp *discoveredPlugin, 
 	}
 }
 
-func (b *Broker) dispatchQueryData(ctx context.Context, dp *discoveredPlugin, req *pluginv1.QueryDataRequest) (*pluginv1.QueryDataResponse, error) {
+func (b *Broker) dispatchQueryData(ctx context.Context, dp *discoveredPlugin, req *pluginv1.QueryDataRequest, repoIDs []string) (*pluginv1.QueryDataResponse, error) {
 	loc := resolvePluginLocale(ctx, req.GetLocale())
 	req.Locale = loc
 	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
-	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId(), repoIDs...)
+	auth = enforceUnboundDraftSandbox(auth, req.GetSessionId())
 	if dp.builtinServer != nil {
 		return dp.builtinServer.QueryData(b.withBuiltinHost(ctx, auth), req)
 	}

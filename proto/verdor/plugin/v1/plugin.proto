@@ -46,6 +46,9 @@ service VerdorPluginService {
   rpc QueryData(QueryDataRequest) returns (QueryDataResponse);
   rpc TrackBoardStatus(TrackBoardStatusRequest) returns (TrackBoardStatusResponse);
   rpc UntrackBoardStatus(UntrackBoardStatusRequest) returns (UntrackBoardStatusResponse);
+
+  // Wave 8 (design/0102): optional dynamic surface activation check (identical across builtin/wasm/grpc).
+  rpc EvaluateActivation(EvaluateActivationRequest) returns (EvaluateActivationResponse);
 }
 
 // HostCallbackService is exposed by VerdorDaemon to plugins over an authenticated
@@ -498,6 +501,7 @@ message EmitUiEffectRequest {
   PluginUiNavigateTarget navigate_target = 10;
   bool refresh_board_status = 11;
   string session_id = 12;
+  bool refresh_activation = 13;
 }
 
 message EmitUiEffectResponse {
@@ -706,4 +710,27 @@ message ReportToolProgressResponse {
   uint32 retry_after_ms = 3;
   uint32 delivered_subscribers = 4;
   PluginErrorInfo error = 5;
+}
+
+// ==============================
+// Wave 8 (design/0102): Optional Dynamic Surface Activation Check
+// ==============================
+
+message EvaluateActivationRequest {
+  string surface = 1; // "right_side"
+  string context_kind = 2; // "welcome" | "session"
+  string session_id = 3;
+  bool has_workspace = 4;
+  bool has_git_repo = 5;
+  repeated string git_host_kinds = 6;
+  bool is_archived_session = 7;
+  string locale = 8;
+}
+
+message EvaluateActivationResponse {
+  bool active = 1;
+  string reason_code = 2;
+  string reason_message = 3;
+  string inactive_action = 4; // "" | "select_project" | "start_session" | "open_settings"
+  uint32 ttl_ms = 5;
 }

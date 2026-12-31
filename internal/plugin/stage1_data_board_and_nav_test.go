@@ -86,7 +86,7 @@ type staticScopeResolver struct {
 	scope InvocationScope
 }
 
-func (r staticScopeResolver) ResolveInvocationScope(context.Context, string, string) (InvocationScope, error) {
+func (r staticScopeResolver) ResolveInvocationScope(context.Context, string, string, []string) (InvocationScope, error) {
 	return r.scope, nil
 }
 

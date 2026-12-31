@@ -7,6 +7,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
+	"google.golang.org/protobuf/proto"
 )
 
 // ==============================
@@ -84,7 +85,52 @@ func pluginRightSideToCore(m *Manifest, locale string) *corev1.PluginRightSideIn
 			})
 		}
 	}
+	info.Activation = pluginSurfaceActivationToCore(m, locale)
 	return info
+}
+
+func pluginSurfaceActivationToCore(m *Manifest, locale string) *corev1.PluginSurfaceActivationInfo {
+	if m == nil || m.RightSide == nil {
+		return nil
+	}
+	act := m.RightSide.Activation
+	if act == nil {
+		return &corev1.PluginSurfaceActivationInfo{
+			Contexts:                 []string{"session"},
+			AllowArchivedSession:     proto.Bool(true),
+			RequiresDaemonEvaluation: false,
+		}
+	}
+	out := &corev1.PluginSurfaceActivationInfo{
+		Contexts:                 act.EffectiveContexts(),
+		AllowArchivedSession:     proto.Bool(act.EffectiveAllowArchivedSession()),
+		RequiresWorkspace:        act.RequiresWorkspace,
+		RequiresGitRepo:          act.RequiresGitRepo,
+		GitHostKinds:             append([]string(nil), act.GitHostKinds...),
+		AnyWorkspaceFiles:        append([]string(nil), act.AnyWorkspaceFiles...),
+		AllWorkspaceFiles:        append([]string(nil), act.AllWorkspaceFiles...),
+		RequiredSettings:         append([]string(nil), act.RequiredSettings...),
+		RequiredSecrets:          append([]string(nil), act.RequiredSecrets...),
+		DynamicCheck:             act.DynamicCheck,
+		InactiveHint:             m.LocalizedRightSideInactiveHint(locale),
+		InactiveAction:           act.InactiveAction,
+		RequiresDaemonEvaluation: act.RequiresDaemonEvaluation(),
+	}
+	if len(act.AnyOf) > 0 {
+		out.AnyOf = make([]*corev1.PluginActivationClause, 0, len(act.AnyOf))
+		for _, cl := range act.AnyOf {
+			out.AnyOf = append(out.AnyOf, &corev1.PluginActivationClause{
+				RequiresWorkspace: cl.RequiresWorkspace,
+				RequiresGitRepo:   cl.RequiresGitRepo,
+				GitHostKinds:      append([]string(nil), cl.GitHostKinds...),
+				AnyWorkspaceFiles: append([]string(nil), cl.AnyWorkspaceFiles...),
+				AllWorkspaceFiles: append([]string(nil), cl.AllWorkspaceFiles...),
+				RequiredSettings:  append([]string(nil), cl.RequiredSettings...),
+				RequiredSecrets:   append([]string(nil), cl.RequiredSecrets...),
+			})
+		}
+	}
+	return out
 }
 
 func pluginWindowsToCore(m *Manifest, locale string) []*corev1.PluginWindowBlueprintInfo {

@@ -61,6 +61,9 @@ func (h *HostCallbackHub) GetSessionContextForAuth(ctx context.Context, auth *Pl
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectIfDraftScope(auth); err != nil {
+		return nil, err
+	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSessionRead, "session:context") {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
 			fmt.Sprintf("plugin %q lacks session:context permission (host.session_read@v1)", auth.PluginID))
@@ -98,6 +101,9 @@ func (h *HostCallbackHub) GetSessionRuntimeStateForAuth(ctx context.Context, aut
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectIfDraftScope(auth); err != nil {
+		return nil, err
+	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSessionRead, "session:state") {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
 			fmt.Sprintf("plugin %q lacks session:state permission (host.session_read@v1)", auth.PluginID))
@@ -129,6 +135,9 @@ func (h *HostCallbackHub) ListScopedSessions(ctx context.Context, req *pluginv1.
 // ListScopedSessionsForAuth 仅列举当前授权项目作用域内的脱敏会话摘要列表。
 func (h *HostCallbackHub) ListScopedSessionsForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ListScopedSessionsRequest) (*pluginv1.ListScopedSessionsResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectIfDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSessionRead, "session:list") {
@@ -164,6 +173,9 @@ func (h *HostCallbackHub) GetSessionRecapForAuth(ctx context.Context, auth *Plug
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectIfDraftScope(auth); err != nil {
+		return nil, err
+	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSessionRead, "session:recap") {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
 			fmt.Sprintf("plugin %q lacks session:recap permission (host.session_read@v1)", auth.PluginID))
@@ -197,6 +209,9 @@ func (h *HostCallbackHub) ListSessionCommandsForAuth(ctx context.Context, auth *
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectIfDraftScope(auth); err != nil {
+		return nil, err
+	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSessionRead, "session:commands") {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
 			fmt.Sprintf("plugin %q lacks session:commands permission (host.session_read@v1)", auth.PluginID))
@@ -228,6 +243,9 @@ func (h *HostCallbackHub) ListSubSessions(ctx context.Context, req *pluginv1.Lis
 // ListSubSessionsForAuth 返回授权父会话下派生的 SubSession 只读状态树（不含 handback 正文）。
 func (h *HostCallbackHub) ListSubSessionsForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ListSubSessionsRequest) (*pluginv1.ListSubSessionsResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectIfDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSessionRead, "subsession:read") {
@@ -274,6 +292,26 @@ func (h *HostCallbackHub) GetProjectTopologyForAuth(ctx context.Context, auth *P
 	projectID, err := auth.resolveProjectID(req.GetProjectId())
 	if err != nil {
 		return nil, err
+	}
+	// 欢迎态草稿只读多仓作用域直接投影 DraftMounts，且禁止通过显式 project_id 越权探查已持久化项目（design/0102）。
+	if auth.Scope.IsDraftScope {
+		if projectID != "" {
+			return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH, "explicit project_id is forbidden in welcome draft scope")
+		}
+		layoutMode := contracts.ProjectLayoutEmpty
+		if len(auth.Scope.DraftMounts) == 1 {
+			layoutMode = contracts.ProjectLayoutSingle
+		} else if len(auth.Scope.DraftMounts) > 1 {
+			layoutMode = contracts.ProjectLayoutMulti
+		}
+		return &pluginv1.GetProjectTopologyResponse{
+			Project: &pluginv1.PluginProjectTopology{
+				ProjectId:   "",
+				DisplayName: "",
+				LayoutMode:  layoutMode,
+				Mounts:      cloneDraftMounts(auth.Scope.DraftMounts),
+			},
+		}, nil
 	}
 	if projectID == "" {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, "project_id is required")
@@ -783,6 +821,11 @@ func (h *HostCallbackHub) ListAvailableSkillsForAuth(ctx context.Context, auth *
 			fmt.Sprintf("plugin %q lacks skills:list permission (host.catalog@v1)", auth.PluginID))
 	}
 	sessionID := strings.TrimSpace(req.GetSessionId())
+	if sessionID != "" {
+		if err := rejectIfDraftScope(auth); err != nil {
+			return nil, err
+		}
+	}
 	if auth.Scope.BoundSessionID != "" {
 		var scopeErr error
 		sessionID, scopeErr = auth.resolveSessionID(sessionID)
@@ -823,6 +866,11 @@ func (h *HostCallbackHub) ReadSkillResourceForAuth(ctx context.Context, auth *Pl
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, "skill_name is required")
 	}
 	sessionID := strings.TrimSpace(req.GetSessionId())
+	if sessionID != "" {
+		if err := rejectIfDraftScope(auth); err != nil {
+			return nil, err
+		}
+	}
 	if auth.Scope.BoundSessionID != "" {
 		var scopeErr error
 		sessionID, scopeErr = auth.resolveSessionID(sessionID)
@@ -887,6 +935,9 @@ func (h *HostCallbackHub) ListBackgroundTaskStatus(ctx context.Context, req *plu
 // ListBackgroundTaskStatusForAuth 返回授权作用域内的后台任务脱敏状态（强制剥离 command 原文、物理路径与 PTY 输出）。
 func (h *HostCallbackHub) ListBackgroundTaskStatusForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ListBackgroundTaskStatusRequest) (*pluginv1.ListBackgroundTaskStatusResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectIfDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostCatalog, "background:status") {

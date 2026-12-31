@@ -95,6 +95,9 @@ type Broker struct {
 	activeBuiltins     map[string]bool                // 已触发 OnActivate 的内置插件 ID 集合
 	secretsMu          sync.Mutex                     // 串行化 SetPluginSecrets 读改写临界区，防止并发丢失更新
 
+	activationCacheMu sync.Mutex                        // 保护插件动态激活态指纹缓存 activationCache（design/0102）
+	activationCache   map[string]cachedActivationResult // 按 (pluginID, grantRev, manifestHash, 上下文指纹) 索引的动态激活结果缓存
+
 	marketMu  sync.Mutex      // 保护懒初始化的多源市场引擎 marketSvc
 	marketSvc *market.Service // 多源扩展市场引擎实例（按需初始化）
 
@@ -151,21 +154,57 @@ func NewBroker(cfg BrokerConfig) *Broker {
 	}
 
 	b := &Broker{
-		cfg:            cfg,
-		grants:         grants,
-		approvals:      approvals,
-		callback:       callback,
-		wasmRT:         NewWasmRuntime(callback),
-		mcpAdapt:       NewMcpAdapter(cfg.ConfigManager, cfg.McpInvoker),
-		builtins:       make(map[string]*BuiltinPluginEntry),
-		activeBuiltins: make(map[string]bool),
-		overrideStore:  initialOverrideStore,
-		memOverrides:   newMemoryExternalOverrideStore(),
+		cfg:             cfg,
+		grants:          grants,
+		approvals:       approvals,
+		callback:        callback,
+		wasmRT:          NewWasmRuntime(callback),
+		mcpAdapt:        NewMcpAdapter(cfg.ConfigManager, cfg.McpInvoker),
+		builtins:        make(map[string]*BuiltinPluginEntry),
+		activeBuiltins:  make(map[string]bool),
+		activationCache: make(map[string]cachedActivationResult),
+		overrideStore:   initialOverrideStore,
+		memOverrides:    newMemoryExternalOverrideStore(),
 	}
 
 	b.eventRouter = NewPluginEventRouter(b.dispatchPluginEvent)
 	b.eventRouter.SetWorkspaceWatcher(cfg.Domains.WorkspaceWatcher)
 	callback.SetEventRouter(b.eventRouter)
+	callback.SetOnStorageChanged(func(auth *PluginSessionAuth, _ string) {
+		if auth == nil {
+			return
+		}
+		b.InvalidateActivationCache(auth.PluginID)
+		if b.cfg.Notices != nil && auth.Manifest != nil && auth.Manifest.RightSide != nil && auth.Manifest.RightSide.Activation != nil {
+			act := auth.Manifest.RightSide.Activation
+			if act.UsesRequiredSettings() || act.DynamicCheck {
+				b.cfg.Notices.PublishPluginUiEffect(&corev1.PluginUiEffectNotice{
+					PluginId:          auth.PluginID,
+					WorkspaceRoot:     auth.WorkspaceRoot,
+					RefreshActivation: true,
+				})
+			}
+		}
+	})
+	callback.SetOnAuthChanged(func(auth *PluginSessionAuth, _ string) {
+		if auth == nil {
+			return
+		}
+		b.InvalidateActivationCache(auth.PluginID)
+		if b.cfg.Notices != nil && auth.Manifest != nil && auth.Manifest.RightSide != nil && auth.Manifest.RightSide.Activation != nil {
+			act := auth.Manifest.RightSide.Activation
+			if act.UsesRequiredSecrets() || act.DynamicCheck {
+				b.cfg.Notices.PublishPluginUiEffect(&corev1.PluginUiEffectNotice{
+					PluginId:          auth.PluginID,
+					WorkspaceRoot:     auth.WorkspaceRoot,
+					RefreshActivation: true,
+				})
+			}
+		}
+	})
+	callback.SetOnRefreshActivation(func(pluginID string) {
+		b.InvalidateActivationCache(pluginID)
+	})
 
 	grants.SetOnGrantChanged(func(workspaceRoot, pluginID string, _ uint64) {
 		b.revokePluginRuntime(workspaceRoot, pluginID)
@@ -380,6 +419,7 @@ func (b *Broker) EventRouter() *PluginEventRouter {
 }
 
 func (b *Broker) revokePluginRuntime(workspaceRoot, pluginID string) {
+	b.InvalidateActivationCache(pluginID)
 	if b.eventRouter != nil {
 		b.eventRouter.RevokePlugin(workspaceRoot, pluginID)
 	}

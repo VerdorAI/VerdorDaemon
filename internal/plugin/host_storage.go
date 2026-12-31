@@ -144,6 +144,7 @@ func (h *HostCallbackHub) SetSettingForAuth(_ context.Context, auth *PluginSessi
 	} else if auth.PluginID == ghCLIPluginID && key == ghCLIHostSettingKey {
 		h.invalidateGHCLIAuthCache()
 	}
+	h.notifyStorageChanged(auth, key)
 	return &pluginv1.SetSettingResponse{
 		Ok:       true,
 		Revision: nextRev,
@@ -205,6 +206,7 @@ func (h *HostCallbackHub) DeleteSettingForAuth(_ context.Context, auth *PluginSe
 	} else if auth.PluginID == ghCLIPluginID && key == ghCLIHostSettingKey {
 		h.invalidateGHCLIAuthCache()
 	}
+	h.notifyStorageChanged(auth, key)
 	return &pluginv1.DeleteSettingResponse{
 		Ok:      true,
 		Deleted: true,

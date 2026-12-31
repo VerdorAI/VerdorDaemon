@@ -27,6 +27,7 @@
     },
     "en-US": {
       "description": "Connect GitHub Pull Requests, Issues, Commits, and CI checks with an edge-to-edge side workbench, two-column code diff review, OAuth Device Flow sign-in, direct link cards, session board status tracking, slash commands, # mentions, and approval-gated AI tools.",
+      "rightSideInactiveHint": "Select a GitHub repository project to enable",
       "toolTimelineTitles": {
         "gh": "Run GitHub Command",
         "get_pull_request": "Fetch Pull Request",
@@ -205,6 +206,19 @@
       "enabled": true,
       "policy": "sheet-on-select",
       "defaultWidthRatio": 0.75
+    },
+    "activation": {
+      "contexts": ["session", "welcome"],
+      "allowArchivedSession": true,
+      "requiresWorkspace": true,
+      "anyOf": [
+        { "requiresGitRepo": true, "gitHostKinds": ["github"] },
+        { "requiresGitRepo": true, "requiredSettings": ["github_host"] },
+        { "requiresWorkspace": true, "requiredSettings": ["default_repo:{project_id}"] }
+      ],
+      "dynamicCheck": false,
+      "inactiveHint": "选择关联 GitHub 的项目后可用",
+      "inactiveAction": "select_project"
     },
     "views": [
       {

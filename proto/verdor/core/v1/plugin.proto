@@ -146,6 +146,10 @@ service PluginService {
   // ReportPluginWindowState reports redacted metadata of open plugin-owned independent windows
   // from a client host back to VerdorDaemon for host.window@v1 ListPluginWindows (design/0091).
   rpc ReportPluginWindowState(ReportPluginWindowStateRequest) returns (ReportPluginWindowStateResponse);
+
+  // EvaluatePluginActivations evaluates daemon-backed static activation rules (files/settings/secrets)
+  // and optional dynamicCheck hooks for enabled plugins in batch (design/0102).
+  rpc EvaluatePluginActivations(EvaluatePluginActivationsRequest) returns (EvaluatePluginActivationsResponse);
 }
 
 message PreviewLinkRequest {
@@ -298,6 +302,33 @@ message PluginRegisteredView {
   string optimistic_subtitle_template = 7;
 }
 
+message PluginActivationClause {
+  bool requires_workspace = 1;
+  bool requires_git_repo = 2;
+  repeated string git_host_kinds = 3;
+  repeated string any_workspace_files = 4;
+  repeated string all_workspace_files = 5;
+  repeated string required_settings = 6;
+  repeated string required_secrets = 7;
+}
+
+message PluginSurfaceActivationInfo {
+  repeated string contexts = 1; // "session" | "welcome"
+  optional bool allow_archived_session = 2;
+  bool requires_workspace = 3;
+  bool requires_git_repo = 4;
+  repeated string git_host_kinds = 5;
+  repeated string any_workspace_files = 6;
+  repeated string all_workspace_files = 7;
+  repeated string required_settings = 8;
+  repeated string required_secrets = 9;
+  repeated PluginActivationClause any_of = 10;
+  bool dynamic_check = 11;
+  string inactive_hint = 12;
+  string inactive_action = 13; // "" | "select_project" | "start_session" | "open_settings"
+  bool requires_daemon_evaluation = 14;
+}
+
 message PluginRightSideInfo {
   bool register = 1;
   string title = 2;
@@ -312,6 +343,7 @@ message PluginRightSideInfo {
   string chrome_mode = 11; // "default" | "edge"
   bool keep_alive = 12;
   repeated PluginRegisteredView registered_views = 13;
+  PluginSurfaceActivationInfo activation = 14;
 }
 
 message PluginToolInfo {
@@ -497,6 +529,7 @@ message GetPluginViewRequest {
   string slot = 7;
   string cursor = 8;
   uint32 page_size = 9;
+  repeated string repo_ids = 10;
 }
 
 message GetPluginViewResponse {
@@ -516,6 +549,7 @@ message InvokePluginActionRequest {
   string state_json = 7;
   string cursor = 8;
   uint32 page_size = 9;
+  repeated string repo_ids = 10;
 }
 
 message PluginUiNavigateTarget {
@@ -549,6 +583,7 @@ message QueryPluginDataRequest {
   string params_json = 5;
   string known_etag = 6;
   string locale = 7;
+  repeated string repo_ids = 8;
 }
 
 message QueryPluginDataResponse {
@@ -1372,4 +1407,37 @@ message ReportPluginWindowStateRequest {
 
 message ReportPluginWindowStateResponse {
   bool ok = 1;
+}
+
+// -----------------------------------------------------------------------------
+// Surface Activation Evaluation (design/0102)
+// -----------------------------------------------------------------------------
+
+message PluginActivationContext {
+  string surface = 1; // "right_side"
+  string context_kind = 2; // "welcome" | "session"
+  string session_id = 3;
+  string workspace_root = 4;
+  repeated string repo_ids = 5;
+  bool is_archived_session = 6;
+}
+
+message EvaluatePluginActivationsRequest {
+  PluginActivationContext context = 1;
+  repeated string plugin_ids = 2;
+  string locale = 3;
+}
+
+message PluginActivationResult {
+  string plugin_id = 1;
+  bool active = 2;
+  string reason_code = 3;
+  string reason_message = 4;
+  string inactive_action = 5; // "" | "select_project" | "start_session" | "open_settings"
+  uint32 ttl_ms = 6;
+  bool degraded = 7;
+}
+
+message EvaluatePluginActivationsResponse {
+  repeated PluginActivationResult results = 1;
 }

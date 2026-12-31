@@ -77,6 +77,8 @@ message HandshakeResponse {
   bool remote_update_allowed = 14;
   uint32 active_turn_count = 15;
   uint32 running_task_count = 16;
+  // Canonical host user home directory for projectless home terminal filtering and home browsing (design/0102).
+  string home_dir = 17;
 }
 
 message ListHarnessesRequest {

@@ -446,6 +446,21 @@ func (w *WasmRuntime) UntrackBoardStatus(
 	return &resp, nil
 }
 
+// EvaluateActivation 调用 WASM 插件可选导出函数 `verdor_evaluate_activation`（design/0102）；
+// 当模块未导出该函数时返回 gRPC [codes.Unimplemented]，由宿主回落静态判定结果。
+func (w *WasmRuntime) EvaluateActivation(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	wasmPath string,
+	req *pluginv1.EvaluateActivationRequest,
+) (*pluginv1.EvaluateActivationResponse, error) {
+	var resp pluginv1.EvaluateActivationResponse
+	if err := w.invokeOptionalWithFallback(ctx, auth, wasmPath, wasmFnEvaluateActivation, "", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 func (w *WasmRuntime) invokeOptionalWithFallback(
 	ctx context.Context,
 	auth *PluginSessionAuth,
@@ -501,6 +516,7 @@ const (
 	wasmFnVerdorTrackBoardStatus          = "verdor_track_board_status"         // 会话级看板状态登记兼容 ABI 导出函数名
 	wasmFnPluginUntrackBoardStatus        = "plugin_untrack_board_status"       // 会话级看板状态移除可选 ABI 导出函数名（design/0078 v2）
 	wasmFnVerdorUntrackBoardStatus        = "verdor_untrack_board_status"       // 会话级看板状态移除兼容 ABI 导出函数名
+	wasmFnEvaluateActivation              = "verdor_evaluate_activation"        // 右侧栏动态激活态评估可选 ABI 导出函数名（design/0102）
 )
 
 type wasmFileStamp struct {

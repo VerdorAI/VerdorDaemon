@@ -285,6 +285,7 @@ func (h *HostCallbackHub) SaveAuthAccountForAuth(_ context.Context, auth *Plugin
 	}
 	h.authMu.Unlock()
 
+	h.notifyAuthChanged(auth, secretKey)
 	h.emitStateChanged(auth, "auth_account_updated")
 	return &pluginv1.SaveAuthAccountResponse{
 		Ok:      true,
@@ -366,6 +367,7 @@ func (h *HostCallbackHub) ClearAuthAccountForAuth(_ context.Context, auth *Plugi
 		}
 	}
 
+	h.notifyAuthChanged(auth, secretKey)
 	h.emitStateChanged(auth, "auth_account_cleared")
 	return &pluginv1.ClearAuthAccountResponse{Ok: true}, nil
 }

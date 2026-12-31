@@ -42,6 +42,9 @@ func (h *HostCallbackHub) UpdateEventSubscriptionForAuth(ctx context.Context, au
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectIfDraftScope(auth); err != nil {
+		return nil, err
+	}
 	router := h.eventRouter()
 	if router == nil {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "plugin event router unavailable")
@@ -84,6 +87,9 @@ func (h *HostCallbackHub) DeliverSessionTurn(ctx context.Context, req *pluginv1.
 // 同时向事件路由器发射带 origin_plugin_id 标记的防自触发事件。
 func (h *HostCallbackHub) DeliverSessionTurnForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.DeliverSessionTurnRequest) (*pluginv1.DeliverSessionTurnResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectIfDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSessionDelivery, "session:deliver") {
@@ -185,6 +191,9 @@ func (h *HostCallbackHub) GetDeliveryResultForAuth(ctx context.Context, auth *Pl
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
+	if err := rejectIfDraftScope(auth); err != nil {
+		return nil, err
+	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSessionDelivery, "session:delivery_read") {
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
 			fmt.Sprintf("plugin %q lacks session:delivery_read permission (host.session_delivery@v1)", auth.PluginID))
@@ -250,6 +259,9 @@ func (h *HostCallbackHub) GetDeliveryQueue(ctx context.Context, req *pluginv1.Ge
 // GetDeliveryQueueForAuth 返回脱敏投递队列视图：本插件自有项返回明细，他人项仅返回聚合计数。
 func (h *HostCallbackHub) GetDeliveryQueueForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.GetDeliveryQueueRequest) (*pluginv1.GetDeliveryQueueResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectIfDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSessionDelivery, "session:queue_read") {

@@ -103,6 +103,7 @@ func TestDMN03_QueryPluginDataAndBoardTrackingNeverSwallowErrors(t *testing.T) {
 
 		trResp, err := broker.TrackPluginBoardStatus(ctx, &corev1.TrackPluginBoardStatusRequest{
 			PluginId:  "verdor-errprobe",
+			SessionId: "sess-errprobe",
 			TargetKey: "pr:1",
 		})
 		if err != nil || trResp.GetOk() || trResp.GetErrorReason() != string(tc.wantReason) {
@@ -110,8 +111,9 @@ func TestDMN03_QueryPluginDataAndBoardTrackingNeverSwallowErrors(t *testing.T) {
 		}
 
 		unResp, err := broker.UntrackPluginBoardStatus(ctx, &corev1.UntrackPluginBoardStatusRequest{
-			PluginId: "verdor-errprobe",
-			ItemId:   "item-1",
+			PluginId:  "verdor-errprobe",
+			SessionId: "sess-errprobe",
+			ItemId:    "item-1",
 		})
 		if err != nil || unResp.GetOk() || unResp.GetErrorReason() != string(tc.wantReason) {
 			t.Fatalf("UntrackPluginBoardStatus(%q) = %+v err=%v, want reason %q", tc.errMsg, unResp, err, tc.wantReason)

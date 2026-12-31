@@ -302,12 +302,20 @@ func (h *HostCallbackHub) EmitUiEffectForAuth(ctx context.Context, auth *PluginS
 	}
 
 	effectSessionID := strings.TrimSpace(req.GetSessionId())
+	if auth.Scope.IsDraftScope && effectSessionID != "" {
+		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH,
+			"session_id is forbidden in welcome draft scope")
+	}
 	if bound := strings.TrimSpace(auth.Scope.BoundSessionID); bound != "" {
 		if effectSessionID != "" && effectSessionID != bound {
 			return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH,
 				fmt.Sprintf("ui effect session %q does not match bound invocation scope session", effectSessionID))
 		}
 		effectSessionID = bound
+	}
+
+	if req.GetRefreshActivation() {
+		h.notifyRefreshActivation(auth.PluginID)
 	}
 
 	if h.notices != nil {
@@ -325,6 +333,7 @@ func (h *HostCallbackHub) EmitUiEffectForAuth(ctx context.Context, auth *PluginS
 			NavigateTarget:     navTarget,
 			RefreshBoardStatus: req.GetRefreshBoardStatus(),
 			SessionId:          effectSessionID,
+			RefreshActivation:  req.GetRefreshActivation(),
 		})
 		if len(req.GetPatches()) > 0 {
 			h.notices.PublishPluginViewPatched(&corev1.PluginViewPatchedNotice{
@@ -342,6 +351,9 @@ func (h *HostCallbackHub) EmitUiEffectForAuth(ctx context.Context, auth *PluginS
 // 后向目标会话投递提示词。
 func (h *HostCallbackHub) SendSessionPromptForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.SendSessionPromptRequest) (*pluginv1.SendSessionPromptResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
+	if err := rejectIfDraftScope(auth); err != nil {
 		return nil, err
 	}
 	if req == nil || strings.TrimSpace(req.GetPrompt()) == "" {

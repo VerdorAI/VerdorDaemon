@@ -144,6 +144,23 @@ func parseGitHubSearchQuery(raw string) parsedGitHubSearchQuery {
 	return out
 }
 
+// parseGitHubSearchQueryForSession 结合当前会话态解析搜索语法（design/0102）：
+// 当无活跃会话（如欢迎态多项目草稿）且搜索串为空时，不切入会话看板模式（BoardOnly=false），
+// 由调用方按需附加默认开放筛选（PR/Issue 默认 is:open）直接展示目标仓库列表。
+func parseGitHubSearchQueryForSession(raw, sessionID string, defaultOpenList bool) parsedGitHubSearchQuery {
+	parsed := parseGitHubSearchQuery(raw)
+	if strings.TrimSpace(sessionID) == "" && strings.TrimSpace(raw) == "" {
+		parsed.BoardOnly = false
+		if defaultOpenList {
+			parsed.Qualifiers = append(parsed.Qualifiers, ghSearchQualifier{
+				Key:   "is",
+				Value: "open",
+			})
+		}
+	}
+	return parsed
+}
+
 func splitSearchTokens(raw string) []string {
 	var (
 		tokens  []string
@@ -458,7 +475,7 @@ func (p *Plugin) queryRepoPRsWithSearch(
 	sessionID string,
 	rawQuery string,
 ) (any, error) {
-	parsed := parseGitHubSearchQuery(rawQuery)
+	parsed := parseGitHubSearchQueryForSession(rawQuery, sessionID, true)
 	accountLogin := p.resolveAuthenticatedLogin(ctx, host)
 	_, hasTok := p.readToken(ctx, host)
 	if parsed.UsesMe && accountLogin == "" {
@@ -677,7 +694,7 @@ func (p *Plugin) queryRepoIssuesWithSearch(
 	sessionID string,
 	rawQuery string,
 ) (any, error) {
-	parsed := parseGitHubSearchQuery(rawQuery)
+	parsed := parseGitHubSearchQueryForSession(rawQuery, sessionID, true)
 	accountLogin := p.resolveAuthenticatedLogin(ctx, host)
 	_, hasTok := p.readToken(ctx, host)
 	if parsed.UsesMe && accountLogin == "" {
@@ -882,7 +899,7 @@ func (p *Plugin) queryRepoCommitsWithSearch(
 	sessionID string,
 	rawQuery string,
 ) (any, error) {
-	parsed := parseGitHubSearchQuery(rawQuery)
+	parsed := parseGitHubSearchQueryForSession(rawQuery, sessionID, false)
 	accountLogin := p.resolveAuthenticatedLogin(ctx, host)
 	_, hasTok := p.readToken(ctx, host)
 	if parsed.UsesMe && accountLogin == "" {

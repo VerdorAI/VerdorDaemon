@@ -68,7 +68,8 @@ func GRPCCodeForPluginError(code pluginv1.PluginErrorCode) codes.Code {
 	case pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_RATE_LIMITED,
 		pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_QUOTA_EXCEEDED:
 		return codes.ResourceExhausted
-	case pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_APPROVAL_REQUIRED:
+	case pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_APPROVAL_REQUIRED,
+		pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_FAILED_PRECONDITION:
 		return codes.FailedPrecondition
 	case pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_NOT_FOUND:
 		return codes.NotFound

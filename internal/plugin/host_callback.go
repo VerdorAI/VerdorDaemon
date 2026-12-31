@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // ==============================
@@ -48,14 +49,16 @@ type SessionPromptSink interface {
 	SendPluginSessionPrompt(ctx context.Context, pluginID, sessionID, prompt string, mentions []string, quoteOnly bool) (string, error)
 }
 
-// InvocationScope 绑定插件单次宿主回调所处的业务作用域与授权修订号（design/0014 §7.1.1）。
+// InvocationScope 绑定插件单次宿主回调所处的业务作用域与授权修订号（design/0014 §7.1.1、design/0102）。
 // 所有会话、工作区、Git 与项目回调均以此为唯一真源校验资源归属，杜绝插件伪造跨作用域 ID。
 type InvocationScope struct {
-	ProjectID        string   // 当前授权虚拟项目 ID（空表示全局无项目绑定）
-	BoundSessionID   string   // 当前调用绑定的会话 ID（空表示未绑定单会话）
-	AllowedMountIDs  []string // 当前允许访问的 Mount ID 白名单
-	TargetArtifactID string   // 当前单产物视图或回调绑定的目标产物 ID（供只读产物回调放行）
-	GrantRevision    uint64   // 签发该上下文时的授权修订号，用于瞬时撤权校验
+	ProjectID        string                         // 当前授权虚拟项目 ID（空表示全局无项目绑定或欢迎草稿态）
+	BoundSessionID   string                         // 当前调用绑定的会话 ID（空表示未绑定单会话或欢迎草稿态）
+	AllowedMountIDs  []string                       // 当前允许访问的 Mount ID 白名单（草稿态为 "draft:<repo_id>" 集合）
+	TargetArtifactID string                         // 当前单产物视图或回调绑定的目标产物 ID（供只读产物回调放行）
+	GrantRevision    uint64                         // 签发该上下文时的授权修订号，用于瞬时撤权校验
+	IsDraftScope     bool                           // 为 true 表示欢迎态多项目只读临时作用域（强制封锁写操作与会话/产物回调，design/0102）
+	DraftMounts      []*pluginv1.PluginProjectMount // 草稿态脱敏逻辑挂载列表（绝不含宿主机物理绝对路径）
 }
 
 // PluginSessionAuth 描述绑定至单个运行中插件令牌或 WASM 调用上下文的权限与作用域上下文。
@@ -68,24 +71,51 @@ type PluginSessionAuth struct {
 	Scope              InvocationScope // 当前调用绑定的业务作用域与授权修订号
 }
 
+func cloneDraftMounts(mounts []*pluginv1.PluginProjectMount) []*pluginv1.PluginProjectMount {
+	if len(mounts) == 0 {
+		return nil
+	}
+	out := make([]*pluginv1.PluginProjectMount, 0, len(mounts))
+	for _, m := range mounts {
+		if m == nil {
+			continue
+		}
+		out = append(out, proto.Clone(m).(*pluginv1.PluginProjectMount))
+	}
+	return out
+}
+
 // WithInvocationScope 克隆一份附加了新作用域字段的 [PluginSessionAuth]，不修改原对象。
+// 当 scope.IsDraftScope 为 true 时显式清空 ProjectID 与 BoundSessionID 并深拷贝 DraftMounts，
+// 防止复用上下文串入上一会话的项目或会话标识（design/0102）。
 func (a *PluginSessionAuth) WithInvocationScope(scope InvocationScope) *PluginSessionAuth {
 	if a == nil {
 		return nil
 	}
 	cp := *a
 	cp.GrantedPermissions = append([]string(nil), a.GrantedPermissions...)
-	if scope.ProjectID != "" {
-		cp.Scope.ProjectID = strings.TrimSpace(scope.ProjectID)
-	}
-	if scope.BoundSessionID != "" {
-		cp.Scope.BoundSessionID = strings.TrimSpace(scope.BoundSessionID)
-	}
-	if len(scope.AllowedMountIDs) > 0 {
+	if scope.IsDraftScope {
+		cp.Scope.IsDraftScope = true
+		cp.Scope.ProjectID = ""
+		cp.Scope.BoundSessionID = ""
+		cp.Scope.TargetArtifactID = ""
 		cp.Scope.AllowedMountIDs = append([]string(nil), scope.AllowedMountIDs...)
-	}
-	if scope.TargetArtifactID != "" {
-		cp.Scope.TargetArtifactID = strings.TrimSpace(scope.TargetArtifactID)
+		cp.Scope.DraftMounts = cloneDraftMounts(scope.DraftMounts)
+	} else {
+		cp.Scope.IsDraftScope = false
+		cp.Scope.DraftMounts = nil
+		if scope.ProjectID != "" {
+			cp.Scope.ProjectID = strings.TrimSpace(scope.ProjectID)
+		}
+		if scope.BoundSessionID != "" {
+			cp.Scope.BoundSessionID = strings.TrimSpace(scope.BoundSessionID)
+		}
+		if len(scope.AllowedMountIDs) > 0 {
+			cp.Scope.AllowedMountIDs = append([]string(nil), scope.AllowedMountIDs...)
+		}
+		if scope.TargetArtifactID != "" {
+			cp.Scope.TargetArtifactID = strings.TrimSpace(scope.TargetArtifactID)
+		}
 	}
 	if scope.GrantRevision > 0 {
 		cp.Scope.GrantRevision = scope.GrantRevision
@@ -154,6 +184,9 @@ type HostCallbackHub struct {
 	domains              HostDomainProviders                         // 由 internal/app 注入的窄领域读写适配接口
 	events               *PluginEventRouter                          // host.events@v1 统一事件路由器
 	grantRevChecker      func(workspaceRoot, pluginID string) uint64 // 可选：查询插件当前最新 grant_revision 的回调
+	onStorageChanged     func(auth *PluginSessionAuth, key string)   // 可选：插件私有设置写/删落盘后失效激活缓存并通知刷新（design/0102）
+	onAuthChanged        func(auth *PluginSessionAuth, key string)   // 可选：插件认证凭据写/清落盘后失效激活缓存并通知刷新（design/0102）
+	onRefreshActivation  func(pluginID string)                       // 可选：EmitUiEffect(refresh_activation=true) 时失效激活缓存（design/0102）
 	authMu               sync.Mutex                                  // 串行化 secrets.json 与 auth_accounts.json 原子读改写操作
 	storageMu            sync.Mutex                                  // 串行化插件私有 settings.json 读改写 CAS 操作
 	rateMu               sync.Mutex                                  // 保护配额刷新冷却时间表
@@ -334,6 +367,107 @@ func (h *HostCallbackHub) SetGrantRevisionChecker(fn func(workspaceRoot, pluginI
 	h.mu.Unlock()
 }
 
+// SetOnStorageChanged 注册插件私有设置变更（SetSetting / DeleteSetting）后的联动钩子，
+// 供 Broker 失效该插件激活缓存并按需广播 RefreshActivation 通知（design/0102）。
+func (h *HostCallbackHub) SetOnStorageChanged(fn func(auth *PluginSessionAuth, key string)) {
+	h.mu.Lock()
+	h.onStorageChanged = fn
+	h.mu.Unlock()
+}
+
+// SetOnAuthChanged 注册插件账号凭据变更（SaveAuthAccount / ClearAuthAccount）后的联动钩子（design/0102）。
+func (h *HostCallbackHub) SetOnAuthChanged(fn func(auth *PluginSessionAuth, key string)) {
+	h.mu.Lock()
+	h.onAuthChanged = fn
+	h.mu.Unlock()
+}
+
+// SetOnRefreshActivation 注册插件通过 EmitUiEffect 主动请求刷新激活态时的缓存失效钩子（design/0102）。
+func (h *HostCallbackHub) SetOnRefreshActivation(fn func(pluginID string)) {
+	h.mu.Lock()
+	h.onRefreshActivation = fn
+	h.mu.Unlock()
+}
+
+func (h *HostCallbackHub) notifyStorageChanged(auth *PluginSessionAuth, key string) {
+	if h == nil || auth == nil {
+		return
+	}
+	h.mu.RLock()
+	fn := h.onStorageChanged
+	h.mu.RUnlock()
+	if fn != nil {
+		fn(auth, key)
+	}
+}
+
+func (h *HostCallbackHub) notifyAuthChanged(auth *PluginSessionAuth, key string) {
+	if h == nil || auth == nil {
+		return
+	}
+	h.mu.RLock()
+	fn := h.onAuthChanged
+	h.mu.RUnlock()
+	if fn != nil {
+		fn(auth, key)
+	}
+}
+
+func (h *HostCallbackHub) notifyRefreshActivation(pluginID string) {
+	if h == nil || strings.TrimSpace(pluginID) == "" {
+		return
+	}
+	h.mu.RLock()
+	fn := h.onRefreshActivation
+	h.mu.RUnlock()
+	if fn != nil {
+		fn(strings.TrimSpace(pluginID))
+	}
+}
+
+// readPluginSettingForActivation 在 storageMu 持锁保护下只读读取插件私有设置原始 JSON，供静态激活规则求值器使用（design/0102）。
+func (h *HostCallbackHub) readPluginSettingForActivation(dataDir, key string) (string, bool) {
+	if h == nil || strings.TrimSpace(dataDir) == "" || strings.TrimSpace(key) == "" {
+		return "", false
+	}
+	h.storageMu.Lock()
+	doc, err := loadPluginSettingsDoc(dataDir)
+	h.storageMu.Unlock()
+	if err != nil || doc == nil {
+		return "", false
+	}
+	ent, ok := doc.Entries[key]
+	if !ok {
+		return "", false
+	}
+	return ent.ValueJSON, true
+}
+
+// hasPluginSecretForActivation 在 authMu 持锁保护下核验插件隔离 secrets.json 中是否存在非空凭据（design/0102）；
+// 对内置 verdor-github 的 github_token 同时复用宿主机已登录 gh CLI 探测口径。
+func (h *HostCallbackHub) hasPluginSecretForActivation(ctx context.Context, pluginID, dataDir, secretKey string) bool {
+	if h == nil || strings.TrimSpace(secretKey) == "" {
+		return false
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		h.authMu.Lock()
+		secrets, err := LoadPluginSecrets(dataDir)
+		h.authMu.Unlock()
+		if err == nil {
+			if val, ok := secrets[secretKey]; ok && strings.TrimSpace(val) != "" {
+				return true
+			}
+		}
+	}
+	if pluginID == ghCLIPluginID && secretKey == ghCLISecretKey {
+		snap, disabled := h.resolveGHCLIAuthForDataDir(ctx, dataDir)
+		if !disabled && snap.Available && strings.TrimSpace(snap.Token) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // SetActionApprovalBroker 注入宿主独立动作审批管理器（供 Wave 2/4 受控写操作与投递使用）。
 func (h *HostCallbackHub) SetActionApprovalBroker(b *PluginActionApprovalBroker) {
 	h.mu.Lock()
@@ -386,7 +520,8 @@ func (h *HostCallbackHub) RevokeToken(token string) {
 }
 
 // UpdateTokenScope 以无竞态克隆方式更新活跃回调令牌的 InvocationScope，
-// 确保复用的热 gRPC 插件子进程每次回调均严格绑定当前调用作用域。
+// 确保复用的热 gRPC 插件子进程每次回调均严格绑定当前调用作用域；
+// 草稿作用域下显式清空 ProjectID / BoundSessionID 并深拷贝 DraftMounts 防热进程串味（design/0102）。
 func (h *HostCallbackHub) UpdateTokenScope(token string, scope InvocationScope) {
 	if token == "" {
 		return
@@ -399,12 +534,26 @@ func (h *HostCallbackHub) UpdateTokenScope(token string, scope InvocationScope) 
 	}
 	cp := *existing
 	cp.GrantedPermissions = append([]string(nil), existing.GrantedPermissions...)
-	cp.Scope = InvocationScope{
-		ProjectID:        strings.TrimSpace(scope.ProjectID),
-		BoundSessionID:   strings.TrimSpace(scope.BoundSessionID),
-		AllowedMountIDs:  append([]string(nil), scope.AllowedMountIDs...),
-		TargetArtifactID: strings.TrimSpace(scope.TargetArtifactID),
-		GrantRevision:    existing.Scope.GrantRevision,
+	if scope.IsDraftScope {
+		cp.Scope = InvocationScope{
+			ProjectID:        "",
+			BoundSessionID:   "",
+			AllowedMountIDs:  append([]string(nil), scope.AllowedMountIDs...),
+			TargetArtifactID: "",
+			GrantRevision:    existing.Scope.GrantRevision,
+			IsDraftScope:     true,
+			DraftMounts:      cloneDraftMounts(scope.DraftMounts),
+		}
+	} else {
+		cp.Scope = InvocationScope{
+			ProjectID:        strings.TrimSpace(scope.ProjectID),
+			BoundSessionID:   strings.TrimSpace(scope.BoundSessionID),
+			AllowedMountIDs:  append([]string(nil), scope.AllowedMountIDs...),
+			TargetArtifactID: strings.TrimSpace(scope.TargetArtifactID),
+			GrantRevision:    existing.Scope.GrantRevision,
+			IsDraftScope:     false,
+			DraftMounts:      nil,
+		}
 	}
 	if scope.GrantRevision > cp.Scope.GrantRevision {
 		cp.Scope.GrantRevision = scope.GrantRevision
@@ -425,6 +574,12 @@ func (h *HostCallbackHub) IssueToken(auth *PluginSessionAuth) (string, error) {
 	cp := *auth
 	cp.GrantedPermissions = append([]string(nil), auth.GrantedPermissions...)
 	cp.Scope.AllowedMountIDs = append([]string(nil), auth.Scope.AllowedMountIDs...)
+	cp.Scope.DraftMounts = cloneDraftMounts(auth.Scope.DraftMounts)
+	if cp.Scope.IsDraftScope {
+		cp.Scope.ProjectID = ""
+		cp.Scope.BoundSessionID = ""
+		cp.Scope.TargetArtifactID = ""
+	}
 
 	h.mu.Lock()
 	h.tokens[tok] = &cp
@@ -580,6 +735,10 @@ func (a *PluginSessionAuth) resolveProjectID(requested string) (string, error) {
 // resolveMountID 按 InvocationScope.AllowedMountIDs 校验目标 mount_id；越权访问返回 SCOPE_MISMATCH。
 func (a *PluginSessionAuth) resolveMountID(requested string) (string, error) {
 	reqID := strings.TrimSpace(requested)
+	if !a.Scope.IsDraftScope && strings.HasPrefix(reqID, "draft:") {
+		return "", pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH,
+			fmt.Sprintf("draft mount %q is forbidden outside welcome draft scope", reqID))
+	}
 	if len(a.Scope.AllowedMountIDs) > 0 {
 		if reqID == "" {
 			if len(a.Scope.AllowedMountIDs) == 1 {
@@ -592,6 +751,14 @@ func (a *PluginSessionAuth) resolveMountID(requested string) (string, error) {
 				fmt.Sprintf("mount %q is outside plugin invocation scope", reqID))
 		}
 		return reqID, nil
+	}
+	if a.Scope.IsDraftScope {
+		if reqID != "" {
+			return "", pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH,
+				fmt.Sprintf("mount %q is outside empty welcome draft scope", reqID))
+		}
+		return "", pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_FAILED_PRECONDITION,
+			"no project is selected in welcome draft scope")
 	}
 	if reqID == "" {
 		return "", pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, "mount_id is required")
@@ -612,6 +779,18 @@ func (h *HostCallbackHub) checkAuthActive(auth *PluginSessionAuth) error {
 			return pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
 				fmt.Sprintf("plugin %q grant revision revoked (token=%d current=%d)", auth.PluginID, auth.Scope.GrantRevision, currentRev))
 		}
+	}
+	return nil
+}
+
+// rejectIfDraftScope 在欢迎态多项目只读草稿作用域下统一阻断会话、投递、产物、写操作、后台任务与事件订阅回调，
+// 返回结构化 PLUGIN_ERROR_CODE_FAILED_PRECONDITION（design/0102）。
+func rejectIfDraftScope(auth *PluginSessionAuth) error {
+	if auth != nil && auth.Scope.IsDraftScope {
+		return pluginErr(
+			pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_FAILED_PRECONDITION,
+			"operation is forbidden in ephemeral welcome draft scope without an active session",
+		)
 	}
 	return nil
 }

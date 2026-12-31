@@ -41,6 +41,7 @@ const (
 	VerdorPluginService_QueryData_FullMethodName               = "/verdor.plugin.v1.VerdorPluginService/QueryData"
 	VerdorPluginService_TrackBoardStatus_FullMethodName        = "/verdor.plugin.v1.VerdorPluginService/TrackBoardStatus"
 	VerdorPluginService_UntrackBoardStatus_FullMethodName      = "/verdor.plugin.v1.VerdorPluginService/UntrackBoardStatus"
+	VerdorPluginService_EvaluateActivation_FullMethodName      = "/verdor.plugin.v1.VerdorPluginService/EvaluateActivation"
 )
 
 // VerdorPluginServiceClient is the client API for VerdorPluginService service.
@@ -76,6 +77,8 @@ type VerdorPluginServiceClient interface {
 	QueryData(ctx context.Context, in *QueryDataRequest, opts ...grpc.CallOption) (*QueryDataResponse, error)
 	TrackBoardStatus(ctx context.Context, in *TrackBoardStatusRequest, opts ...grpc.CallOption) (*TrackBoardStatusResponse, error)
 	UntrackBoardStatus(ctx context.Context, in *UntrackBoardStatusRequest, opts ...grpc.CallOption) (*UntrackBoardStatusResponse, error)
+	// Wave 8 (design/0102): optional dynamic surface activation check (identical across builtin/wasm/grpc).
+	EvaluateActivation(ctx context.Context, in *EvaluateActivationRequest, opts ...grpc.CallOption) (*EvaluateActivationResponse, error)
 }
 
 type verdorPluginServiceClient struct {
@@ -306,6 +309,16 @@ func (c *verdorPluginServiceClient) UntrackBoardStatus(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *verdorPluginServiceClient) EvaluateActivation(ctx context.Context, in *EvaluateActivationRequest, opts ...grpc.CallOption) (*EvaluateActivationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EvaluateActivationResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_EvaluateActivation_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // VerdorPluginServiceServer is the server API for VerdorPluginService service.
 // All implementations must embed UnimplementedVerdorPluginServiceServer
 // for forward compatibility.
@@ -339,6 +352,8 @@ type VerdorPluginServiceServer interface {
 	QueryData(context.Context, *QueryDataRequest) (*QueryDataResponse, error)
 	TrackBoardStatus(context.Context, *TrackBoardStatusRequest) (*TrackBoardStatusResponse, error)
 	UntrackBoardStatus(context.Context, *UntrackBoardStatusRequest) (*UntrackBoardStatusResponse, error)
+	// Wave 8 (design/0102): optional dynamic surface activation check (identical across builtin/wasm/grpc).
+	EvaluateActivation(context.Context, *EvaluateActivationRequest) (*EvaluateActivationResponse, error)
 	mustEmbedUnimplementedVerdorPluginServiceServer()
 }
 
@@ -414,6 +429,9 @@ func (UnimplementedVerdorPluginServiceServer) TrackBoardStatus(context.Context, 
 }
 func (UnimplementedVerdorPluginServiceServer) UntrackBoardStatus(context.Context, *UntrackBoardStatusRequest) (*UntrackBoardStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UntrackBoardStatus not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) EvaluateActivation(context.Context, *EvaluateActivationRequest) (*EvaluateActivationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method EvaluateActivation not implemented")
 }
 func (UnimplementedVerdorPluginServiceServer) mustEmbedUnimplementedVerdorPluginServiceServer() {}
 func (UnimplementedVerdorPluginServiceServer) testEmbeddedByValue()                             {}
@@ -832,6 +850,24 @@ func _VerdorPluginService_UntrackBoardStatus_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _VerdorPluginService_EvaluateActivation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EvaluateActivationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).EvaluateActivation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_EvaluateActivation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).EvaluateActivation(ctx, req.(*EvaluateActivationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // VerdorPluginService_ServiceDesc is the grpc.ServiceDesc for VerdorPluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -926,6 +962,10 @@ var VerdorPluginService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UntrackBoardStatus",
 			Handler:    _VerdorPluginService_UntrackBoardStatus_Handler,
+		},
+		{
+			MethodName: "EvaluateActivation",
+			Handler:    _VerdorPluginService_EvaluateActivation_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -468,6 +468,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			Workspace:         r.deps.Workspace,
 			NoticePublisher:   r.noticeBus,
 			DaemonEpoch:       r.daemonEpoch,
+			HomeDir:           paths.HomeDir,
 			HeartbeatInterval: r.deps.HeartbeatInterval,
 			NetworkProxy:      r.proxyMgr,
 		})
@@ -1660,6 +1661,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			DaemonID:             r.daemonID,
 			DaemonEpoch:          r.daemonEpoch,
 			Hostname:             r.hostname,
+			HomeDir:              paths.HomeDir,
 			DaemonVersion:        r.deps.DaemonVersion,
 			Ephemeral:            r.deps.Ephemeral,
 			InstallProbe:         r.probeInstallInfo,

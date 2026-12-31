@@ -68,7 +68,7 @@ func (p *Plugin) GetView(ctx context.Context, host *pluginsdk.HostClient, req *p
 	ghHost := p.resolveGitHubHost(ctx, host)
 	accountAvatar := ""
 	if configured && accountMeta != nil {
-		if h := strings.TrimSpace(accountMeta.GetHost()); h != "" {
+		if h := strings.TrimSpace(accountMeta.GetHost()); h != "" && strings.EqualFold(ghHost, defaultGitHubHost) {
 			ghHost = h
 		}
 		if login := strings.TrimSpace(accountMeta.GetAccountLogin()); login != "" {
@@ -81,7 +81,7 @@ func (p *Plugin) GetView(ctx context.Context, host *pluginsdk.HostClient, req *p
 		}, nil
 	}
 
-	filterState := p.readFilterState(ctx, host, target.ProjectID)
+	filterState := p.readFilterState(ctx, host, target.settingScopeKey())
 	// 蓝图零阻塞直出：不在此同步串行拉取 PR/Issue/Commit，改由前端激活分段按需触发 QueryData("repo:prs|issues|commits") 异步水合。
 	return &pluginv1.GetViewResponse{
 		Document: p.buildMainEdgeDocument(
@@ -125,6 +125,9 @@ func (p *Plugin) InvokeAction(ctx context.Context, host *pluginsdk.HostClient, r
 	case action == "save_oauth_client_id":
 		return p.saveOAuthClientIDAction(ctx, host, loc, req)
 
+	case action == "save_github_host":
+		return p.saveGitHubHostAction(ctx, host, loc, req)
+
 	case action == "toggle_auth_card":
 		cur := extractBoolField(req.GetStateJson(), "auth_card_open")
 		return &pluginv1.InvokeActionResponse{
@@ -165,7 +168,7 @@ func (p *Plugin) InvokeAction(ctx context.Context, host *pluginsdk.HostClient, r
 		if slug == "" {
 			slug = extractStringField(req.GetStateJson(), "repoInput", "selectedRepo", "repo")
 		}
-		if err := p.saveDefaultRepo(ctx, host, p.currentProjectID(ctx, host), slug); err != nil {
+		if err := p.saveDefaultRepo(ctx, host, p.currentProjectOrDraftScopeKey(ctx, host), slug); err != nil {
 			return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
 		}
 		p.invalidateHTTPCache()
@@ -177,7 +180,7 @@ func (p *Plugin) InvokeAction(ctx context.Context, host *pluginsdk.HostClient, r
 		}, nil
 
 	case action == "unbind_repo":
-		if err := p.clearDefaultRepo(ctx, host, p.currentProjectID(ctx, host)); err != nil {
+		if err := p.clearDefaultRepo(ctx, host, p.currentProjectOrDraftScopeKey(ctx, host)); err != nil {
 			return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
 		}
 		p.invalidateHTTPCache()
@@ -193,7 +196,7 @@ func (p *Plugin) InvokeAction(ctx context.Context, host *pluginsdk.HostClient, r
 		if nextState == "" {
 			nextState = extractStringField(req.GetStateJson(), "state_filter", "filterState")
 		}
-		if err := p.saveFilterState(ctx, host, p.currentProjectID(ctx, host), nextState); err != nil {
+		if err := p.saveFilterState(ctx, host, p.currentProjectOrDraftScopeKey(ctx, host), nextState); err != nil {
 			return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: err.Error()}, nil
 		}
 		p.invalidateHTTPCache()
@@ -344,16 +347,21 @@ func (p *Plugin) buildMainEdgeDocument(
 		accountLogin = strings.TrimSpace(accountMeta.GetAccountLogin())
 	}
 
+	customHost := ""
+	if h := strings.TrimSpace(target.WebHost()); h != "" && !strings.EqualFold(h, defaultGitHubHost) {
+		customHost = h
+	}
 	state := map[string]any{
-		"repo":           target.Slug(),
-		"selectedRepo":   target.Slug(),
-		"repoSource":     target.Source,
-		"branch":         target.Branch,
-		"tokenPresent":   configured,
-		"accountLogin":   accountLogin,
-		"root_tab":       defaultTab,
-		"search_query":   defaultSearchQueryBoard,
-		"auth_card_open": authSnap.Visible,
+		"repo":            target.Slug(),
+		"selectedRepo":    target.Slug(),
+		"repoSource":      target.Source,
+		"branch":          target.Branch,
+		"tokenPresent":    configured,
+		"accountLogin":    accountLogin,
+		"root_tab":        defaultTab,
+		"search_query":    defaultSearchQueryBoard,
+		"auth_card_open":  authSnap.Visible,
+		"githubHostInput": customHost,
 	}
 
 	toolbarChildren := []*pluginv1.ViewNode{
@@ -369,8 +377,10 @@ func (p *Plugin) buildMainEdgeDocument(
 	}
 
 	authCard := buildDeviceAuthCardNode(loc, authSnap, configured, accountMeta, target.WebHost(), customOAuthClientID, accountAvatar)
+	hostConfigSection := buildGitHubHostConfigNode(loc)
 	if !authSnap.Visible {
 		authCard.VisibleWhen = "state.auth_card_open == true"
+		hostConfigSection.VisibleWhen = "state.auth_card_open == true"
 	}
 
 	rootSegmented := &pluginv1.ViewNode{
@@ -410,6 +420,7 @@ func (p *Plugin) buildMainEdgeDocument(
 			Children: toolbarChildren,
 		},
 		authCard,
+		hostConfigSection,
 		rootSegmented,
 		{
 			Id:   "gh-root-tabs-divider",
@@ -454,20 +465,27 @@ func (p *Plugin) buildUnboundEdgeDocument(
 		accountLogin = strings.TrimSpace(accountMeta.GetAccountLogin())
 	}
 	authCard := buildDeviceAuthCardNode(loc, authSnap, configured, accountMeta, ghHost, customOAuthClientID, accountAvatar)
+	hostConfigSection := buildGitHubHostConfigNode(loc)
 	if !authSnap.Visible {
 		authCard.VisibleWhen = "state.auth_card_open == true"
+		hostConfigSection.VisibleWhen = "state.auth_card_open == true"
 	}
 
+	customHost := ""
+	if h := strings.TrimSpace(ghHost); h != "" && !strings.EqualFold(h, defaultGitHubHost) {
+		customHost = h
+	}
 	doc := &pluginv1.ViewDocument{
 		ViewId:       viewID,
 		ChromeMode:   edgeChromeMode,
 		StaleAfterMs: defaultViewStaleMs,
 		DataRev:      p.computeUnboundDataRev(loc, slot, viewID, configured, accountMeta, authSnap, customOAuthClientID),
 		StateJson: mustJSON(map[string]any{
-			"tokenPresent":   configured,
-			"accountLogin":   accountLogin,
-			"slot":           slot,
-			"auth_card_open": authSnap.Visible,
+			"tokenPresent":    configured,
+			"accountLogin":    accountLogin,
+			"slot":            slot,
+			"auth_card_open":  authSnap.Visible,
+			"githubHostInput": customHost,
 		}),
 		Root: &pluginv1.ViewNode{
 			Id:      "gh-unbound-root",
@@ -490,6 +508,7 @@ func (p *Plugin) buildUnboundEdgeDocument(
 					},
 				},
 				authCard,
+				hostConfigSection,
 				{
 					Id:   "gh-empty-tip",
 					Kind: "empty",
@@ -515,6 +534,32 @@ func (p *Plugin) buildUnboundEdgeDocument(
 	}
 	doc.LayoutHash = computeLocalizedLayoutHash(doc, loc)
 	return doc
+}
+
+// buildGitHubHostConfigNode 构建自建 GitHub Enterprise 主机名配置行（绑定 `save_github_host`，design/0102 §3.1）。
+func buildGitHubHostConfigNode(loc string) *pluginv1.ViewNode {
+	return &pluginv1.ViewNode{
+		Id:        "gh-enterprise-host-config",
+		Kind:      "stack",
+		Surface:   "card",
+		PropsJson: `{"direction":"col","compact":true}`,
+		Children: []*pluginv1.ViewNode{
+			{
+				Id:        "gh-enterprise-host-input",
+				Kind:      "input",
+				Label:     t(loc, "auth.github_host_label", nil),
+				StateKey:  "githubHostInput",
+				PropsJson: mustJSON(map[string]string{"placeholder": t(loc, "auth.github_host_placeholder", nil)}),
+			},
+			{
+				Id:       "gh-enterprise-host-save-btn",
+				Kind:     "button",
+				Label:    t(loc, "auth.github_host_save_btn", nil),
+				ActionId: "save_github_host",
+				Tone:     "default",
+			},
+		},
+	}
 }
 
 func buildToolbarAccountButton(loc string, configured bool, accountMeta *pluginv1.PluginAuthAccountMeta, defaultHost, accountAvatar string) *pluginv1.ViewNode {

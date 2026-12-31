@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
@@ -35,6 +38,14 @@ const (
 	MaxRegisteredViews           = 16               // 单个插件 rightSide.views 允许静态声明的最大视图蓝图数量（design/0078 v2）
 	MaxOptimisticTemplateBytes   = 256              // 乐观展开标题/副标题及链接视图模板允许的最大 UTF-8 字节数（design/0078 v2）
 	MaxPluginWindowBlueprints    = 8                // 单个插件 manifest.windows 允许静态声明的最大独立窗口蓝图数量（design/0091）
+
+	MaxActivationGitHostKinds    = 8   // rightSide.activation 单子句允许声明的最大 Git 宿主类型数（design/0102）
+	MaxActivationWorkspaceFiles  = 16  // rightSide.activation 单子句允许声明的最大工作区探测文件路径数（design/0102）
+	MaxActivationFilePathBytes   = 128 // rightSide.activation 单条工作区探测文件路径的最大 UTF-8 字节数（design/0102）
+	MaxActivationSettings        = 8   // rightSide.activation 单子句允许声明的最大私有设置键数（design/0102）
+	MaxActivationSecrets         = 8   // rightSide.activation 单子句允许声明的最大凭据键数（design/0102）
+	MaxActivationAnyOfClauses    = 8   // rightSide.activation.anyOf 允许声明的最大分支数量（禁止嵌套，design/0102）
+	MaxActivationInactiveHintLen = 120 // rightSide.activation.inactiveHint 允许的最大 Unicode 字符数（design/0102）
 
 	MinPanelWindowWidth        uint32 = 280 // panel 独立面板允许的最小逻辑宽度（CSS px）
 	MinPanelWindowHeight       uint32 = 240 // panel 独立面板允许的最小逻辑高度（CSS px）
@@ -326,11 +337,12 @@ type ArtifactTypeViewerConfig struct {
 
 // ManifestI18n 描述插件清单按 BCP-47 语言标签提供的可选本地化展示文本覆盖（保持老格式 100% 兼容）。
 type ManifestI18n struct {
-	DisplayName        string            `json:"displayName,omitempty"`        // 可选：本地化展示名
-	Description        string            `json:"description,omitempty"`        // 可选：本地化功能简介
-	RightSideTitle     string            `json:"rightSideTitle,omitempty"`     // 可选：本地化右侧栏页签标题
-	Tools              map[string]string `json:"tools,omitempty"`              // 可选：按工具名映射的本地化工具描述
-	ToolTimelineTitles map[string]string `json:"toolTimelineTitles,omitempty"` // 可选：按工具名映射的本地化时间线预投影默认标题（design/0097）
+	DisplayName           string            `json:"displayName,omitempty"`           // 可选：本地化展示名
+	Description           string            `json:"description,omitempty"`           // 可选：本地化功能简介
+	RightSideTitle        string            `json:"rightSideTitle,omitempty"`        // 可选：本地化右侧栏页签标题
+	RightSideInactiveHint string            `json:"rightSideInactiveHint,omitempty"` // 可选：本地化右侧栏不可激活说明文案（<= 120 Rune，design/0102）
+	Tools                 map[string]string `json:"tools,omitempty"`                 // 可选：按工具名映射的本地化工具描述
+	ToolTimelineTitles    map[string]string `json:"toolTimelineTitles,omitempty"`    // 可选：按工具名映射的本地化时间线预投影默认标题（design/0097）
 }
 
 // lookupI18n 按归一化 BCP-47 语言标签在 manifest.i18n 中查找匹配的本地化覆写块。
@@ -384,6 +396,20 @@ func (m *Manifest) LocalizedRightSideTitle(locale string) string {
 		return m.RightSide.Title
 	}
 	return m.LocalizedDisplayName(locale)
+}
+
+// LocalizedRightSideInactiveHint 返回按 locale 投影后的右侧栏不可激活说明文案（未声明覆盖时回落 RightSide.Activation.InactiveHint，design/0102）。
+func (m *Manifest) LocalizedRightSideInactiveHint(locale string) string {
+	if m == nil {
+		return ""
+	}
+	if entry, ok := m.lookupI18n(locale); ok && strings.TrimSpace(entry.RightSideInactiveHint) != "" {
+		return strings.TrimSpace(entry.RightSideInactiveHint)
+	}
+	if m.RightSide != nil && m.RightSide.Activation != nil {
+		return strings.TrimSpace(m.RightSide.Activation.InactiveHint)
+	}
+	return ""
 }
 
 // LocalizedToolDescription 返回按 locale 投影后的静态工具描述（未声明覆盖时回落 fallback）。
@@ -470,7 +496,143 @@ type ManifestRegisteredView struct {
 	OptimisticSubtitleTemplate string `json:"optimisticSubtitleTemplate,omitempty"` // 0ms 乐观展开副标题插值模板（<= 256 字节）
 }
 
-// RightSideConfig 声明右侧栏页签注册属性、UI 渲染模式、视图蓝图与降级文案。
+// ActivationConditionClause 描述 rightSide.activation 的单个逻辑条件子句（用于顶层前提与 1 层 anyOf 分支，严禁二层嵌套，design/0102）。
+type ActivationConditionClause struct {
+	RequiresWorkspace bool     `json:"requiresWorkspace,omitempty"` // 是否要求已选择/挂载至少 1 个项目工作区
+	RequiresGitRepo   bool     `json:"requiresGitRepo,omitempty"`   // 是否要求至少 1 个 Git 仓库（自动蕴含 requiresWorkspace）
+	GitHostKinds      []string `json:"gitHostKinds,omitempty"`      // 命中的托管平台白名单：github/gitlab/gitea/bitbucket/local（自动蕴含 requiresGitRepo）
+	AnyWorkspaceFiles []string `json:"anyWorkspaceFiles,omitempty"` // 任一挂载命中任一相对路径即满足（自动蕴含 requiresWorkspace）
+	AllWorkspaceFiles []string `json:"allWorkspaceFiles,omitempty"` // 至少一个挂载同时命中全部相对路径即满足（自动蕴含 requiresWorkspace）
+	RequiredSettings  []string `json:"requiredSettings,omitempty"`  // 插件私有设置键名列表（支持 {project_id} 占位符，JSON 语义判非空）
+	RequiredSecrets   []string `json:"requiredSecrets,omitempty"`   // 须已在 permissions 声明 secret:<key> 的凭据键名列表（仅查存在性）
+
+	hasNestedAnyOf bool // 反序列化探测到非法二层嵌套 anyOf 时置位，由 ValidateManifest 拒绝
+}
+
+// UnmarshalJSON 解析单个激活条件子句并标记非法嵌套的 anyOf 键，确保在 ValidateManifest 阶段稳定拦截。
+func (c *ActivationConditionClause) UnmarshalJSON(data []byte) error {
+	type alias ActivationConditionClause
+	var aux struct {
+		alias
+		AnyOf json.RawMessage `json:"anyOf"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*c = ActivationConditionClause(aux.alias)
+	trimmed := bytes.TrimSpace(aux.AnyOf)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		c.hasNestedAnyOf = true
+	}
+	return nil
+}
+
+// RequiresDaemonEvaluation 报告该条件子句是否包含必须由 VerdorDaemon 核验的文件、设置或凭据规则。
+func (c ActivationConditionClause) RequiresDaemonEvaluation() bool {
+	return len(c.AnyWorkspaceFiles) > 0 ||
+		len(c.AllWorkspaceFiles) > 0 ||
+		len(c.RequiredSettings) > 0 ||
+		len(c.RequiredSecrets) > 0
+}
+
+// SurfaceActivationConfig 声明插件自主定义的右侧栏页签上下文激活规则与可选动态逃生舱（design/0102）。
+type SurfaceActivationConfig struct {
+	Contexts             []string                    `json:"contexts,omitempty"`             // 生效上下文白名单："session" | "welcome"（缺省归一化为 ["session"]）
+	AllowArchivedSession *bool                       `json:"allowArchivedSession,omitempty"` // 归档只读会话中是否允许激活（缺省 true）
+	RequiresWorkspace    bool                        `json:"requiresWorkspace,omitempty"`    // 顶层公共前提：要求已选/挂载项目
+	RequiresGitRepo      bool                        `json:"requiresGitRepo,omitempty"`      // 顶层公共前提：要求 Git 仓库
+	GitHostKinds         []string                    `json:"gitHostKinds,omitempty"`         // 顶层公共前提：Git 托管平台白名单
+	AnyWorkspaceFiles    []string                    `json:"anyWorkspaceFiles,omitempty"`    // 顶层公共前提：任一工作区文件命中
+	AllWorkspaceFiles    []string                    `json:"allWorkspaceFiles,omitempty"`    // 顶层公共前提：全部工作区文件命中
+	RequiredSettings     []string                    `json:"requiredSettings,omitempty"`     // 顶层公共前提：插件私有设置语义非空
+	RequiredSecrets      []string                    `json:"requiredSecrets,omitempty"`      // 顶层公共前提：已声明凭据存在
+	AnyOf                []ActivationConditionClause `json:"anyOf,omitempty"`                // 可选 1 层逻辑或分支列表（上限 8 条，禁止嵌套）
+	DynamicCheck         bool                        `json:"dynamicCheck,omitempty"`         // 是否启用统一可选动态逃生舱 EvaluateActivation（仅 builtin/wasm/grpc 允许）
+	InactiveHint         string                      `json:"inactiveHint,omitempty"`         // 不可激活时展示的默认本地化提示文案（<= 120 Unicode 字符）
+	InactiveAction       string                      `json:"inactiveAction,omitempty"`       // 不可激活时的引导动作："" | "select_project" | "start_session" | "open_settings"
+}
+
+// EffectiveContexts 返回归一化后的允许上下文列表（缺省回落 ["session"]）。
+func (a *SurfaceActivationConfig) EffectiveContexts() []string {
+	if a == nil || len(a.Contexts) == 0 {
+		return []string{"session"}
+	}
+	return append([]string(nil), a.Contexts...)
+}
+
+// EffectiveAllowArchivedSession 返回归一化后的归档只读会话允许标志（缺省 true）。
+func (a *SurfaceActivationConfig) EffectiveAllowArchivedSession() bool {
+	if a == nil || a.AllowArchivedSession == nil {
+		return true
+	}
+	return *a.AllowArchivedSession
+}
+
+// TopClause 将顶层条件字段封装为统一的 [ActivationConditionClause]。
+func (a *SurfaceActivationConfig) TopClause() ActivationConditionClause {
+	if a == nil {
+		return ActivationConditionClause{}
+	}
+	return ActivationConditionClause{
+		RequiresWorkspace: a.RequiresWorkspace,
+		RequiresGitRepo:   a.RequiresGitRepo,
+		GitHostKinds:      a.GitHostKinds,
+		AnyWorkspaceFiles: a.AnyWorkspaceFiles,
+		AllWorkspaceFiles: a.AllWorkspaceFiles,
+		RequiredSettings:  a.RequiredSettings,
+		RequiredSecrets:   a.RequiredSecrets,
+	}
+}
+
+// RequiresDaemonEvaluation 报告该激活规则是否需要由 VerdorDaemon 进行服务端静态文件/配置/凭据或动态回调评估。
+func (a *SurfaceActivationConfig) RequiresDaemonEvaluation() bool {
+	if a == nil {
+		return false
+	}
+	if a.DynamicCheck || a.TopClause().RequiresDaemonEvaluation() {
+		return true
+	}
+	for _, cl := range a.AnyOf {
+		if cl.RequiresDaemonEvaluation() {
+			return true
+		}
+	}
+	return false
+}
+
+// UsesRequiredSettings 报告激活规则是否在顶层或任意 anyOf 分支中引用了插件私有设置。
+func (a *SurfaceActivationConfig) UsesRequiredSettings() bool {
+	if a == nil {
+		return false
+	}
+	if len(a.RequiredSettings) > 0 {
+		return true
+	}
+	for _, cl := range a.AnyOf {
+		if len(cl.RequiredSettings) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// UsesRequiredSecrets 报告激活规则是否在顶层或任意 anyOf 分支中引用了插件凭据。
+func (a *SurfaceActivationConfig) UsesRequiredSecrets() bool {
+	if a == nil {
+		return false
+	}
+	if len(a.RequiredSecrets) > 0 {
+		return true
+	}
+	for _, cl := range a.AnyOf {
+		if len(cl.RequiredSecrets) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// RightSideConfig 声明右侧栏页签注册属性、UI 渲染模式、视图蓝图、激活规则与降级文案。
 type RightSideConfig struct {
 	Register       bool                     `json:"register"`                 // 是否向客户端注册右侧栏入口
 	Title          string                   `json:"title,omitempty"`          // 右侧栏页签显示标题
@@ -481,6 +643,7 @@ type RightSideConfig struct {
 	KeepAlive      bool                     `json:"keepAlive,omitempty"`      // 为 true 时切离标签纳入客户端轻量保活池（design/0078 v2）
 	Sheet          *RightSideSheetConfig    `json:"sheet,omitempty"`          // 可选的右侧 Sheet 展开配置
 	Views          []ManifestRegisteredView `json:"views,omitempty"`          // 握手期下发的静态视图蓝图列表（上限 16 项，design/0078 v2）
+	Activation     *SurfaceActivationConfig `json:"activation,omitempty"`     // 可选的右侧栏页签上下文激活规则（design/0102）
 	MobileFallback string                   `json:"mobileFallback,omitempty"` // 移动端不可渲染时的回退提示
 	TuiFallback    string                   `json:"tuiFallback,omitempty"`    // TUI 环境不可渲染时的回退提示
 }
@@ -1135,6 +1298,19 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 			}
 			m.RightSide.Sheet.DefaultWidthRatio = ClampSheetWidthRatio(m.RightSide.Sheet.DefaultWidthRatio)
 		}
+		if m.RightSide.Activation != nil {
+			if err := validateSurfaceActivation(m, m.RightSide.Activation); err != nil {
+				return err
+			}
+		}
+	}
+
+	for locKey, i18nEntry := range m.I18n {
+		if strings.TrimSpace(i18nEntry.RightSideInactiveHint) != "" {
+			if err := validateActivationInactiveHint(i18nEntry.RightSideInactiveHint); err != nil {
+				return fmt.Errorf("i18n[%q].rightSideInactiveHint: %w", locKey, err)
+			}
+		}
 	}
 
 	if err := validateWindowBlueprints(m); err != nil {
@@ -1580,4 +1756,258 @@ func splitPathSegments(p string) []string {
 		return nil
 	}
 	return strings.Split(trimmed, "/")
+}
+
+// validateActivationWorkspaceFilePath 严格校验 rightSide.activation 工作区探测文件的安全相对路径（design/0102）。
+// 禁止空串、超长（> 128B）、控制字符、绝对路径（Unix `/` 或 Windows 盘符）、反斜杠 `\`、
+// `..` 或 `.` 段（含前导 `./`）、空段（`//` 或尾随 `/`）及通配符（`*` `?` `[` `]`）。
+func validateActivationWorkspaceFilePath(p string) error {
+	if p == "" {
+		return errors.New("workspace file path must not be empty")
+	}
+	if len(p) > MaxActivationFilePathBytes {
+		return fmt.Errorf("workspace file path %q exceeds %d bytes", p, MaxActivationFilePathBytes)
+	}
+	if strings.TrimSpace(p) != p {
+		return fmt.Errorf("workspace file path %q must not have leading or trailing whitespace", p)
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("workspace file path %q contains control character", p)
+		}
+	}
+	if strings.ContainsRune(p, '\\') || strings.HasPrefix(p, "/") || filepath.IsAbs(p) {
+		return fmt.Errorf("workspace file path %q must be a relative slash path", p)
+	}
+	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
+		return fmt.Errorf("workspace file path %q must not include a Windows drive prefix", p)
+	}
+	if strings.ContainsAny(p, "*?[]") {
+		return fmt.Errorf("workspace file path %q must not contain wildcard characters", p)
+	}
+	if strings.HasPrefix(p, "./") || p == "." || strings.HasSuffix(p, "/") {
+		return fmt.Errorf("workspace file path %q must not use leading './' or trailing '/'", p)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("workspace file path %q contains invalid path segment %q", p, seg)
+		}
+	}
+	return nil
+}
+
+func validateActivationInactiveHint(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if utf8.RuneCountInString(raw) > MaxActivationInactiveHintLen {
+		return fmt.Errorf("exceeds max length of %d Unicode characters", MaxActivationInactiveHintLen)
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			return errors.New("must not contain control characters")
+		}
+		if r == '<' || r == '>' {
+			return errors.New("must not contain HTML angle brackets")
+		}
+	}
+	return nil
+}
+
+func validateActivationSettingKey(raw string) (string, error) {
+	key := strings.TrimSpace(raw)
+	if key == "" {
+		return "", errors.New("requiredSettings entry must not be empty")
+	}
+	if len(key) > MaxPluginSettingKeyBytes {
+		return "", fmt.Errorf("requiredSettings entry %q exceeds %d bytes", key, MaxPluginSettingKeyBytes)
+	}
+	// 仅允许标准 `{project_id}` 作用域占位符，其余字符严格限定为 `[A-Za-z0-9_.:-]`。
+	stripped := strings.ReplaceAll(key, "{project_id}", "x")
+	if strings.ContainsAny(stripped, "{}") {
+		return "", fmt.Errorf("requiredSettings entry %q contains unsupported placeholder (only {project_id} is allowed)", key)
+	}
+	for i := 0; i < len(stripped); i++ {
+		ch := stripped[i]
+		ok := (ch >= 'a' && ch <= 'z') ||
+			(ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') ||
+			ch == '_' || ch == '.' || ch == ':' || ch == '-'
+		if !ok {
+			return "", fmt.Errorf("requiredSettings entry %q contains invalid character %q", key, ch)
+		}
+	}
+	return key, nil
+}
+
+func validateSurfaceActivation(m *Manifest, act *SurfaceActivationConfig) error {
+	// 1. 归一化并校验 contexts（缺省 ["session"]）。
+	if len(act.Contexts) == 0 {
+		act.Contexts = []string{"session"}
+	} else {
+		normContexts := make([]string, 0, len(act.Contexts))
+		for _, rawCtx := range act.Contexts {
+			c := strings.ToLower(strings.TrimSpace(rawCtx))
+			switch c {
+			case "session", "welcome":
+				if !slices.Contains(normContexts, c) {
+					normContexts = append(normContexts, c)
+				}
+			default:
+				return fmt.Errorf("invalid rightSide.activation.contexts entry %q (expected session or welcome)", rawCtx)
+			}
+		}
+		if len(normContexts) == 0 {
+			normContexts = []string{"session"}
+		}
+		act.Contexts = normContexts
+	}
+
+	// 2. allowArchivedSession 缺省 true。
+	if act.AllowArchivedSession == nil {
+		act.AllowArchivedSession = boolPtrCopy(true)
+	}
+
+	// 3. dynamicCheck 仅允许可编程运行时（builtin / wasm / grpc）。
+	if act.DynamicCheck && (m.Runtime.Kind == "assets" || m.Runtime.Kind == "mcp") {
+		return fmt.Errorf("rightSide.activation.dynamicCheck=true is forbidden for runtime.kind=%q", m.Runtime.Kind)
+	}
+
+	// 4. inactiveHint 与 inactiveAction 校验。
+	act.InactiveHint = strings.TrimSpace(act.InactiveHint)
+	if err := validateActivationInactiveHint(act.InactiveHint); err != nil {
+		return fmt.Errorf("rightSide.activation.inactiveHint: %w", err)
+	}
+	act.InactiveAction = strings.ToLower(strings.TrimSpace(act.InactiveAction))
+	switch act.InactiveAction {
+	case "", "select_project", "start_session", "open_settings":
+	default:
+		return fmt.Errorf("invalid rightSide.activation.inactiveAction %q (expected select_project, start_session, or open_settings)", act.InactiveAction)
+	}
+
+	// 5. 校验并归一化顶层条件字段。
+	topClause := act.TopClause()
+	if err := validateActivationClause(m, &topClause, "rightSide.activation"); err != nil {
+		return err
+	}
+	act.RequiresWorkspace = topClause.RequiresWorkspace
+	act.RequiresGitRepo = topClause.RequiresGitRepo
+	act.GitHostKinds = topClause.GitHostKinds
+	act.AnyWorkspaceFiles = topClause.AnyWorkspaceFiles
+	act.AllWorkspaceFiles = topClause.AllWorkspaceFiles
+	act.RequiredSettings = topClause.RequiredSettings
+	act.RequiredSecrets = topClause.RequiredSecrets
+
+	// 6. 校验并归一化 1 层 anyOf 分支（上限 8 条，禁止二层嵌套）。
+	if len(act.AnyOf) > MaxActivationAnyOfClauses {
+		return fmt.Errorf("rightSide.activation.anyOf has %d clauses (max %d)", len(act.AnyOf), MaxActivationAnyOfClauses)
+	}
+	for i := range act.AnyOf {
+		if act.AnyOf[i].hasNestedAnyOf {
+			return fmt.Errorf("rightSide.activation.anyOf[%d] must not contain nested anyOf", i)
+		}
+		if err := validateActivationClause(m, &act.AnyOf[i], fmt.Sprintf("rightSide.activation.anyOf[%d]", i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateActivationClause(m *Manifest, cl *ActivationConditionClause, pathPrefix string) error {
+	if len(cl.GitHostKinds) > MaxActivationGitHostKinds {
+		return fmt.Errorf("%s.gitHostKinds has %d entries (max %d)", pathPrefix, len(cl.GitHostKinds), MaxActivationGitHostKinds)
+	}
+	if len(cl.GitHostKinds) > 0 {
+		norm := make([]string, 0, len(cl.GitHostKinds))
+		for _, raw := range cl.GitHostKinds {
+			k := strings.ToLower(strings.TrimSpace(raw))
+			switch k {
+			case "github", "gitlab", "gitea", "bitbucket", "local":
+				if !slices.Contains(norm, k) {
+					norm = append(norm, k)
+				}
+			default:
+				return fmt.Errorf("invalid %s.gitHostKinds entry %q (expected github, gitlab, gitea, bitbucket, or local)", pathPrefix, raw)
+			}
+		}
+		cl.GitHostKinds = norm
+	}
+
+	if len(cl.AnyWorkspaceFiles) > MaxActivationWorkspaceFiles {
+		return fmt.Errorf("%s.anyWorkspaceFiles has %d entries (max %d)", pathPrefix, len(cl.AnyWorkspaceFiles), MaxActivationWorkspaceFiles)
+	}
+	if len(cl.AnyWorkspaceFiles) > 0 {
+		norm := make([]string, 0, len(cl.AnyWorkspaceFiles))
+		for _, p := range cl.AnyWorkspaceFiles {
+			if err := validateActivationWorkspaceFilePath(p); err != nil {
+				return fmt.Errorf("%s.anyWorkspaceFiles: %w", pathPrefix, err)
+			}
+			if !slices.Contains(norm, p) {
+				norm = append(norm, p)
+			}
+		}
+		cl.AnyWorkspaceFiles = norm
+	}
+
+	if len(cl.AllWorkspaceFiles) > MaxActivationWorkspaceFiles {
+		return fmt.Errorf("%s.allWorkspaceFiles has %d entries (max %d)", pathPrefix, len(cl.AllWorkspaceFiles), MaxActivationWorkspaceFiles)
+	}
+	if len(cl.AllWorkspaceFiles) > 0 {
+		norm := make([]string, 0, len(cl.AllWorkspaceFiles))
+		for _, p := range cl.AllWorkspaceFiles {
+			if err := validateActivationWorkspaceFilePath(p); err != nil {
+				return fmt.Errorf("%s.allWorkspaceFiles: %w", pathPrefix, err)
+			}
+			if !slices.Contains(norm, p) {
+				norm = append(norm, p)
+			}
+		}
+		cl.AllWorkspaceFiles = norm
+	}
+
+	if len(cl.RequiredSettings) > MaxActivationSettings {
+		return fmt.Errorf("%s.requiredSettings has %d entries (max %d)", pathPrefix, len(cl.RequiredSettings), MaxActivationSettings)
+	}
+	if len(cl.RequiredSettings) > 0 {
+		norm := make([]string, 0, len(cl.RequiredSettings))
+		for _, rawKey := range cl.RequiredSettings {
+			k, err := validateActivationSettingKey(rawKey)
+			if err != nil {
+				return fmt.Errorf("%s: %w", pathPrefix, err)
+			}
+			if !slices.Contains(norm, k) {
+				norm = append(norm, k)
+			}
+		}
+		cl.RequiredSettings = norm
+	}
+
+	if len(cl.RequiredSecrets) > MaxActivationSecrets {
+		return fmt.Errorf("%s.requiredSecrets has %d entries (max %d)", pathPrefix, len(cl.RequiredSecrets), MaxActivationSecrets)
+	}
+	if len(cl.RequiredSecrets) > 0 {
+		norm := make([]string, 0, len(cl.RequiredSecrets))
+		for _, rawKey := range cl.RequiredSecrets {
+			k := strings.TrimSpace(rawKey)
+			if k == "" {
+				return fmt.Errorf("%s.requiredSecrets entry must not be empty", pathPrefix)
+			}
+			if !m.HasPermission("secret:" + k) {
+				return fmt.Errorf("%s.requiredSecrets key %q must be declared in manifest permissions as %q", pathPrefix, k, "secret:"+k)
+			}
+			if !slices.Contains(norm, k) {
+				norm = append(norm, k)
+			}
+		}
+		cl.RequiredSecrets = norm
+	}
+
+	// 自动蕴含归一化：gitHostKinds -> requiresGitRepo -> requiresWorkspace；文件规则 -> requiresWorkspace。
+	if len(cl.GitHostKinds) > 0 {
+		cl.RequiresGitRepo = true
+	}
+	if cl.RequiresGitRepo || len(cl.AnyWorkspaceFiles) > 0 || len(cl.AllWorkspaceFiles) > 0 {
+		cl.RequiresWorkspace = true
+	}
+	return nil
 }

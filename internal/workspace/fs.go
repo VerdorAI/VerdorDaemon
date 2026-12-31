@@ -73,10 +73,11 @@ func (m *Manager) ListDirectory(ctx context.Context, workspaceRoot, relativeDir 
 		}
 		rel := path.Join(dir, entry.Name())
 		info, err := root.Lstat(rel)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
 		if err != nil {
+			// 单条目遇瞬时消失、无权、I/O 或软链环路错误时局部跳过，绝不中断整层目录列举（design/0102）。
+			if isSkippableDirEntryError(err) {
+				continue
+			}
 			return nil, workspacePathError(err)
 		}
 		isDir := info.IsDir()
@@ -726,7 +727,7 @@ func (m *Manager) directoryIgnoreMatcherCached(root *os.Root, dir string) (*giti
 	stamps := make([]ignoreFileStamp, 0, len(candidates))
 	for _, rel := range candidates {
 		info, err := root.Lstat(rel)
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || isSkippableDirEntryError(err) {
 			stamps = append(stamps, ignoreFileStamp{rel: rel, exists: false})
 			continue
 		}
@@ -757,11 +758,25 @@ func (m *Manager) directoryIgnoreMatcherCached(root *os.Root, dir string) (*giti
 	return matcher, nil
 }
 
+// isSkippableDirEntryError 判断单条目 Lstat 或 .gitignore 读取错误是否可局部跳过而不中断列举（design/0102）。
+func isSkippableDirEntryError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.EACCES) ||
+		errors.Is(err, syscall.EPERM) ||
+		errors.Is(err, syscall.EIO) ||
+		errors.Is(err, syscall.ELOOP) ||
+		errors.Is(err, syscall.ENOENT)
+}
+
 func directoryIgnoreMatcher(root *os.Root, dir string) (*gitignore.Matcher, error) {
 	matcher := gitignore.New("")
 	load := func(name, scope string) error {
 		info, err := root.Lstat(name)
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || isSkippableDirEntryError(err) {
 			return nil
 		}
 		if err != nil {
@@ -771,7 +786,7 @@ func directoryIgnoreMatcher(root *os.Root, dir string) (*gitignore.Matcher, erro
 			return nil
 		}
 		file, err := openRegularWorkspaceFile(root, name)
-		if errors.Is(err, contracts.ErrNotFound) {
+		if errors.Is(err, contracts.ErrNotFound) || isSkippableDirEntryError(err) {
 			return nil
 		}
 		if err != nil {
@@ -779,10 +794,16 @@ func directoryIgnoreMatcher(root *os.Root, dir string) (*gitignore.Matcher, erro
 		}
 		defer file.Close()
 		data, exceeded, err := utility.ReadLimited(file, maxIgnoreFileBytes)
-		if err == nil && !exceeded {
+		if err != nil {
+			if isSkippableDirEntryError(err) {
+				return nil
+			}
+			return err
+		}
+		if !exceeded {
 			matcher.AddPatterns(data, scope)
 		}
-		return err
+		return nil
 	}
 
 	if info, err := root.Lstat(".git"); err == nil && info.IsDir() {
