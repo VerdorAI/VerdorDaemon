@@ -197,4 +197,46 @@ func TestAccountProfileSlice_ProfileQuotaHeaderFallbackAndCooldownVisibility(t *
 			t.Fatalf("expected passive header fallback remaining=12, got %+v", payload.RateLimits)
 		}
 	})
+
+	t.Run("main toolbar moves refresh into account popover and resolves real login instead of connected fallback", func(t *testing.T) {
+		p := NewPlugin()
+		mock := &mockHostClient{
+			token:      "ghp_legacy_pat_no_meta_login",
+			remoteHost: "github.com",
+			remoteSlug: "VerdorAI/VerdorDaemon",
+			accountMeta: &pluginv1.PluginAuthAccountMeta{
+				AuthMethod: "pat",
+				Host:       "github.com",
+			},
+			httpHandler: func(req *pluginv1.HttpFetchRequest) *pluginv1.HttpFetchResponse {
+				if strings.HasSuffix(req.GetUrl(), "/user") {
+					return &pluginv1.HttpFetchResponse{
+						StatusCode: http.StatusOK,
+						Body:       []byte(`{"login":"xiaolfeng","name":"筱锋"}`),
+					}
+				}
+				return &pluginv1.HttpFetchResponse{StatusCode: http.StatusOK, Body: []byte(`[]`)}
+			},
+		}
+		ctx := pluginsdk.WithCallHostClient(context.Background(), pluginsdk.NewHostClient(mock, ""))
+
+		viewResp, err := p.Server().GetView(ctx, &pluginv1.GetViewRequest{ViewId: "main", Slot: "compact", Locale: "zh-CN"})
+		if err != nil {
+			t.Fatalf("GetView failed: %v", err)
+		}
+		root := viewResp.GetDocument().GetRoot()
+		if refreshBtn := findViewNode(root, "gh-refresh-btn"); refreshBtn != nil {
+			t.Fatalf("expected standalone gh-refresh-btn removed from main toolbar, got %+v", refreshBtn)
+		}
+		accBtn := findViewNode(root, "gh-account-btn")
+		if accBtn == nil {
+			t.Fatalf("expected gh-account-btn in main toolbar")
+		}
+		if accBtn.GetLabel() != "@xiaolfeng" {
+			t.Fatalf("expected resolved @xiaolfeng label (never 已连接), got %q", accBtn.GetLabel())
+		}
+		if !strings.Contains(accBtn.GetPropsJson(), `"refreshActionId":"refresh"`) {
+			t.Fatalf("expected refreshActionId=refresh inside gh-account-btn props, got %s", accBtn.GetPropsJson())
+		}
+	})
 }

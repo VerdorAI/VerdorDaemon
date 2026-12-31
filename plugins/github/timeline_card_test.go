@@ -122,7 +122,7 @@ func TestGitHubBenchmarkToolsProgressAndTimelineCards(t *testing.T) {
 		t.Fatalf("gh proxy timeline card invalid: resp=%+v err=%v", resp5, err)
 	}
 
-	// 6. 校验 manifest.json 15 项工具均补齐 timelineDefaultTitle、timelineIcon 与双语 toolTimelineTitles。
+	// 6. 校验 manifest.json 16 项工具均补齐 timelineDefaultTitle、timelineIcon 与双语 toolTimelineTitles。
 	var m struct {
 		I18n map[string]struct {
 			ToolTimelineTitles map[string]string `json:"toolTimelineTitles"`
@@ -136,8 +136,8 @@ func TestGitHubBenchmarkToolsProgressAndTimelineCards(t *testing.T) {
 	if err := json.Unmarshal(ManifestRaw(), &m); err != nil {
 		t.Fatalf("unmarshal github manifest.json: %v", err)
 	}
-	if len(m.Tools) != 15 {
-		t.Fatalf("expected 15 github tools, got %d", len(m.Tools))
+	if len(m.Tools) != 16 {
+		t.Fatalf("expected 16 github tools, got %d", len(m.Tools))
 	}
 	for _, tool := range m.Tools {
 		if tool.TimelineDefaultTitle == "" || tool.TimelineIcon == "" {

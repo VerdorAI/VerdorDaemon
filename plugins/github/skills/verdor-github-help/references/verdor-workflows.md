@@ -5,7 +5,7 @@
 ## 1. 充分触发 Verdor 界面联动
 
 - **自动同步实况看板「状态」分组**：
-  - 凡调用单实体工具（`get_pull_request`、`get_pull_request_files`、`get_pull_request_diff`、`get_pr_checks`、`get_issue`、`get_commit_changes`、`comment_issue_or_pr`、`review_pull_request_line`、`create_issue`、`create_pull_request` 或 `gh` 对应的 `check` / `pr view` / `issue view` 等），插件会自动将该 PR / Issue / Commit 幂等登记到当前会话的实况看板。
+  - 凡调用单实体工具（`get_pull_request`、`get_pull_request_files`、`get_pull_request_diff`、`get_pr_checks`、`get_action_run`、`get_issue`、`get_commit_changes`、`comment_issue_or_pr`、`review_pull_request_line`、`create_issue`、`create_pull_request` 或 `gh` 对应的 `check` / `pr view` / `issue view` / `run view` / `run watch` 等），插件会自动将该 PR / Issue / Commit / Run 幂等登记到当前会话的实况看板。
   - 用户无需手动检索，直接在右侧栏即可跟踪状态并点击展开两栏代码审阅抽屉。
 - **回复保留规范 GitHub URL 以触发链接卡片**：
   - 在回复中引用 PR、Issue 或 Commit 时，直接输出工具返回的规范链接格式：
@@ -23,11 +23,13 @@
 3. 针对重点文件逐一调用 `plugin__verdor-github__get_pull_request_diff(number=..., path="...")`，必要时结合本地已挂载源码交叉核验上下文。
 4. 如需在 PR 上留痕：总体结论用 `comment_issue_or_pr` 或 `gh(command="pr review ...")`；精确到文件行号的缺陷或建议用 `review_pull_request_line`。
 
-### 场景 B：排查 CI / Actions 失败最短路径
+### 场景 B：排查或等待 CI / Actions 流水线最短路径
 
-1. 先调用 `plugin__verdor-github__gh(command="check")`（或传 PR 号 / 分支名），一步汇总 Check Runs 与 Commit Status，快速识别失败项。
-2. 再调用 `plugin__verdor-github__gh(command="run list --limit 10")` 定位失败的 Workflow Run ID。
-3. 调用 `plugin__verdor-github__gh(command="run view <run_id>")` 查看各 Job 与步骤结论；确认属于偶发故障且用户要求重试时，调用 `gh(command="run rerun <run_id> --failed")`。
+1. **需要等待最终结果时优先使用阻塞模式**（免去手动循环 `sleep`）：
+   - 等待 PR 检查：`plugin__verdor-github__get_pr_checks(number=..., wait=true, timeout_seconds=...)` 或 `gh(command="pr checks <号> --watch")`；
+   - 等待 Actions 运行：`plugin__verdor-github__get_action_run(run_id=..., wait=true, timeout_seconds=...)` 或 `gh(command="run watch <run_id>")`；
+   - `timeout_seconds` 默认 600s、上限 1800s，由助手按任务耗时自主决策；内部固定按 ETag 304 节拍轮询并实时更新 Timeline 进度；超时返回 `timed_out: true` 的最新快照。
+2. 仅需即时查看快照时调用 `get_pr_checks` / `get_action_run`（默认 `wait=false`）或 `gh(command="run list --limit 10")`；确认属于偶发故障且用户要求重试时，调用 `gh(command="run rerun <run_id> --failed")`。
 
 ### 场景 C：核对本地未推送提交或准备发起 PR
 

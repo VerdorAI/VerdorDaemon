@@ -702,6 +702,9 @@ message ReportToolProgressRequest {
   repeated PluginTimelineBadge badges = 9;
   repeated PluginTimelineProgressStep steps = 10;
   bool waiting_human = 11;
+  // Optional explicit control over the left Timeline rail spinner during live progress.
+  // Omitted defaults to spinning (true) while active; set false to pause the rail spinner.
+  optional bool spinning = 12;
 }
 
 message ReportToolProgressResponse {

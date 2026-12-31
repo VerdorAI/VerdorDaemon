@@ -185,7 +185,8 @@ func TestMainViewQualifierSearchDefaultBoardAndGitHubSearchQueries(t *testing.T)
 		}
 	}
 
-	// 3. sess-a 留空查询（{"q":""}）自动返回三条已登记 PR（含由 /issues/971 自愈升格的 PR #971）；空会话 sess-empty 返回 boardEmpty=true。
+	// 3. sess-a 留空查询（{"q":""}）在存在开放 PR 时优先仅返回非关闭/非合并的 2 条活跃 PR（#251 + 由 /issues/971 自愈升格的 #971）；
+	// 显式 `is:board is:all` 返回全部 3 条（含已合并的 #252）；空会话 sess-empty 返回 boardEmpty=true。
 	boardResp, err := p.Server().QueryData(ctx, &pluginv1.QueryDataRequest{
 		SessionId:  "sess-a",
 		DataKey:    "repo:prs",
@@ -200,11 +201,57 @@ func TestMainViewQualifierSearchDefaultBoardAndGitHubSearchQueries(t *testing.T)
 		Items      []map[string]any `json:"items"`
 	}
 	_ = json.Unmarshal([]byte(boardResp.GetPayloadJson()), &boardPayload)
-	if boardPayload.QueryMode != "board" || boardPayload.BoardEmpty || len(boardPayload.Items) != 3 {
-		t.Fatalf("expected 3 board PRs in sess-a on empty query (including upgraded #971), got %+v", boardPayload)
+	if boardPayload.QueryMode != "board" || boardPayload.BoardEmpty || len(boardPayload.Items) != 2 {
+		t.Fatalf("expected 2 active board PRs in sess-a on empty query (#251, #971; excluding closed/merged #252), got %+v", boardPayload)
 	}
 	if boardPayload.Items[0]["boardTracked"] != true {
 		t.Fatalf("expected boardTracked=true on board items")
+	}
+
+	// 显式 `is:board is:all` 展示全部 3 条（含已关闭/已合并的 #252）。
+	boardAllResp, err := p.Server().QueryData(ctx, &pluginv1.QueryDataRequest{
+		SessionId:  "sess-a",
+		DataKey:    "repo:prs",
+		ParamsJson: `{"q":"is:board is:all"}`,
+	})
+	if err != nil || boardAllResp.GetErrorMessage() != "" {
+		t.Fatalf("QueryData(is:board is:all) failed: %+v err=%v", boardAllResp, err)
+	}
+	var boardAllPayload struct {
+		Items []map[string]any `json:"items"`
+	}
+	_ = json.Unmarshal([]byte(boardAllResp.GetPayloadJson()), &boardAllPayload)
+	if len(boardAllPayload.Items) != 3 {
+		t.Fatalf("expected 3 board PRs on explicit is:board is:all, got %+v", boardAllPayload.Items)
+	}
+
+	// 当会话看板仅有已合并/已关闭 PR 时（sess-closed-only），留空默认查询自动回退展示已关闭项，避免空白墙。
+	if _, trErr := p.Server().TrackBoardStatus(ctx, &pluginv1.TrackBoardStatusRequest{
+		SessionId:    "sess-closed-only",
+		CanonicalUrl: "https://github.com/VerdorAI/VerdorDaemon/pull/252",
+		Source:       "manual",
+	}); trErr != nil {
+		t.Fatalf("TrackBoardStatus(sess-closed-only) failed: %v", trErr)
+	}
+	closedOnlyResp, err := p.Server().QueryData(ctx, &pluginv1.QueryDataRequest{
+		SessionId:  "sess-closed-only",
+		DataKey:    "repo:prs",
+		ParamsJson: `{"q":""}`,
+	})
+	if err != nil || closedOnlyResp.GetErrorMessage() != "" {
+		t.Fatalf("QueryData(sess-closed-only) failed: %+v err=%v", closedOnlyResp, err)
+	}
+	var closedOnlyPayload struct {
+		Items []map[string]any `json:"items"`
+	}
+	_ = json.Unmarshal([]byte(closedOnlyResp.GetPayloadJson()), &closedOnlyPayload)
+	if len(closedOnlyPayload.Items) != 1 || int(closedOnlyPayload.Items[0]["number"].(float64)) != 252 {
+		t.Fatalf("expected fallback to closed/merged #252 when no active board PR exists, got %+v", closedOnlyPayload.Items)
+	}
+
+	// 根视图分段栏与搜索栏之间不再包含冗余 divider 节点。
+	if findViewNode(viewResp.GetDocument().GetRoot(), "gh-root-tabs-divider") != nil {
+		t.Fatalf("expected gh-root-tabs-divider removed between segmented tabs and search bar")
 	}
 
 	// sess-a Issue 看板默认视图仅保留纯 Issue #88，不得重复混入 PR #971。

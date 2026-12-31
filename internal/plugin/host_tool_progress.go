@@ -27,7 +27,7 @@ const (
 	maxPluginToolProgressBadges    = 4                      // 单帧实时进度徽标数量上限
 	maxPluginToolProgressSteps     = 6                      // 单帧实时进度子动作轨迹条数上限
 	maxPluginToolProgressTotalStep = 99                     // 单次执行总步数上限
-	defaultPluginToolProgressTTLMs = 15000                  // 建议前端断流清理 TTL（毫秒）
+	defaultPluginToolProgressTTLMs = 30000                  // 建议前端断流清理 TTL（毫秒，兼容 10s 级阻塞轮询零闪烁）
 )
 
 // ActiveToolExecRegistration 描述进入 CallTool 执行窗口的单次开放插件 AI 工具活跃上下文。
@@ -366,6 +366,12 @@ func buildSanitizedToolProgressCallback(
 		}
 	}
 
+	var spinningPtr *bool
+	if req.Spinning != nil {
+		v := *req.Spinning
+		spinningPtr = &v
+	}
+
 	cb := &corev1.PluginToolProgressCallback{
 		ExecutionId:       entry.ExecutionID,
 		ToolCallId:        truncateProgressRunes(toolCallID, 128),
@@ -384,6 +390,7 @@ func buildSanitizedToolProgressCallback(
 		Badges:            badges,
 		Steps:             steps,
 		TtlMs:             defaultPluginToolProgressTTLMs,
+		Spinning:          spinningPtr,
 	}
 	boundProgressCallbackBytes(cb, maxPluginToolProgressBytes)
 	return cb

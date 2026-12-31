@@ -844,8 +844,11 @@ type PluginToolProgressCallback struct {
 	Badges            []*PluginToolBadge        `protobuf:"bytes,15,rep,name=badges,proto3" json:"badges,omitempty"`
 	Steps             []*PluginToolProgressStep `protobuf:"bytes,16,rep,name=steps,proto3" json:"steps,omitempty"`
 	TtlMs             uint32                    `protobuf:"varint,17,opt,name=ttl_ms,json=ttlMs,proto3" json:"ttl_ms,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Optional explicit control over the left Timeline rail spinner during live progress.
+	// Omitted defaults to spinning (true) for running/waiting phases; false pauses the rail spinner.
+	Spinning      *bool `protobuf:"varint,18,opt,name=spinning,proto3,oneof" json:"spinning,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PluginToolProgressCallback) Reset() {
@@ -997,6 +1000,13 @@ func (x *PluginToolProgressCallback) GetTtlMs() uint32 {
 	return 0
 }
 
+func (x *PluginToolProgressCallback) GetSpinning() bool {
+	if x != nil && x.Spinning != nil {
+		return *x.Spinning
+	}
+	return false
+}
+
 var File_verdor_core_v1_callback_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_callback_proto_rawDesc = "" +
@@ -1068,7 +1078,7 @@ const file_verdor_core_v1_callback_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12<\n" +
 	"\x06status\x18\x03 \x01(\x0e2$.verdor.core.v1.PluginToolStepStatusR\x06status\x12\x16\n" +
-	"\x06detail\x18\x04 \x01(\tR\x06detail\"\xf6\x04\n" +
+	"\x06detail\x18\x04 \x01(\tR\x06detail\"\xa4\x05\n" +
 	"\x1aPluginToolProgressCallback\x12!\n" +
 	"\fexecution_id\x18\x01 \x01(\tR\vexecutionId\x12 \n" +
 	"\ftool_call_id\x18\x02 \x01(\tR\n" +
@@ -1090,9 +1100,11 @@ const file_verdor_core_v1_callback_proto_rawDesc = "" +
 	"totalSteps\x127\n" +
 	"\x06badges\x18\x0f \x03(\v2\x1f.verdor.core.v1.PluginToolBadgeR\x06badges\x12<\n" +
 	"\x05steps\x18\x10 \x03(\v2&.verdor.core.v1.PluginToolProgressStepR\x05steps\x12\x15\n" +
-	"\x06ttl_ms\x18\x11 \x01(\rR\x05ttlMsB\n" +
+	"\x06ttl_ms\x18\x11 \x01(\rR\x05ttlMs\x12\x1f\n" +
+	"\bspinning\x18\x12 \x01(\bH\x01R\bspinning\x88\x01\x01B\n" +
 	"\n" +
-	"\b_percent*\xaa\x01\n" +
+	"\b_percentB\v\n" +
+	"\t_spinning*\xaa\x01\n" +
 	"\rCallbackTopic\x12\x1e\n" +
 	"\x1aCALLBACK_TOPIC_UNSPECIFIED\x10\x00\x12%\n" +
 	"!CALLBACK_TOPIC_TOOL_EDIT_PROGRESS\x10\x01\x12)\n" +

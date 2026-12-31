@@ -54,6 +54,8 @@ type ghTimelineResult struct {
 	TotalCount    int
 	RawShownCount int
 	Truncated     bool
+	HasMore       bool
+	NextPage      int
 }
 
 // rawTimelineItem 保存完整 RFC3339 发生时刻供正序排序与 5 分钟归并窗口判断，
@@ -183,6 +185,9 @@ type sliceTimelineMeta struct {
 	ShownCount int    `json:"shownCount"`
 	Truncated  bool   `json:"truncated,omitempty"`
 	Degraded   bool   `json:"degraded,omitempty"`
+	HasMore    bool   `json:"hasMore,omitempty"`
+	NextCursor string `json:"nextCursor,omitempty"`
+	NextPage   int    `json:"nextPage,omitempty"`
 	Source     string `json:"source"` // "graphql" | "rest"
 }
 
@@ -2001,9 +2006,10 @@ func parseRFC3339Time(raw string) (time.Time, bool) {
 
 func formatTimelineDisplayTime(raw string, parsed time.Time, ok bool) string {
 	if ok {
-		return parsed.UTC().Format("2006-01-02 15:04")
+		// 统一透传带时区的规范 RFC3339 时间戳，由各端按用户本地时区与当前界面语言格式化（避免 UTC 8 小时偏移与语种错配）。
+		return parsed.UTC().Format(time.RFC3339)
 	}
-	return shortISODate(raw)
+	return canonicalISO8601(raw)
 }
 
 func normalizeReviewStateLower(raw string) string {

@@ -92,10 +92,19 @@ func (p *Plugin) GetBoardStatus(ctx context.Context, host *pluginsdk.HostClient,
 		needsPersist := false
 		for i, tr := range refreshed {
 			orig := state.Tracks[i]
-			if tr.ItemID != orig.ItemID || tr.Kind != orig.Kind || tr.Author != orig.Author ||
-				tr.State != orig.State || tr.Title != orig.Title || tr.CIState != orig.CIState ||
+			entityChanged := tr.ItemID != orig.ItemID || tr.Kind != orig.Kind ||
+				tr.State != orig.State || tr.Title != orig.Title || tr.CIState != orig.CIState
+			if entityChanged || tr.Author != orig.Author ||
 				tr.CIPassed != orig.CIPassed || tr.CITotal != orig.CITotal {
 				needsPersist = true
+			}
+			if entityChanged && tr.Owner != "" && tr.Repo != "" && tr.Number > 0 {
+				if p.hovercards != nil {
+					p.hovercards.invalidateEntity(tr.Owner+"/"+tr.Repo, tr.Number)
+				}
+				if tr.Kind == "pr" {
+					p.invalidatePRBundle(withoutHTTPProbeTracker(ctx), host, tr.Owner, tr.Repo, tr.Number)
+				}
 			}
 			k := strings.ToLower(strings.TrimSpace(tr.ItemID))
 			if prevIdx, exists := idxByID[k]; exists && k != "" {

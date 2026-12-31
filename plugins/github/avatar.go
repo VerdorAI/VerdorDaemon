@@ -38,6 +38,7 @@ const (
 	avatarResolveSuccessStaleMs      = 3600000
 	avatarAccountSelfToken           = "account:self"
 	avatarAccountSettingPrefix       = "account_avatar:"
+	accountLoginSettingPrefix        = "account_login:"
 	avatarOfficialHost               = "avatars.githubusercontent.com"
 )
 
@@ -63,6 +64,7 @@ type avatarCache struct {
 	totalBytes     int
 	inFlight       map[string]*avatarInFlightCall
 	accountAvatars map[string]string // key = lower(host) + "|" + lower(login) -> dataURL
+	accountLogins  map[string]string // key = lower(host) -> login
 }
 
 func newAvatarCache() *avatarCache {
@@ -71,6 +73,7 @@ func newAvatarCache() *avatarCache {
 		order:          list.New(),
 		inFlight:       make(map[string]*avatarInFlightCall),
 		accountAvatars: make(map[string]string),
+		accountLogins:  make(map[string]string),
 	}
 }
 
@@ -82,6 +85,7 @@ func (c *avatarCache) reset() {
 	c.totalBytes = 0
 	c.inFlight = make(map[string]*avatarInFlightCall)
 	c.accountAvatars = make(map[string]string)
+	c.accountLogins = make(map[string]string)
 }
 
 func (c *avatarCache) get(normURL string, now time.Time) (dataURL string, hit bool, negative bool) {
@@ -161,6 +165,41 @@ func (c *avatarCache) setAccountAvatar(ghHost, login, dataURL string) {
 		return
 	}
 	c.accountAvatars[k] = dataURL
+}
+
+func (c *avatarCache) getAccountLogin(ghHost string) string {
+	h := normalizeAccountLoginHostKey(ghHost)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.accountLogins[h]
+}
+
+func (c *avatarCache) setAccountLogin(ghHost, login string) {
+	h := normalizeAccountLoginHostKey(ghHost)
+	clean := strings.TrimPrefix(strings.TrimSpace(login), "@")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if clean == "" {
+		delete(c.accountLogins, h)
+		return
+	}
+	c.accountLogins[h] = clean
+}
+
+func normalizeAccountLoginHostKey(ghHost string) string {
+	h := strings.ToLower(strings.TrimSpace(ghHost))
+	if h == "" {
+		return defaultGitHubHost
+	}
+	return h
+}
+
+func accountLoginSettingKey(ghHost string) string {
+	key := accountLoginSettingPrefix + normalizeAccountLoginHostKey(ghHost)
+	if len(key) > 128 {
+		return ""
+	}
+	return key
 }
 
 func accountAvatarMemoryKey(ghHost, login string) string {
@@ -531,6 +570,96 @@ func (p *Plugin) clearAccountAvatar(ctx context.Context, host *pluginsdk.HostCli
 	}
 }
 
+// rememberAccountLogin 缓存当前已登录账号的公开登录名（仅存用户名，不含任何令牌），
+// 供手动 PAT / 旧凭据未写 account_login 元数据时在顶栏直接展示真实 `@login` 而非「已连接」。
+func (p *Plugin) rememberAccountLogin(ctx context.Context, host *pluginsdk.HostClient, ghHost, login string) {
+	clean := strings.TrimPrefix(strings.TrimSpace(login), "@")
+	if p == nil || p.avatars == nil || clean == "" {
+		return
+	}
+	p.avatars.setAccountLogin(ghHost, clean)
+	if host != nil {
+		if settingKey := accountLoginSettingKey(ghHost); settingKey != "" {
+			if raw, err := json.Marshal(clean); err == nil {
+				_, _ = host.Storage().SetSetting(ctx, &pluginv1.SetSettingRequest{
+					Key:       settingKey,
+					ValueJson: string(raw),
+				})
+			}
+		}
+	}
+}
+
+// lookupAccountLoginCached 零网络阻塞读取已缓存的当前账号公开登录名（先内存后本机 host.storage@v1）。
+func (p *Plugin) lookupAccountLoginCached(ctx context.Context, host *pluginsdk.HostClient, ghHost string) string {
+	if p == nil || p.avatars == nil {
+		return ""
+	}
+	if login := p.avatars.getAccountLogin(ghHost); login != "" {
+		return login
+	}
+	if host == nil {
+		return ""
+	}
+	settingKey := accountLoginSettingKey(ghHost)
+	if settingKey == "" {
+		return ""
+	}
+	raw, found, err := host.Storage().GetSetting(ctx, settingKey)
+	if err != nil || !found {
+		return ""
+	}
+	val := strings.TrimPrefix(strings.TrimSpace(parseSettingString(raw)), "@")
+	if val == "" {
+		return ""
+	}
+	p.avatars.setAccountLogin(ghHost, val)
+	return val
+}
+
+func (p *Plugin) clearAccountLogin(ctx context.Context, host *pluginsdk.HostClient, ghHost string) {
+	if p == nil || p.avatars == nil {
+		return
+	}
+	p.avatars.setAccountLogin(ghHost, "")
+	if host != nil {
+		if settingKey := accountLoginSettingKey(ghHost); settingKey != "" {
+			_, _ = host.Storage().DeleteSetting(ctx, &pluginv1.DeleteSettingRequest{Key: settingKey})
+		}
+	}
+}
+
+// resolveCurrentAccountIdentity 在已登录但本地元数据缺失登录名（如手动 PAT 或宿主机 gh 未写 login）时，
+// 在有界预算内执行一次可失败降级的 `/user` 查询，同步补全并缓存账号登录名与头像。
+func (p *Plugin) resolveCurrentAccountIdentity(ctx context.Context, host *pluginsdk.HostClient, ghHost string) (string, string) {
+	if p == nil || host == nil {
+		return "", ""
+	}
+	tok, ok := p.readToken(ctx, host)
+	if !ok || tok == "" {
+		return "", ""
+	}
+	tokenFP := tokenCacheFingerprint(tok, true)
+	if _, inCooldown := p.lookupActiveRateLimitCooldown(ghHost, tokenFP, time.Now()); inCooldown {
+		return "", ""
+	}
+	budgetCtx, cancel := context.WithTimeout(ctx, avatarAccountFetchBudget)
+	defer cancel()
+	user, _, err := p.fetchAuthenticatedUserWithToken(budgetCtx, host, ghHost, tok)
+	if err != nil || user == nil {
+		return "", ""
+	}
+	resolvedLogin := strings.TrimPrefix(strings.TrimSpace(user.Login), "@")
+	if resolvedLogin != "" {
+		p.rememberAccountLogin(budgetCtx, host, ghHost, resolvedLogin)
+	}
+	avatarDataURL := ""
+	if resolvedLogin != "" && strings.TrimSpace(user.AvatarURL) != "" {
+		avatarDataURL = p.cacheAccountAvatar(budgetCtx, host, ghHost, resolvedLogin, user.AvatarURL)
+	}
+	return resolvedLogin, avatarDataURL
+}
+
 // resolveCurrentAccountAvatar 在已登录但未缓存头像（如宿主机 `gh` CLI 自动复用）时，
 // 执行一次可失败降级的 `/user` + 头像代理补全。
 func (p *Plugin) resolveCurrentAccountAvatar(ctx context.Context, host *pluginsdk.HostClient) string {
@@ -548,6 +677,9 @@ func (p *Plugin) resolveCurrentAccountAvatar(ctx context.Context, host *pluginsd
 			ghHost = h
 		}
 		login = strings.TrimSpace(meta.GetAccountLogin())
+	}
+	if login == "" {
+		login = p.lookupAccountLoginCached(ctx, host, ghHost)
 	}
 	if login != "" {
 		if cached := p.lookupAccountAvatarCached(ctx, host, ghHost, login); cached != "" {
@@ -568,6 +700,7 @@ func (p *Plugin) resolveCurrentAccountAvatar(ctx context.Context, host *pluginsd
 	if resolvedLogin == "" {
 		return ""
 	}
+	p.rememberAccountLogin(budgetCtx, host, ghHost, resolvedLogin)
 	return p.cacheAccountAvatar(ctx, host, ghHost, resolvedLogin, user.AvatarURL)
 }
 

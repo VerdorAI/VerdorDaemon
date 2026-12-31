@@ -73,6 +73,7 @@ type unifiedCommitItem struct {
 	Subject           string   `json:"subject"`
 	Body              string   `json:"body,omitempty"`
 	AuthorName        string   `json:"authorName"`
+	AuthorEmail       string   `json:"authorEmail,omitempty"`
 	AuthorLogin       string   `json:"authorLogin,omitempty"`
 	AuthorAvatar      string   `json:"authorAvatar,omitempty"`
 	AuthorTimeUnix    int64    `json:"authorTimeUnix,omitempty"`
@@ -253,6 +254,7 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 
 	repoHint := extractStringField(req.GetParamsJson(), "repo", "slug")
 	searchQuery := extractStringField(req.GetParamsJson(), "q", "query", "search_query")
+	lazyTimeline := extractBoolField(req.GetParamsJson(), "lazyTimeline")
 	sessionID := firstNonEmpty(strings.TrimSpace(req.GetSessionId()), extractStringField(req.GetParamsJson(), "_sid"))
 	knownETag := strings.TrimSpace(req.GetKnownEtag())
 	rawTok, hasTok := p.readToken(ctx, host)
@@ -261,7 +263,7 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 
 	conditionalReq := isConditionalRevalidateRequest(req.GetParamsJson())
 	if conditionalReq && knownETag != "" {
-		if resp, handled, cErr := p.tryConditionalSliceRevalidate(ctx, host, loc, key, repoHint, knownETag, tokenFP, hasTok, staleMs); cErr != nil {
+		if resp, handled, cErr := p.tryConditionalSliceRevalidate(ctx, host, loc, key, repoHint, knownETag, tokenFP, hasTok, lazyTimeline, staleMs); cErr != nil {
 			return p.buildQueryErrorResponse(ghHost, tokenFP, key, cErr), nil
 		} else if handled {
 			return resp, nil
@@ -304,9 +306,9 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 			payload, err = p.queryRepoListSlice(queryCtx, host, loc, sub, repoHint, sessionID, searchQuery)
 		}
 	case strings.HasPrefix(key, "pr:"):
-		payload, snapHint, err = p.queryPRSlice(queryCtx, host, loc, strings.TrimPrefix(key, "pr:"), repoHint)
+		payload, snapHint, err = p.queryPRSlice(queryCtx, host, loc, strings.TrimPrefix(key, "pr:"), repoHint, req.GetParamsJson(), lazyTimeline)
 	case strings.HasPrefix(key, "issue:"):
-		payload, snapHint, err = p.queryIssueSlice(queryCtx, host, loc, strings.TrimPrefix(key, "issue:"), repoHint)
+		payload, snapHint, err = p.queryIssueSlice(queryCtx, host, loc, strings.TrimPrefix(key, "issue:"), repoHint, req.GetParamsJson(), lazyTimeline)
 	case strings.HasPrefix(key, "stack:"):
 		payload, err = p.queryStackSlice(queryCtx, host, loc, strings.TrimPrefix(key, "stack:"), repoHint)
 	case strings.HasPrefix(key, "run:"):
@@ -366,7 +368,7 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 		if (strings.Contains(key, ":check_log:") || strings.Contains(key, ":job_log:")) && !pollMeta.Stopped && pollMeta.NextIntervalMs > 0 {
 			staleMs = pollMeta.NextIntervalMs
 		}
-		snapKey := p.sliceSnapshotKey(tokenFP, key, repoHint)
+		snapKey := p.sliceSnapshotKey(tokenFP, key, repoHint, lazyTimeline)
 		nextSnap := cachedSliceSnapshot{
 			SliceETag: etag,
 			PollMeta:  pollMeta,
@@ -386,6 +388,7 @@ func (p *Plugin) QueryData(ctx context.Context, host *pluginsdk.HostClient, req 
 			nextSnap.PRMergeable = snapHint.PRMergeable
 			nextSnap.PRMergeStateStatus = snapHint.PRMergeStateStatus
 			nextSnap.IssueTimelineDegraded = snapHint.IssueTimelineDegraded
+			nextSnap.LazyTimeline = snapHint.LazyTimeline
 		}
 		if deps, complete := tracker.depsMap(); complete && nextSnap.LastFullGraphQLAt.IsZero() {
 			nextSnap.Deps = deps
@@ -418,7 +421,7 @@ func computeSliceETag(payload []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:16])
 }
 
-func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, loc, rest, repoHint string) (any, *cachedSliceSnapshot, error) {
+func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, loc, rest, repoHint, paramsJSON string, lazyTimeline bool) (any, *cachedSliceSnapshot, error) {
 	var targetPart, subKind, filePath string
 	if idx := strings.Index(rest, ":diff:"); idx > 0 {
 		targetPart = rest[:idx]
@@ -515,33 +518,229 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 		return diffRes, nil, dErr
 
 	case "commits":
-		commits, cErr := p.fetchPullRequestCommits(ctx, host, target.Owner, target.Repo, num, 50)
+		commits, cErr := p.fetchPullRequestCommits(ctx, host, target.Owner, target.Repo, num, 250)
 		if cErr != nil {
 			return nil, nil, cErr
+		}
+		pr := p.lookupCachedBundlePR(ctx, host, target.Owner, target.Repo, num)
+		if pr == nil {
+			if fetchedPR, pErr := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num); pErr == nil {
+				pr = fetchedPR
+			}
+		}
+		headSHA := ""
+		headRef := ""
+		baseSHA := ""
+		baseRef := ""
+		if pr != nil {
+			headSHA = strings.TrimSpace(pr.Head.SHA)
+			headRef = strings.TrimSpace(pr.Head.Ref)
+			baseSHA = strings.TrimSpace(pr.Base.SHA)
+			baseRef = strings.TrimSpace(pr.Base.Ref)
 		}
 		items := make([]unifiedCommitItem, 0, len(commits))
 		avatarURLs := make([]string, 0, len(commits))
 		for _, c := range commits {
-			items = append(items, convertRemoteCommitToUnified(c))
+			item := convertRemoteCommitToUnified(c)
+			if headSHA != "" && strings.EqualFold(item.Hash, headSHA) {
+				item.IsHead = true
+				if headRef != "" && !containsStringFold(item.Refs, headRef) {
+					item.Refs = append(item.Refs, headRef)
+				}
+			}
+			if baseSHA != "" && strings.EqualFold(item.Hash, baseSHA) && baseRef != "" && !containsStringFold(item.Refs, baseRef) {
+				item.Refs = append(item.Refs, baseRef)
+			}
+			items = append(items, item)
 			if c.Author.AvatarURL != "" {
 				avatarURLs = append(avatarURLs, c.Author.AvatarURL)
 			}
 		}
+		// GitHub REST `/pulls/{n}/commits` 默认按从旧到新返回，统一按子提交优先于父提交的拓扑最新序重排，
+		// 与原生 Git 历史泳道布局算法契约保持一致。
+		items = orderUnifiedCommitsTopoNewestFirst(items)
 		res := map[string]any{
 			"repo":    target.Slug(),
 			"number":  num,
 			"commits": items,
 		}
-		if pr, pErr := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num); pErr == nil && pr != nil {
+		var snap *cachedSliceSnapshot
+		if pr != nil {
 			res["state"] = prDisplayState(pr)
+			if headRef != "" {
+				res["headRef"] = headRef
+			}
+			if baseRef != "" {
+				res["baseRef"] = baseRef
+			}
+			if headSHA != "" {
+				res["headSha"] = headSHA
+			}
+			snap = &cachedSliceSnapshot{HeadSHA: headSHA, PRState: prDisplayState(pr)}
+		}
+		if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
+			res["avatarMap"] = avatarMap
+		}
+		return res, snap, nil
+
+	case "overview":
+		// 超轻快主体首屏切片：优先 0ms 复用热 bundleCache，冷态仅发单次轻量 GET /pulls/{n}（不拉取时间线与评论分页）。
+		pr := p.lookupCachedBundlePR(ctx, host, target.Owner, target.Repo, num)
+		if pr == nil {
+			var pErr error
+			pr, pErr = p.fetchPullRequest(ctx, host, target.Owner, target.Repo, num)
+			if pErr != nil {
+				return nil, nil, pErr
+			}
+		}
+		bodyMD := strings.TrimSpace(pr.Body)
+		if bodyMD == "" {
+			bodyMD = t(loc, "view.pr_body_empty", nil)
+		}
+		branchFlow := ""
+		if pr.Head.Ref != "" && pr.Base.Ref != "" {
+			branchFlow = fmt.Sprintf("%s → %s", pr.Head.Ref, pr.Base.Ref)
+		}
+		avatarURLs := make([]string, 0, 1+len(pr.Assignees))
+		if pr.User.AvatarURL != "" {
+			avatarURLs = append(avatarURLs, pr.User.AvatarURL)
+		}
+		for _, a := range pr.Assignees {
+			if a.AvatarURL != "" {
+				avatarURLs = append(avatarURLs, a.AvatarURL)
+			}
+		}
+		_, viewerHasToken := p.readToken(ctx, host)
+		res := map[string]any{
+			"entityKind":          "pr",
+			"overviewOnly":        true,
+			"repo":                target.Slug(),
+			"number":              pr.Number,
+			"viewerLogin":         p.resolveAuthenticatedLogin(ctx, host),
+			"viewerAuthenticated": viewerHasToken,
+			"url":                 firstNonEmpty(pr.HTMLURL, fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), target.Slug(), pr.Number)),
+			"state":               prDisplayState(pr),
+			"stateLabel":          prLocalizedStateLabel(loc, pr),
+			"branchFlow":          branchFlow,
+			"additions":           pr.Additions,
+			"deletions":           pr.Deletions,
+			"commentsCount":       pr.Comments,
+			"title":               pr.Title,
+			"bodyTitle":           pr.Title,
+			"bodyAuthor":          pr.User.Login,
+			"bodyAuthorAvatar":    pr.User.AvatarURL,
+			"bodyAuthorRole":      normalizeAuthorAssociation(pr.AuthorAssociation),
+			"bodyCreatedAt":       canonicalISO8601(firstNonEmpty(pr.CreatedAt, pr.UpdatedAt)),
+			"bodyUpdatedAt":       canonicalISO8601(pr.UpdatedAt),
+			"bodyMarkdown":        bodyMD,
+			"bodyRaw":             pr.Body,
+			"labels":              buildLabelSliceItems(pr.Labels),
+			"assignees":           buildUserSliceItems(pr.Assignees),
+			"milestone":           buildMilestoneSliceItem(pr.Milestone),
+		}
+		overviewMergeable := ""
+		if pr.Mergeable != nil {
+			if *pr.Mergeable {
+				overviewMergeable = "MERGEABLE"
+			} else {
+				overviewMergeable = "CONFLICTING"
+			}
+		}
+		res["lifecycle"] = &ghPRLifecycleInfo{
+			NodeID:           strings.TrimSpace(pr.NodeID),
+			IsDraft:          pr.Draft,
+			Mergeable:        overviewMergeable,
+			MergeStateStatus: strings.ToUpper(strings.TrimSpace(pr.MergeableState)),
+			HeadRef:          strings.TrimSpace(pr.Head.Ref),
+			BaseRef:          strings.TrimSpace(pr.Base.Ref),
 		}
 		if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
 			res["avatarMap"] = avatarMap
 		}
 		return res, nil, nil
 
+	case "timeline":
+		// PR 时间线异步续页切片：按 GraphQL `cursor` 或 REST `page` 拉取下一页动态，并挂接已缓存审阅行批注。
+		cursor := extractStringField(paramsJSON, "cursor")
+		pageNum := extractIntField(paramsJSON, "page")
+		var cachedReviewComments []ghReviewComment
+		var cachedReviews []ghPullRequestReview
+		if cachedBundle := p.lookupCachedBundle(ctx, host, target.Owner, target.Repo, num); cachedBundle != nil {
+			cachedReviewComments = cachedBundle.ReviewComments
+			cachedReviews = cachedBundle.Reviews
+		}
+		ghHost := p.resolveGitHubHost(ctx, host)
+		if cursor != "" {
+			gql, gErr := p.newGraphQLClient(ctx, host)
+			if gErr != nil {
+				return nil, nil, gErr
+			}
+			moreNodes, moreHasNext, moreCursor, pErr := p.fetchPRTimelinePageGraphQL(ctx, gql, target.Owner, target.Repo, num, cursor)
+			if pErr != nil {
+				return nil, nil, pErr
+			}
+			for _, tn := range moreNodes {
+				p.indexBodyHTML(tn.Body, tn.BodyHTML)
+			}
+			rawItems := parseGraphQLTimelineItems(moreNodes, ghHost, target.Owner, target.Repo, loc)
+			if len(cachedReviewComments) > 0 {
+				rawItems = attachReviewInlineComments(rawItems, cachedReviewComments)
+			}
+			if len(cachedReviews) > 0 {
+				backfillReviewDismissals(rawItems, cachedReviews)
+			}
+			entries := compactTimelineEntries(rawItems)
+			nextCur := strings.TrimSpace(moreCursor)
+			res := map[string]any{
+				"repo":     target.Slug(),
+				"number":   num,
+				"timeline": entries,
+				"timelineMeta": sliceTimelineMeta{
+					ShownCount: len(moreNodes),
+					HasMore:    moreHasNext && nextCur != "",
+					NextCursor: nextCur,
+					Source:     "graphql",
+				},
+			}
+			if avatarMap := p.buildCachedAvatarMap(collectTimelineAvatarURLs(entries, nil)...); len(avatarMap) > 0 {
+				res["avatarMap"] = avatarMap
+			}
+			return res, nil, nil
+		}
+		if pageNum < 2 {
+			pageNum = 2
+		}
+		tlRes, tlErr := p.fetchIssueTimelineSinglePage(ctx, host, target.Owner, target.Repo, num, pageNum)
+		if tlErr != nil {
+			return nil, nil, tlErr
+		}
+		rawItems := cloneRawTimelineItems(tlRes.Items)
+		if len(cachedReviewComments) > 0 {
+			rawItems = attachReviewInlineComments(rawItems, cachedReviewComments)
+		}
+		if len(cachedReviews) > 0 {
+			backfillReviewDismissals(rawItems, cachedReviews)
+		}
+		entries := compactTimelineEntries(rawItems)
+		res := map[string]any{
+			"repo":     target.Slug(),
+			"number":   num,
+			"timeline": entries,
+			"timelineMeta": sliceTimelineMeta{
+				TotalCount: tlRes.TotalCount,
+				ShownCount: tlRes.RawShownCount,
+				HasMore:    tlRes.HasMore,
+				NextPage:   tlRes.NextPage,
+				Source:     "rest",
+			},
+		}
+		if avatarMap := p.buildCachedAvatarMap(collectTimelineAvatarURLs(entries, nil)...); len(avatarMap) > 0 {
+			res["avatarMap"] = avatarMap
+		}
+		return res, nil, nil
+
 	case "discussion":
-		bundle, bErr := p.fetchPullRequestBundle(ctx, host, target.Owner, target.Repo, num)
+		bundle, bErr := p.fetchPullRequestBundleWithOptions(ctx, host, target.Owner, target.Repo, num, lazyTimeline)
 		if bErr != nil {
 			return nil, nil, bErr
 		}
@@ -595,6 +794,9 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 			ShownCount: shownCount,
 			Truncated:  bundle.TimelineTruncated,
 			Degraded:   bundle.TimelineDegraded,
+			HasMore:    bundle.TimelineHasMore,
+			NextCursor: bundle.TimelineNextCursor,
+			NextPage:   bundle.TimelineNextPage,
 			Source:     timelineSource,
 		}
 
@@ -646,8 +848,8 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 			"bodyAuthor":          pr.User.Login,
 			"bodyAuthorAvatar":    pr.User.AvatarURL,
 			"bodyAuthorRole":      normalizeAuthorAssociation(pr.AuthorAssociation),
-			"bodyCreatedAt":       shortISODate(firstNonEmpty(pr.CreatedAt, pr.UpdatedAt)),
-			"bodyUpdatedAt":       shortISODate(pr.UpdatedAt),
+			"bodyCreatedAt":       canonicalISO8601(firstNonEmpty(pr.CreatedAt, pr.UpdatedAt)),
+			"bodyUpdatedAt":       canonicalISO8601(pr.UpdatedAt),
 			"bodyMarkdown":        bodyMD,
 			"bodyRaw":             pr.Body,
 			"labels":              buildLabelSliceItems(pr.Labels),
@@ -676,6 +878,9 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 		if bundle.Lifecycle != nil {
 			res["lifecycle"] = bundle.Lifecycle
 		}
+		if len(bundle.Checks) > 0 {
+			res["checksSummary"] = buildChecksSummarySliceItems(bundle.Checks)
+		}
 		if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
 			res["avatarMap"] = avatarMap
 		}
@@ -703,6 +908,7 @@ func (p *Plugin) queryPRSlice(ctx context.Context, host *pluginsdk.HostClient, l
 			PRMergeable:           prMergeable,
 			PRMergeStateStatus:    prMergeState,
 			IssueTimelineDegraded: bundle.TimelineDegraded,
+			LazyTimeline:          lazyTimeline && bundle.TimelineHasMore,
 		}
 		if bundle.ViaGraphQL {
 			hint.LastFullGraphQLAt = time.Now()
@@ -747,7 +953,7 @@ func (p *Plugin) queryRepoListSlice(ctx context.Context, host *pluginsdk.HostCli
 	}
 }
 
-func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient, loc, rest, repoHint string) (any, *cachedSliceSnapshot, error) {
+func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient, loc, rest, repoHint, paramsJSON string, lazyTimeline bool) (any, *cachedSliceSnapshot, error) {
 	idx := strings.LastIndexByte(rest, ':')
 	if idx <= 0 {
 		return nil, nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "issue:" + rest}))
@@ -761,6 +967,105 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 	if err != nil {
 		return nil, nil, err
 	}
+
+	if subKind == "overview" {
+		// 超轻快 Issue 主体首屏切片：仅发单次轻量 GET /issues/{n}（不等待 1~10 页 timeline 拉取），
+		// 结果自动进入 httpCache 供紧随其后的 discussion 切片 0ms 复用，零额外 API 配额消耗。
+		issue, iErr := p.fetchIssue(ctx, host, target.Owner, target.Repo, num)
+		if iErr != nil {
+			return nil, nil, iErr
+		}
+		isPR := issue.PullRequest != nil
+		isClosed := strings.EqualFold(issue.State, "closed")
+		stateKey := "open"
+		stateLabel := t(loc, "view.state_open", nil)
+		if isClosed {
+			stateKey = "closed"
+			stateLabel = t(loc, "view.state_closed", nil)
+		}
+		bodyMD := strings.TrimSpace(issue.Body)
+		if bodyMD == "" {
+			if isPR {
+				bodyMD = t(loc, "view.pr_body_empty", nil)
+			} else {
+				bodyMD = t(loc, "view.issue_body_empty", nil)
+			}
+		}
+		avatarURLs := make([]string, 0, 1+len(issue.Assignees))
+		if issue.User.AvatarURL != "" {
+			avatarURLs = append(avatarURLs, issue.User.AvatarURL)
+		}
+		for _, a := range issue.Assignees {
+			if a.AvatarURL != "" {
+				avatarURLs = append(avatarURLs, a.AvatarURL)
+			}
+		}
+		_, viewerHasToken := p.readToken(ctx, host)
+		entityKind := "issue"
+		webURL := firstNonEmpty(issue.HTMLURL, fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), target.Slug(), issue.Number))
+		if isPR {
+			entityKind = "pr"
+			webURL = firstNonEmpty(issue.HTMLURL, fmt.Sprintf("https://%s/%s/pull/%d", target.WebHost(), target.Slug(), issue.Number))
+		}
+		res := map[string]any{
+			"entityKind":          entityKind,
+			"overviewOnly":        true,
+			"repo":                target.Slug(),
+			"number":              issue.Number,
+			"viewerLogin":         p.resolveAuthenticatedLogin(ctx, host),
+			"viewerAuthenticated": viewerHasToken,
+			"url":                 webURL,
+			"state":               stateKey,
+			"stateLabel":          stateLabel,
+			"stateReason":         strings.TrimSpace(issue.StateReason),
+			"commentsCount":       issue.Comments,
+			"title":               issue.Title,
+			"bodyTitle":           issue.Title,
+			"bodyAuthor":          issue.User.Login,
+			"bodyAuthorAvatar":    issue.User.AvatarURL,
+			"bodyAuthorRole":      normalizeAuthorAssociation(issue.AuthorAssociation),
+			"bodyCreatedAt":       canonicalISO8601(firstNonEmpty(issue.CreatedAt, issue.UpdatedAt)),
+			"bodyUpdatedAt":       canonicalISO8601(issue.UpdatedAt),
+			"bodyMarkdown":        bodyMD,
+			"bodyRaw":             issue.Body,
+			"labels":              buildLabelSliceItems(issue.Labels),
+			"assignees":           buildUserSliceItems(issue.Assignees),
+			"milestone":           buildMilestoneSliceItem(issue.Milestone),
+		}
+		if avatarMap := p.buildCachedAvatarMap(avatarURLs...); len(avatarMap) > 0 {
+			res["avatarMap"] = avatarMap
+		}
+		return res, nil, nil
+	}
+
+	if subKind == "timeline" {
+		pageNum := extractIntField(paramsJSON, "page")
+		if pageNum < 2 {
+			pageNum = 2
+		}
+		tlRes, tlErr := p.fetchIssueTimelineSinglePage(ctx, host, target.Owner, target.Repo, num, pageNum)
+		if tlErr != nil {
+			return nil, nil, tlErr
+		}
+		entries := compactTimelineEntries(cloneRawTimelineItems(tlRes.Items))
+		res := map[string]any{
+			"repo":     target.Slug(),
+			"number":   num,
+			"timeline": entries,
+			"timelineMeta": sliceTimelineMeta{
+				TotalCount: tlRes.TotalCount,
+				ShownCount: tlRes.RawShownCount,
+				HasMore:    tlRes.HasMore,
+				NextPage:   tlRes.NextPage,
+				Source:     "rest",
+			},
+		}
+		if avatarMap := p.buildCachedAvatarMap(collectTimelineAvatarURLs(entries, nil)...); len(avatarMap) > 0 {
+			res["avatarMap"] = avatarMap
+		}
+		return res, nil, nil
+	}
+
 	if subKind != "discussion" {
 		return nil, nil, errors.New(t(loc, "changes.err_invalid_data_key", map[string]string{"key": "issue:" + rest}))
 	}
@@ -790,7 +1095,15 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 	go func() {
 		defer wg.Done()
 		tlCtx, tlTracker := withHTTPProbeTracker(ctx)
-		res, tlErr := p.fetchIssueTimeline(tlCtx, host, target.Owner, target.Repo, num)
+		var (
+			res   *ghTimelineResult
+			tlErr error
+		)
+		if lazyTimeline {
+			res, tlErr = p.fetchIssueTimelineFirstPage(tlCtx, host, target.Owner, target.Repo, num)
+		} else {
+			res, tlErr = p.fetchIssueTimeline(tlCtx, host, target.Owner, target.Repo, num)
+		}
 		if tlErr == nil {
 			probeTrackerFromContext(ctx).mergeFrom(tlTracker)
 			tlRes = res
@@ -808,7 +1121,7 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 	// GitHub 中 PR 与 Issue 共用编号：若 `/issues/{n}` 实际指向 Pull Request，直接委派至完整 PR 讨论切片
 	// （包含审阅与行级批注及真实 entityKind="pr"），避免卡在 Issue 模板中丢失 PR 评审能力。
 	if issue != nil && issue.PullRequest != nil {
-		return p.queryPRSlice(ctx, host, loc, rest, repoHint)
+		return p.queryPRSlice(ctx, host, loc, rest, repoHint, paramsJSON, lazyTimeline)
 	}
 	if degraded && cErr != nil {
 		return nil, nil, cErr
@@ -827,6 +1140,8 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 			ShownCount: tlRes.RawShownCount,
 			Truncated:  tlRes.Truncated,
 			Degraded:   false,
+			HasMore:    tlRes.HasMore,
+			NextPage:   tlRes.NextPage,
 			Source:     "rest",
 		}
 	} else {
@@ -889,8 +1204,8 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 		"bodyAuthor":          issue.User.Login,
 		"bodyAuthorAvatar":    issue.User.AvatarURL,
 		"bodyAuthorRole":      normalizeAuthorAssociation(issue.AuthorAssociation),
-		"bodyCreatedAt":       shortISODate(firstNonEmpty(issue.CreatedAt, issue.UpdatedAt)),
-		"bodyUpdatedAt":       shortISODate(issue.UpdatedAt),
+		"bodyCreatedAt":       canonicalISO8601(firstNonEmpty(issue.CreatedAt, issue.UpdatedAt)),
+		"bodyUpdatedAt":       canonicalISO8601(issue.UpdatedAt),
 		"bodyMarkdown":        bodyMD,
 		"bodyRaw":             issue.Body,
 		"labels":              buildLabelSliceItems(issue.Labels),
@@ -917,6 +1232,7 @@ func (p *Plugin) queryIssueSlice(ctx context.Context, host *pluginsdk.HostClient
 	hint := &cachedSliceSnapshot{
 		HasSnapshotBaseline:   true,
 		IssueTimelineDegraded: degraded,
+		LazyTimeline:          lazyTimeline && tlRes != nil && tlRes.HasMore,
 	}
 	return res, hint, nil
 }
@@ -928,6 +1244,112 @@ func normalizeAuthorAssociation(raw string) string {
 	default:
 		return ""
 	}
+}
+
+type sliceCheckSummaryItem struct {
+	ID         string `json:"id,omitempty"`
+	Name       string `json:"name"`
+	Bucket     string `json:"bucket"` // "fail" | "waiting" | "pending" | "skipped" | "pass"
+	Status     string `json:"status,omitempty"`
+	Conclusion string `json:"conclusion,omitempty"`
+	AppName    string `json:"appName,omitempty"`
+	Duration   string `json:"duration,omitempty"`
+	URL        string `json:"url,omitempty"`
+}
+
+func classifyCheckRunSummaryBucket(c ghCheckRun) string {
+	st := strings.ToLower(strings.TrimSpace(c.Status))
+	concl := strings.ToLower(strings.TrimSpace(c.Conclusion))
+	if st == "waiting" || concl == "action_required" {
+		return "waiting"
+	}
+	if st != "" && st != "completed" {
+		return "pending"
+	}
+	switch concl {
+	case "failure", "timed_out", "cancelled", "error", "startup_failure", "stale":
+		return "fail"
+	case "pending", "expected":
+		return "pending"
+	case "skipped", "neutral":
+		return "skipped"
+	default:
+		return "pass"
+	}
+}
+
+func formatCompactCheckDuration(startedAt, completedAt string) string {
+	tStart, okStart := parseRFC3339Time(startedAt)
+	tEnd, okEnd := parseRFC3339Time(completedAt)
+	if !okStart || !okEnd || !tEnd.After(tStart) {
+		return ""
+	}
+	sec := int(tEnd.Sub(tStart).Seconds())
+	if sec < 1 {
+		return "<1s"
+	}
+	if sec < 60 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	mins := sec / 60
+	rem := sec % 60
+	if mins < 60 {
+		if rem == 0 {
+			return fmt.Sprintf("%dm", mins)
+		}
+		return fmt.Sprintf("%dm %ds", mins, rem)
+	}
+	return fmt.Sprintf("%dh %dm", mins/60, mins%60)
+}
+
+func buildChecksSummarySliceItems(checks []ghCheckRun) []sliceCheckSummaryItem {
+	const maxSummaryChecks = 80
+	out := make([]sliceCheckSummaryItem, 0, min(len(checks), maxSummaryChecks))
+	for _, c := range checks {
+		name := strings.TrimSpace(c.Name)
+		if name == "" {
+			continue
+		}
+		appName := ""
+		if c.App != nil {
+			appName = strings.TrimSpace(c.App.Name)
+		}
+		idStr := ""
+		if c.ID > 0 {
+			idStr = strconv.FormatInt(c.ID, 10)
+		}
+		out = append(out, sliceCheckSummaryItem{
+			ID:         idStr,
+			Name:       name,
+			Bucket:     classifyCheckRunSummaryBucket(c),
+			Status:     strings.ToLower(strings.TrimSpace(c.Status)),
+			Conclusion: strings.ToLower(strings.TrimSpace(c.Conclusion)),
+			AppName:    appName,
+			Duration:   formatCompactCheckDuration(c.StartedAt, c.CompletedAt),
+			URL:        safeWebHTTPURL(firstNonEmpty(strings.TrimSpace(c.HTMLURL), strings.TrimSpace(c.DetailsURL))),
+		})
+	}
+	bucketRank := func(b string) int {
+		switch b {
+		case "fail":
+			return 0
+		case "waiting":
+			return 1
+		case "pending":
+			return 2
+		case "skipped":
+			return 3
+		default:
+			return 4
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return bucketRank(out[i].Bucket) < bucketRank(out[j].Bucket)
+	})
+	if len(out) > maxSummaryChecks {
+		out = out[:maxSummaryChecks]
+	}
+	return out
 }
 
 func buildLabelSliceItems(labels []ghLabel) []map[string]string {
@@ -1001,7 +1423,7 @@ func buildThreadCommentSliceItems(comments []ghIssueComment) []map[string]any {
 		item := map[string]any{
 			"id":        strconv.FormatInt(c.ID, 10),
 			"author":    c.User.Login,
-			"createdAt": shortISODate(c.CreatedAt),
+			"createdAt": canonicalISO8601(c.CreatedAt),
 			"body":      c.Body,
 			"url":       c.HTMLURL,
 		}
@@ -1958,7 +2380,7 @@ func convertLocalCommitToUnified(c *pluginv1.PluginGitCommitSummary) unifiedComm
 	}
 	dateStr := ""
 	if c.GetAuthorTimeUnix() > 0 {
-		dateStr = time.Unix(c.GetAuthorTimeUnix(), 0).UTC().Format("2006-01-02")
+		dateStr = time.Unix(c.GetAuthorTimeUnix(), 0).Local().Format("2006-01-02")
 	}
 	return unifiedCommitItem{
 		Hash:              c.GetHash(),
@@ -2005,6 +2427,7 @@ func convertRemoteCommitToUnified(c ghCommitDetail) unifiedCommitItem {
 		Subject:           subject,
 		Body:              c.Commit.Message,
 		AuthorName:        authorName,
+		AuthorEmail:       strings.TrimSpace(c.Commit.Author.Email),
 		AuthorLogin:       c.Author.Login,
 		AuthorAvatar:      c.Author.AvatarURL,
 		AuthorTimeUnix:    unixSec,
@@ -2015,4 +2438,128 @@ func convertRemoteCommitToUnified(c ghCommitDetail) unifiedCommitItem {
 		URL:               c.HTMLURL,
 		Source:            "github_rest",
 	}
+}
+
+func containsStringFold(list []string, target string) bool {
+	for _, item := range list {
+		if strings.EqualFold(strings.TrimSpace(item), strings.TrimSpace(target)) {
+			return true
+		}
+	}
+	return false
+}
+
+// orderUnifiedCommitsTopoNewestFirst 按子提交优先于父提交的拓扑顺序重排提交列表（兼容环安全兜底），
+// 保证 GitHub REST `/pulls/{n}/commits` 从旧到新返回的记录转换为前端泳道图要求的最新在前拓扑序。
+func orderUnifiedCommitsTopoNewestFirst(items []unifiedCommitItem) []unifiedCommitItem {
+	n := len(items)
+	if n <= 1 {
+		return items
+	}
+
+	idxByHash := make(map[string]int, n)
+	for i, it := range items {
+		h := strings.TrimSpace(it.Hash)
+		if h != "" {
+			if _, exists := idxByHash[h]; !exists {
+				idxByHash[h] = i
+			}
+		}
+	}
+
+	// 有向边 child -> parent：子提交须在父提交之前输出，因此父提交入度 +1。
+	parentsOf := make([][]int, n)
+	inDegree := make([]int, n)
+	for i, it := range items {
+		seen := make(map[int]struct{}, len(it.ParentHashes))
+		for _, pHash := range it.ParentHashes {
+			pIdx, ok := idxByHash[strings.TrimSpace(pHash)]
+			if !ok || pIdx == i {
+				continue
+			}
+			if _, dup := seen[pIdx]; dup {
+				continue
+			}
+			seen[pIdx] = struct{}{}
+			parentsOf[i] = append(parentsOf[i], pIdx)
+			inDegree[pIdx]++
+		}
+	}
+
+	// 维护首父主干亲和（对齐 git log --topo-order），让主干连续落在 0 号泳道、次父分支平滑分叉并汇回。
+	firstParentBoost := make([]int, n)
+	stepOrder := 0
+
+	isBetterReady := func(a, b int) bool {
+		if items[a].IsHead != items[b].IsHead {
+			return items[a].IsHead
+		}
+		if firstParentBoost[a] != firstParentBoost[b] {
+			return firstParentBoost[a] > firstParentBoost[b]
+		}
+		if items[a].AuthorTimeUnix != items[b].AuthorTimeUnix {
+			return items[a].AuthorTimeUnix > items[b].AuthorTimeUnix
+		}
+		// GitHub REST `/pulls/{n}/commits` 原始序列按从旧到新排列，索引靠后者更新。
+		return a > b
+	}
+
+	visited := make([]bool, n)
+	ready := make([]int, 0, n)
+	for i := 0; i < n; i++ {
+		if inDegree[i] == 0 {
+			ready = append(ready, i)
+		}
+	}
+
+	out := make([]unifiedCommitItem, 0, n)
+	for len(out) < n {
+		if len(ready) == 0 {
+			// 环异常兜底：选择尚未输出中最优节点破环。
+			bestFallback := -1
+			for i := 0; i < n; i++ {
+				if visited[i] {
+					continue
+				}
+				if bestFallback < 0 || isBetterReady(i, bestFallback) {
+					bestFallback = i
+				}
+			}
+			if bestFallback < 0 {
+				break
+			}
+			ready = append(ready, bestFallback)
+		}
+
+		bestPos := 0
+		for pos := 1; pos < len(ready); pos++ {
+			if isBetterReady(ready[pos], ready[bestPos]) {
+				bestPos = pos
+			}
+		}
+		curr := ready[bestPos]
+		ready[bestPos] = ready[len(ready)-1]
+		ready = ready[:len(ready)-1]
+
+		if visited[curr] {
+			continue
+		}
+		visited[curr] = true
+		out = append(out, items[curr])
+		stepOrder++
+
+		for k, pIdx := range parentsOf[curr] {
+			if visited[pIdx] {
+				continue
+			}
+			if k == 0 {
+				firstParentBoost[pIdx] = stepOrder
+			}
+			inDegree[pIdx]--
+			if inDegree[pIdx] <= 0 {
+				ready = append(ready, pIdx)
+			}
+		}
+	}
+	return out
 }

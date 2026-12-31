@@ -105,3 +105,78 @@ func TestUserAndEntityHovercardSlicesWithGraphQLAndCache(t *testing.T) {
 		t.Fatalf("unexpected plain bodyExcerpt: %q", eOut.Entity.BodyExcerpt)
 	}
 }
+
+func TestInvalidateHTTPCacheClearsEntityHovercardsButPreservesUsers(t *testing.T) {
+	t.Parallel()
+
+	var userHits atomic.Int32
+	var entityHits atomic.Int32
+	mock := &mockHostClient{
+		token:      "gho_hovercard_invalidation_tok",
+		remoteHost: "github.com",
+		remoteSlug: "VerdorAI/VerdorDesktop",
+		httpHandler: func(req *pluginv1.HttpFetchRequest) *pluginv1.HttpFetchResponse {
+			if !strings.HasSuffix(req.GetUrl(), "/graphql") {
+				return &pluginv1.HttpFetchResponse{StatusCode: http.StatusNotFound}
+			}
+			body := string(req.GetBody())
+			if strings.Contains(body, "UserHovercard") {
+				userHits.Add(1)
+				return &pluginv1.HttpFetchResponse{
+					StatusCode: http.StatusOK,
+					Headers:    map[string]string{"Content-Type": "application/json"},
+					Body:       []byte(`{"data":{"user":{"login":"xiaolfeng","name":"Xiao Lfeng","url":"https://github.com/xiaolfeng"}}}`),
+				}
+			}
+			if strings.Contains(body, "EntityHovercard") {
+				hit := entityHits.Add(1)
+				state := "OPEN"
+				merged := "false"
+				if hit >= 2 {
+					state = "MERGED"
+					merged = "true"
+				}
+				return &pluginv1.HttpFetchResponse{
+					StatusCode: http.StatusOK,
+					Headers:    map[string]string{"Content-Type": "application/json"},
+					Body:       []byte(`{"data":{"repository":{"issueOrPullRequest":{"__typename":"PullRequest","number":42,"title":"sync hovercard","state":"` + state + `","isDraft":false,"merged":` + merged + `,"url":"https://github.com/VerdorAI/VerdorDesktop/pull/42"}}}}`),
+				}
+			}
+			return &pluginv1.HttpFetchResponse{StatusCode: http.StatusBadRequest}
+		},
+	}
+
+	p := NewPlugin()
+	hc := pluginsdk.NewHostClient(mock, "")
+	ctx := context.Background()
+
+	// 预热 user 与 entity 浮卡缓存
+	if _, err := p.QueryData(ctx, hc, &pluginv1.QueryDataRequest{DataKey: "user:hovercard", ParamsJson: `{"login":"xiaolfeng"}`}); err != nil {
+		t.Fatalf("user:hovercard err: %v", err)
+	}
+	res1, err := p.QueryData(ctx, hc, &pluginv1.QueryDataRequest{DataKey: "entity:hovercard", ParamsJson: `{"repo":"VerdorAI/VerdorDesktop","number":42}`})
+	if err != nil {
+		t.Fatalf("entity:hovercard first err: %v", err)
+	}
+	if !strings.Contains(res1.GetPayloadJson(), `"state":"open"`) {
+		t.Fatalf("expected initial open state, got %s", res1.GetPayloadJson())
+	}
+
+	// 触发软失效：必须驱逐 entity 浮卡（重新拉取拿到 merged），同时保留 user 浮卡不重复请求
+	p.invalidateHTTPCache()
+
+	if _, err := p.QueryData(ctx, hc, &pluginv1.QueryDataRequest{DataKey: "user:hovercard", ParamsJson: `{"login":"xiaolfeng"}`}); err != nil {
+		t.Fatalf("user:hovercard after invalidate err: %v", err)
+	}
+	if userHits.Load() != 1 {
+		t.Fatalf("expected user hovercard to remain cached after invalidateHTTPCache, got %d hits", userHits.Load())
+	}
+
+	res2, err := p.QueryData(ctx, hc, &pluginv1.QueryDataRequest{DataKey: "entity:hovercard", ParamsJson: `{"repo":"VerdorAI/VerdorDesktop","number":42}`})
+	if err != nil {
+		t.Fatalf("entity:hovercard second err: %v", err)
+	}
+	if entityHits.Load() != 2 || !strings.Contains(res2.GetPayloadJson(), `"state":"merged"`) {
+		t.Fatalf("expected entity hovercard to refetch merged state after invalidateHTTPCache (hits=%d), got %s", entityHits.Load(), res2.GetPayloadJson())
+	}
+}

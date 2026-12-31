@@ -372,7 +372,7 @@ func TestGraphQLPRBundleFullMetadataAndHostCacheIsolation(t *testing.T) {
 	if err := json.Unmarshal([]byte(resp.GetPayloadJson()), &payload); err != nil {
 		t.Fatalf("unmarshal discussion payload: %v", err)
 	}
-	if payload.Title != "GraphQL Rich PR" || payload.BodyCreatedAt != "2026-12-20" || payload.BodyAuthorRole != "OWNER" {
+	if payload.Title != "GraphQL Rich PR" || payload.BodyCreatedAt != "2026-12-20T08:30:00Z" || payload.BodyAuthorRole != "OWNER" {
 		t.Fatalf("unexpected PR top-level metadata: %+v", payload)
 	}
 	if len(payload.Labels) != 1 || payload.Labels[0]["description"] != "Critical release blocker" {

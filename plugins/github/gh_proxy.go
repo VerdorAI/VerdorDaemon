@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
@@ -27,16 +26,21 @@ const (
 )
 
 type ghProxyInput struct {
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
-	Owner   string   `json:"owner"`
-	Repo    string   `json:"repo"`
+	Command        string   `json:"command"`
+	Args           []string `json:"args"`
+	Owner          string   `json:"owner"`
+	Repo           string   `json:"repo"`
+	Wait           bool     `json:"wait"`
+	TimeoutSeconds int      `json:"timeout_seconds"`
+	TimeoutCamel   int      `json:"timeoutSeconds"`
 }
 
 type parsedGHCommand struct {
-	Tokens []string
-	Owner  string
-	Repo   string
+	Tokens         []string
+	Owner          string
+	Repo           string
+	Wait           bool
+	TimeoutSeconds int
 }
 
 type ghCommitStatusResp struct {
@@ -104,7 +108,7 @@ func isGHCommandTokensWrite(tokens []string) bool {
 		}
 	case "run":
 		switch sub {
-		case "list", "ls", "view":
+		case "list", "ls", "view", "watch":
 			return false
 		default:
 			return true
@@ -599,10 +603,16 @@ func parseGHProxyInvocation(inputJSON string) (parsedGHCommand, error) {
 		}
 	}
 
+	timeoutSec := in.TimeoutSeconds
+	if timeoutSec <= 0 {
+		timeoutSec = in.TimeoutCamel
+	}
 	return parsedGHCommand{
-		Tokens: filtered,
-		Owner:  owner,
-		Repo:   repo,
+		Tokens:         filtered,
+		Owner:          owner,
+		Repo:           repo,
+		Wait:           in.Wait,
+		TimeoutSeconds: timeoutSec,
 	}, nil
 }
 
@@ -664,33 +674,36 @@ func (p *Plugin) toolGHProxy(ctx context.Context, host *pluginsdk.HostClient, se
 	rest := parsed.Tokens[1:]
 	cmdSummary := truncateText(strings.Join(parsed.Tokens, " "), 80)
 
-	reportGitHubProgress(ctx, host, &pluginv1.ReportToolProgressRequest{
-		Headline:    localizedPair(loc, fmt.Sprintf("正在执行 %s", cmdSummary), fmt.Sprintf("Running %s", cmdSummary)),
-		Icon:        "terminal",
-		Tone:        "primary",
-		Percent:     int32Ptr(35),
-		CurrentStep: 1,
-		TotalSteps:  1,
-		Steps: []*pluginv1.PluginTimelineProgressStep{
-			{Id: "exec", Label: cmdSummary, Status: "running"},
-		},
-	})
+	if !ghProxyEmitsSpecializedProgress(cmd, rest) {
+		reportGitHubProgress(ctx, host, &pluginv1.ReportToolProgressRequest{
+			Headline:    localizedPair(loc, fmt.Sprintf("正在执行 %s", cmdSummary), fmt.Sprintf("Running %s", cmdSummary)),
+			Icon:        "terminal",
+			Tone:        "primary",
+			Spinning:    boolPtr(true),
+			Percent:     int32Ptr(35),
+			CurrentStep: 1,
+			TotalSteps:  1,
+			Steps: []*pluginv1.PluginTimelineProgressStep{
+				{Id: "exec", Label: cmdSummary, Status: "running"},
+			},
+		})
+	}
 
 	var resp *pluginv1.CallToolResponse
 	var callErr error
 	switch cmd {
 	case "check", "checks":
-		resp, callErr = p.ghProxyChecks(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyChecks(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest, parsed.Wait, parsed.TimeoutSeconds)
 	case "auth":
 		resp, callErr = p.ghProxyAuth(ctx, host, rest)
 	case "status":
 		resp, callErr = p.ghProxyStatus(ctx, host, parsed.Owner, parsed.Repo)
 	case "pr":
-		resp, callErr = p.ghProxyPR(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyPR(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest, parsed.Wait, parsed.TimeoutSeconds)
 	case "issue":
 		resp, callErr = p.ghProxyIssue(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "run":
-		resp, callErr = p.ghProxyRun(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
+		resp, callErr = p.ghProxyRun(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest, parsed.Wait, parsed.TimeoutSeconds)
 	case "workflow":
 		resp, callErr = p.ghProxyWorkflow(ctx, host, sessionID, parsed.Owner, parsed.Repo, rest)
 	case "repo":
@@ -882,18 +895,37 @@ func readJSONInt(m map[string]any, key string) int {
 // 各子命令纯 Go API 代理实现
 // ==============================
 
-func (p *Plugin) ghProxyChecks(ctx context.Context, host *pluginsdk.HostClient, sessionID, owner, repo string, args []string) (*pluginv1.CallToolResponse, error) {
-	loc := pluginsdk.LocaleFromContext(ctx)
-	target, err := p.resolveTargetRepo(ctx, host, owner, repo, "")
-	if err != nil {
-		return toolErr(err.Error()), nil
+// ghProxyEmitsSpecializedProgress 判断该子命令是否由专用执行器直接上报分阶段实时进度，
+// 避免与通用 35% 进度帧在 200ms 节流窗口内相撞导致首阶段进度被限流丢弃。
+func ghProxyEmitsSpecializedProgress(cmd string, rest []string) bool {
+	sub := ""
+	if len(rest) > 0 {
+		sub = strings.ToLower(strings.TrimSpace(rest[0]))
 	}
+	switch cmd {
+	case "check", "checks":
+		return true
+	case "pr":
+		return sub == "check" || sub == "checks"
+	case "run":
+		return sub == "view" || sub == "watch"
+	default:
+		return false
+	}
+}
 
-	pos, _ := parseSimpleFlags(args)
+func (p *Plugin) ghProxyChecks(
+	ctx context.Context,
+	host *pluginsdk.HostClient,
+	sessionID, owner, repo string,
+	args []string,
+	defaultWait bool,
+	defaultTimeoutSec int,
+) (*pluginv1.CallToolResponse, error) {
+	pos, flags := parseSimpleFlags(args)
 	var (
 		ref      string
 		prNumber int
-		pr       *ghPullRequest
 	)
 	if len(pos) > 0 {
 		rawArg := strings.TrimPrefix(strings.TrimSpace(pos[0]), "#")
@@ -903,89 +935,23 @@ func (p *Plugin) ghProxyChecks(ctx context.Context, host *pluginsdk.HostClient, 
 			ref = rawArg
 		}
 	}
-
-	if prNumber > 0 {
-		fetched, pErr := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, prNumber)
-		if pErr != nil {
-			return toolErr(pErr.Error()), nil
-		}
-		pr = fetched
-		ref = fetched.Head.SHA
-		p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, fetched))
-	} else if ref == "" && target.Branch != "" {
-		// 优先尝试查找当前分支对应的开放 PR，精准对齐 `gh pr checks` 体验。
-		if prs, pErr := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, "open", 5, target.Owner+":"+target.Branch); pErr == nil && len(prs) > 0 {
-			pr = &prs[0]
-			prNumber = prs[0].Number
-			ref = firstNonEmpty(prs[0].Head.SHA, target.HeadSHA, target.Branch)
-			p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, pr))
+	wait := defaultWait || flags.has("watch", "wait") || (flags.has("w") && !flags.has("web"))
+	timeoutSec := defaultTimeoutSec
+	if rawTimeout := flags.get("timeout", "timeout-seconds"); rawTimeout != "" {
+		if parsedTimeout, err := strconv.Atoi(strings.TrimSpace(rawTimeout)); err == nil && parsedTimeout > 0 {
+			timeoutSec = parsedTimeout
 		}
 	}
-	if ref == "" {
-		ref = firstNonEmpty(target.HeadSHA, target.Branch)
-	}
-	if ref == "" {
-		return toolErr(t(loc, "tools.err_missing_ref", nil)), nil
-	}
-
-	var (
-		checkRuns  *ghCheckRunsResp
-		runsErr    error
-		statusResp ghCommitStatusResp
-		statusErr  error
-		wg         sync.WaitGroup
-	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		checkRuns, runsErr = p.fetchCheckRuns(ctx, host, target.Owner, target.Repo, ref)
-	}()
-	go func() {
-		defer wg.Done()
-		apiPath := fmt.Sprintf("repos/%s/%s/commits/%s/status", url.PathEscape(target.Owner), url.PathEscape(target.Repo), url.PathEscape(ref))
-		statusErr = p.githubGetPath(ctx, host, apiPath, &statusResp)
-	}()
-	wg.Wait()
-
-	if runsErr != nil && statusErr != nil {
-		return toolErr(runsErr.Error()), nil
-	}
-	merged := make([]ghCheckRun, 0)
-	if checkRuns != nil {
-		merged = append(merged, checkRuns.CheckRuns...)
-	}
-	if statusErr == nil {
-		for _, st := range statusResp.Statuses {
-			rawState := strings.ToLower(strings.TrimSpace(st.State))
-			runStatus := "completed"
-			conclusion := rawState
-			if rawState == "pending" || rawState == "expected" {
-				runStatus = "in_progress"
-				conclusion = ""
-			}
-			merged = append(merged, ghCheckRun{
-				Name:       st.Context,
-				Status:     runStatus,
-				Conclusion: conclusion,
-				HTMLURL:    st.TargetURL,
-			})
-		}
-	}
-	cs := summarizeCheckRuns(merged, loc)
-	out := map[string]any{
-		"repo":        target.Slug(),
-		"ref":         ref,
-		"summary":     cs.Text,
-		"tone":        cs.Tone,
-		"total_count": len(merged),
-		"checks":      merged,
-	}
-	if pr != nil {
-		out["pr_number"] = pr.Number
-		out["pr_title"] = pr.Title
-		out["pr_url"] = pr.HTMLURL
-	}
-	return toolJSON(out), nil
+	return p.executePRChecks(ctx, host, sessionID, prChecksExecParams{
+		Owner:                       owner,
+		Repo:                        repo,
+		Number:                      prNumber,
+		Ref:                         ref,
+		Wait:                        wait,
+		TimeoutSeconds:              timeoutSec,
+		IncludeCommitStatuses:       true,
+		AutoDiscoverCurrentBranchPR: true,
+	})
 }
 
 func (p *Plugin) ghProxyAuth(ctx context.Context, host *pluginsdk.HostClient, args []string) (*pluginv1.CallToolResponse, error) {
@@ -1044,7 +1010,14 @@ func (p *Plugin) ghProxyStatus(ctx context.Context, host *pluginsdk.HostClient, 
 	return toolJSON(out), nil
 }
 
-func (p *Plugin) ghProxyPR(ctx context.Context, host *pluginsdk.HostClient, sessionID, owner, repo string, args []string) (*pluginv1.CallToolResponse, error) {
+func (p *Plugin) ghProxyPR(
+	ctx context.Context,
+	host *pluginsdk.HostClient,
+	sessionID, owner, repo string,
+	args []string,
+	defaultWait bool,
+	defaultTimeoutSec int,
+) (*pluginv1.CallToolResponse, error) {
 	loc := pluginsdk.LocaleFromContext(ctx)
 	if len(args) == 0 {
 		return toolErr(t(loc, "tools.err_gh_unsupported_cmd", map[string]string{"command": "pr"})), nil
@@ -1054,7 +1027,7 @@ func (p *Plugin) ghProxyPR(ctx context.Context, host *pluginsdk.HostClient, sess
 
 	switch sub {
 	case "checks", "check":
-		return p.ghProxyChecks(ctx, host, sessionID, owner, repo, subArgs)
+		return p.ghProxyChecks(ctx, host, sessionID, owner, repo, subArgs, defaultWait, defaultTimeoutSec)
 
 	case "list", "ls":
 		_, flags := parseSimpleFlags(subArgs)
@@ -1463,17 +1436,54 @@ func (p *Plugin) ghProxyIssue(ctx context.Context, host *pluginsdk.HostClient, s
 	}
 }
 
-func (p *Plugin) ghProxyRun(ctx context.Context, host *pluginsdk.HostClient, sessionID, owner, repo string, args []string) (*pluginv1.CallToolResponse, error) {
+func (p *Plugin) ghProxyRun(
+	ctx context.Context,
+	host *pluginsdk.HostClient,
+	sessionID, owner, repo string,
+	args []string,
+	defaultWait bool,
+	defaultTimeoutSec int,
+) (*pluginv1.CallToolResponse, error) {
 	loc := pluginsdk.LocaleFromContext(ctx)
 	if len(args) == 0 {
 		return toolErr(t(loc, "tools.err_gh_unsupported_cmd", map[string]string{"command": "run"})), nil
 	}
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	pos, flags := parseSimpleFlags(args[1:])
+
+	switch sub {
+	case "view", "watch":
+		var runID int64
+		if len(pos) > 0 {
+			rawID := strings.TrimPrefix(strings.TrimSpace(pos[0]), "#")
+			if parsedID, convErr := strconv.ParseInt(rawID, 10, 64); convErr == nil && parsedID > 0 {
+				runID = parsedID
+			} else if rawID != "" {
+				return toolErr(t(loc, "tools.err_gh_missing_run_id", nil)), nil
+			}
+		}
+		wait := sub == "watch" || defaultWait || flags.has("watch", "wait")
+		timeoutSec := defaultTimeoutSec
+		if rawTimeout := flags.get("timeout", "timeout-seconds"); rawTimeout != "" {
+			if parsedTimeout, err := strconv.Atoi(strings.TrimSpace(rawTimeout)); err == nil && parsedTimeout > 0 {
+				timeoutSec = parsedTimeout
+			}
+		}
+		return p.executeActionRun(ctx, host, sessionID, actionRunExecParams{
+			Owner:          owner,
+			Repo:           repo,
+			RunID:          runID,
+			Branch:         flags.get("branch", "b"),
+			Workflow:       flags.get("workflow"),
+			Wait:           wait,
+			TimeoutSeconds: timeoutSec,
+		})
+	}
+
 	target, err := p.resolveTargetRepo(ctx, host, owner, repo, "")
 	if err != nil {
 		return toolErr(err.Error()), nil
 	}
-	sub := strings.ToLower(strings.TrimSpace(args[0]))
-	pos, flags := parseSimpleFlags(args[1:])
 
 	switch sub {
 	case "list", "ls":
@@ -1492,55 +1502,6 @@ func (p *Plugin) ghProxyRun(ctx context.Context, host *pluginsdk.HostClient, ses
 			return toolErr(gErr.Error()), nil
 		}
 		return toolJSON(map[string]any{"repo": target.Slug(), "runs": resp["workflow_runs"], "total_count": resp["total_count"]}), nil
-
-	case "view":
-		runID := ""
-		if len(pos) > 0 {
-			runID = strings.TrimSpace(pos[0])
-		}
-		if runID == "" {
-			// 未指定 run ID 时自动查看最新一条 workflow run。
-			listPath := fmt.Sprintf("repos/%s/%s/actions/runs?per_page=1", url.PathEscape(target.Owner), url.PathEscape(target.Repo))
-			var listResp struct {
-				WorkflowRuns []struct {
-					ID int64 `json:"id"`
-				} `json:"workflow_runs"`
-			}
-			if gErr := p.githubGetPath(ctx, host, listPath, &listResp); gErr != nil || len(listResp.WorkflowRuns) == 0 {
-				if gErr != nil {
-					return toolErr(gErr.Error()), nil
-				}
-				return toolErr(t(loc, "client.err_not_found", nil)), nil
-			}
-			runID = strconv.FormatInt(listResp.WorkflowRuns[0].ID, 10)
-		}
-		var (
-			runDetail map[string]any
-			jobsResp  map[string]any
-			runErr    error
-			jobsErr   error
-			wg        sync.WaitGroup
-		)
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			runPath := fmt.Sprintf("repos/%s/%s/actions/runs/%s", url.PathEscape(target.Owner), url.PathEscape(target.Repo), url.PathEscape(runID))
-			runErr = p.githubGetPath(ctx, host, runPath, &runDetail)
-		}()
-		go func() {
-			defer wg.Done()
-			jobsPath := fmt.Sprintf("repos/%s/%s/actions/runs/%s/jobs?per_page=50", url.PathEscape(target.Owner), url.PathEscape(target.Repo), url.PathEscape(runID))
-			jobsErr = p.githubGetPath(ctx, host, jobsPath, &jobsResp)
-		}()
-		wg.Wait()
-		if runErr != nil {
-			return toolErr(runErr.Error()), nil
-		}
-		out := map[string]any{"repo": target.Slug(), "run": runDetail}
-		if jobsErr == nil && jobsResp != nil {
-			out["jobs"] = jobsResp["jobs"]
-		}
-		return toolJSON(out), nil
 
 	case "rerun":
 		if len(pos) == 0 {
@@ -1938,6 +1899,8 @@ var ghProxyBoolFlags = map[string]bool{
 	"jobs":            true,
 	"web":             true,
 	"w":               true,
+	"watch":           true,
+	"wait":            true,
 }
 
 func parseSimpleFlags(args []string) ([]string, simpleFlagSet) {

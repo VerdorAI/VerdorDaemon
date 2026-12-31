@@ -214,8 +214,9 @@ type ghCommitDetail struct {
 	Commit  struct {
 		Message string `json:"message"`
 		Author  struct {
-			Name string `json:"name"`
-			Date string `json:"date"`
+			Name  string `json:"name"`
+			Email string `json:"email"`
+			Date  string `json:"date"`
 		} `json:"author"`
 	} `json:"commit"`
 	Author  ghUser `json:"author"`
@@ -244,6 +245,9 @@ type ghPullRequestBundle struct {
 	TimelineTotalCount    int
 	TimelineRawShownCount int
 	TimelineTruncated     bool
+	TimelineHasMore       bool
+	TimelineNextCursor    string
+	TimelineNextPage      int
 	TimelineDegraded      bool
 	Lifecycle             *ghPRLifecycleInfo
 	Projects              []ghProjectV2Item
@@ -779,6 +783,9 @@ func (p *Plugin) invalidateHTTPCache() {
 	p.bundleCache = make(map[string]cachedPRBundle)
 	p.sliceSnapshots = make(map[string]cachedSliceSnapshot)
 	p.mu.Unlock()
+	if p.hovercards != nil {
+		p.hovercards.invalidateEntities()
+	}
 }
 
 // ==============================
@@ -1555,7 +1562,7 @@ func (p *Plugin) prBundleCacheKey(ctx context.Context, host *pluginsdk.HostClien
 	return fmt.Sprintf("%s|%s|%s/%s#%d", ghHost, tokenFP, strings.ToLower(owner), strings.ToLower(repo), number)
 }
 
-func (p *Plugin) lookupCachedBundlePR(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) *ghPullRequest {
+func (p *Plugin) lookupCachedBundle(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) *ghPullRequestBundle {
 	rawTok, hasTok := p.readToken(ctx, host)
 	if !hasTok || rawTok == "" {
 		return nil
@@ -1564,7 +1571,17 @@ func (p *Plugin) lookupCachedBundlePR(ctx context.Context, host *pluginsdk.HostC
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if ent, ok := p.bundleCache[bundleKey]; ok && ent.bundle != nil && ent.bundle.PR != nil && !ent.bundle.Partial && time.Since(ent.fetchedAt) < httpCacheSoftTTL {
-		return ent.bundle.PR
+		return ent.bundle
+	}
+	if ent, ok := p.bundleCache[bundleKey+"|lazy"]; ok && ent.bundle != nil && ent.bundle.PR != nil && !ent.bundle.Partial && time.Since(ent.fetchedAt) < httpCacheSoftTTL {
+		return ent.bundle
+	}
+	return nil
+}
+
+func (p *Plugin) lookupCachedBundlePR(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) *ghPullRequest {
+	if b := p.lookupCachedBundle(ctx, host, owner, repo, number); b != nil {
+		return b.PR
 	}
 	return nil
 }
@@ -1572,23 +1589,40 @@ func (p *Plugin) lookupCachedBundlePR(ctx context.Context, host *pluginsdk.HostC
 // fetchPullRequestBundle 在已登录态优先命中 30s GraphQL 聚合缓存并通过 GraphQL 单次拉取；
 // 若处于匿名公开只读态或 GraphQL 失败则平滑降级至并发 RESTClient（复用 httpCache 30s 软 TTL + ETag 304 协商）。
 func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) (*ghPullRequestBundle, error) {
+	return p.fetchPullRequestBundleWithOptions(ctx, host, owner, repo, number, false)
+}
+
+// fetchPullRequestBundleWithOptions 支持按需开启时间线首屏懒分页（`lazyTimeline=true` 时仅拉取第 1 页动态，
+// 避免超长讨论在服务端串行翻页阻塞首屏呈现；若首页已完整则与全量 bundle 共享缓存）。
+func (p *Plugin) fetchPullRequestBundleWithOptions(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int, lazyTimeline bool) (*ghPullRequestBundle, error) {
 	rawTok, hasTok := p.readToken(ctx, host)
 	if hasTok && rawTok != "" {
-		bundleKey := p.prBundleCacheKey(ctx, host, rawTok, owner, repo, number)
+		baseBundleKey := p.prBundleCacheKey(ctx, host, rawTok, owner, repo, number)
+		lazyBundleKey := baseBundleKey + "|lazy"
 		p.mu.Lock()
-		if ent, ok := p.bundleCache[bundleKey]; ok && ent.bundle != nil && !ent.bundle.Partial && time.Since(ent.fetchedAt) < httpCacheSoftTTL {
+		if ent, ok := p.bundleCache[baseBundleKey]; ok && ent.bundle != nil && !ent.bundle.Partial && time.Since(ent.fetchedAt) < httpCacheSoftTTL {
 			p.mu.Unlock()
 			return ent.bundle, nil
 		}
+		if lazyTimeline {
+			if ent, ok := p.bundleCache[lazyBundleKey]; ok && ent.bundle != nil && !ent.bundle.Partial && time.Since(ent.fetchedAt) < httpCacheSoftTTL {
+				p.mu.Unlock()
+				return ent.bundle, nil
+			}
+		}
 		p.mu.Unlock()
 
-		if bundle, err := p.fetchPullRequestBundleGraphQL(ctx, host, owner, repo, number); err == nil && bundle != nil && bundle.PR != nil {
+		if bundle, err := p.fetchPullRequestBundleGraphQLWithOptions(ctx, host, owner, repo, number, lazyTimeline); err == nil && bundle != nil && bundle.PR != nil {
 			if !bundle.Partial {
+				storeKey := baseBundleKey
+				if lazyTimeline && bundle.TimelineHasMore {
+					storeKey = lazyBundleKey
+				}
 				p.mu.Lock()
 				if p.bundleCache == nil || len(p.bundleCache) >= maxCachedEntries {
 					p.bundleCache = make(map[string]cachedPRBundle)
 				}
-				p.bundleCache[bundleKey] = cachedPRBundle{bundle: bundle, fetchedAt: time.Now()}
+				p.bundleCache[storeKey] = cachedPRBundle{bundle: bundle, fetchedAt: time.Now()}
 				p.mu.Unlock()
 			}
 			return bundle, nil
@@ -1657,7 +1691,15 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 	go func() {
 		defer wg.Done()
 		tlCtx, tlTracker := withHTTPProbeTracker(ctx)
-		tlRes, tlErr := p.fetchIssueTimeline(tlCtx, host, owner, repo, number)
+		var (
+			tlRes *ghTimelineResult
+			tlErr error
+		)
+		if lazyTimeline {
+			tlRes, tlErr = p.fetchIssueTimelineFirstPage(tlCtx, host, owner, repo, number)
+		} else {
+			tlRes, tlErr = p.fetchIssueTimeline(tlCtx, host, owner, repo, number)
+		}
 		if tlErr == nil {
 			probeTrackerFromContext(ctx).mergeFrom(tlTracker)
 			bundle.Timeline = tlRes.Items
@@ -1665,6 +1707,8 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 			bundle.TimelineTotalCount = tlRes.TotalCount
 			bundle.TimelineRawShownCount = tlRes.RawShownCount
 			bundle.TimelineTruncated = tlRes.Truncated
+			bundle.TimelineHasMore = tlRes.HasMore
+			bundle.TimelineNextPage = tlRes.NextPage
 			return
 		}
 		p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN,
@@ -1780,6 +1824,10 @@ func (p *Plugin) fetchPullRequestBundle(ctx context.Context, host *pluginsdk.Hos
 }
 
 func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) (*ghPullRequestBundle, error) {
+	return p.fetchPullRequestBundleGraphQLWithOptions(ctx, host, owner, repo, number, false)
+}
+
+func (p *Plugin) fetchPullRequestBundleGraphQLWithOptions(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int, lazyTimeline bool) (*ghPullRequestBundle, error) {
 	gql, err := p.newGraphQLClient(ctx, host)
 	if err != nil {
 		return nil, err
@@ -2204,15 +2252,25 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	hasNextTimelinePage := node.TimelineItems.PageInfo.HasNextPage
 	nextTimelineCursor := strings.TrimSpace(node.TimelineItems.PageInfo.EndCursor)
 	timelinePageFailed := false
-	for page := 1; hasNextTimelinePage && nextTimelineCursor != "" && page < maxTimelinePages; page++ {
-		moreNodes, moreHasNext, moreCursor, pageErr := p.fetchPRTimelinePageGraphQL(ctx, gql, owner, repo, number, nextTimelineCursor)
-		if pageErr != nil {
-			timelinePageFailed = true
-			break
+	timelineHasMore := false
+	timelineCursorOut := ""
+	if lazyTimeline {
+		// 首屏懒分页模式：仅返回首轮 100 条动态并透出游标，避免长讨论在服务端串行翻页拖慢首屏响应。
+		if hasNextTimelinePage && nextTimelineCursor != "" {
+			timelineHasMore = true
+			timelineCursorOut = nextTimelineCursor
 		}
-		allTimelineNodes = append(allTimelineNodes, moreNodes...)
-		hasNextTimelinePage = moreHasNext
-		nextTimelineCursor = strings.TrimSpace(moreCursor)
+	} else {
+		for page := 1; hasNextTimelinePage && nextTimelineCursor != "" && page < maxTimelinePages; page++ {
+			moreNodes, moreHasNext, moreCursor, pageErr := p.fetchPRTimelinePageGraphQL(ctx, gql, owner, repo, number, nextTimelineCursor)
+			if pageErr != nil {
+				timelinePageFailed = true
+				break
+			}
+			allTimelineNodes = append(allTimelineNodes, moreNodes...)
+			hasNextTimelinePage = moreHasNext
+			nextTimelineCursor = strings.TrimSpace(moreCursor)
+		}
 	}
 
 	for _, tn := range allTimelineNodes {
@@ -2221,14 +2279,16 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 	timelineItems := parseGraphQLTimelineItems(allTimelineNodes, ghHost, owner, repo, loc)
 	rawShown := len(allTimelineNodes)
 	rawTotal := max(node.TimelineItems.TotalCount, rawShown)
-	// 仅在真正超过多页抓取上限（hasNextPage 仍为 true）时才标记截断，
-	// 避免 GitHub 因跨仓权限隐匿单个节点导致 totalCount > len(nodes) 时误报截断横幅。
-	timelineTruncated := hasNextTimelinePage
+	// 仅在非懒分页且超过服务端多页上限（hasNextPage 仍为 true）时才标记截断，
+	// 懒分页模式下由 `TimelineHasMore` 提示前端滚动续拉，不误报截断横幅。
+	timelineTruncated := !lazyTimeline && hasNextTimelinePage
 	if rawShown == 0 && node.TimelineItems.TotalCount == 0 && len(issueComments) > 0 {
 		timelineItems = issueCommentsToRawTimeline(issueComments)
 		rawShown = len(issueComments)
 		rawTotal = len(issueComments)
 		timelineTruncated = false
+		timelineHasMore = false
+		timelineCursorOut = ""
 	}
 
 	var checks []ghCheckRun
@@ -2459,6 +2519,8 @@ func (p *Plugin) fetchPullRequestBundleGraphQL(ctx context.Context, host *plugin
 		TimelineTotalCount:    rawTotal,
 		TimelineRawShownCount: rawShown,
 		TimelineTruncated:     timelineTruncated,
+		TimelineHasMore:       timelineHasMore,
+		TimelineNextCursor:    timelineCursorOut,
 		Lifecycle:             lifecycle,
 		Projects:              projectItems,
 		LinkedIssues:          linkedIssues,
@@ -2625,16 +2687,41 @@ func (p *Plugin) fetchCommitRawDiff(ctx context.Context, host *pluginsdk.HostCli
 }
 
 func (p *Plugin) fetchPullRequestCommits(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number, limit int) ([]ghCommitDetail, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 50
+	const (
+		defaultMaxCommits = 250
+		maxPerPage        = 100
+		maxPages          = 3
+	)
+	targetLimit := limit
+	if targetLimit <= 0 || targetLimit > defaultMaxCommits {
+		targetLimit = defaultMaxCommits
 	}
-	q := url.Values{}
-	q.Set("per_page", strconv.Itoa(limit))
-	var commits []ghCommitDetail
-	if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/pulls/%d/commits", number), q), &commits); err != nil {
-		return nil, err
+	var all []ghCommitDetail
+	for page := 1; page <= maxPages; page++ {
+		remaining := targetLimit - len(all)
+		if remaining <= 0 {
+			break
+		}
+		perPage := maxPerPage
+		if remaining < perPage {
+			perPage = remaining
+		}
+		q := url.Values{}
+		q.Set("per_page", strconv.Itoa(perPage))
+		q.Set("page", strconv.Itoa(page))
+		var batch []ghCommitDetail
+		if err := p.githubGetPath(ctx, host, buildRepoPath(owner, repo, fmt.Sprintf("/pulls/%d/commits", number), q), &batch); err != nil {
+			if page == 1 {
+				return nil, err
+			}
+			break
+		}
+		all = append(all, batch...)
+		if len(batch) < perPage || len(all) >= targetLimit {
+			break
+		}
 	}
-	return commits, nil
+	return all, nil
 }
 
 func (p *Plugin) fetchPullRequestReviewComments(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) ([]ghReviewComment, error) {
@@ -2708,6 +2795,60 @@ func (p *Plugin) fetchIssueTimelinePage(ctx context.Context, host *pluginsdk.Hos
 		return nil, nil, wrapGitHubClientError(loc, err)
 	}
 	return rawEvents, cloneHTTPHeader(tr.lastHeaders), nil
+}
+
+// fetchIssueTimelineSinglePage 按需拉取 REST 时间线的指定单页（1-indexed），供首屏懒加载与滚动续页复用。
+func (p *Plugin) fetchIssueTimelineSinglePage(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number, page int) (*ghTimelineResult, error) {
+	if page < 1 {
+		page = 1
+	}
+	rawEvents, hdr, err := p.fetchIssueTimelinePage(ctx, host, owner, repo, number, page)
+	if err != nil {
+		return nil, err
+	}
+	lastPage := parseLinkHeaderLastPage(hdr.Get("Link"))
+	hasMore := false
+	nextPage := 0
+	if lastPage > page {
+		hasMore = true
+		nextPage = page + 1
+	} else if lastPage == 0 && len(rawEvents) >= timelineRESTPerPage {
+		// 若 Link 头缺失但返回满页，保守允许前端探测下一页。
+		hasMore = true
+		nextPage = page + 1
+	}
+
+	ghHost := p.resolveGitHubHost(ctx, host)
+	loc := pluginsdk.LocaleFromContext(ctx)
+	for _, rawEv := range rawEvents {
+		var htmlHolder struct {
+			Body     string `json:"body"`
+			BodyHTML string `json:"body_html"`
+		}
+		if json.Unmarshal(rawEv, &htmlHolder) == nil && htmlHolder.BodyHTML != "" {
+			p.indexBodyHTML(htmlHolder.Body, htmlHolder.BodyHTML)
+		}
+	}
+	items, comments := parseRESTTimelineEvents(rawEvents, ghHost, owner, repo, loc)
+	totalCount := len(rawEvents)
+	if lastPage > page {
+		perPageEst := max(len(rawEvents), timelineRESTPerPage)
+		totalCount = max(totalCount, lastPage*perPageEst)
+	}
+	return &ghTimelineResult{
+		Items:         items,
+		IssueComments: comments,
+		TotalCount:    totalCount,
+		RawShownCount: len(rawEvents),
+		Truncated:     false,
+		HasMore:       hasMore,
+		NextPage:      nextPage,
+	}, nil
+}
+
+// fetchIssueTimelineFirstPage 仅拉取第 1 页 REST 时间线并透出后续页码，避免超长 Issue/PR 首屏等待多页并发拉完。
+func (p *Plugin) fetchIssueTimelineFirstPage(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) (*ghTimelineResult, error) {
+	return p.fetchIssueTimelineSinglePage(ctx, host, owner, repo, number, 1)
 }
 
 // fetchIssueTimeline 拉取 PR / Issue 完整 REST 时间线（按需并行续拉全部页，最高 10 页 / 1000 条），
@@ -2981,7 +3122,7 @@ func applyChecksSummaryToLifecycle(lifecycle *ghPRLifecycleInfo, checks []ghChec
 	}
 	normRollup := strings.ToUpper(strings.TrimSpace(rollupState))
 	total := len(checks)
-	failed, pending, waiting := 0, 0, 0
+	failed, pending, waiting, skipped := 0, 0, 0, 0
 	for _, c := range checks {
 		st := strings.ToLower(strings.TrimSpace(c.Status))
 		concl := strings.ToLower(strings.TrimSpace(c.Conclusion))
@@ -2998,6 +3139,8 @@ func applyChecksSummaryToLifecycle(lifecycle *ghPRLifecycleInfo, checks []ghChec
 			failed++
 		case "pending", "expected":
 			pending++
+		case "skipped", "neutral":
+			skipped++
 		}
 	}
 	if normRollup == "" && total > 0 {
@@ -3012,7 +3155,8 @@ func applyChecksSummaryToLifecycle(lifecycle *ghPRLifecycleInfo, checks []ghChec
 	}
 	lifecycle.CheckRollupState = normRollup
 	lifecycle.ChecksTotalCount = total
-	lifecycle.ChecksPassedCount = max(0, total-failed-pending-waiting)
+	lifecycle.ChecksPassedCount = max(0, total-failed-pending-waiting-skipped)
+	lifecycle.ChecksSkippedCount = skipped
 	lifecycle.ChecksFailedCount = failed
 	lifecycle.ChecksPendingCount = pending
 	lifecycle.ChecksWaitingCount = waiting
@@ -3181,7 +3325,7 @@ func (p *Plugin) fetchEntityHovercardGraphQL(ctx context.Context, host *pluginsd
 			StateLabel:   prLocalizedStateLabel(loc, pr),
 			Author:       authorLogin,
 			AuthorAvatar: authorAvatar,
-			CreatedAt:    shortISODate(firstNonEmpty(item.CreatedAt, item.UpdatedAt)),
+			CreatedAt:    canonicalISO8601(firstNonEmpty(item.CreatedAt, item.UpdatedAt)),
 			BodyExcerpt:  makePlainBodyExcerpt(item.Body, 160),
 			Additions:    item.Additions,
 			Deletions:    item.Deletions,
@@ -3206,7 +3350,7 @@ func (p *Plugin) fetchEntityHovercardGraphQL(ctx context.Context, host *pluginsd
 		StateReason:  strings.ToLower(strings.TrimSpace(item.StateReason)),
 		Author:       authorLogin,
 		AuthorAvatar: authorAvatar,
-		CreatedAt:    shortISODate(firstNonEmpty(item.CreatedAt, item.UpdatedAt)),
+		CreatedAt:    canonicalISO8601(firstNonEmpty(item.CreatedAt, item.UpdatedAt)),
 		BodyExcerpt:  makePlainBodyExcerpt(item.Body, 160),
 		Labels:       buildLabelSliceItems(item.Labels.Nodes),
 		WebURL:       firstNonEmpty(strings.TrimSpace(item.URL), fmt.Sprintf("https://%s/%s/issues/%d", target.WebHost(), slug, item.Number)),

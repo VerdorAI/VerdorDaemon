@@ -375,8 +375,8 @@ func TestManifestV2SyncAndLocaleCatalogSymmetry(t *testing.T) {
 		}
 	}
 	defs := p.Tools()
-	if len(m.Tools) != 15 || len(defs) != 15 {
-		t.Fatalf("expected 15 tools in both manifest and Tools(), got manifest=%d code=%d", len(m.Tools), len(defs))
+	if len(m.Tools) != 16 || len(defs) != 16 {
+		t.Fatalf("expected 16 tools in both manifest and Tools(), got manifest=%d code=%d", len(m.Tools), len(defs))
 	}
 	for i, td := range defs {
 		if m.Tools[i].Name != td.GetName() || m.Tools[i].RequiresApproval != td.GetRequiresApproval() {

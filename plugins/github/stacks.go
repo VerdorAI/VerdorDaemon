@@ -398,8 +398,11 @@ func (p *Plugin) queryBoardTrackedStacks(
 		}
 	}
 
+	preferActiveOnly := !hasExplicitBoardStateQualifier(parsed)
 	allItems := make([]map[string]any, 0, len(groupOrder)*2)
+	activeItems := make([]map[string]any, 0, len(groupOrder)*2)
 	allAvatars := make([]string, 0, len(groupOrder)*2)
+	activeAvatars := make([]string, 0, len(groupOrder)*2)
 	mixedBoardRepos := len(groupOrder) > 1
 	for _, slug := range groupOrder {
 		g := groups[slug]
@@ -415,7 +418,9 @@ func (p *Plugin) queryBoardTrackedStacks(
 			shaHint = target.HeadSHA
 		}
 		stacks := detectPRStacks(mergedPool, branchHint, shaHint)
-		var matched []detectedPRStack
+		itemTarget := target
+		itemTarget.Owner = g.owner
+		itemTarget.Repo = g.repo
 		for _, st := range stacks {
 			hasBoardPR := false
 			for _, lp := range st.Layers {
@@ -428,35 +433,52 @@ func (p *Plugin) queryBoardTrackedStacks(
 				continue
 			}
 			st.BoardTracked = true
-			if matchesStackLocalQuery(st, parsed, accountLogin) {
-				matched = append(matched, st)
+			if !matchesStackLocalQuery(st, parsed, accountLogin) {
+				continue
+			}
+			stackActive := false
+			for _, lp := range st.Layers {
+				if isBoardPRActive(lp.PR) {
+					stackActive = true
+					break
+				}
+			}
+			rows, avs := buildStackCompactItems(loc, itemTarget, []detectedPRStack{st})
+			for _, r := range rows {
+				if mixedBoardRepos {
+					prependRepoToSubtitle(r, itemTarget.Slug())
+				}
+				r["boardTracked"] = true
+				allItems = append(allItems, r)
+				if stackActive {
+					activeItems = append(activeItems, r)
+				}
+			}
+			allAvatars = append(allAvatars, avs...)
+			if stackActive {
+				activeAvatars = append(activeAvatars, avs...)
 			}
 		}
-		itemTarget := target
-		itemTarget.Owner = g.owner
-		itemTarget.Repo = g.repo
-		rows, avs := buildStackCompactItems(loc, itemTarget, matched)
-		for _, r := range rows {
-			if mixedBoardRepos {
-				prependRepoToSubtitle(r, itemTarget.Slug())
-			}
-			r["boardTracked"] = true
-			allItems = append(allItems, r)
-		}
-		allAvatars = append(allAvatars, avs...)
+	}
+
+	items := allItems
+	avatars := allAvatars
+	if preferActiveOnly && len(activeItems) > 0 {
+		items = activeItems
+		avatars = activeAvatars
 	}
 
 	res := map[string]any{
 		"repo":       target.Slug(),
 		"queryMode":  "board",
 		"boardEmpty": len(groupOrder) == 0,
-		"totalCount": len(allItems),
-		"items":      allItems,
+		"totalCount": len(items),
+		"items":      items,
 	}
 	if len(groupOrder) == 0 {
 		res["emptyText"] = t(loc, "search.empty_board_stacks", nil)
 	}
-	if avatarMap := p.buildCachedAvatarMap(allAvatars...); len(avatarMap) > 0 {
+	if avatarMap := p.buildCachedAvatarMap(avatars...); len(avatarMap) > 0 {
 		res["avatarMap"] = avatarMap
 	}
 	return res, nil
@@ -683,9 +705,6 @@ func buildStackCompactItems(loc string, target resolvedRepo, stacks []detectedPR
 		if st.PrimaryAuthor != "" {
 			subParts = append(subParts, "@"+st.PrimaryAuthor)
 		}
-		if dt := shortISODate(st.LatestUpdatedAt); dt != "" {
-			subParts = append(subParts, dt)
-		}
 		if st.PrimaryAuthorAvatar != "" {
 			avatars = append(avatars, st.PrimaryAuthorAvatar)
 		}
@@ -701,6 +720,7 @@ func buildStackCompactItems(loc string, target resolvedRepo, stacks []detectedPR
 			"author":        st.PrimaryAuthor,
 			"authorAvatar":  st.PrimaryAuthorAvatar,
 			"branch":        st.BaseBranch,
+			"updatedAt":     canonicalISO8601(st.LatestUpdatedAt),
 			"subtitle":      strings.Join(subParts, " · "),
 			"badge":         badge,
 			"currentBranch": st.ContainsCurrentBranch,

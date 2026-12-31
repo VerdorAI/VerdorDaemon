@@ -593,9 +593,13 @@ func (p *Plugin) disconnectAccountAction(ctx context.Context, host *pluginsdk.Ho
 	if clearResp != nil && !clearResp.GetOk() && clearResp.GetError() != nil {
 		return &pluginv1.InvokeActionResponse{Ok: false, ErrorMessage: clearResp.GetError().GetMessage()}, nil
 	}
+	if prevLogin == "" {
+		prevLogin = p.lookupAccountLoginCached(ctx, host, prevHost)
+	}
 	if prevLogin != "" {
 		p.clearAccountAvatar(ctx, host, prevHost, prevLogin)
 	}
+	p.clearAccountLogin(ctx, host, prevHost)
 	// 显式禁用宿主机 gh 自动复用，避免用户点击「断开连接」后立刻被本机 gh 弹回已连接态。
 	_, _ = host.Storage().SetSetting(ctx, &pluginv1.SetSettingRequest{
 		Key:       settingGHCLIDisabledKey,

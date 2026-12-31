@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
@@ -67,12 +68,45 @@ func (p *Plugin) GetView(ctx context.Context, host *pluginsdk.HostClient, req *p
 	target, repoErr := p.resolveTargetRepo(ctx, host, "", "", "")
 	ghHost := p.resolveGitHubHost(ctx, host)
 	accountAvatar := ""
-	if configured && accountMeta != nil {
-		if h := strings.TrimSpace(accountMeta.GetHost()); h != "" && strings.EqualFold(ghHost, defaultGitHubHost) {
-			ghHost = h
+	if configured {
+		if accountMeta != nil {
+			if h := strings.TrimSpace(accountMeta.GetHost()); h != "" && strings.EqualFold(ghHost, defaultGitHubHost) {
+				ghHost = h
+			}
 		}
-		if login := strings.TrimSpace(accountMeta.GetAccountLogin()); login != "" {
+		login := ""
+		if accountMeta != nil {
+			login = strings.TrimSpace(accountMeta.GetAccountLogin())
+		}
+		if login == "" {
+			login = p.lookupAccountLoginCached(ctx, host, ghHost)
+		}
+		if login != "" {
 			accountAvatar = p.lookupAccountAvatarCached(ctx, host, ghHost, login)
+		} else {
+			resolvedLogin, resolvedAvatar := p.resolveCurrentAccountIdentity(ctx, host, ghHost)
+			if resolvedLogin != "" {
+				login = resolvedLogin
+			}
+			if resolvedAvatar != "" {
+				accountAvatar = resolvedAvatar
+			}
+		}
+		if login != "" && (accountMeta == nil || strings.TrimSpace(accountMeta.GetAccountLogin()) == "") {
+			cloned := &pluginv1.PluginAuthAccountMeta{
+				AccountLogin: login,
+				Host:         ghHost,
+			}
+			if accountMeta != nil {
+				cloned.AuthMethod = accountMeta.GetAuthMethod()
+				cloned.DisplayName = accountMeta.GetDisplayName()
+				cloned.Scopes = append([]string(nil), accountMeta.GetScopes()...)
+				cloned.UpdatedUnixMs = accountMeta.GetUpdatedUnixMs()
+				if strings.TrimSpace(accountMeta.GetHost()) != "" {
+					cloned.Host = accountMeta.GetHost()
+				}
+			}
+			accountMeta = cloned
 		}
 	}
 	if repoErr != nil {
@@ -364,16 +398,9 @@ func (p *Plugin) buildMainEdgeDocument(
 		"githubHostInput": customHost,
 	}
 
+	// 刷新能力移交至头像弹出卡片内，顶栏右侧留白交给宿主收起态「GitHub / 标签页」切换按钮组。
 	toolbarChildren := []*pluginv1.ViewNode{
 		buildToolbarAccountButton(loc, configured, accountMeta, target.WebHost(), accountAvatar),
-		{
-			Id:        "gh-refresh-btn",
-			Kind:      "button",
-			Label:     t(loc, "view.refresh_btn", nil),
-			ActionId:  "refresh",
-			Tone:      "default",
-			PropsJson: `{"icon":"refresh-cw","iconOnly":true}`,
-		},
 	}
 
 	authCard := buildDeviceAuthCardNode(loc, authSnap, configured, accountMeta, target.WebHost(), customOAuthClientID, accountAvatar)
@@ -401,7 +428,7 @@ func (p *Plugin) buildMainEdgeDocument(
 	filterBar := &pluginv1.ViewNode{
 		Id:        "gh-filter-bar",
 		Kind:      "stack",
-		PropsJson: `{"direction":"col","compact":true}`,
+		PropsJson: `{"direction":"col","compact":true,"flushTop":true}`,
 		Children: []*pluginv1.ViewNode{
 			{
 				Id:         "gh-search-input",
@@ -422,10 +449,6 @@ func (p *Plugin) buildMainEdgeDocument(
 		authCard,
 		hostConfigSection,
 		rootSegmented,
-		{
-			Id:   "gh-root-tabs-divider",
-			Kind: "divider",
-		},
 		filterBar,
 		buildPRCompactListNode(loc),
 		buildIssueCompactListNode(loc),
@@ -498,13 +521,6 @@ func (p *Plugin) buildUnboundEdgeDocument(
 					Label: t(loc, "view.unbound_title", nil),
 					Children: []*pluginv1.ViewNode{
 						buildToolbarAccountButton(loc, configured, accountMeta, ghHost, accountAvatar),
-						{
-							Id:        "gh-refresh-btn",
-							Kind:      "button",
-							Label:     t(loc, "view.refresh_btn", nil),
-							ActionId:  "refresh",
-							PropsJson: `{"icon":"refresh-cw","iconOnly":true}`,
-						},
 					},
 				},
 				authCard,
@@ -579,7 +595,8 @@ func buildToolbarAccountButton(loc string, configured bool, accountMeta *pluginv
 		if ghHost == "" {
 			ghHost = defaultGitHubHost
 		}
-		label := t(loc, "view.account_connected", nil)
+		// 顶栏头像旁仅展示真实账号名，绝不回落展示「已连接」；尚无登录名时留空由头像占位，待异步补全后自动显现。
+		label := ""
 		if accountLogin != "" {
 			label = "@" + accountLogin
 		}
@@ -591,6 +608,8 @@ func buildToolbarAccountButton(loc string, configured bool, accountMeta *pluginv
 			"accountHost":          ghHost,
 			"authMethod":           authMethod,
 			"authMethodLabel":      formatAuthMethodLabel(loc, authMethod),
+			"refreshActionId":      "refresh",
+			"refreshLabel":         t(loc, "view.refresh_btn", nil),
 			"disconnectActionId":   "disconnect_auth",
 			"disconnectLabel":      t(loc, "auth.disconnect_btn", nil),
 		}
@@ -640,9 +659,6 @@ func buildPRCompactItems(loc string, target resolvedRepo, prs []ghPullRequest) [
 		if pr.User.Login != "" {
 			subParts = append(subParts, "@"+pr.User.Login)
 		}
-		if dt := shortISODate(pr.UpdatedAt); dt != "" {
-			subParts = append(subParts, dt)
-		}
 		rawState := "open"
 		if strings.EqualFold(pr.State, "closed") || pr.Merged || pr.MergedAt != "" {
 			rawState = "closed"
@@ -662,6 +678,7 @@ func buildPRCompactItems(loc string, target resolvedRepo, prs []ghPullRequest) [
 			"branch":        pr.Head.Ref,
 			"head":          pr.Head.Ref,
 			"base":          pr.Base.Ref,
+			"updatedAt":     canonicalISO8601(pr.UpdatedAt),
 			"subtitle":      strings.Join(subParts, " · "),
 			"badge":         prLocalizedStateLabel(loc, &pr),
 			"additions":     pr.Additions,
@@ -738,9 +755,6 @@ func buildIssueCompactItems(loc string, target resolvedRepo, issues []ghIssue) [
 		if it.Comments > 0 {
 			subParts = append(subParts, t(loc, "view.issue_comments_short", map[string]string{"count": strconv.Itoa(it.Comments)}))
 		}
-		if dt := shortISODate(it.UpdatedAt); dt != "" {
-			subParts = append(subParts, dt)
-		}
 		items = append(items, map[string]any{
 			"id":            openViewID,
 			"kind":          "issue",
@@ -754,6 +768,7 @@ func buildIssueCompactItems(loc string, target resolvedRepo, issues []ghIssue) [
 			"author":        it.User.Login,
 			"authorAvatar":  it.User.AvatarURL,
 			"branch":        "",
+			"updatedAt":     canonicalISO8601(it.UpdatedAt),
 			"subtitle":      strings.Join(subParts, " · "),
 			"badge":         badge,
 			"additions":     0,
@@ -1078,6 +1093,8 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, nu
 		"repo":                    slug,
 		"number":                  number,
 		"url":                     prWebURL,
+		"overviewDataKey":         formatPRSliceDataKey(slug, number, "overview"),
+		"lazyTimeline":            true,
 		"quoteActionId":           fmt.Sprintf("quote_pr:%d", number),
 		"quoteLabel":              t(loc, "view.quote_to_chat_btn", nil),
 		"openWebLabel":            t(loc, "view.open_in_github_btn", nil),
@@ -1108,6 +1125,7 @@ func (p *Plugin) buildPRRailDocument(loc, viewID string, target resolvedRepo, nu
 		"entityKind":          "pr",
 		"repo":                slug,
 		"number":              number,
+		"lazyTimeline":        true,
 		"refreshActionId":     "refresh",
 		"refreshLabel":        t(loc, "view.refresh_btn", nil),
 		"toggleDraftActionId": "set_pull_request_draft",
@@ -1256,6 +1274,10 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, n
 		"repo":                 slug,
 		"number":               number,
 		"bodyTitle":            "",
+		"overviewDataKey":      formatPRSliceDataKey(slug, number, "overview"),
+		"timelinePageDataKey":  formatPRSliceDataKey(slug, number, "timeline"),
+		"lazyTimeline":         true,
+		"timelineChunkSize":    16,
 		"replyPlaceholder":     t(loc, "view.reply_placeholder", nil),
 		"replySubmitLabel":     t(loc, "view.reply_submit_btn", nil),
 		"replyActionId":         "reply_issue_or_pr",
@@ -1263,6 +1285,9 @@ func (p *Plugin) buildPRSheetDocument(loc, viewID string, target resolvedRepo, n
 		"editCommentActionId":   "update_entity_comment",
 		"deleteCommentActionId": "delete_entity_comment",
 		"editReviewActionId":     "update_pr_review",
+		"mergeActionId":          "merge_pull_request",
+		"updateBranchActionId":   "update_pull_request_branch",
+		"toggleDraftActionId":    "set_pull_request_draft",
 		"avatarResolveDataKey":   "avatars:resolve",
 		"imageResolveDataKey":    "images:resolve",
 		"userHovercardDataKey":   "user:hovercard",
@@ -1519,6 +1544,8 @@ func (p *Plugin) buildIssueRailDocument(loc, viewID string, target resolvedRepo,
 		"repo":                    slug,
 		"number":                  number,
 		"url":                     webURL,
+		"overviewDataKey":         formatIssueSliceDataKey(slug, number, "overview"),
+		"lazyTimeline":            true,
 		"quoteActionId":           fmt.Sprintf("quote_issue:%d", number),
 		"quoteLabel":              t(loc, "view.quote_to_chat_btn", nil),
 		"openWebLabel":            t(loc, "view.open_in_github_btn", nil),
@@ -1542,6 +1569,7 @@ func (p *Plugin) buildIssueRailDocument(loc, viewID string, target resolvedRepo,
 		"entityKind":        "issue",
 		"repo":              slug,
 		"number":            number,
+		"lazyTimeline":      true,
 		"refreshActionId":   "refresh",
 		"refreshLabel":      t(loc, "view.refresh_btn", nil),
 		"setStateActionId":  "set_entity_state",
@@ -1609,6 +1637,10 @@ func (p *Plugin) buildIssueSheetDocument(loc, viewID string, target resolvedRepo
 		"repo":                 slug,
 		"number":               number,
 		"bodyTitle":            "",
+		"overviewDataKey":      formatIssueSliceDataKey(slug, number, "overview"),
+		"timelinePageDataKey":  formatIssueSliceDataKey(slug, number, "timeline"),
+		"lazyTimeline":         true,
+		"timelineChunkSize":    16,
 		"replyPlaceholder":     t(loc, "view.reply_placeholder", nil),
 		"replySubmitLabel":     t(loc, "view.reply_submit_btn", nil),
 		"replyActionId":         "reply_issue_or_pr",
@@ -2383,8 +2415,24 @@ func extractLabelNames(labels []ghLabel, maxCount int) []string {
 	return out
 }
 
+// canonicalISO8601 将 GitHub RFC3339 时间戳归一化为标准带时区 ISO-8601 文本，
+// 交由前端按用户真实本地时区与当前界面语言格式化。
+func canonicalISO8601(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if ts, ok := parseRFC3339Safe(s); ok {
+		return ts.UTC().Format(time.RFC3339)
+	}
+	return s
+}
+
 func shortISODate(raw string) string {
 	s := strings.TrimSpace(raw)
+	if ts, ok := parseRFC3339Safe(s); ok {
+		return ts.Local().Format("2006-01-02")
+	}
 	if len(s) >= 10 {
 		return s[:10]
 	}

@@ -1,8 +1,8 @@
-# 结构化专用工具速查（14 项）
+# 结构化专用工具速查（15 项）
 
 所有工具均位于 `plugin__verdor-github__*` 命名空间。除明确标注外，`owner` 与 `repo` 均可省略——插件会优先匹配当前会话虚拟项目的默认绑定仓库与活跃挂载的 GitHub 远端；仅在多仓库项目操作非默认仓库或跨仓查询时再显式传入。
 
-## 1. 只读查询工具（10 项 · 免审批直通）
+## 1. 只读查询工具（11 项 · 免审批直通）
 
 ### Pull Request 与 CI 检查
 
@@ -12,7 +12,8 @@
 | `plugin__verdor-github__get_pull_request` | 获取单个 PR 完整概览 | 必填 `number`；返回标题、状态、评审裁决、Checks 汇总、合并信息与正文，**并自动同步当前会话看板**。 |
 | `plugin__verdor-github__get_pull_request_files` | 读取 PR 全部变更文件清单 | 必填 `number`，可选 `limit`（上限 300）；返回文件名、状态码与增删行统计，**大 PR 审阅应先查此工具再定向拉 Diff**，自动同步看板。 |
 | `plugin__verdor-github__get_pull_request_diff` | 读取 PR 整体或单文件 Unified Diff | 必填 `number`，强烈建议传入 `path` 按单文件读取，可选 `maxBytes`（上限 262144，含体积截断保护），自动同步看板。 |
-| `plugin__verdor-github__get_pr_checks` | 查询 GitHub Actions / Check Runs | `number` 与 `ref`（分支名或提交 SHA）二选一；均省略时默认查询当前分支 HEAD，查 PR 或完整 SHA 时自动同步看板。 |
+| `plugin__verdor-github__get_pr_checks` | 查询或阻塞等待 PR / 分支 CI 检查 | `number` 与 `ref` 二选一（均省略查当前分支 HEAD）；传入 `wait: true` 可阻塞等待全部检查到达终态（内部自动走 ETag 304 轮询），`timeout_seconds` 默认 600s、上限 1800s，超时返回 `timed_out: true` 最新快照而不报错。 |
+| `plugin__verdor-github__get_action_run` | 查询或阻塞等待 Actions Workflow Run 及 Jobs | 可选 `run_id`（省略自动取最新一条，可配合 `branch` / `workflow` 筛选）；传入 `wait: true` 可阻塞等待运行到达终态（内部自动走 ETag 304 轮询），`timeout_seconds` 默认 600s、上限 1800s，自动同步看板。 |
 
 ### Issue
 

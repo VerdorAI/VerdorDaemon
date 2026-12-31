@@ -99,14 +99,16 @@ func TestHostToolProgressAuthThrottleSanitizeAndShortCircuit(t *testing.T) {
 		t.Fatalf("expected PermissionDenied for cross-workspace report, got %v", err)
 	}
 
-	// 3. 首帧免节流、回填 tool_call_id、脱敏路径/URL/图标并严守 <= 8 KiB 与数组配额。
+	// 3. 首帧免节流、回填 tool_call_id、脱敏路径/URL/图标、透传 spinning 并严守 <= 8 KiB 与数组配额。
 	pct := int32(150)
+	spinTrue := true
 	resp1, err := hub.ReportToolProgressForAuth(ctx, authWithTools, &pluginv1.ReportToolProgressRequest{
 		ExecutionId: "nt_exec_1",
 		Headline:    "读取 /Users/u/.verdor/daemon/p/deadbeef1234/main.go",
 		DetailText:  "访问 https://secret:pw@api.github.com/repos/a/b#frag",
 		Icon:        "not-in-allowlist",
 		Tone:        "done",
+		Spinning:    &spinTrue,
 		Percent:     &pct,
 		CurrentStep: 120,
 		TotalSteps:  150,
@@ -123,21 +125,23 @@ func TestHostToolProgressAuthThrottleSanitizeAndShortCircuit(t *testing.T) {
 	}
 	f1 := pub.frames[0]
 	if f1.GetToolCallId() != "tc_real_42" || f1.GetSeq() != 1 || f1.GetIcon() != "puzzle" || f1.GetPercent() != 100 ||
+		f1.Spinning == nil || !*f1.Spinning || f1.GetTtlMs() != defaultPluginToolProgressTTLMs ||
 		strings.Contains(f1.GetHeadline(), ".verdor") || strings.Contains(f1.GetDetailText(), "secret:pw") ||
 		len(f1.GetBadges()) != 4 || len(f1.GetSteps()) != 6 || proto.Size(f1) > maxPluginToolProgressBytes {
 		t.Fatalf("unexpected sanitized frame: %+v bytes=%d", f1, proto.Size(f1))
 	}
 
-	// 4. 200ms 节流保护：+50ms 非致命返回 Throttled=true；+210ms 放行 Seq=2 且支持 WAITING_HUMAN 与 nil percent。
+	// 4. 200ms 节流保护：+50ms 非致命返回 Throttled=true；+210ms 放行 Seq=2 且支持 WAITING_HUMAN、spinning=false 与 nil percent。
 	now = now.Add(50 * time.Millisecond)
 	if r, err := hub.ReportToolProgressForAuth(ctx, authWithTools, &pluginv1.ReportToolProgressRequest{ExecutionId: "nt_exec_1", Headline: "fast"}); err != nil || r.GetAccepted() || !r.GetThrottled() || r.GetRetryAfterMs() == 0 {
 		t.Fatalf("expected throttled response at +50ms, got resp=%+v err=%v", r, err)
 	}
 	now = now.Add(160 * time.Millisecond)
-	if r, err := hub.ReportToolProgressForAuth(ctx, authWithTools, &pluginv1.ReportToolProgressRequest{ExecutionId: "nt_exec_1", Headline: "等待人工确认", WaitingHuman: true}); err != nil || !r.GetAccepted() || len(pub.frames) != 2 {
+	spinFalse := false
+	if r, err := hub.ReportToolProgressForAuth(ctx, authWithTools, &pluginv1.ReportToolProgressRequest{ExecutionId: "nt_exec_1", Headline: "等待人工确认", WaitingHuman: true, Tone: "amber", Spinning: &spinFalse}); err != nil || !r.GetAccepted() || len(pub.frames) != 2 {
 		t.Fatalf("second frame at +210ms failed: resp=%+v err=%v", r, err)
 	}
-	if f2 := pub.frames[1]; f2.GetSeq() != 2 || f2.GetPhase() != corev1.NativeToolPhase_NATIVE_TOOL_PHASE_WAITING_HUMAN || f2.Percent != nil || f2.GetIcon() != "activity" {
+	if f2 := pub.frames[1]; f2.GetSeq() != 2 || f2.GetPhase() != corev1.NativeToolPhase_NATIVE_TOOL_PHASE_WAITING_HUMAN || f2.Percent != nil || f2.GetIcon() != "activity" || f2.GetTone() != "amber" || f2.Spinning == nil || *f2.Spinning {
 		t.Fatalf("unexpected second frame: %+v", f2)
 	}
 
@@ -299,6 +303,38 @@ func TestBrokerTimelineCardActionValidationAndSDKFallback(t *testing.T) {
 	}
 	if r, err := unimplClient.ReportToolProgress(ctx, &pluginv1.ReportToolProgressRequest{ExecutionId: ""}); err != nil || r.GetAccepted() {
 		t.Fatalf("empty execution_id must be non-fatal: r=%+v err=%v", r, err)
+	}
+}
+
+func TestManifestToolMaxTimeoutSecValidation(t *testing.T) {
+	baseManifest := func(maxTimeout int) *Manifest {
+		return &Manifest{
+			SchemaVersion: 1,
+			ID:            "demo-wait",
+			DisplayName:   "Demo Wait",
+			Version:       "0.1.0",
+			Runtime:       RuntimeConfig{Kind: "builtin"},
+			Abilities:     AbilitiesConfig{Provides: []string{pluginsdk.AbilityAITools}},
+			Tools: []ToolConfig{
+				{
+					Name:          "wait_job",
+					Description:   "Wait for job",
+					MaxTimeoutSec: maxTimeout,
+				},
+			},
+		}
+	}
+	if err := ValidateManifest(baseManifest(0), true); err != nil {
+		t.Fatalf("maxTimeoutSec=0 should be valid: %v", err)
+	}
+	if err := ValidateManifest(baseManifest(1800), true); err != nil {
+		t.Fatalf("maxTimeoutSec=1800 should be valid: %v", err)
+	}
+	if err := ValidateManifest(baseManifest(-1), true); err == nil {
+		t.Fatalf("maxTimeoutSec=-1 should fail validation")
+	}
+	if err := ValidateManifest(baseManifest(1801), true); err == nil {
+		t.Fatalf("maxTimeoutSec=1801 should fail validation")
 	}
 }
 

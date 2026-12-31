@@ -15,7 +15,7 @@ import (
 // ai.tools@v1 能力实现（1 统一 gh 代理工具 + 10 只读 + 4 审批写操作 · spec/0005、design/0078 §8）
 // ==============================
 
-// Tools 返回暴露给 AI 模型的 15 个 GitHub 协同工具定义（含免宿主机 gh 依赖的统一代理工具 `gh`、10 个只读查询工具与 4 个写操作工具）。
+// Tools 返回暴露给 AI 模型的 16 个 GitHub 协同工具定义（含免宿主机 gh 依赖的统一代理工具 `gh`、11 个只读查询工具与 4 个写操作工具）。
 func (p *Plugin) Tools() []*pluginv1.ToolDefinition {
 	return []*pluginv1.ToolDefinition{
 		{
@@ -68,9 +68,15 @@ func (p *Plugin) Tools() []*pluginv1.ToolDefinition {
 		},
 		{
 			Name:             "get_pr_checks",
-			Description:      "查询指定 Pull Request 或分支/提交 SHA 的 GitHub Actions / Check Runs 检查结果",
+			Description:      "查询指定 Pull Request 或分支/提交 SHA 的 GitHub Actions / Check Runs 检查结果，支持 wait=true 阻塞等待终态并按 ETag 304 实时上报进度",
 			RequiresApproval: false,
-			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"number":{"type":"integer"},"ref":{"type":"string"}}}`,
+			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"number":{"type":"integer"},"ref":{"type":"string"},"wait":{"type":"boolean","description":"是否阻塞等待全部检查项到达终态（默认 false 即时返回快照）"},"timeout_seconds":{"type":"integer","description":"仅 wait=true 时生效：最大等待秒数（默认 600，范围 10-1800，由调用方自主决策；超时返回 timed_out=true 最新快照而不报错）"}}}`,
+		},
+		{
+			Name:             "get_action_run",
+			Description:      "查询指定或最新的 GitHub Actions Workflow Run 及 Jobs 详情，支持 wait=true 阻塞等待终态并按 ETag 304 实时上报进度",
+			RequiresApproval: false,
+			InputSchemaJson:  `{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"run_id":{"type":"integer","description":"Workflow Run ID（省略时自动查询最新一条运行记录，可配合 branch/workflow 筛选）"},"branch":{"type":"string","description":"可选：省略 run_id 时按分支筛选最新一条运行记录"},"workflow":{"type":"string","description":"可选：省略 run_id 时按工作流文件名或 ID 筛选最新一条运行记录（如 ci.yml）"},"wait":{"type":"boolean","description":"是否阻塞等待该 Workflow Run 到达终态（默认 false 即时返回快照）"},"timeout_seconds":{"type":"integer","description":"仅 wait=true 时生效：最大等待秒数（默认 600，范围 10-1800，由调用方自主决策；超时返回 timed_out=true 最新快照而不报错）"}}}`,
 		},
 		{
 			Name:             "inspect_repo_git",
@@ -104,9 +110,9 @@ func (p *Plugin) Tools() []*pluginv1.ToolDefinition {
 		},
 		{
 			Name:             ghProxyToolName,
-			Description:      "免宿主机安装 gh CLI 的内置纯 Go GitHub CLI 代理执行工具：直接传入不带 gh 前缀的子命令（如 'check'、'check 251'、'pr view 251'、'pr list'、'issue list'、'run list'、'api repos/{owner}/{repo}/pulls'）；只读命令免审批，写操作按会话权限模式（普通审批 / YOLO 自动放行）执行",
+			Description:      "免宿主机安装 gh CLI 的内置纯 Go GitHub CLI 代理执行工具：直接传入不带 gh 前缀的子命令（如 'check'、'pr checks 251 --watch'、'run view'、'run watch 12345'、'pr view 251'、'issue list'、'api repos/{owner}/{repo}/pulls'）；只读命令免审批，写操作按会话权限模式（普通审批 / YOLO 自动放行）执行",
 			RequiresApproval: false,
-			InputSchemaJson:  `{"type":"object","properties":{"command":{"type":"string","description":"GitHub CLI 子命令（无需前缀 gh，如 check、pr checks 251、pr view 251、issue list、run list、api repos/{owner}/{repo}/pulls；若误带 gh 前缀将自动剥离）"},"args":{"type":"array","items":{"type":"string"},"description":"可选参数数组形态（与 command 二选一，如 [\"check\",\"251\"]）"},"owner":{"type":"string","description":"可选仓库所有者覆写"},"repo":{"type":"string","description":"可选仓库名或 owner/repo 覆写"}}}`,
+			InputSchemaJson:  `{"type":"object","properties":{"command":{"type":"string","description":"GitHub CLI 子命令（无需前缀 gh，如 check --watch、pr checks 251 --watch、run watch 12345、run view --watch、pr view 251、issue list、api repos/{owner}/{repo}/pulls；若误带 gh 前缀将自动剥离）"},"args":{"type":"array","items":{"type":"string"},"description":"可选参数数组形态（与 command 二选一，如 [\"run\",\"watch\",\"12345\"]）"},"owner":{"type":"string","description":"可选仓库所有者覆写"},"repo":{"type":"string","description":"可选仓库名或 owner/repo 覆写"},"wait":{"type":"boolean","description":"可选：对 check / pr checks / run view 等子命令启用阻塞等待终态（等价于 --watch）"},"timeout_seconds":{"type":"integer","description":"可选：仅在阻塞等待时生效，最大等待秒数（默认 600，范围 10-1800；超时返回 timed_out=true 最新快照而不报错）"}}}`,
 		},
 	}
 }
@@ -140,6 +146,8 @@ func (p *Plugin) CallTool(ctx context.Context, host *pluginsdk.HostClient, req *
 		return p.toolListIssues(ctx, host, input)
 	case "get_pr_checks":
 		return p.toolGetPRChecks(ctx, host, sid, input)
+	case "get_action_run":
+		return p.toolGetActionRun(ctx, host, sid, input)
 	case "inspect_repo_git":
 		return p.toolInspectRepoGit(ctx, host, input)
 	case "comment_issue_or_pr":
@@ -540,97 +548,29 @@ func (p *Plugin) toolListIssues(ctx context.Context, host *pluginsdk.HostClient,
 }
 
 func (p *Plugin) toolGetPRChecks(ctx context.Context, host *pluginsdk.HostClient, sessionID, inputJSON string) (*pluginv1.CallToolResponse, error) {
-	loc := pluginsdk.LocaleFromContext(ctx)
 	var in struct {
-		Owner  string `json:"owner"`
-		Repo   string `json:"repo"`
-		Number int    `json:"number"`
-		Ref    string `json:"ref"`
+		Owner          string `json:"owner"`
+		Repo           string `json:"repo"`
+		Number         int    `json:"number"`
+		Ref            string `json:"ref"`
+		Wait           bool   `json:"wait"`
+		TimeoutSeconds int    `json:"timeout_seconds"`
+		TimeoutCamel   int    `json:"timeoutSeconds"`
 	}
 	_ = json.Unmarshal([]byte(inputJSON), &in)
-
-	step1Headline := "正在定位目标分支与最新提交"
-	if in.Number > 0 {
-		step1Headline = fmt.Sprintf("正在定位 PR #%d 最新提交", in.Number)
+	timeoutSec := in.TimeoutSeconds
+	if timeoutSec <= 0 {
+		timeoutSec = in.TimeoutCamel
 	}
-	if pluginsdk.NormalizeLocale(loc) == pluginsdk.LocaleEnUS {
-		step1Headline = "Resolving target branch and latest commit"
-		if in.Number > 0 {
-			step1Headline = fmt.Sprintf("Resolving latest commit for PR #%d", in.Number)
-		}
-	}
-	reportGitHubProgress(ctx, host, &pluginv1.ReportToolProgressRequest{
-		Headline:    step1Headline,
-		Icon:        "activity",
-		Tone:        "primary",
-		Percent:     int32Ptr(25),
-		CurrentStep: 1,
-		TotalSteps:  2,
-		Steps: []*pluginv1.PluginTimelineProgressStep{
-			{Id: "resolve", Label: step1Headline, Status: "running"},
-			{Id: "checks", Label: localizedPair(loc, "查询检查流水线状态", "Querying check runs"), Status: "pending"},
-		},
+	return p.executePRChecks(ctx, host, sessionID, prChecksExecParams{
+		Owner:                 in.Owner,
+		Repo:                  in.Repo,
+		Number:                in.Number,
+		Ref:                   in.Ref,
+		Wait:                  in.Wait,
+		TimeoutSeconds:        timeoutSec,
+		IncludeCommitStatuses: true,
 	})
-
-	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
-	if err != nil {
-		return toolErr(err.Error()), nil
-	}
-	ref := strings.TrimSpace(in.Ref)
-	var trackedPR *ghPullRequest
-	if in.Number > 0 {
-		pr, pErr := p.fetchPullRequest(ctx, host, target.Owner, target.Repo, in.Number)
-		if pErr != nil {
-			return toolErr(pErr.Error()), nil
-		}
-		trackedPR = pr
-		if ref == "" {
-			ref = firstNonEmpty(strings.TrimSpace(pr.Head.SHA), strings.TrimSpace(pr.Head.Ref))
-		}
-	}
-	if ref == "" {
-		ref = firstNonEmpty(strings.TrimSpace(target.HeadSHA), strings.TrimSpace(target.Branch))
-	}
-	if ref == "" {
-		return toolErr(t(loc, "tools.err_missing_ref", nil)), nil
-	}
-
-	step2Headline := localizedPair(loc, "正在查询检查流水线状态", "Querying CI check runs")
-	reportGitHubProgress(ctx, host, &pluginv1.ReportToolProgressRequest{
-		Headline:    step2Headline,
-		DetailText:  fmt.Sprintf("%s · %s", target.Slug(), shortGitRef(ref)),
-		Icon:        "activity",
-		Tone:        "primary",
-		Percent:     int32Ptr(65),
-		CurrentStep: 2,
-		TotalSteps:  2,
-		Steps: []*pluginv1.PluginTimelineProgressStep{
-			{Id: "resolve", Label: step1Headline, Status: "done", Detail: shortGitRef(ref)},
-			{Id: "checks", Label: step2Headline, Status: "running"},
-		},
-	})
-
-	runs, err := p.fetchCheckRuns(ctx, host, target.Owner, target.Repo, ref)
-	if err != nil {
-		return toolErr(err.Error()), nil
-	}
-	summary := summarizeCheckRuns(runs.CheckRuns, loc)
-	if trackedPR != nil {
-		p.autoTrackMCPEntity(ctx, host, sessionID, buildPRBoardTrack(target, trackedPR))
-	} else if ghCommitSHARe.MatchString(ref) {
-		p.autoTrackMCPEntity(ctx, host, sessionID, buildCommitBoardTrack(target, ref, "", ""))
-	}
-
-	resp := toolJSON(map[string]any{
-		"repo":        target.Slug(),
-		"ref":         ref,
-		"total_count": runs.TotalCount,
-		"summary":     summary.Text,
-		"tone":        summary.Tone,
-		"checks":      runs.CheckRuns,
-	})
-	resp.TimelineCard = buildPRChecksTimelineCard(loc, target.Slug(), in.Number, ref, runs.CheckRuns)
-	return resp, nil
 }
 
 func (p *Plugin) toolInspectRepoGit(ctx context.Context, host *pluginsdk.HostClient, inputJSON string) (*pluginv1.CallToolResponse, error) {

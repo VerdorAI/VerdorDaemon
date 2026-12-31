@@ -316,6 +316,7 @@ func (p *Plugin) queryAccountProfileSlice(ctx context.Context, host *pluginsdk.H
 	if profile != nil {
 		if strings.TrimSpace(profile.Login) != "" {
 			login = strings.TrimSpace(profile.Login)
+			p.rememberAccountLogin(ctx, host, ghHost, login)
 		}
 		displayName = strings.TrimSpace(profile.Name)
 		avatarURL = strings.TrimSpace(profile.AvatarURL)

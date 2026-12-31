@@ -753,6 +753,7 @@ type ToolConfig struct {
 	InputSchema          json.RawMessage `json:"inputSchema,omitempty"`          // 工具输入参数的 JSON Schema 原文
 	TimelineDefaultTitle string          `json:"timelineDefaultTitle,omitempty"` // 可选时间线预投影默认标题（design/0097）
 	TimelineIcon         string          `json:"timelineIcon,omitempty"`         // 可选时间线预投影语义图标键（design/0097）
+	MaxTimeoutSec        int             `json:"maxTimeoutSec,omitempty"`        // 可选单次工具调用超时上限（秒，范围 1..1800；0 表示默认 30s）
 }
 
 // ==============================
@@ -1324,6 +1325,9 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 		}
 		tool.TimelineDefaultTitle = strings.TrimSpace(tool.TimelineDefaultTitle)
 		tool.TimelineIcon = strings.TrimSpace(tool.TimelineIcon)
+		if tool.MaxTimeoutSec < 0 || tool.MaxTimeoutSec > maxDeclaredToolTimeoutSec {
+			return fmt.Errorf("invalid tool %q maxTimeoutSec=%d (expected 0..%d)", tool.Name, tool.MaxTimeoutSec, maxDeclaredToolTimeoutSec)
+		}
 	}
 	return nil
 }

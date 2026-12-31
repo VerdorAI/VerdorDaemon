@@ -12,11 +12,11 @@
 
 | 命令家族 | 支持的子命令与常用参数 | 说明 |
 | --- | --- | --- |
-| CI 汇总 | `check [PR号\|分支\|SHA]`、`checks [...]` | 并发合并 Check Runs 与 Commit Status；省略参数时优先匹配当前分支开放 PR 并自动同步看板。 |
+| CI 汇总 | `check [PR号\|分支\|SHA] [--watch] [--timeout N]`、`checks [...]` | 并发合并 Check Runs 与 Commit Status；加 `--watch`（或顶层 `wait: true`）按内部 ETag 304 轮询阻塞等待终态，默认超时 600s、上限 1800s。 |
 | 环境与账号 | `status`、`auth status` | 查看当前认证模式（已认证 / 匿名 / 可用本机凭据）、主机名、仓库及开放 PR 概览。 |
-| Pull Request | `pr view [号]`、`pr list [--state open\|closed\|all] [--author ...] [--head ...] [-L N]`、`pr files [号] [-L N]`、`pr diff [号] [--name-only] [--path ...]`、`pr checks [号]`、`pr status` | 省略 PR 编号时自动尝试匹配当前分支对应的开放 PR。 |
+| Pull Request | `pr view [号]`、`pr list [--state open\|closed\|all] [--author ...] [--head ...] [-L N]`、`pr files [号] [-L N]`、`pr diff [号] [--name-only] [--path ...]`、`pr checks [号] [--watch] [--timeout N]`、`pr status` | 省略 PR 编号时自动尝试匹配当前分支对应的开放 PR；`pr checks --watch` 支持阻塞等待终态。 |
 | Issue | `issue list [--state ...] [-L N]`、`issue view <号>` | 自动排除 Pull Request；`view` 自动同步看板。 |
-| Actions Run | `run list [--branch ...] [--status ...] [-L N]`、`run view [run_id]` | `run view` 省略 `run_id` 时自动读取最新一条 Run，并并发附带 Jobs 清单。 |
+| Actions Run | `run list [--branch ...] [--status ...] [-L N]`、`run view [run_id] [--watch] [--timeout N]`、`run watch [run_id] [--branch ...] [--workflow ...] [--timeout N]` | `run view` / `run watch` 省略 `run_id` 时自动读取最新一条 Run 并并发附带 Jobs 清单；`run watch` 与 `run view --watch` 支持按内部 ETag 304 阻塞等待终态。 |
 | Workflow | `workflow list`、`workflow view <id_or_file>` | 列出或查看仓库 Actions 工作流定义。 |
 | Release / Repo | `release list [-L N]`、`release view [tag]`、`repo view [owner/repo]` | `release view` 省略 `tag` 时查看 `latest` Release。 |
 | Commit | `commit list [--branch ...] [-L N]`、`commit view [sha] [--path ...]`、`commit <sha>` | 优先走本地 Git 零网络读取。 |

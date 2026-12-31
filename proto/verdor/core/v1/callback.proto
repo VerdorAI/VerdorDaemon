@@ -150,4 +150,7 @@ message PluginToolProgressCallback {
   repeated PluginToolBadge badges = 15;
   repeated PluginToolProgressStep steps = 16;
   uint32 ttl_ms = 17;
+  // Optional explicit control over the left Timeline rail spinner during live progress.
+  // Omitted defaults to spinning (true) for running/waiting phases; false pauses the rail spinner.
+  optional bool spinning = 18;
 }

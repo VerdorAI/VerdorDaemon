@@ -726,7 +726,11 @@ func formatLinkCardRelativeTime(loc, rawISO string) string {
 	case diff < 30*24*time.Hour:
 		return t(loc, "links.time_days_ago", map[string]string{"count": strconv.Itoa(max(1, int(diff.Hours()/24)))})
 	default:
-		return parsed.Local().Format("2006-01-02")
+		local := parsed.Local()
+		if pluginsdk.NormalizeLocale(loc) == pluginsdk.LocaleEnUS {
+			return local.Format("Jan 2, 2006")
+		}
+		return local.Format("2006年1月2日")
 	}
 }
 

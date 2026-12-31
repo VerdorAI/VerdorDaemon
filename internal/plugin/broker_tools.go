@@ -446,21 +446,32 @@ func (b *Broker) ExecuteAIToolRich(ctx context.Context, req contracts.PluginTool
 		execID = generatePluginToolExecID()
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, toolCallTimeout)
+	var (
+		defaultIcon  string
+		execTimeout  = toolCallTimeout
+	)
+	for _, t := range dp.manifest.Tools {
+		if t.Name == toolName {
+			defaultIcon = nativetool.NormalizePluginTimelineIcon(t.TimelineIcon)
+			if t.MaxTimeoutSec > 0 {
+				sec := t.MaxTimeoutSec
+				if sec > maxDeclaredToolTimeoutSec {
+					sec = maxDeclaredToolTimeoutSec
+				}
+				// 预留 15 秒缓冲，确保声明阻塞等待至上限的工具可在内部超时后优雅组装并返回 timed_out 快照。
+				execTimeout = time.Duration(sec)*time.Second + toolCallTimeoutGrace
+			}
+			break
+		}
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, execTimeout)
 	defer cancel()
 
 	loc := b.resolveBrokerLocale(callCtx, "")
 	callCtx = withOutgoingPluginLocale(i18n.WithLocale(callCtx, loc), loc)
 	auth := b.resolveAuthForCall(callCtx, dp, req.WorkspaceRoot, req.SessionID)
 	displayName := resolveLanguageNeutralPluginDisplayName(dp.manifest)
-
-	var defaultIcon string
-	for _, t := range dp.manifest.Tools {
-		if t.Name == toolName {
-			defaultIcon = nativetool.NormalizePluginTimelineIcon(t.TimelineIcon)
-			break
-		}
-	}
 
 	unregistered := false
 	unregister := func() bool {
@@ -557,9 +568,11 @@ func (b *Broker) ToolRequiresApproval(ctx context.Context, workspaceRoot, qualif
 // ==============================
 
 const (
-	toolCallTimeout          = 30 * time.Second
-	pluginMarketLockFile     = ".verdor-market.json"
-	maxPluginMarketLockBytes = 64 * 1024
+	toolCallTimeout           = 30 * time.Second
+	maxDeclaredToolTimeoutSec = 1800
+	toolCallTimeoutGrace      = 15 * time.Second
+	pluginMarketLockFile      = ".verdor-market.json"
+	maxPluginMarketLockBytes  = 64 * 1024
 )
 
 // readPluginMarketID 从插件根目录安全读取常规文件 `.verdor-market.json`，

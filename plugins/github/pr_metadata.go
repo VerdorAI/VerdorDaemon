@@ -82,6 +82,7 @@ type ghPRLifecycleInfo struct {
 	CheckRollupState      string    `json:"checkRollupState,omitempty"`
 	ChecksTotalCount      int       `json:"checksTotalCount,omitempty"`
 	ChecksPassedCount     int       `json:"checksPassedCount,omitempty"`
+	ChecksSkippedCount    int       `json:"checksSkippedCount,omitempty"`
 	ChecksFailedCount     int       `json:"checksFailedCount,omitempty"`
 	ChecksPendingCount    int       `json:"checksPendingCount,omitempty"`
 	ChecksWaitingCount    int       `json:"checksWaitingCount,omitempty"`

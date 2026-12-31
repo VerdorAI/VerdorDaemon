@@ -946,6 +946,43 @@ func (p *Plugin) queryRepoCommitsWithSearch(
 // 看板已登记项（is:board）并发水合与附加条件过滤
 // ==============================
 
+// hasExplicitBoardStateQualifier 判断看板查询是否已显式指定状态限定词；
+// 未指定时（含默认留空 `""`）优先仅展示非关闭/非完成项，仅在无活跃项时回退展示已关闭/已完成项。
+func hasExplicitBoardStateQualifier(parsed parsedGitHubSearchQuery) bool {
+	for _, q := range parsed.Qualifiers {
+		switch q.Key {
+		case "state", "status":
+			return true
+		case "is":
+			switch strings.ToLower(strings.TrimSpace(q.Value)) {
+			case "open", "closed", "merged", "unmerged", "draft", "all",
+				"in_progress", "running", "active", "queued", "waiting", "pending",
+				"failure", "failed", "success", "passed", "completed", "cancelled", "skipped":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isBoardPRActive(pr ghPullRequest) bool {
+	st := prDisplayState(&pr)
+	return st == "open" || st == "draft"
+}
+
+func isBoardIssueActive(it ghIssue) bool {
+	return !strings.EqualFold(strings.TrimSpace(it.State), "closed")
+}
+
+func isBoardActionActive(run ghWorkflowRun) bool {
+	switch workflowRunDisplayState(&run) {
+	case "completed", "success", "failure", "timed_out", "action_required", "startup_failure", "cancelled", "skipped", "neutral", "stale":
+		return false
+	default:
+		return true
+	}
+}
+
 type resolvedBoardPREntry struct {
 	track storedBoardTrack
 	pr    *ghPullRequest
@@ -1116,8 +1153,11 @@ func (p *Plugin) queryBoardTrackedPRs(
 		}, nil
 	}
 
-	items := make([]map[string]any, 0, len(results))
-	avatarURLs := make([]string, 0, len(results))
+	preferActiveOnly := !hasExplicitBoardStateQualifier(parsed)
+	allItems := make([]map[string]any, 0, len(results))
+	activeItems := make([]map[string]any, 0, len(results))
+	allAvatars := make([]string, 0, len(results))
+	activeAvatars := make([]string, 0, len(results))
 	boardSlugs := make([]string, 0, len(results))
 	for _, entry := range results {
 		boardSlugs = append(boardSlugs, entry.track.Owner+"/"+entry.track.Repo)
@@ -1130,18 +1170,21 @@ func (p *Plugin) queryBoardTrackedPRs(
 		itemTarget := target
 		itemTarget.Owner = entry.track.Owner
 		itemTarget.Repo = entry.track.Repo
-		var row map[string]any
+		var (
+			row       map[string]any
+			isActive  bool
+			avatarURL string
+		)
 		if entry.pr != nil {
 			if !matchesPRLocalQuery(*entry.pr, parsed, accountLogin) {
 				continue
 			}
+			isActive = isBoardPRActive(*entry.pr)
 			built := buildPRCompactItems(loc, itemTarget, []ghPullRequest{*entry.pr})
 			if len(built) > 0 {
 				row = built[0]
 			}
-			if entry.pr.User.AvatarURL != "" {
-				avatarURLs = append(avatarURLs, entry.pr.User.AvatarURL)
-			}
+			avatarURL = entry.pr.User.AvatarURL
 		} else {
 			fallbackPR := ghPullRequest{
 				Number:  entry.track.Number,
@@ -1154,6 +1197,7 @@ func (p *Plugin) queryBoardTrackedPRs(
 			if !matchesPRLocalQuery(fallbackPR, parsed, accountLogin) {
 				continue
 			}
+			isActive = isBoardPRActive(fallbackPR)
 			built := buildPRCompactItems(loc, itemTarget, []ghPullRequest{fallbackPR})
 			if len(built) > 0 {
 				row = built[0]
@@ -1165,8 +1209,24 @@ func (p *Plugin) queryBoardTrackedPRs(
 			}
 			row["boardTracked"] = true
 			row["boardTrackSource"] = entry.track.TrackSource
-			items = append(items, row)
+			allItems = append(allItems, row)
+			if avatarURL != "" {
+				allAvatars = append(allAvatars, avatarURL)
+			}
+			if isActive {
+				activeItems = append(activeItems, row)
+				if avatarURL != "" {
+					activeAvatars = append(activeAvatars, avatarURL)
+				}
+			}
 		}
+	}
+
+	items := allItems
+	avatarURLs := allAvatars
+	if preferActiveOnly && len(activeItems) > 0 {
+		items = activeItems
+		avatarURLs = activeAvatars
 	}
 
 	res := map[string]any{
@@ -1236,8 +1296,11 @@ func (p *Plugin) queryBoardTrackedIssues(
 	}
 	wg.Wait()
 
-	items := make([]map[string]any, 0, len(results))
-	avatarURLs := make([]string, 0, len(results))
+	preferActiveOnly := !hasExplicitBoardStateQualifier(parsed)
+	allItems := make([]map[string]any, 0, len(results))
+	activeItems := make([]map[string]any, 0, len(results))
+	allAvatars := make([]string, 0, len(results))
+	activeAvatars := make([]string, 0, len(results))
 	boardSlugs := make([]string, 0, len(results))
 	for _, entry := range results {
 		boardSlugs = append(boardSlugs, entry.track.Owner+"/"+entry.track.Repo)
@@ -1250,7 +1313,11 @@ func (p *Plugin) queryBoardTrackedIssues(
 		itemTarget := target
 		itemTarget.Owner = entry.track.Owner
 		itemTarget.Repo = entry.track.Repo
-		var row map[string]any
+		var (
+			row       map[string]any
+			isActive  bool
+			avatarURL string
+		)
 		if entry.issue != nil {
 			// 若该编号实为 Pull Request，不在 Issue 列表重复占位。
 			if entry.issue.PullRequest != nil {
@@ -1259,13 +1326,12 @@ func (p *Plugin) queryBoardTrackedIssues(
 			if !matchesIssueLocalQuery(*entry.issue, parsed, accountLogin) {
 				continue
 			}
+			isActive = isBoardIssueActive(*entry.issue)
 			built := buildIssueCompactItems(loc, itemTarget, []ghIssue{*entry.issue})
 			if len(built) > 0 {
 				row = built[0]
 			}
-			if entry.issue.User.AvatarURL != "" {
-				avatarURLs = append(avatarURLs, entry.issue.User.AvatarURL)
-			}
+			avatarURL = entry.issue.User.AvatarURL
 		} else {
 			fallbackIssue := ghIssue{
 				Number:  entry.track.Number,
@@ -1276,6 +1342,7 @@ func (p *Plugin) queryBoardTrackedIssues(
 			if !matchesIssueLocalQuery(fallbackIssue, parsed, accountLogin) {
 				continue
 			}
+			isActive = isBoardIssueActive(fallbackIssue)
 			built := buildIssueCompactItems(loc, itemTarget, []ghIssue{fallbackIssue})
 			if len(built) > 0 {
 				row = built[0]
@@ -1287,8 +1354,24 @@ func (p *Plugin) queryBoardTrackedIssues(
 			}
 			row["boardTracked"] = true
 			row["boardTrackSource"] = entry.track.TrackSource
-			items = append(items, row)
+			allItems = append(allItems, row)
+			if avatarURL != "" {
+				allAvatars = append(allAvatars, avatarURL)
+			}
+			if isActive {
+				activeItems = append(activeItems, row)
+				if avatarURL != "" {
+					activeAvatars = append(activeAvatars, avatarURL)
+				}
+			}
 		}
+	}
+
+	items := allItems
+	avatarURLs := allAvatars
+	if preferActiveOnly && len(activeItems) > 0 {
+		items = activeItems
+		avatarURLs = activeAvatars
 	}
 
 	res := map[string]any{
@@ -2133,6 +2216,7 @@ func buildGitHubSearchNodeProps(loc, accountLogin string, target resolvedRepo) m
 
 	presets := []map[string]any{
 		{"label": t(loc, "search.preset_board", nil), "query": ""},
+		{"label": t(loc, "search.preset_board_all", nil), "query": "is:board is:all"},
 		{"label": t(loc, "search.preset_me", nil), "query": "@me is:open", "scopes": []string{"prs", "issues", "stacks"}},
 		{"label": t(loc, "search.preset_authored", nil), "query": "author:@me is:open", "scopes": []string{"prs", "issues", "stacks"}},
 		{"label": t(loc, "search.preset_review_req", nil), "query": "review-requested:@me is:open", "scopes": []string{"prs"}},

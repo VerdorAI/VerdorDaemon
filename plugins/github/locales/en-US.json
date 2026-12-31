@@ -288,14 +288,15 @@
     "state_cancelled": "Cancelled"
   },
   "search": {
-    "placeholder": "Search or filter (board by default; try repo:, @me, is:open)…",
+    "placeholder": "Search or filter (active board items by default; try repo:, @me, is:all)…",
     "err_me_requires_login": "Connect your GitHub account before filtering with @me",
     "empty_board_prs": "No pull requests registered on this session's board yet (empty search shows board items)",
     "empty_board_issues": "No issues registered on this session's board yet (empty search shows board items)",
     "empty_board_stacks": "No stacks matching pull requests registered on this session's board",
     "empty_board_actions": "No workflow runs registered on this session's board yet (pin a PR or run to track automatically)",
     "empty_board_commits": "No commits registered on this session's board yet",
-    "preset_board": "Board items (default)",
+    "preset_board": "Active board items (default)",
+    "preset_board_all": "All board items (incl. closed)",
     "preset_me": "Involves @me",
     "preset_authored": "Authored by @me",
     "preset_author_me": "My commits",

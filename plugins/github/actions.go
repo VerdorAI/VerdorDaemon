@@ -1998,8 +1998,11 @@ func (p *Plugin) queryBoardTrackedActions(
 		return entries[i].run.ID > entries[j].run.ID
 	})
 
-	items := make([]map[string]any, 0, len(entries))
-	avatars := make([]string, 0, len(entries))
+	preferActiveOnly := !hasExplicitBoardStateQualifier(parsed)
+	allItems := make([]map[string]any, 0, len(entries))
+	activeItems := make([]map[string]any, 0, len(entries))
+	allAvatars := make([]string, 0, len(entries))
+	activeAvatars := make([]string, 0, len(entries))
 	entrySlugs := make([]string, 0, len(entries))
 	for _, e := range entries {
 		entrySlugs = append(entrySlugs, e.owner+"/"+e.repo)
@@ -2012,6 +2015,7 @@ func (p *Plugin) queryBoardTrackedActions(
 		if !matchesWorkflowRunLocalQuery(e.run, parsed, accountLogin) {
 			continue
 		}
+		isActive := isBoardActionActive(e.run)
 		itemTarget := target
 		itemTarget.Owner = e.owner
 		itemTarget.Repo = e.repo
@@ -2020,9 +2024,22 @@ func (p *Plugin) queryBoardTrackedActions(
 			if mixedBoardRepos {
 				prependRepoToSubtitle(row, itemTarget.Slug())
 			}
-			items = append(items, row)
+			allItems = append(allItems, row)
+			if isActive {
+				activeItems = append(activeItems, row)
+			}
 		}
-		avatars = append(avatars, avs...)
+		allAvatars = append(allAvatars, avs...)
+		if isActive {
+			activeAvatars = append(activeAvatars, avs...)
+		}
+	}
+
+	items := allItems
+	avatars := allAvatars
+	if preferActiveOnly && len(activeItems) > 0 {
+		items = activeItems
+		avatars = activeAvatars
 	}
 
 	res := map[string]any{
@@ -2144,10 +2161,11 @@ func buildActionCompactItems(loc string, target resolvedRepo, runs []ghWorkflowR
 		if r.Event != "" {
 			subParts = append(subParts, r.Event)
 		}
+		updatedAtISO := ""
 		if dur := formatDurationRange(firstNonEmpty(r.RunStartedAt, r.CreatedAt), r.UpdatedAt, isCheckStatusActive(r.Status)); dur != "" {
 			subParts = append(subParts, dur)
-		} else if dt := shortISODate(r.UpdatedAt); dt != "" {
-			subParts = append(subParts, dt)
+		} else {
+			updatedAtISO = canonicalISO8601(r.UpdatedAt)
 		}
 		row := map[string]any{
 			"id":           openViewID,
@@ -2162,6 +2180,7 @@ func buildActionCompactItems(loc string, target resolvedRepo, runs []ghWorkflowR
 			"author":       actor.Login,
 			"authorAvatar": actor.AvatarURL,
 			"branch":       r.HeadBranch,
+			"updatedAt":    updatedAtISO,
 			"subtitle":     strings.Join(subParts, " · "),
 			"optimisticSheet": map[string]any{
 				"viewId":       openViewID,

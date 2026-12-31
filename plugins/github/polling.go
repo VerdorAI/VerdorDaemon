@@ -160,6 +160,7 @@ type cachedSliceSnapshot struct {
 	HasCompleteDeps       bool
 	HasSnapshotBaseline   bool
 	IssueTimelineDegraded bool
+	LazyTimeline          bool
 	PollMeta              slicePollMeta
 	LastFullGraphQLAt     time.Time
 	HeadSHA               string
@@ -346,8 +347,12 @@ func computePositiveJitteredWaitMs(until, now time.Time, seed string) uint32 {
 	return uint32(total)
 }
 
-func (p *Plugin) sliceSnapshotKey(tokenFP, dataKey, repoHint string) string {
-	return tokenFP + "|" + strings.TrimSpace(dataKey) + "|" + strings.ToLower(strings.TrimSpace(repoHint))
+func (p *Plugin) sliceSnapshotKey(tokenFP, dataKey, repoHint string, lazyTimeline ...bool) string {
+	base := tokenFP + "|" + strings.TrimSpace(dataKey) + "|" + strings.ToLower(strings.TrimSpace(repoHint))
+	if len(lazyTimeline) > 0 && lazyTimeline[0] {
+		return base + "|lazy"
+	}
+	return base
 }
 
 func (p *Plugin) getSliceSnapshot(snapKey string) (cachedSliceSnapshot, bool) {
@@ -389,6 +394,9 @@ func (p *Plugin) putSliceSnapshot(snapKey string, snap cachedSliceSnapshot) {
 }
 
 func (p *Plugin) invalidatePRBundle(ctx context.Context, host *pluginsdk.HostClient, owner, repo string, number int) {
+	if p.hovercards != nil && strings.TrimSpace(owner) != "" && strings.TrimSpace(repo) != "" && number > 0 {
+		p.hovercards.invalidateEntity(owner+"/"+repo, number)
+	}
 	rawTok, hasTok := p.readToken(ctx, host)
 	if !hasTok || rawTok == "" {
 		return
@@ -396,6 +404,7 @@ func (p *Plugin) invalidatePRBundle(ctx context.Context, host *pluginsdk.HostCli
 	bundleKey := p.prBundleCacheKey(ctx, host, rawTok, owner, repo, number)
 	p.mu.Lock()
 	delete(p.bundleCache, bundleKey)
+	delete(p.bundleCache, bundleKey+"|lazy")
 	p.mu.Unlock()
 }
 
@@ -573,6 +582,7 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 	host *pluginsdk.HostClient,
 	loc, key, repoHint, knownETag, tokenFP string,
 	hasToken bool,
+	lazyTimeline bool,
 	staleMs uint32,
 ) (*pluginv1.QueryDataResponse, bool, error) {
 	if !isPollableEntitySliceKey(key) || knownETag == "" {
@@ -580,7 +590,7 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 	}
 	ghHost := p.resolveGitHubHost(ctx, host)
 	now := time.Now()
-	snapKey := p.sliceSnapshotKey(tokenFP, key, repoHint)
+	snapKey := p.sliceSnapshotKey(tokenFP, key, repoHint, lazyTimeline)
 	snap, hasSnap := p.getSliceSnapshot(snapKey)
 
 	// 匿名无 Token 态绝不发高频条件探针；让主路径在需更新时写入 stopped: true，或若快照已是匿名终态直接 NotModified。
@@ -637,6 +647,10 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 			if _, err := p.fetchIssueComments(probeCtx, host, target.Owner, target.Repo, num, 50); err != nil {
 				return nil, false, err
 			}
+		} else if snap.LazyTimeline {
+			if _, err := p.fetchIssueTimelineFirstPage(probeCtx, host, target.Owner, target.Repo, num); err != nil {
+				return nil, false, err
+			}
 		} else {
 			if _, err := p.fetchIssueTimeline(probeCtx, host, target.Owner, target.Repo, num); err != nil {
 				return nil, false, err
@@ -678,11 +692,19 @@ func (p *Plugin) tryConditionalSliceRevalidate(
 			probeComments = comments
 		} else {
 			tlCtx, tlTracker := withHTTPProbeTracker(probeCtx)
-			tlRes, tlErr := p.fetchIssueTimeline(tlCtx, host, target.Owner, target.Repo, num)
+			var (
+				tlRes *ghTimelineResult
+				tlErr error
+			)
+			if snap.LazyTimeline {
+				tlRes, tlErr = p.fetchIssueTimelineFirstPage(tlCtx, host, target.Owner, target.Repo, num)
+			} else {
+				tlRes, tlErr = p.fetchIssueTimeline(tlCtx, host, target.Owner, target.Repo, num)
+			}
 			if tlErr == nil {
 				tracker.mergeFrom(tlTracker)
 				probeComments = tlRes.IssueComments
-				timelineTruncated = tlRes.Truncated
+				timelineTruncated = tlRes.Truncated || tlRes.HasMore
 			} else {
 				var apiErr *githubAPIError
 				if errors.As(tlErr, &apiErr) && (apiErr.StatusCode == http.StatusUnauthorized ||

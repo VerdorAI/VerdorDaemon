@@ -13,7 +13,7 @@
   - 输入 `#` 检索并引用当前仓库的 PR、Issue 与近期提交；
   - 输入 `/verdor-github:pr`、`/verdor-github:issue`、`/verdor-github:checks`、`/verdor-github:diff` 快速查看摘要或打开代码差异；
   - 在变更面板辅助生成 Conventional Commits 提交说明草稿。
-- **15 项受控 AI 协同工具**：包含 10 项只读查询工具（PR 聚合概览、变更文件树、Unified Diff、本地优先提交改动与 CI 检查）、4 项强制人工审批写工具（发表评论、行内代码审阅批注、创建 Issue 与创建 PR），以及 1 项纯 Go 免装 `gh` 命令行风格代理工具（按子命令自动区分只读直通与写操作审批，并内嵌 `verdor-github-help` 使用帮助技能）。
+- **16 项受控 AI 协同工具**：包含 11 项只读查询工具（PR 聚合概览、变更文件树、Unified Diff、本地优先提交改动、PR CI 检查与 Actions Workflow Run，后两项支持 `wait=true` ETag 304 阻塞等待终态）、4 项强制人工审批写工具（发表评论、行内代码审阅批注、创建 Issue 与创建 PR），以及 1 项纯 Go 免装 `gh` 命令行风格代理工具（支持 `--watch` / `run watch`，按子命令自动区分只读直通与写操作审批，并内嵌 `verdor-github-help` 使用帮助技能）。
 
 ## 账号与凭据说明
 

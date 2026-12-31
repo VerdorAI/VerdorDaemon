@@ -26,6 +26,6 @@ metadata:
 
 | 当前任务 | 参考文档 | 说明 |
 | --- | --- | --- |
-| 查询/审阅 PR、Issue、Commit，或发表评论、行内批注、新建 Issue/PR | [结构化专用工具速查](./references/structured-tools.md) | 10 项只读工具 + 4 项受审批写工具的参数、自动推导规则与体积保护 |
+| 查询/审阅 PR、Issue、Commit、CI / Actions，或发表评论、行内批注、新建 Issue/PR | [结构化专用工具速查](./references/structured-tools.md) | 11 项只读工具（含 `get_pr_checks` / `get_action_run` 阻塞等待）+ 4 项受审批写工具的参数与自动推导规则 |
 | 执行 `gh` 命令（CI `check`、Actions `run`/`workflow`、`release`、`search`、PR 裁决/合并/关闭、`api` REST/GraphQL） | [内置纯 Go `gh` 代理命令参考](./references/gh-proxy.md) | 全部已支持子命令、仓库覆写参数、只读与写操作审批判定边界 |
 | 在 Verdor 中高效协同（大 PR 分层审阅、CI 排查、看板与链接卡片联动、多仓消歧、鉴权降级） | [Verdor 协同工作流与最佳实践](./references/verdor-workflows.md) | 贴合 Verdor 虚拟项目、实况看板与审阅抽屉的推荐组合模式 |

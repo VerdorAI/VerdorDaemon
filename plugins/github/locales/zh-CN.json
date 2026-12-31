@@ -288,14 +288,15 @@
     "state_cancelled": "已取消"
   },
   "search": {
-    "placeholder": "搜索或筛选（默认看板，支持 repo:、@me、is:open）…",
+    "placeholder": "搜索或筛选（默认看板未完成项，支持 repo:、@me、is:all）…",
     "err_me_requires_login": "使用 @me 筛选前请先连接 GitHub 账号",
     "empty_board_prs": "当前会话看板暂未登记拉取请求（留空默认展示看板内容）",
     "empty_board_issues": "当前会话看板暂未登记议题（留空默认展示看板内容）",
     "empty_board_stacks": "当前会话看板暂未登记包含堆叠 PR 的 Stack",
     "empty_board_actions": "当前会话看板暂未登记工作流运行（关联 PR 或拖入运行后将自动展示）",
     "empty_board_commits": "当前会话看板暂未登记提交",
-    "preset_board": "看板已登记（默认）",
+    "preset_board": "看板未完成项（默认）",
+    "preset_board_all": "看板全部（含已关闭）",
     "preset_me": "与我相关 @me",
     "preset_authored": "我发起的",
     "preset_author_me": "我的提交",

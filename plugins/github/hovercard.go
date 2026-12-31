@@ -110,6 +110,35 @@ func (c *hovercardCache) reset() {
 	c.inFlight = make(map[string]*hovercardInFlight)
 }
 
+// invalidateEntities 仅驱逐 PR/Issue 实体浮卡缓存（`entity:*`），保留高频复用的 `@user` 头像与简介缓存。
+func (c *hovercardCache) invalidateEntities() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, elem := range c.entries {
+		if strings.HasPrefix(key, "entity:") {
+			delete(c.entries, key)
+			c.order.Remove(elem)
+		}
+	}
+}
+
+// invalidateEntity 按仓库与编号精准驱逐单个实体的浮卡缓存（兼容 github.com 与企业版主机）。
+func (c *hovercardCache) invalidateEntity(slug string, number int) {
+	cleanSlug := strings.ToLower(strings.TrimSpace(slug))
+	if cleanSlug == "" || number <= 0 {
+		return
+	}
+	suffix := fmt.Sprintf(":%s#%d", cleanSlug, number)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, elem := range c.entries {
+		if strings.HasPrefix(key, "entity:") && strings.HasSuffix(key, suffix) {
+			delete(c.entries, key)
+			c.order.Remove(elem)
+		}
+	}
+}
+
 func (c *hovercardCache) getOrFetch(
 	ctx context.Context,
 	key string,

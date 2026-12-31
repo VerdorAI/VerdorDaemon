@@ -18,6 +18,7 @@
         "get_issue": "读取 Issue 详情",
         "list_issues": "列举仓库 Issue",
         "get_pr_checks": "查询 PR 检查流水线",
+        "get_action_run": "查询 Actions 流水线",
         "inspect_repo_git": "检查仓库 Git 状态",
         "comment_issue_or_pr": "发表评论",
         "review_pull_request_line": "发表行内审阅评论",
@@ -39,6 +40,7 @@
         "get_issue": "Fetch Issue Details",
         "list_issues": "List Issues",
         "get_pr_checks": "Check PR Pipelines",
+        "get_action_run": "Inspect Actions Run",
         "inspect_repo_git": "Inspect Repository Git",
         "comment_issue_or_pr": "Post Comment",
         "review_pull_request_line": "Post Inline Review",
@@ -46,7 +48,7 @@
         "create_pull_request": "Create Pull Request"
       },
       "tools": {
-        "gh": "Built-in pure-Go GitHub CLI proxy requiring no host gh installation: pass subcommands without leading 'gh' (e.g. 'check', 'pr view 251', 'issue list', 'run list', 'api ...'). Read commands run directly; write commands follow session approval / YOLO policy. Call verdor_read_skill(\"verdor-github-help\") first for recommended GitHub workflows.",
+        "gh": "Built-in pure-Go GitHub CLI proxy requiring no host gh installation: pass subcommands without leading 'gh' (e.g. 'check --watch', 'pr checks 251 --watch', 'run watch 12345', 'run view --watch', 'pr view 251', 'issue list', 'api ...'). Read commands run directly; write commands follow session approval / YOLO policy. Call verdor_read_skill(\"verdor-github-help\") first for recommended GitHub workflows.",
         "get_pull_request": "Fetch title, status, review decision, checks summary, and merge details for a GitHub Pull Request (see skill verdor-github-help for workflow guidelines)",
         "list_pull_requests": "List Pull Requests for the target or linked GitHub repository (supports state, author, head branch, and limit; see skill verdor-github-help for workflow guidelines)",
         "get_pull_request_files": "List changed files, statuses, and line stats for a GitHub Pull Request",
@@ -55,7 +57,8 @@
         "list_repo_commits": "List recent commits for the repository branch (combines local unpushed markers with GitHub remote commits)",
         "get_issue": "Fetch title, body summary, labels, and status for a GitHub Issue",
         "list_issues": "List Issues for the target or linked GitHub repository (automatically excludes Pull Requests)",
-        "get_pr_checks": "Query GitHub Actions / Check Runs results for a Pull Request, branch, or commit SHA (see skill verdor-github-help for workflow guidelines)",
+        "get_pr_checks": "Query GitHub Actions / Check Runs results for a Pull Request, branch, or commit SHA; supports wait=true blocking mode with ETag 304 polling (see skill verdor-github-help for workflow guidelines)",
+        "get_action_run": "Inspect a specific or latest GitHub Actions workflow run and its jobs; supports wait=true blocking mode with ETag 304 polling (see skill verdor-github-help for workflow guidelines)",
         "inspect_repo_git": "Combine authorized repository Git status with GitHub remote metadata, branches, changed files, unpushed commits, and worktrees",
         "comment_issue_or_pr": "Post a comment to a GitHub Issue or Pull Request (requires approval)",
         "review_pull_request_line": "Post an inline review comment on a specific file and line of a Pull Request, or reply to an existing review comment (requires approval)",
@@ -444,17 +447,40 @@
     },
     {
       "name": "get_pr_checks",
-      "description": "查询指定 Pull Request 或分支/提交 SHA 的 GitHub Actions / Check Runs 检查结果（建议先通过 verdor_read_skill(\"verdor-github-help\") 查看推荐用法）",
+      "description": "查询指定 Pull Request 或分支/提交 SHA 的 GitHub Actions / Check Runs 检查结果，支持 wait=true 阻塞等待终态并按 ETag 304 实时上报进度（建议先通过 verdor_read_skill(\"verdor-github-help\") 查看推荐用法）",
       "requiresApproval": false,
       "timelineDefaultTitle": "查询 PR 检查流水线",
       "timelineIcon": "activity",
+      "maxTimeoutSec": 1800,
       "inputSchema": {
         "type": "object",
         "properties": {
           "owner": { "type": "string" },
           "repo": { "type": "string" },
           "number": { "type": "integer", "description": "Pull Request 编号（与 ref 二选一）" },
-          "ref": { "type": "string", "description": "分支名或提交 SHA（省略时默认取当前分支 HEAD）" }
+          "ref": { "type": "string", "description": "分支名或提交 SHA（省略时默认取当前分支 HEAD）" },
+          "wait": { "type": "boolean", "description": "是否阻塞等待全部检查项到达终态（默认 false 即时返回快照）" },
+          "timeout_seconds": { "type": "integer", "description": "仅 wait=true 时生效：最大等待秒数（默认 600，范围 10-1800，由调用方按检查耗时自主决策；超时返回 timed_out=true 最新快照而不报错）" }
+        }
+      }
+    },
+    {
+      "name": "get_action_run",
+      "description": "查询指定或最新的 GitHub Actions Workflow Run 及 Jobs 详情，支持 wait=true 阻塞等待终态并按 ETag 304 实时上报进度（建议先通过 verdor_read_skill(\"verdor-github-help\") 查看推荐用法）",
+      "requiresApproval": false,
+      "timelineDefaultTitle": "查询 Actions 流水线",
+      "timelineIcon": "play",
+      "maxTimeoutSec": 1800,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "run_id": { "type": "integer", "description": "Workflow Run ID（省略时自动查询最新一条运行记录，可配合 branch / workflow 筛选）" },
+          "branch": { "type": "string", "description": "可选：省略 run_id 时按分支筛选最新一条 Workflow Run" },
+          "workflow": { "type": "string", "description": "可选：省略 run_id 时按工作流文件名或 ID 筛选最新一条 Run（如 ci.yml）" },
+          "wait": { "type": "boolean", "description": "是否阻塞等待该 Workflow Run 到达终态（默认 false 即时返回快照）" },
+          "timeout_seconds": { "type": "integer", "description": "仅 wait=true 时生效：最大等待秒数（默认 600，范围 10-1800，由调用方按流水线耗时自主决策；超时返回 timed_out=true 最新快照而不报错）" }
         }
       }
     },
@@ -552,17 +578,20 @@
     },
     {
       "name": "gh",
-      "description": "免宿主机安装 gh CLI 的内置纯 Go GitHub CLI 代理执行工具：直接传入不带 gh 前缀的子命令（如 check、pr view 251、issue list、run list、api repos/{owner}/{repo}/pulls）；只读免审批，写操作按会话权限模式（普通审批 / YOLO 自动放行）执行（建议先调用 verdor_read_skill(\"verdor-github-help\") 查看完整指引）",
+      "description": "免宿主机安装 gh CLI 的内置纯 Go GitHub CLI 代理执行工具：直接传入不带 gh 前缀的子命令（如 check --watch、pr checks 251 --watch、run watch 12345、run view --watch、pr view 251、issue list、run list、api repos/{owner}/{repo}/pulls）；只读免审批，写操作按会话权限模式（普通审批 / YOLO 自动放行）执行（建议先调用 verdor_read_skill(\"verdor-github-help\") 查看完整指引）",
       "requiresApproval": false,
       "timelineDefaultTitle": "执行 GitHub 命令",
       "timelineIcon": "terminal",
+      "maxTimeoutSec": 1800,
       "inputSchema": {
         "type": "object",
         "properties": {
-          "command": { "type": "string", "description": "GitHub CLI 子命令（无需前导 gh，例如 check、pr checks 251、pr view 251、issue list、run list、api repos/{owner}/{repo}/pulls）" },
+          "command": { "type": "string", "description": "GitHub CLI 子命令（无需前导 gh，例如 check --watch、pr checks 251 --watch、run watch 12345、run view --watch、pr view 251、issue list、run list、api repos/{owner}/{repo}/pulls）" },
           "args": { "type": "array", "items": { "type": "string" }, "description": "可选参数数组形式（与 command 二选一）" },
           "owner": { "type": "string", "description": "可选：仓库所有者覆写" },
-          "repo": { "type": "string", "description": "可选：仓库名称或 owner/repo 覆写" }
+          "repo": { "type": "string", "description": "可选：仓库名称或 owner/repo 覆写" },
+          "wait": { "type": "boolean", "description": "可选：对 check / pr checks / run view 等子命令启用阻塞等待终态（等价于 --watch）" },
+          "timeout_seconds": { "type": "integer", "description": "可选：仅阻塞等待时生效，最大等待秒数（默认 600，范围 10-1800；超时返回 timed_out=true 最新快照而不报错）" }
         }
       }
     }
