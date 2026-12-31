@@ -155,15 +155,19 @@ type SessionActor struct {
 	bgPendingUpdates                    atomic.Int32                    // 队列中尚未落盘的 Updated 操作数（用于消除休眠判定微竞态）
 	liveObservedTaskIDs                 map[string]struct{}             // 仅由主循环维护的已观测活跃外部任务 ID 集
 	observedTasks                       map[string]observedTaskTrack    // 仅由主循环维护的外部/后台任务元数据追踪表（用于 WAITING_ASYNC 5 条件判定，BUG 0195）
+	terminalObservedTaskIDs             map[string]int64                // 同轮已自然收敛终态的非定时任务 ID -> 终态时间戳（防止上游乱序 RUNNING 复活）
 	lastMainActivityMs                  int64                           // 最近一次父主线（subagent_id==""）思考/正文/工具活动时间戳（Unix ms）
-	lastMainEventKind                   mainActivityKind                // 最近一次父主线活动类别（区分正文 2.5s 与工具完成 4.0s 防抖）
+	lastMainActivityAt                  time.Time                       // 最近一次父主线活动的 Actor 本地单调时刻（免疫外部/子代理事件时钟偏移）
+	lastMainEventKind                   mainActivityKind                // 最近一次父主线活动类别（区分正文、异步派发工具完成与思考/普通工具活跃期）
 	turnDispatchedAsyncWaiter           bool                            // 本活跃回合是否已派发或观测到阻断型异步等待物
+	asyncQuiesceBounceCount             int                             // 同轮内等待物未变化却由主线自发从 WAITING_ASYNC 弹回 ACTIVE 的次数（防往复抖动退避）
 	foregroundPhase                     corev1.SessionForegroundPhase   // 当前权威前景静默阶段（IDLE / ACTIVE / WAITING_DECISION / WAITING_ASYNC）
 	asyncWaitSummary                    *corev1.SessionAsyncWaitSummary // 处于 WAITING_ASYNC 时的活跃等待物汇总
 	asyncQuiesceTimer                   *time.Timer                     // 一次性前景静默防抖计时器（仅由 Actor 主循环读写）
 	asyncQuiesceTimerCh                 <-chan time.Time                // 静默防抖到期通道（空时为 nil，不触发 select）
 	asyncQuiesceTextDelay               time.Duration                   // 可选测试覆写：正文静默防抖阈值（<=0 使用默认 2.5s）
-	asyncQuiesceToolDelay               time.Duration                   // 可选测试覆写：工具完成静默防抖阈值（<=0 使用默认 4.0s）
+	asyncQuiesceToolDelay               time.Duration                   // 可选测试覆写：异步派发工具完成静默防抖阈值（<=0 使用默认 4.0s）
+	asyncQuiesceActiveWorkDelay         time.Duration                   // 可选测试覆写：思考/普通同步工具活跃期静默兜底阈值（<=0 使用默认 15s）
 	workspaceCheckpointer               contracts.WorkspaceCheckpointer
 	rollbackFactory                     contracts.RollbackCoordinatorFactory
 	rollback                            contracts.SessionRollbackCoordinator
@@ -227,6 +231,8 @@ type SessionActor struct {
 	externalSubagents                   map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
 	externalSubagentOriginTurns         map[string]string                           // 外部子代理最近一次进入活跃态的归属回合 ID（区分本轮等待物与跨回合保护源，仅主循环读写）
 	inheritedExternalSubagents          map[string]struct{}                         // 经 WAITING_ASYNC 热交接跨回合继承且仍在后台运行的外部子代理 ID 集合（仅主循环读写，BUG 0195 Q-05）
+	activeChildSubSessions              map[string]string                           // 当前会话下处于活跃态（running / waiting_approval）的派生 SubSession 表（childID -> title，仅主循环读写）
+	deferredCompletionNotice            *deferredCompletionNoticeState              // 主回合已完成但因 SubAgent 仍在运行而暂缓的完成通知快照（待全部子代理收敛后再发，仅主循环读写）
 	pendingAsyncHandoff                 *pendingAsyncTurnHandoff                    // 发送后超时在途的前景异步等待态热交接上下文，等待后台收敛防状态分裂（BUG 0195 Q-01）
 	activePlans                         map[string]*corev1.SessionPlanSnapshot      // 当前会话活跃执行计划内存投影（键为 planSlotKey(subagentID, planID)，仅由 Actor 主循环读写，design/0075）
 	cachedCommands                      atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
@@ -311,7 +317,11 @@ type SessionActor struct {
 	turnEndArchiveCh       chan scheduleTurnEndArchiveReq   // 串行登记回合结束自动归档预约的通道（design/0042 §6）
 	sysNoticeCh            chan systemNoticeReq             // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
 	subStateCh             chan subSessionStateSyncReq      // 串行同步更新子会话私有状态与镜像的通道
-	liveFrameCh            chan *corev1.SessionServerFrame  // 实时镜像帧直推通道（用于父会话活流接收直属子审批事件，不修改父 LatestSeq）
+	liveFrameCh            chan *corev1.SessionServerFrame  // 实时镜像帧直推通道（纯扇出，不修改 Actor 内部任务存活状态）
+	userStoppedTaskWakeCh         chan struct{}                    // 用户手动直停后台任务的不可丢弃合并唤醒信号（载荷经 metaMu 保护的队列串行排空）
+	pendingUserStopped            []*corev1.BackgroundTaskSummary  // 待在 Actor 主循环内可靠收敛并广播的用户直停任务摘要队列（受 metaMu 保护）
+	childSubSessionWakeCh         chan struct{}                    // 派生 SubSession 活跃态变更的不可丢弃合并唤醒信号（载荷经 metaMu 保护的队列串行排空）
+	pendingChildSubSessionUpdates []childSubSessionStateUpdate     // 待在 Actor 主循环内同步处理的派生 SubSession 状态更新队列（受 metaMu 保护）
 	attachCh               chan attachRequest               // 订阅附着请求通道
 	detachCh               chan detachRequest               // 订阅注销通知通道
 	forkCh                 chan forkSessionRequest          // 串行执行原生会话分叉检查与切换的通道
@@ -341,6 +351,17 @@ type earlyApprovalCancel struct {
 	autoAllowed bool
 	reason      string
 	toolCallID  string
+}
+
+type childSubSessionStateUpdate struct {
+	childSessionID string
+	title          string
+	active         bool
+}
+
+type deferredCompletionNoticeState struct {
+	previewSummary string
+	editDiff       *corev1.SessionEditDiffSummary
 }
 
 type harnessEventEnvelope struct {
@@ -514,6 +535,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		externalSubagents:                   make(map[string]*corev1.ExternalSubagentSnapshot),
 		externalSubagentOriginTurns:         make(map[string]string),
 		inheritedExternalSubagents:          make(map[string]struct{}),
+		activeChildSubSessions:              make(map[string]string),
 		activePlans:                         make(map[string]*corev1.SessionPlanSnapshot),
 		harnessKindMirror:                   rec.HarnessKind,
 		providerIDMirror:                    effectiveProviderID,
@@ -561,6 +583,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		sysNoticeCh:                         make(chan systemNoticeReq, 32),
 		subStateCh:                          make(chan subSessionStateSyncReq, 32),
 		liveFrameCh:                         make(chan *corev1.SessionServerFrame, 64),
+		userStoppedTaskWakeCh:               make(chan struct{}, 1),
+		childSubSessionWakeCh:               make(chan struct{}, 1),
 		attachCh:                            make(chan attachRequest, 32),
 		detachCh:                            make(chan detachRequest, 32),
 		forkCh:                              make(chan forkSessionRequest, 4),
@@ -2261,21 +2285,14 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 		} else {
 			req.respCh <- false
 		}
+	case <-a.userStoppedTaskWakeCh:
+		a.drainPendingUserStoppedTasks()
+	case <-a.childSubSessionWakeCh:
+		a.drainPendingChildSubSessionUpdates()
 	case frame := <-a.liveFrameCh:
-		if bg := frame.GetBackgroundTaskUpdated(); bg != nil {
-			a.trackObservedTaskLiveness(bg)
-			becameActive, clearedBlocker := a.trackObservedTaskForForeground(bg)
-			if becameActive {
-				a.noteAsyncWaiterDispatched()
-			}
-			if becameActive || clearedBlocker {
-				a.evaluateForegroundPhaseLocked(frame.GetTimestampUnixMs(), true)
-			}
-			if clearedBlocker {
-				a.maybeTriggerPendingCutoverAfterWaiterCleared(nil)
-			}
+		if frame != nil {
+			a.fanoutLiveFrame(frame)
 		}
-		a.fanoutLiveFrame(frame)
 	case env := <-a.harnessEvents:
 		a.drainNativeToolChannel()
 		if env.segmentID == a.activeSegmentID && env.gen == a.harnessGen {

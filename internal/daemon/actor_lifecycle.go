@@ -835,7 +835,7 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 		if a.store == nil && a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
 			return false
 		}
-		if a.hasLiveExternalTasks() || a.hasRunningExternalSubagents() {
+		if a.hasLiveExternalTasks() || a.hasRunningSubagentWaitersLocked() {
 			return false
 		}
 		if req.idleTTL <= 0 {

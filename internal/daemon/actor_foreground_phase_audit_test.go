@@ -187,9 +187,11 @@ func TestBug0195AuditPriorTurnCrossTurnSubagentDoesNotHijackTurn2ForegroundPhase
 		TurnStatus:      corev1.TurnStatus_TURN_STATUS_COMPLETED,
 		TimestampUnixMs: nowMs + 10,
 	}
-	waitFgCondition(t, 1*time.Second, "turn-1 settled idle", func() bool {
+	waitFgCondition(t, 1*time.Second, "turn-1 settled waiting_async while cross-turn subagent runs", func() bool {
 		rt := actor.SnapshotRuntimeState()
-		return actor.ActiveTurnID() == "" && rt.GetForegroundPhase() == corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_IDLE
+		return actor.ActiveTurnID() == "" &&
+			rt.GetTurnStatus() == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
+			rt.GetForegroundPhase() == corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_WAITING_ASYNC
 	})
 
 	// 开启 Turn 2，上一轮残留的跨回合子代理上报心跳/进度，绝不可劫持 Turn 2 误入 WAITING_ASYNC
@@ -224,4 +226,124 @@ func TestBug0195AuditPriorTurnCrossTurnSubagentDoesNotHijackTurn2ForegroundPhase
 	if got := actor.SnapshotRuntimeState().GetForegroundPhase(); got != corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_ACTIVE {
 		t.Fatalf("P2-4 regression: prior-turn cross-turn subagent hijacked Turn 2 into %v", got)
 	}
+}
+
+// TestPostTurnRunningSubagentDefersCompletionNoticeAndKeepsWaitingAsyncUntilFinished 验证：
+// 当主对话停下（TurnSettled COMPLETED）但跨回合外部 SubAgent 或派生 SubSession 仍在运行时：
+// 1. ForegroundPhase 保持 WAITING_ASYNC（侧栏维持进行中、绝不误判为已完成绿色）；
+// 2. turn_settled 通知携带 WAITING_ASYNC（不触发绿色完成弹窗）；
+// 3. 最后一个 SubAgent / SubSession 结束后自动转为 IDLE，并补发权威完成通知 turn_settled(COMPLETED, IDLE)。
+func TestPostTurnRunningSubagentDefersCompletionNoticeAndKeepsWaitingAsyncUntilFinished(t *testing.T) {
+	ctx := context.Background()
+	nowMs := time.Now().UnixMilli()
+	rec := &contracts.SessionRecord{
+		SessionID:     "sess_post_turn_subagent_running",
+		Title:         "SubAgent Post-Turn Guard",
+		WorkspaceRoot: t.TempDir(),
+		EffectiveCWD:  t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+		ProviderID:    "claude-code",
+		ActiveTurnID:  "turn-1",
+		TurnStatus:    corev1.TurnStatus_TURN_STATUS_RUNNING,
+		CreatedUnixMs: nowMs,
+		UpdatedUnixMs: nowMs,
+	}
+	h := newMockHarnessSession(corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE, &corev1.HarnessCapabilities{
+		SupportsStreaming: true,
+	})
+	bus := NewNoticeBus("ep-post-turn-sub", time.Hour)
+	defer bus.Close()
+
+	var (
+		mu      sync.Mutex
+		notices []*corev1.SessionChangedNotice
+	)
+	bus.SetPublishHook(func(frame *corev1.NoticeFrame) {
+		if sc := frame.GetSessionChanged(); sc != nil && sc.GetSessionId() == rec.SessionID {
+			mu.Lock()
+			notices = append(notices, sc)
+			mu.Unlock()
+		}
+	})
+
+	actor := NewSessionActor(SessionActorConfig{
+		Session:     rec,
+		Harness:     h,
+		NoticeBus:   bus,
+		DaemonEpoch: "ep-post-turn-sub",
+	})
+	defer func() { _ = actor.Close(ctx) }()
+
+	// 1. 启动跨回合外部 SubAgent 与派生 SubSession，随后主对话完成 Turn 1
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventSubagentUpdated,
+		TurnID:          "turn-1",
+		SubagentID:      "claude-task:bg-worker-1",
+		SubagentTitle:   "Background Analyst",
+		SubagentState:   "running",
+		RecognitionTier: "acp_native",
+		TimestampUnixMs: nowMs,
+	}
+	actor.NotifyChildSubSessionState("sub-child-1", "Child Reviewer", true)
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventTextDelta,
+		TurnID:          "turn-1",
+		ItemID:          "a-1",
+		TextDelta:       "已派出后台子代理继续处理。",
+		TimestampUnixMs: nowMs + 5,
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventTurnSettled,
+		TurnID:          "turn-1",
+		TurnStatus:      corev1.TurnStatus_TURN_STATUS_COMPLETED,
+		TimestampUnixMs: nowMs + 10,
+	}
+
+	waitFgCondition(t, 1*time.Second, "post-turn WAITING_ASYNC while subagent & subsession run", func() bool {
+		rt := actor.SnapshotRuntimeState()
+		return actor.ActiveTurnID() == "" &&
+			rt.GetTurnStatus() == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
+			rt.GetForegroundPhase() == corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_WAITING_ASYNC
+	})
+
+	// 此时绝不可已经下发过 ForegroundPhase=IDLE 的完成通知
+	mu.Lock()
+	for _, n := range notices {
+		if n.GetAction() == "turn_settled" && n.GetForegroundPhase() == corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_IDLE {
+			mu.Unlock()
+			t.Fatalf("premature IDLE turn_settled emitted while subagent/subsession still running: %+v", n)
+		}
+	}
+	mu.Unlock()
+
+	// 2. 仅结束外部 SubAgent（派生 SubSession 仍在运行）：必须维持 WAITING_ASYNC
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventSubagentUpdated,
+		SubagentID:      "claude-task:bg-worker-1",
+		SubagentState:   "idle",
+		RecognitionTier: "acp_native",
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	time.Sleep(60 * time.Millisecond)
+	if got := actor.SnapshotRuntimeState().GetForegroundPhase(); got != corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_WAITING_ASYNC {
+		t.Fatalf("expected WAITING_ASYNC while child SubSession still active, got %v", got)
+	}
+
+	// 3. 最后一个派生 SubSession 也结束后，收敛至 IDLE 并补发权威完成通知 turn_settled(COMPLETED, IDLE)
+	actor.NotifyChildSubSessionState("sub-child-1", "Child Reviewer", false)
+	waitFgCondition(t, 1*time.Second, "settle to IDLE after all subagents finish", func() bool {
+		return actor.SnapshotRuntimeState().GetForegroundPhase() == corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_IDLE
+	})
+	waitFgCondition(t, 1*time.Second, "deferred IDLE completion notice emitted", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, n := range notices {
+			if n.GetAction() == "turn_settled" &&
+				n.GetTurnStatus() == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
+				n.GetForegroundPhase() == corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_IDLE {
+				return true
+			}
+		}
+		return false
+	})
 }

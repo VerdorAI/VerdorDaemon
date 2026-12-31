@@ -261,6 +261,7 @@ func (a *SessionActor) shutdownBgQueueInLoop() {
 	}
 	clear(a.liveObservedTaskIDs)
 	clear(a.observedTasks)
+	clear(a.terminalObservedTaskIDs)
 	if a.bgWorkerStarted && a.bgTaskCh != nil {
 		close(a.bgTaskCh)
 		a.bgTaskCh = nil
@@ -302,6 +303,7 @@ func (a *SessionActor) waitBgWorker(ctx context.Context) {
 func (a *SessionActor) scheduleReconcileHarnessClosed(reason string, pushFrame bool) {
 	clear(a.liveObservedTaskIDs)
 	clear(a.observedTasks)
+	clear(a.terminalObservedTaskIDs)
 	if a.bgSink == nil {
 		return
 	}
@@ -336,6 +338,18 @@ func (a *SessionActor) trackObservedTaskLiveness(task *corev1.BackgroundTaskSumm
 		a.liveObservedTaskIDs = make(map[string]struct{})
 	}
 	tid := strings.TrimSpace(task.GetTaskId())
+	if a.isUserStoppedTask(tid) && background.IsTaskStatusActive(task.GetStatus()) {
+		delete(a.liveObservedTaskIDs, tid)
+		return
+	}
+	if task.GetCategory() != corev1.TaskCategory_TASK_CATEGORY_SCHEDULE_OR_TIMER &&
+		background.IsTaskStatusActive(task.GetStatus()) {
+		if termTs, terminated := a.terminalObservedTaskIDs[tid]; terminated &&
+			(task.GetUpdatedUnixMs() <= 0 || task.GetUpdatedUnixMs() <= termTs) {
+			delete(a.liveObservedTaskIDs, tid)
+			return
+		}
+	}
 	isLiveExternal := false
 	switch task.GetCategory() {
 	case corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND:
@@ -343,7 +357,8 @@ func (a *SessionActor) trackObservedTaskLiveness(task *corev1.BackgroundTaskSumm
 	case corev1.TaskCategory_TASK_CATEGORY_SCHEDULE_OR_TIMER:
 		durable := task.GetScheduleMeta() != nil && task.GetScheduleMeta().GetDurable()
 		isLiveExternal = !durable && background.IsTaskStatusActive(task.GetStatus())
-	case corev1.TaskCategory_TASK_CATEGORY_ACP_HOSTED_TERMINAL:
+	case corev1.TaskCategory_TASK_CATEGORY_ACP_HOSTED_TERMINAL,
+		corev1.TaskCategory_TASK_CATEGORY_AGENT_PTY:
 		isLiveExternal = task.GetStatus() == corev1.TaskStatus_TASK_STATUS_RUNNING
 	}
 	if isLiveExternal {
@@ -615,6 +630,13 @@ func (a *SessionActor) NotifyUserStoppedBackgroundTask(ctx context.Context, ev c
 	tid := strings.TrimSpace(ev.Summary.GetTaskId())
 	tcid := strings.TrimSpace(ev.Summary.GetToolCallId())
 
+	calibrated := calibrateTaskCapabilitiesForSession(ev.Summary, false)
+	if calibrated == nil {
+		return
+	}
+	calibrated.SessionId = a.sessionID
+	calibrated.StatusReason = "stopped_by_user"
+
 	a.metaMu.Lock()
 	if tid != "" {
 		if a.userStoppedTaskIDs == nil {
@@ -628,36 +650,48 @@ func (a *SessionActor) NotifyUserStoppedBackgroundTask(ctx context.Context, ev c
 		}
 		a.userStoppedToolCalls[tcid] = struct{}{}
 	}
+	a.pendingUserStopped = append(a.pendingUserStopped, calibrated)
 	a.metaMu.Unlock()
 
-	calibrated := calibrateTaskCapabilitiesForSession(ev.Summary, false)
-	if calibrated == nil {
+	// 通过不可丢弃的合并唤醒信号交给 Actor 主循环串行收敛 observedTasks / liveObservedTaskIDs 并扇出帧，
+	// 即使 liveFrameCh 满溢也绝不丢失内部状态收敛与前景阶段重算。
+	if a.userStoppedTaskWakeCh != nil {
+		select {
+		case a.userStoppedTaskWakeCh <- struct{}{}:
+		default:
+		}
+	}
+	_ = ctx
+}
+
+// drainPendingUserStoppedTasks 仅在 SessionActor.loop() 内调用，可靠排空全部用户直停后台任务并扇出更新帧。
+func (a *SessionActor) drainPendingUserStoppedTasks() {
+	a.metaMu.Lock()
+	if len(a.pendingUserStopped) == 0 {
+		a.metaMu.Unlock()
 		return
 	}
-	calibrated.SessionId = a.sessionID
-	calibrated.StatusReason = "stopped_by_user"
-	nowMs := calibrated.GetUpdatedUnixMs()
-	if nowMs <= 0 {
-		nowMs = time.Now().UnixMilli()
-	}
-	frame := &corev1.SessionServerFrame{
-		SessionId:       a.sessionID,
-		Seq:             0,
-		TimestampUnixMs: nowMs,
-		Event: &corev1.SessionServerFrame_BackgroundTaskUpdated{
-			BackgroundTaskUpdated: calibrated,
-		},
-	}
-	var ctxDone <-chan struct{}
-	if ctx != nil {
-		ctxDone = ctx.Done()
-	}
-	select {
-	case a.liveFrameCh <- frame:
-	case <-a.stopCh:
-	case <-a.doneCh:
-	case <-ctxDone:
-	default:
+	batch := a.pendingUserStopped
+	a.pendingUserStopped = nil
+	a.metaMu.Unlock()
+
+	for _, task := range batch {
+		if task == nil {
+			continue
+		}
+		a.trackObservedTaskLiveness(task)
+		nowMs := task.GetUpdatedUnixMs()
+		if nowMs <= 0 {
+			nowMs = time.Now().UnixMilli()
+		}
+		a.fanoutLiveFrame(&corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			Seq:             0,
+			TimestampUnixMs: nowMs,
+			Event: &corev1.SessionServerFrame_BackgroundTaskUpdated{
+				BackgroundTaskUpdated: task,
+			},
+		})
 	}
 }
 

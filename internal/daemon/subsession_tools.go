@@ -1990,6 +1990,16 @@ func (p *DaemonCorePool) handleSubSessionStateChanged(
 	if p.store != nil {
 		_ = p.store.UpdateSessionSubSessionState(context.Background(), sessionID, newState)
 	}
+	p.mu.RLock()
+	parentActorForPhase := p.actors[parentSessionID]
+	p.mu.RUnlock()
+	if parentActorForPhase != nil {
+		parentActorForPhase.NotifyChildSubSessionState(
+			sessionID,
+			title,
+			newState == contracts.SubSessionStateRunning || newState == contracts.SubSessionStateWaitingApproval,
+		)
+	}
 	if p.noticeBus != nil {
 		var (
 			ctrlMode    corev1.SessionControlMode

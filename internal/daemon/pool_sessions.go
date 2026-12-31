@@ -907,6 +907,19 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		}
 	}
 
+	if parentID != "" {
+		p.mu.RLock()
+		parentActor := p.actors[parentID]
+		p.mu.RUnlock()
+		if parentActor != nil {
+			parentActor.NotifyChildSubSessionState(
+				sessionID,
+				title,
+				subState == contracts.SubSessionStateRunning || subState == contracts.SubSessionStateWaitingApproval,
+			)
+		}
+	}
+
 	if p.noticeBus != nil {
 		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 			SessionId:          sessionID,
@@ -1677,6 +1690,15 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 	isSubSession := parentID != "" || (rec != nil && (rec.ParentSessionID != "" || rec.SubSessionDepth > 0))
 	if isSubSession && projectID != "" {
 		p.cleanupOwnedSubSessionProjectIfOrphan(ctx, sessionID, parentID, projectID)
+	}
+
+	if parentID != "" {
+		p.mu.RLock()
+		parentActor := p.actors[parentID]
+		p.mu.RUnlock()
+		if parentActor != nil {
+			parentActor.NotifyChildSubSessionState(sessionID, title, false)
+		}
 	}
 
 	// 5. 向全局订阅者广播会话删除通知（子会话同步广播 SubSessionChangedNotice）。

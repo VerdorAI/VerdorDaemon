@@ -220,6 +220,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				return
 			}
 		}
+		if ev.SubagentID == "" {
+			a.noteMainForegroundActivity(mainActivityToolRunning, nowMs)
+		}
 		// 纯内存瞬时回调事件：直推 CallbackBus，严禁落盘 SQLite 或占用 WatchSession 序列号（BUG 0123）。
 		if a.callbackBus == nil || ev.ToolEditProgress == nil {
 			return
@@ -777,7 +780,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 		}
 		if ev.SubagentID == "" {
-			a.noteMainForegroundActivity(mainActivityToolCompleted, nowMs)
+			kind := mainActivityToolCompleted
+			if a.isAsyncWaitDispatchToolCompleted(ev.ToolCallID, effectiveCompletedToolName, ev.IsError) {
+				kind = mainActivityAsyncToolCompleted
+			}
+			a.noteMainForegroundActivity(kind, nowMs)
 		}
 		// 黄金安全边界：当所有在途工具调用落盘完成且无阻断型异步等待物时，准备发起下一次模型请求前，
 		// 优先执行权限模式切桶重启（天然携带最新挂载目录）；否则若有待同步的虚拟项目挂载变更，执行同桶无感重连并续跑。
@@ -1126,7 +1133,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.syncExternalSubagentsMirror()
 		prevForegroundBeforeSettle := a.foregroundPhase
 		a.resetTurnForegroundTracking(nowMs, false)
-		if restoredDecisionWait || clearedDecisionWaitOnAbnormalSettle || pendingArchiveCleared || clearedPromptSuggestionOnAbnormalSettle || a.foregroundPhase != prevForegroundBeforeSettle {
+		postSettleWaitingAsync := a.foregroundPhase == corev1.SessionForegroundPhase_SESSION_FOREGROUND_PHASE_WAITING_ASYNC
+		if restoredDecisionWait || clearedDecisionWaitOnAbnormalSettle || pendingArchiveCleared || clearedPromptSuggestionOnAbnormalSettle || a.foregroundPhase != prevForegroundBeforeSettle || postSettleWaitingAsync {
 			a.publishRuntimeStateChanged()
 		} else {
 			a.buildRuntimeStateLocked()
@@ -1135,15 +1143,24 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			a.emitTurnEndArchiveNoticeLocked(ctx, turnID, turnEndArchiveAbortLvl, turnEndArchiveAbortCod, nil)
 		}
 
-		if a.noticeBus != nil {
-			var previewSummary string
-			var errorSummary string
-			switch finalStatus {
-			case corev1.TurnStatus_TURN_STATUS_COMPLETED:
-				previewSummary = buildTurnNotificationPreview(assistantMsg, turnNotificationSummaryMaxRunes)
-			case corev1.TurnStatus_TURN_STATUS_FAILED:
-				errorSummary = sanitizeTurnNotificationError(ev.ErrorMessage, turnNotificationSummaryMaxRunes)
+		var previewSummary string
+		var errorSummary string
+		switch finalStatus {
+		case corev1.TurnStatus_TURN_STATUS_COMPLETED:
+			previewSummary = buildTurnNotificationPreview(assistantMsg, turnNotificationSummaryMaxRunes)
+		case corev1.TurnStatus_TURN_STATUS_FAILED:
+			errorSummary = sanitizeTurnNotificationError(ev.ErrorMessage, turnNotificationSummaryMaxRunes)
+		}
+		if finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && !waitingDecision && postSettleWaitingAsync {
+			a.deferredCompletionNotice = &deferredCompletionNoticeState{
+				previewSummary: previewSummary,
+				editDiff:       settledEditDiff,
 			}
+		} else {
+			a.deferredCompletionNotice = nil
+		}
+
+		if a.noticeBus != nil {
 			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 				SessionId:          a.sessionID,
 				Action:             "turn_settled",
@@ -1428,6 +1445,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		preCompactSeq := a.session.LatestSeq
 		_, _ = a.persistAndFanout(ctx, "compaction_updated", frame, nil, nil)
+		if ev.SubagentID == "" {
+			a.noteMainForegroundActivity(mainActivityOther, nowMs)
+		}
 		if strings.EqualFold(strings.TrimSpace(ev.CompactionStatus), "completed") {
 			a.onContextCompacted(ctx, summary, ev.ContextWindow, nowMs, turnID, true, false, preCompactSeq)
 		}
@@ -1651,6 +1671,9 @@ func (a *SessionActor) handlePlanUpdatedEvent(ctx context.Context, ev contracts.
 	}
 	a.syncActivePlansMirror()
 	a.recordAndFanout(frame)
+	if planProto.GetSubagentId() == "" && !ev.Plan.Removed {
+		a.noteMainForegroundActivity(mainActivityOther, planProto.GetUpdatedUnixMs())
+	}
 }
 
 func contractPlanToProto(src *contracts.PlanSnapshot, fallbackSubagentID, fallbackTurnID string, fallbackNowMs int64) *corev1.SessionPlanSnapshot {

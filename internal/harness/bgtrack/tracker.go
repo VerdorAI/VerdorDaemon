@@ -178,10 +178,19 @@ func IsSubagentTaskType(taskType string) bool {
 // 导出核心状态机 Tracker
 // ==============================
 
+type trackerDispatchItem struct {
+	summary        *corev1.BackgroundTaskSummary
+	logTaskID      string
+	logChunk       []byte
+	eventTaskID    string
+	timelineEvent  *corev1.TaskTimelineEvent
+	timelineEvents []*corev1.TaskTimelineEvent
+}
+
 // Tracker 维护单个执行引擎会话内外部异步后台命令与定时调度任务的并发安全归约状态机（design/0081）。
 //
 // 空闲态不驻留任何后台 goroutine，仅在存在待晋升同步命令时按需通过 [Clock.AfterFunc] 挂接单次定时器；
-// 所有外部回调均严格在释放内部互斥锁后调用，避免调用方重入引发死锁。
+// 所有外部回调均在锁内按提交顺序入队、在锁外由单排空者保序投递，既杜绝锁内回调死锁，又彻底消除跨协程乱序倒挂。
 type Tracker struct {
 	sessionID               string
 	workspaceRoot           string
@@ -196,14 +205,16 @@ type Tracker struct {
 	onLogChunk              func(taskID string, chunk []byte)
 	onTimelineEvent         func(taskID string, ev *corev1.TaskTimelineEvent)
 
-	mu          sync.Mutex           // 保护下方全部状态表与运行期字段
-	closed      bool                 // 标记 Tracker 是否已调用 Close
-	nextAutoSeq uint64               // 缺省键自增序号
-	slots       map[string]*taskSlot // taskID -> 任务槽位
-	keyIndex    map[string]*taskSlot // 任意别名（taskID/key/toolCallID/externalTaskID）-> 任务槽位
-	closeHooks  []func()             // Close 时在锁外按逆序触发的联动清理钩子
-	pollStopCh  chan struct{}        // 非 nil 表示外部日志实时轮询协程正在运行
-	pollDoneCh  chan struct{}        // 轮询协程退出后关闭，供 Close 确定性回收
+	mu                sync.Mutex            // 保护下方全部状态表、保序投递队列与运行期字段
+	closed            bool                  // 标记 Tracker 是否已调用 Close
+	nextAutoSeq       uint64                // 缺省键自增序号
+	slots             map[string]*taskSlot  // taskID -> 任务槽位
+	keyIndex          map[string]*taskSlot  // 任意别名（taskID/key/toolCallID/externalTaskID）-> 任务槽位
+	closeHooks        []func()              // Close 时在锁外按逆序触发的联动清理钩子
+	pollStopCh        chan struct{}         // 非 nil 表示外部日志实时轮询协程正在运行
+	pollDoneCh        chan struct{}         // 轮询协程退出后关闭，供 Close 确定性回收
+	pendingDispatches []trackerDispatchItem // 与 mu 状态提交严格一致的 FIFO 外部回调队列
+	dispatching       bool                  // 标记当前是否已有调用协程正在锁外串行排空 pendingDispatches
 }
 
 // NewTracker 按 opts 创建并发安全的 [Tracker] 实例。
@@ -307,8 +318,9 @@ func (t *Tracker) StartPendingCommand(req CommandStartSpec) string {
 					emitSummary = cloneSummary(existing.summary)
 				}
 			}
+			t.enqueueDispatchLocked(emitSummary, "", nil, "", nil, nil)
 			t.mu.Unlock()
-			t.dispatch(emitSummary, "", nil, "", nil)
+			t.drainDispatches()
 			return taskID
 		}
 
@@ -337,9 +349,9 @@ func (t *Tracker) StartPendingCommand(req CommandStartSpec) string {
 		} else if len(req.InitialOutput) > 0 {
 			appendPrePromoteBufferLocked(existing, req.InitialOutput, t.prePromoteBufferBytes)
 		}
+		t.enqueueDispatchLocked(emitSummary, emitLogID, emitLog, emitLogID, nil, emitEvents)
 		t.mu.Unlock()
-		t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
-		t.dispatchEvents(emitLogID, emitEvents)
+		t.drainDispatches()
 		return taskID
 	}
 
@@ -407,9 +419,9 @@ func (t *Tracker) StartPendingCommand(req CommandStartSpec) string {
 		slot.promoteTimer = timerRef
 	}
 
+	t.enqueueDispatchLocked(emitSummary, emitLogID, emitLog, emitLogID, nil, emitEvents)
 	t.mu.Unlock()
-	t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
-	t.dispatchEvents(emitLogID, emitEvents)
+	t.drainDispatches()
 	return taskID
 }
 
@@ -469,8 +481,9 @@ func (t *Tracker) UpsertImmediate(spec ImmediateTaskSpec) string {
 			if changed && existing.promoted {
 				emitSummary = cloneSummary(existing.summary)
 			}
+			t.enqueueDispatchLocked(emitSummary, "", nil, "", nil, nil)
 			t.mu.Unlock()
-			t.dispatch(emitSummary, "", nil, "", nil)
+			t.drainDispatches()
 			return taskID
 		}
 
@@ -485,9 +498,9 @@ func (t *Tracker) UpsertImmediate(spec ImmediateTaskSpec) string {
 			}
 			emitSummary = cloneSummary(existing.summary)
 		}
+		t.enqueueDispatchLocked(emitSummary, emitLogID, emitLog, emitLogID, nil, emitEvents)
 		t.mu.Unlock()
-		t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
-		t.dispatchEvents(emitLogID, emitEvents)
+		t.drainDispatches()
 		return taskID
 	}
 
@@ -564,8 +577,9 @@ func (t *Tracker) UpsertImmediate(spec ImmediateTaskSpec) string {
 	t.indexAliasLocked(slot, toolCallID)
 
 	emitSummary = cloneSummary(summary)
+	t.enqueueDispatchLocked(emitSummary, "", nil, "", nil, nil)
 	t.mu.Unlock()
-	t.dispatch(emitSummary, "", nil, "", nil)
+	t.drainDispatches()
 	return taskID
 }
 
@@ -627,9 +641,10 @@ func (t *Tracker) appendOutput(key string, chunk []byte, recordSnapshot bool) {
 	}
 	emitLogID = slot.taskID
 	emitLog = out
+	t.enqueueDispatchLocked(emitSummary, emitLogID, emitLog, "", nil, nil)
 	t.mu.Unlock()
 
-	t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
+	t.drainDispatches()
 }
 
 // AppendDeduplicatedLogSnapshot 对周期快照类工具返回的完整或近期日志窗口执行后缀-前缀重叠去重，
@@ -717,9 +732,10 @@ func (t *Tracker) AppendTimelineEvent(key string, ev *corev1.TaskTimelineEvent) 
 		return
 	}
 	taskID := slot.taskID
+	t.enqueueDispatchLocked(nil, "", nil, taskID, cloned, nil)
 	t.mu.Unlock()
 
-	t.dispatch(nil, "", nil, taskID, cloned)
+	t.drainDispatches()
 }
 
 // FinishCommand 将 key 对应任务收敛为终态。
@@ -808,9 +824,10 @@ func (t *Tracker) FinishCommand(key string, status corev1.TaskStatus, exitCode *
 	if !keepIfPromoted {
 		t.deleteSlotLocked(slot)
 	}
+	t.enqueueDispatchLocked(emitSummary, "", nil, "", nil, nil)
 	t.mu.Unlock()
 
-	t.dispatch(emitSummary, "", nil, "", nil)
+	t.drainDispatches()
 }
 
 // PromoteNow 显式立即晋升 key 对应的待晋升槽位，并刷出其已暂存的首段日志。
@@ -835,10 +852,10 @@ func (t *Tracker) PromoteNow(key string) bool {
 		return false
 	}
 	emitSummary, emitLogID, emitLog, emitEvents := t.promoteSlotLocked(slot, nil)
+	t.enqueueDispatchLocked(emitSummary, emitLogID, emitLog, emitLogID, nil, emitEvents)
 	t.mu.Unlock()
 
-	t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
-	t.dispatchEvents(emitLogID, emitEvents)
+	t.drainDispatches()
 	return true
 }
 
@@ -968,12 +985,12 @@ func (t *Tracker) BindExternalID(existingKey, externalID string) bool {
 		t.indexAliasLocked(keeper, srcKey)
 		t.indexAliasLocked(keeper, extID)
 		delete(t.slots, dropped.taskID)
-		t.mu.Unlock()
 		if supersededSummary != nil {
-			t.dispatch(supersededSummary, "", nil, "", nil)
+			t.enqueueDispatchLocked(supersededSummary, "", nil, "", nil, nil)
 		}
-		t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
-		t.dispatchEvents(emitEventID, emitEvents)
+		t.enqueueDispatchLocked(emitSummary, emitLogID, emitLog, emitEventID, nil, emitEvents)
+		t.mu.Unlock()
+		t.drainDispatches()
 		return true
 	}
 
@@ -991,9 +1008,10 @@ func (t *Tracker) BindExternalID(existingKey, externalID string) bool {
 			emitSummary = cloneSummary(srcSlot.summary)
 		}
 	}
+	t.enqueueDispatchLocked(emitSummary, "", nil, "", nil, nil)
 	t.mu.Unlock()
 
-	t.dispatch(emitSummary, "", nil, "", nil)
+	t.drainDispatches()
 	return true
 }
 
@@ -1120,9 +1138,10 @@ func (t *Tracker) TailExternalLogFile(key, filePath string) (int, error) {
 		}
 		totalAppended += len(effectiveData)
 		continueNow = int64(len(data)) == step && remaining > 0
+		t.enqueueDispatchLocked(emitSummary, emitLogID, emitLog, "", nil, nil)
 		t.mu.Unlock()
 
-		t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
+		t.drainDispatches()
 		if !continueNow {
 			break
 		}
@@ -1235,10 +1254,11 @@ func (t *Tracker) MarkACPManaged(toolCallID, terminalTaskID string) {
 		clear(existing.watchedLogFiles)
 		t.indexAliasLocked(existing, tcID)
 		t.indexAliasLocked(existing, termID)
-		t.mu.Unlock()
 		if supersededSummary != nil {
-			t.dispatch(supersededSummary, "", nil, "", nil)
+			t.enqueueDispatchLocked(supersededSummary, "", nil, "", nil, nil)
 		}
+		t.mu.Unlock()
+		t.drainDispatches()
 		return
 	}
 
@@ -1347,11 +1367,12 @@ func (t *Tracker) ReconcileMissingByCategory(category corev1.TaskCategory, activ
 		slot.summary.Capabilities = buildExternalCapabilities(slot.summary.Category, targetStatus, slot.summary.SourceEngine, slot.summary.ExternalTaskId)
 		updates = append(updates, cloneSummary(slot.summary))
 	}
+	for _, snap := range updates {
+		t.enqueueDispatchLocked(snap, "", nil, "", nil, nil)
+	}
 	t.mu.Unlock()
 
-	for _, snap := range updates {
-		t.dispatch(snap, "", nil, "", nil)
-	}
+	t.drainDispatches()
 	return len(updates)
 }
 
@@ -1656,10 +1677,10 @@ func (t *Tracker) onPromoteTimerFired(slot *taskSlot, timerRef Timer) {
 	}
 	slot.promoteTimer = nil
 	emitSummary, emitLogID, emitLog, emitEvents = t.promoteSlotLocked(slot, nil)
+	t.enqueueDispatchLocked(emitSummary, emitLogID, emitLog, emitLogID, nil, emitEvents)
 	t.mu.Unlock()
 
-	t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
-	t.dispatchEvents(emitLogID, emitEvents)
+	t.drainDispatches()
 }
 
 func (t *Tracker) promoteSlotLocked(slot *taskSlot, extraChunk []byte) (*corev1.BackgroundTaskSummary, string, []byte, []*corev1.TaskTimelineEvent) {
@@ -1698,6 +1719,64 @@ func (t *Tracker) promoteSlotLocked(slot *taskSlot, extraChunk []byte) (*corev1.
 		slot.preEvents = nil
 	}
 	return cloneSummary(slot.summary), slot.taskID, buffered, bufferedEvents
+}
+
+func (t *Tracker) enqueueDispatchLocked(
+	summary *corev1.BackgroundTaskSummary,
+	logTaskID string,
+	logChunk []byte,
+	eventTaskID string,
+	timelineEvent *corev1.TaskTimelineEvent,
+	timelineEvents []*corev1.TaskTimelineEvent,
+) {
+	if t.closed {
+		return
+	}
+	if summary == nil && (logTaskID == "" || len(logChunk) == 0) &&
+		(eventTaskID == "" || (timelineEvent == nil && len(timelineEvents) == 0)) {
+		return
+	}
+	t.pendingDispatches = append(t.pendingDispatches, trackerDispatchItem{
+		summary:        summary,
+		logTaskID:      logTaskID,
+		logChunk:       logChunk,
+		eventTaskID:    eventTaskID,
+		timelineEvent:  timelineEvent,
+		timelineEvents: timelineEvents,
+	})
+}
+
+func (t *Tracker) drainDispatches() {
+	t.mu.Lock()
+	if t.dispatching {
+		t.mu.Unlock()
+		return
+	}
+	t.dispatching = true
+	locked := true
+	defer func() {
+		if !locked {
+			t.mu.Lock()
+		}
+		t.dispatching = false
+		t.mu.Unlock()
+	}()
+	for len(t.pendingDispatches) > 0 {
+		item := t.pendingDispatches[0]
+		t.pendingDispatches[0] = trackerDispatchItem{}
+		t.pendingDispatches = t.pendingDispatches[1:]
+		if len(t.pendingDispatches) == 0 {
+			t.pendingDispatches = nil
+		}
+		t.mu.Unlock()
+		locked = false
+
+		t.dispatch(item.summary, item.logTaskID, item.logChunk, item.eventTaskID, item.timelineEvent)
+		t.dispatchEvents(item.eventTaskID, item.timelineEvents)
+
+		t.mu.Lock()
+		locked = true
+	}
 }
 
 func (t *Tracker) dispatch(
