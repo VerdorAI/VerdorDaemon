@@ -430,7 +430,189 @@ func (s *TaskLogStore) ReadRange(
 	return chunk, startOffset, endOffset, earliestAvail, hasMoreBefore, err
 }
 
-// DeleteLog 安全删除单条任务的滚存日志文件（不存在时视为幂等成功）。
+// TranscriptRelPath 将任务原始日志相对路径（.log）确定性映射为配对洁净文本相对路径（.txt）。
+func TranscriptRelPath(logRelPath string) (string, error) {
+	cleanRel, err := validateLogRelPath(logRelPath)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasSuffix(cleanRel, ".txt") {
+		return cleanRel, nil
+	}
+	if strings.HasSuffix(cleanRel, ".log") {
+		return strings.TrimSuffix(cleanRel, ".log") + ".txt", nil
+	}
+	return cleanRel + ".txt", nil
+}
+
+// AppendTranscript 将流式增量清洗器产出的纯 UTF-8 文本片段追加写入配对 .txt 溯源文件。
+//
+// 文件受 0700/0600 权限与 os.OpenRoot 禁软链保护，并严格计入单会话与全节点磁盘配额；
+// 当文件大小达到 maxBytes 硬上限（<=0 使用 DefaultMaxTaskLogBytes）时保留头部并停止继续增长，
+// 避免 10 MiB 进度条或巨型日志触发头部丢失。
+func (s *TaskLogStore) AppendTranscript(transcriptRelPath string, data []byte, maxBytes uint64) (diskSize uint64, capped bool, err error) {
+	if s == nil {
+		return 0, false, fmt.Errorf("%w: task log store is nil", contracts.ErrInvalidArgument)
+	}
+	cleanRel, err := validateLogRelPath(transcriptRelPath)
+	if err != nil {
+		return 0, false, err
+	}
+	if maxBytes == 0 {
+		maxBytes = s.maxTaskBytes
+	}
+
+	s.mu.Lock()
+	var evicted []evictedLogItem
+	err = s.withRoot(func(root *os.Root) error {
+		if err := ensureRelParentDirs(root, path.Dir(cleanRel)); err != nil {
+			return err
+		}
+		if err := rejectSymlinkTarget(root, cleanRel); err != nil {
+			return err
+		}
+		f, err := root.OpenFile(cleanRel, os.O_CREATE|os.O_RDWR|os.O_APPEND, logFilePerm)
+		if err != nil {
+			return fmt.Errorf("open task transcript %q: %w", cleanRel, err)
+		}
+		info, stErr := f.Stat()
+		if stErr != nil {
+			_ = f.Close()
+			return fmt.Errorf("stat task transcript %q: %w", cleanRel, stErr)
+		}
+		if !info.Mode().IsRegular() {
+			_ = f.Close()
+			return fmt.Errorf("%w: task transcript %q is not a regular file", contracts.ErrConfigInvalid, cleanRel)
+		}
+		_ = f.Chmod(logFilePerm)
+
+		curSize := uint64(info.Size())
+		if len(data) == 0 {
+			diskSize = curSize
+			capped = curSize >= maxBytes
+			_ = f.Close()
+			s.recordFileSizeLocked(cleanRel, int64(diskSize))
+			return nil
+		}
+
+		writeChunk := data
+		if curSize >= maxBytes {
+			capped = true
+			writeChunk = nil
+		} else if curSize+uint64(len(writeChunk)) > maxBytes {
+			avail := int(maxBytes - curSize)
+			writeChunk = trimToValidUTF8Prefix(writeChunk, avail)
+			capped = true
+		}
+
+		if len(writeChunk) > 0 {
+			if _, wErr := f.Write(writeChunk); wErr != nil {
+				_ = f.Close()
+				return fmt.Errorf("append task transcript %q: %w", cleanRel, wErr)
+			}
+			curSize += uint64(len(writeChunk))
+		}
+		_ = f.Close()
+
+		diskSize = curSize
+		s.recordFileSizeLocked(cleanRel, int64(diskSize))
+		evicted = s.enforceQuotasLocked(root, extractTaskIDFromRelPath(cleanRel))
+		return nil
+	})
+	s.mu.Unlock()
+
+	s.notifyEvicted(evicted)
+	return diskSize, capped, err
+}
+
+// ReadTranscriptFile 在 0700/0600 与禁软链保护下读取指定配对 .txt 溯源文件的完整字节。
+func (s *TaskLogStore) ReadTranscriptFile(transcriptRelPath string) ([]byte, error) {
+	if s == nil {
+		return nil, fmt.Errorf("%w: task log store is nil", contracts.ErrInvalidArgument)
+	}
+	cleanRel, err := validateLogRelPath(transcriptRelPath)
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	s.mu.Lock()
+	err = s.withRoot(func(root *os.Root) error {
+		if lErr := rejectSymlinkParentsAndTarget(root, cleanRel); lErr != nil {
+			return lErr
+		}
+		f, oErr := root.Open(cleanRel)
+		if oErr != nil {
+			return oErr
+		}
+		defer func() { _ = f.Close() }()
+		info, stErr := f.Stat()
+		if stErr != nil {
+			return fmt.Errorf("stat task transcript %q: %w", cleanRel, stErr)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: task transcript %q is not a regular file", contracts.ErrConfigInvalid, cleanRel)
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(f, int64(s.maxTaskBytes)+1))
+		if rErr != nil {
+			return fmt.Errorf("read task transcript %q: %w", cleanRel, rErr)
+		}
+		out = raw
+		return nil
+	})
+	s.mu.Unlock()
+	return out, err
+}
+
+// ReadRawLogFile 在禁软链保护下读取指定原始 .log 文件（供缺失 .txt 时的存量即时清洗回退）。
+func (s *TaskLogStore) ReadRawLogFile(logRelPath string) ([]byte, error) {
+	return s.ReadTranscriptFile(logRelPath)
+}
+
+// TranscriptExists 检查配对 .txt 溯源文件是否存在于磁盘并返回其字节数。
+func (s *TaskLogStore) TranscriptExists(transcriptRelPath string) (bool, int64, error) {
+	if s == nil {
+		return false, 0, fmt.Errorf("%w: task log store is nil", contracts.ErrInvalidArgument)
+	}
+	cleanRel, err := validateLogRelPath(transcriptRelPath)
+	if err != nil {
+		return false, 0, err
+	}
+	var (
+		exists bool
+		size   int64
+	)
+	s.mu.Lock()
+	err = s.withRoot(func(root *os.Root) error {
+		if lErr := rejectSymlinkParentsAndTarget(root, cleanRel); lErr != nil {
+			if errors.Is(lErr, os.ErrNotExist) {
+				return nil
+			}
+			return lErr
+		}
+		info, stErr := root.Lstat(cleanRel)
+		if stErr != nil {
+			if errors.Is(stErr, os.ErrNotExist) {
+				return nil
+			}
+			return stErr
+		}
+		exists = true
+		size = info.Size()
+		return nil
+	})
+	s.mu.Unlock()
+	return exists, size, err
+}
+
+// BaseDir 返回日志库受控根目录绝对路径（供单命令 PTY 超长临时脚本复用私有 tmp 子目录）。
+func (s *TaskLogStore) BaseDir() string {
+	if s == nil {
+		return ""
+	}
+	return s.baseDir
+}
+
+// DeleteLog 安全删除单条任务的滚存日志文件及配对 .txt 溯源文件（不存在时视为幂等成功）。
 func (s *TaskLogStore) DeleteLog(relPath string) error {
 	if s == nil || strings.TrimSpace(relPath) == "" {
 		return nil
@@ -439,31 +621,36 @@ func (s *TaskLogStore) DeleteLog(relPath string) error {
 	if err != nil {
 		return err
 	}
+	targets := pairedTaskFilePaths(cleanRel)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	err = s.withRoot(func(root *os.Root) error {
-		info, lErr := root.Lstat(cleanRel)
-		if errors.Is(lErr, os.ErrNotExist) {
-			return nil
-		}
-		if lErr != nil {
-			return lErr
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: refuse to follow symlink log %q", contracts.ErrConfigInvalid, cleanRel)
-		}
-		if rErr := root.Remove(cleanRel); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
-			return rErr
+		for _, target := range targets {
+			info, lErr := root.Lstat(target)
+			if errors.Is(lErr, os.ErrNotExist) {
+				continue
+			}
+			if lErr != nil {
+				return lErr
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: refuse to follow symlink log %q", contracts.ErrConfigInvalid, target)
+			}
+			if rErr := root.Remove(target); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+				return rErr
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	s.removeFileSizeLocked(cleanRel)
-	delete(s.taskState, cleanRel)
+	for _, target := range targets {
+		s.removeFileSizeLocked(target)
+		delete(s.taskState, target)
+	}
 	return nil
 }
 
@@ -729,11 +916,13 @@ var (
 	}
 
 	// 检测末行尾部正在进行的敏感表达式（如 VERDOR_MCP_TOKEN=xxx / Authorization: Bearer xxx / sk-xxx）。
+	// 依据 design/0104 P0-06：键值对与认证头的值段必须至少包含 1 个非空白字符（'+' 而非 '*'），
+	// 严禁把无换行的交互提示符（如 "Password: "、"Secret: "）挂起导致交互式 PTY 白屏死锁。
 	reTrailingActiveSecret = regexp.MustCompile(
-		`(?i)(?:\b(?:Authorization|Proxy-Authorization|x-api-key|x-verdor-token|(?:Set-)?Cookie)\s*:\s*[^\r\n]*|` +
-			`\b(?:Bearer|Basic)\s+[^\s"',;)\]}]*|` +
-			`\b(?:access_token|refresh_token|id_token|api_key|apikey|client_secret|session_token|oauth_token|verdor_mcp_token|mcp_token|password|passwd|secret|webhook_secret|pairing_code|pairingCode|auth_code|authCode|code_verifier|codeVerifier|ticket|private_key|x-verdor-token)"?\s*[:=]\s*"?[^\s"',;&}\]]*|` +
-			`[?&](?:token|access_token|api_key|apikey|key|auth|secret)=[^&\s"'<>#)\]}]*|` +
+		`(?i)(?:\b(?:Authorization|Proxy-Authorization|x-api-key|x-verdor-token|(?:Set-)?Cookie)\s*:\s*[^\s\r\n][^\r\n]*|` +
+			`\b(?:Bearer|Basic)\s+[^\s"',;)\]}]+|` +
+			`\b(?:access_token|refresh_token|id_token|api_key|apikey|client_secret|session_token|oauth_token|verdor_mcp_token|mcp_token|password|passwd|secret|webhook_secret|pairing_code|pairingCode|auth_code|authCode|code_verifier|codeVerifier|ticket|private_key|x-verdor-token)"?\s*[:=]\s*"?[^\s"',;&}\]]+|` +
+			`[?&](?:token|access_token|api_key|apikey|key|auth|secret)=[^&\s"'<>#)\]}]+|` +
 			`\b(?:vhub[a-z]?_|sk-|gh[opusr]_|github_pat_|ya29\.|AIza|AKIA|eyJ)[A-Za-z0-9._-]*)$`,
 	)
 )
@@ -1031,7 +1220,7 @@ func (s *TaskLogStore) scanExistingSizes() error {
 			if err != nil {
 				return nil
 			}
-			if d.IsDir() || d.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(p, ".log") {
+			if d.IsDir() || d.Type()&os.ModeSymlink != 0 || (!strings.HasSuffix(p, ".log") && !strings.HasSuffix(p, ".txt")) {
 				return nil
 			}
 			info, infoErr := d.Info()
@@ -1054,7 +1243,47 @@ func extractSessionBucketFromRelPath(relPath string) string {
 
 func extractTaskIDFromRelPath(relPath string) string {
 	base := path.Base(relPath)
-	return strings.TrimSuffix(base, ".log")
+	base = strings.TrimSuffix(base, ".log")
+	base = strings.TrimSuffix(base, ".txt")
+	return base
+}
+
+func taskStemFromRelPath(relPath string) string {
+	if strings.HasSuffix(relPath, ".log") {
+		return strings.TrimSuffix(relPath, ".log")
+	}
+	if strings.HasSuffix(relPath, ".txt") {
+		return strings.TrimSuffix(relPath, ".txt")
+	}
+	return relPath
+}
+
+func pairedTaskFilePaths(cleanRel string) []string {
+	switch {
+	case strings.HasSuffix(cleanRel, ".log"):
+		return []string{cleanRel, strings.TrimSuffix(cleanRel, ".log") + ".txt"}
+	case strings.HasSuffix(cleanRel, ".txt"):
+		return []string{cleanRel, strings.TrimSuffix(cleanRel, ".txt") + ".log"}
+	default:
+		return []string{cleanRel}
+	}
+}
+
+func trimToValidUTF8Prefix(b []byte, maxBytes int) []byte {
+	if maxBytes <= 0 || len(b) == 0 {
+		return nil
+	}
+	if len(b) <= maxBytes {
+		return b
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(b[cut]) {
+		cut--
+	}
+	if cut == 0 {
+		return nil
+	}
+	return b[:cut]
 }
 
 func (s *TaskLogStore) recordFileSizeLocked(relPath string, newSize int64) {
@@ -1111,7 +1340,9 @@ func (s *TaskLogStore) notifyEvicted(items []evictedLogItem) {
 }
 
 type lruCandidate struct {
-	relPath string
+	stem    string
+	relPath string   // 主通知路径（优先 .log）
+	paths   []string // 同一 task_id 成对归属的磁盘文件（.log 与 .txt）
 	taskID  string
 	session string
 	size    int64
@@ -1134,7 +1365,7 @@ func (s *TaskLogStore) enforceQuotasLocked(root *os.Root, excludeTaskID string) 
 		return nil
 	}
 
-	candidates := make([]lruCandidate, 0, len(s.fileSizes))
+	grouped := make(map[string]*lruCandidate, len(s.fileSizes))
 	for relPath, sz := range s.fileSizes {
 		tid := extractTaskIDFromRelPath(relPath)
 		if tid == excludeTaskID || s.isTaskActiveSafe(tid) {
@@ -1144,25 +1375,57 @@ func (s *TaskLogStore) enforceQuotasLocked(root *os.Root, excludeTaskID string) 
 		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			continue
 		}
-		candidates = append(candidates, lruCandidate{
-			relPath: relPath,
-			taskID:  tid,
-			session: extractSessionBucketFromRelPath(relPath),
-			size:    sz,
-			modTime: info.ModTime(),
-		})
+		stem := taskStemFromRelPath(relPath)
+		cand := grouped[stem]
+		if cand == nil {
+			cand = &lruCandidate{
+				stem:    stem,
+				relPath: relPath,
+				taskID:  tid,
+				session: extractSessionBucketFromRelPath(relPath),
+				modTime: info.ModTime(),
+			}
+			grouped[stem] = cand
+		}
+		if strings.HasSuffix(relPath, ".log") {
+			cand.relPath = relPath
+		}
+		cand.paths = append(cand.paths, relPath)
+		cand.size += sz
+		if info.ModTime().After(cand.modTime) {
+			cand.modTime = info.ModTime()
+		}
+	}
+
+	candidates := make([]*lruCandidate, 0, len(grouped))
+	for _, cand := range grouped {
+		sort.Strings(cand.paths)
+		candidates = append(candidates, cand)
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if !candidates[i].modTime.Equal(candidates[j].modTime) {
 			return candidates[i].modTime.Before(candidates[j].modTime)
 		}
-		return candidates[i].relPath < candidates[j].relPath
+		return candidates[i].stem < candidates[j].stem
 	})
 
 	var evicted []evictedLogItem
 	evictedSet := make(map[string]bool)
 
-	// 1. 先按 LRU 淘汰超配额会话下的最早终态日志。
+	removePair := func(c *lruCandidate) bool {
+		removedAny := false
+		for _, p := range c.paths {
+			if err := root.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			s.removeFileSizeLocked(p)
+			delete(s.taskState, p)
+			removedAny = true
+		}
+		return removedAny
+	}
+
+	// 1. 先按 LRU 成对淘汰超配额会话下的最早终态任务（.log + .txt）。
 	for _, c := range candidates {
 		if c.session == "" || !overSessions[c.session] {
 			continue
@@ -1170,29 +1433,25 @@ func (s *TaskLogStore) enforceQuotasLocked(root *os.Root, excludeTaskID string) 
 		if s.sessionBytes[c.session] <= int64(s.sessionQuotaBytes) {
 			continue
 		}
-		if err := root.Remove(c.relPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if !removePair(c) {
 			continue
 		}
-		s.removeFileSizeLocked(c.relPath)
-		delete(s.taskState, c.relPath)
-		evictedSet[c.relPath] = true
+		evictedSet[c.stem] = true
 		evicted = append(evicted, evictedLogItem{taskID: c.taskID, relPath: c.relPath})
 	}
 
-	// 2. 若全节点配额仍超限，继续按全局 LRU 淘汰最早终态日志。
+	// 2. 若全节点配额仍超限，继续按全局 LRU 成对淘汰最早终态任务（.log + .txt）。
 	for _, c := range candidates {
 		if s.globalBytes <= int64(s.globalQuotaBytes) {
 			break
 		}
-		if evictedSet[c.relPath] {
+		if evictedSet[c.stem] {
 			continue
 		}
-		if err := root.Remove(c.relPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if !removePair(c) {
 			continue
 		}
-		s.removeFileSizeLocked(c.relPath)
-		delete(s.taskState, c.relPath)
-		evictedSet[c.relPath] = true
+		evictedSet[c.stem] = true
 		evicted = append(evicted, evictedLogItem{taskID: c.taskID, relPath: c.relPath})
 	}
 	return evicted

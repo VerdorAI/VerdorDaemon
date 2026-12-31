@@ -21,8 +21,10 @@ type DeliveryRecord struct {
 	Mentions        []string                 // 本条消息携带的 @mention 引用路径列表
 	ModelProvider   string                   // 可选覆盖的模型供应商标识
 	ModelID         string                   // 可选覆盖的模型 ID
-	Attachments     []*corev1.TurnAttachment // 本条排队消息携带的富附件列表
-	IsDecisionReply bool                     // 标识该消息是否为对交互决策/提问的快速回复
+	Attachments        []*corev1.TurnAttachment // 本条排队消息携带的富附件列表
+	IsDecisionReply    bool                     // 标识该消息是否为对交互决策/提问的快速回复
+	QuickShellTaskID   string                   // 可选：排队等待接续的快捷终端任务 ID（仅存短摘要于 Text，出队动态展开摘录，design/0104）
+	QuickShellUserNote string                   // 可选：快捷终端接续时附带的用户说明文本
 }
 
 // DeliveryStore 是会话存储可选的运行中消息投递能力。

@@ -600,7 +600,9 @@ func commandRequiresHarnessWakeup(req *corev1.SendSessionCommandRequest) bool {
 	}
 	switch cmd := req.Command.(type) {
 	case *corev1.SendSessionCommandRequest_SubmitTurn,
-		*corev1.SendSessionCommandRequest_DeliverTurn:
+		*corev1.SendSessionCommandRequest_DeliverTurn,
+		*corev1.SendSessionCommandRequest_RunQuickShell,
+		*corev1.SendSessionCommandRequest_ContinueQuickShell:
 		return false
 	case *corev1.SendSessionCommandRequest_Steer,
 		*corev1.SendSessionCommandRequest_FollowUp:

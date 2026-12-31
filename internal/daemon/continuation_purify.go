@@ -224,6 +224,33 @@ func purifyContinuationHistoryWithLocale(
 						snap.OmittedAttachmentNames = append(snap.OmittedAttachmentNames, candidate.Name)
 						exclusions.OmittedAttachmentCount++
 					}
+
+				case *corev1.ContentBlock_QuickShell:
+					if b.QuickShell == nil {
+						continue
+					}
+					var qParts []string
+					if cmd := strings.TrimSpace(b.QuickShell.GetCommand()); cmd != "" {
+						redCmd, sc := redactContinuationSecrets(cmd)
+						exclusions.RedactedSecretCount += sc
+						qParts = append(qParts, "$ "+redCmd)
+					}
+					if b.QuickShell.GetHasExitCode() {
+						qParts = append(qParts, fmt.Sprintf("[exit %d]", b.QuickShell.GetExitCode()))
+					}
+					if prev := strings.TrimSpace(b.QuickShell.GetOutputPreview()); prev != "" {
+						redPrev, sc := redactContinuationSecrets(prev)
+						exclusions.RedactedSecretCount += sc
+						qParts = append(qParts, redPrev)
+					}
+					if note := strings.TrimSpace(b.QuickShell.GetUserNote()); note != "" {
+						redNote, sc := redactContinuationSecrets(note)
+						exclusions.RedactedSecretCount += sc
+						qParts = append(qParts, redNote)
+					}
+					if len(qParts) > 0 {
+						textParts = append(textParts, strings.Join(qParts, "\n"))
+					}
 				}
 			}
 

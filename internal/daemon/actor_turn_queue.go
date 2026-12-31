@@ -3,19 +3,25 @@ package daemon
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 // queuedTurn 保留原命令身份。入队不是提交，出队时才解析当时的模型并创建消息。
 type queuedTurn struct {
-	commandID string
-	client    ClientIdentity
-	text      string
-	priority  bool
+	commandID          string
+	client             ClientIdentity
+	text               string
+	priority           bool
+	quickShellTaskID   string
+	quickShellUserNote string
+	modelProvider      string
+	modelID            string
 }
 
 func (a *SessionActor) usesHostTurnQueue() bool {
@@ -74,7 +80,21 @@ func (a *SessionActor) dispatchQueuedTurn(ctx context.Context) {
 		return
 	}
 	item := a.queuedTurns[0]
-	_, err := a.handleSubmitTurn(ctx, item.commandID, item.client, &corev1.SubmitTurnCommand{Prompt: item.text})
+	var err error
+	if strings.TrimSpace(item.quickShellTaskID) != "" {
+		_, err = a.dispatchQueuedQuickShellContinuation(ctx, contracts.DeliveryRecord{
+			ClientCmdID:        item.commandID,
+			ClientID:           item.client.ID,
+			ClientKind:         item.client.Kind,
+			Text:               item.text,
+			ModelProvider:      item.modelProvider,
+			ModelID:            item.modelID,
+			QuickShellTaskID:   item.quickShellTaskID,
+			QuickShellUserNote: item.quickShellUserNote,
+		})
+	} else {
+		_, err = a.handleSubmitTurn(ctx, item.commandID, item.client, &corev1.SubmitTurnCommand{Prompt: item.text})
+	}
 	ack, _ := a.idemp.Get(item.commandID)
 	if err != nil && ack.turnID == "" {
 		a.emitModeSwitchNotice(ctx, "error", "queued_turn_rejected", "待发消息未能提交，请取回后重新发送。")

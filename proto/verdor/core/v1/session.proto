@@ -121,6 +121,39 @@ message AttachmentContentBlock {
   bytes thumbnail_data = 6;
 }
 
+enum QuickShellContinuationState {
+  QUICK_SHELL_CONTINUATION_STATE_UNSPECIFIED = 0;
+  QUICK_SHELL_CONTINUATION_STATE_NONE = 1;
+  QUICK_SHELL_CONTINUATION_STATE_PENDING_EXIT = 2;
+  QUICK_SHELL_CONTINUATION_STATE_QUEUED = 3;
+  QUICK_SHELL_CONTINUATION_STATE_CONTINUED = 4;
+  QUICK_SHELL_CONTINUATION_STATE_CANCELLED = 5;
+}
+
+message QuickShellContentBlock {
+  string task_id = 1;
+  string command = 2;
+  string working_dir = 3;
+  string shell_hint = 4;
+  QuickShellSource source = 5;
+  TaskStatus status = 6;
+  int32 exit_code = 7;
+  bool has_exit_code = 8;
+  int64 duration_ms = 9;
+  string output_preview = 10;
+  bool output_truncated = 11;
+  uint32 total_lines = 12;
+  uint64 total_bytes = 13;
+  bool raw_log_rolled = 14;
+  bool binary_omitted = 15;
+  bool transcript_available = 16;
+  string detected_local_url = 17;
+  bool detached_to_background = 18;
+  QuickShellContinuationState continuation_state = 19;
+  string continuation_turn_id = 20;
+  string user_note = 21;
+}
+
 message ContentBlock {
   oneof block {
     TextContentBlock text = 10;
@@ -128,6 +161,7 @@ message ContentBlock {
     ToolUseContentBlock tool_use = 12;
     ToolResultContentBlock tool_result = 13;
     AttachmentContentBlock attachment = 14;
+    QuickShellContentBlock quick_shell = 15;
   }
 }
 
@@ -504,7 +538,13 @@ message SessionServerFrame {
     PlanUpdatedEvent plan_updated = 41;
     BackgroundTaskSummary background_task_updated = 42;
     NativeToolUpdatedEvent native_tool_updated = 43;
+    QuickShellUpdatedEvent quick_shell_updated = 44;
   }
+}
+
+message QuickShellUpdatedEvent {
+  string message_id = 1;
+  QuickShellContentBlock block = 2;
 }
 
 enum HarnessRuntimeState {
@@ -928,7 +968,30 @@ message SendSessionCommandRequest {
     ReleaseSessionControlCommand release_session_control = 21;
     DeliverTurnCommand deliver_turn = 22;
     CancelPendingArchiveCommand cancel_pending_archive = 23;
+    RunQuickShellCommand run_quick_shell = 24;
+    ContinueQuickShellCommand continue_quick_shell = 25;
   }
+}
+
+message RunQuickShellCommand {
+  string command = 1;
+  string working_dir = 2;
+  string shell_hint = 3;
+  QuickShellSource source = 4;
+  bool auto_continue_ai = 5;
+  uint32 cols = 6;
+  uint32 rows = 7;
+  string model_provider = 8;
+  string model_id = 9;
+  string workspace_root = 10;
+}
+
+message ContinueQuickShellCommand {
+  string task_id = 1;
+  string user_note = 2;
+  bool detach_if_running = 3;
+  string model_provider = 4;
+  string model_id = 5;
 }
 
 message CancelPendingArchiveCommand {}

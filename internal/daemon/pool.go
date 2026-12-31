@@ -156,11 +156,13 @@ type DaemonCorePool struct {
 	pluginToolRouter          contracts.MCPToolRouter                 // 经 ScopedNativeRouter 包装的开放插件 AI 工具路由器，供内生 Bamboo 注入（受 mu 保护，design/0097）
 	artifactTools             contracts.MCPToolRouter                 // 产物与统一评论 13 工具路由器，供内生 Bamboo 注入（受 mu 保护）
 	browserTools              contracts.MCPToolRouter                 // 内置 Browser Use 工具路由器，供内生 Bamboo 注入（受 mu 保护）
+	quickShellTools           contracts.MCPToolRouter                 // 内置快捷终端只读溯源工具路由器（verdor_read_shell_output），供内生 Bamboo 注入（受 mu 保护，design/0104）
 	computerTools             contracts.MCPToolRouter                 // 受控 Computer Use 进程内受观测工具路由器，供内生 Bamboo 直通（受 mu 保护）
 	computerTokenAuth         contracts.MCPTokenAuthenticator         // 逐轮 Computer Use C2 令牌内存实时校验器（受 mu 保护）
 	artifactTurnLockObs       contracts.ArtifactTurnLockObserver      // 产物 Turn 级局部占用锁释放观测器（受 mu 保护）
 	background                *background.BackgroundManager           // 后台 PTY 进程管理器
 	bgSink                    contracts.SessionBackgroundSink         // 后台异步任务与只读日志观测接收器（受 mu 保护）
+	quickShellRunner          contracts.QuickShellRunner              // 单命令 PTY 快捷终端执行与溯源器（受 mu 保护，design/0104）
 	noticeBus                 *NoticeBus                              // 守护进程全局通知总线
 	callbackBus               *CallbackBus                            // 守护进程纯内存瞬时回调总线
 	approvals                 *ApprovalBroker                         // 跨端工具审批 First-Decision-Wins 仲裁器
@@ -260,6 +262,10 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if bgSink == nil && cfg.Background != nil {
 		bgSink = cfg.Background
 	}
+	var qsRunner contracts.QuickShellRunner
+	if cfg.Background != nil {
+		qsRunner = cfg.Background.QuickShellRunner()
+	}
 	reapCtx, reapCancel := context.WithCancel(context.Background())
 	pool := &DaemonCorePool{
 		store:                    cfg.Store,
@@ -281,6 +287,7 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		plugins:                  cfg.Plugins,
 		background:               cfg.Background,
 		bgSink:                   bgSink,
+		quickShellRunner:         qsRunner,
 		noticeBus:                noticeBus,
 		callbackBus:              callbackBus,
 		approvals:                NewApprovalBroker(cfg.Store),
@@ -326,11 +333,15 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		NoticeBus:       noticeBus,
 		OnTotalsChanged: pool.syncActorEditDiffTotals,
 	})
+	if pool.quickShellRunner != nil {
+		pool.quickShellRunner.SetQuickShellExitHook(pool.onQuickShellExit)
+	}
 	// 仅持有宿主机排他 daemon.lock 的常驻实例才执行全库启动期崩溃收敛，
 	// 严禁 --ephemeral 共享库边车节点误杀常驻 Daemon 正在运行的活回合与在途接续（BUG 0181）。
 	if !cfg.SkipStartupRecovery {
 		pool.recoverOpenContinuationsOnStartup(reapCtx)
 		pool.reconcileStaleActiveTurnsOnStartup(reapCtx)
+		pool.reconcileStaleQuickShellBlocksOnStartup(reapCtx)
 		if pool.editDiff != nil {
 			pool.editDiff.StartStartupReconcile(reapCtx)
 		}
@@ -725,6 +736,56 @@ func (p *DaemonCorePool) SetBrowserTools(router contracts.MCPToolRouter) {
 	p.mu.Lock()
 	p.browserTools = router
 	p.mu.Unlock()
+}
+
+// SetQuickShellTools 注入内置快捷终端只读溯源工具路由器（verdor_read_shell_output），
+// 供新开/恢复/跨渠道续接会话桥接至内生 Bamboo（design/0104）。
+func (p *DaemonCorePool) SetQuickShellTools(router contracts.MCPToolRouter) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.quickShellTools = router
+	p.mu.Unlock()
+}
+
+func (p *DaemonCorePool) quickShellToolRouter() contracts.MCPToolRouter {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.quickShellTools
+}
+
+// SetQuickShellRunner 注入或替换单命令 PTY 快捷终端执行器，并自动挂接退出异步回调钩子（design/0104）。
+func (p *DaemonCorePool) SetQuickShellRunner(runner contracts.QuickShellRunner) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.quickShellRunner = runner
+	p.mu.Unlock()
+	if runner != nil {
+		runner.SetQuickShellExitHook(p.onQuickShellExit)
+	}
+}
+
+func (p *DaemonCorePool) quickShellRunnerOrDefault() contracts.QuickShellRunner {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	runner := p.quickShellRunner
+	bg := p.background
+	p.mu.RUnlock()
+	if runner != nil {
+		return runner
+	}
+	if bg != nil {
+		return bg.QuickShellRunner()
+	}
+	return nil
 }
 
 func (p *DaemonCorePool) browserToolRouterForSession(ctx context.Context, sessionID string) contracts.MCPToolRouter {
@@ -1914,6 +1975,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		CallbackBus:                      p.callbackBus,
 		QuotaObserver:                    p.quotaObserver,
 		BackgroundSink:                   p.backgroundSink(),
+		QuickShellRunner:                 p.quickShellRunnerOrDefault(),
 		OnResolveAccountLabel:            p.resolveAccountLabel,
 		OnAutomationTurnSettled:          p.notifyAutomationTurnSettled,
 		Projects:                         pm,
@@ -2296,6 +2358,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		MCPBridge:              mcpSpec,
 		ArtifactTools:          p.artifactToolRouter(),
 		BrowserTools:           p.browserToolRouterForSession(ctx, rec.SessionID),
+		QuickShellTools:        p.quickShellToolRouter(),
 		ComputerTools:          p.computerToolRouter(),
 		ComputerTokenAuth:      p.computerTokenAuthenticator(),
 		InitialPlans:           initialPlans,

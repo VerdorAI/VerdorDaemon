@@ -133,6 +133,7 @@ type OpenSessionOptions struct {
 	SkillTools             MCPToolRouter                 // 经 ScopedNativeRouter 包装的内置 Skill 工具路由器，专供内生 Bamboo 桥接（design/0095）
 	ArtifactTools          MCPToolRouter                 // 产物与统一评论 13 项内建工具路由器，供内生 Bamboo 直接桥接（未启用时可为 nil）
 	BrowserTools           MCPToolRouter                 // 内置 Browser Use 工具路由器，供内生 Bamboo 直接桥接（未启用或自动化会话时可为 nil）
+	QuickShellTools        MCPToolRouter                 // 内置快捷终端只读溯源工具路由器（verdor_read_shell_output），供内生 Bamboo 直接桥接（design/0104）
 	ComputerTools          MCPToolRouter                 // 受控 Computer Use 进程内受观测工具路由器，供内生 Bamboo 内存直通（未启用时可为 nil）
 	ComputerTokenAuth      MCPTokenAuthenticator         // 逐轮 Computer Use C2 令牌内存实时核验器（未启用时可为 nil）
 	InitialPlans           []*corev1.SessionPlanSnapshot // 休眠唤醒或模式重启恢复会话时注入的已持久化权威计划基线（design/0075）

@@ -30,6 +30,7 @@ const (
 	TaskCategory_TASK_CATEGORY_ACP_HOSTED_TERMINAL    TaskCategory = 3
 	TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND TaskCategory = 4
 	TaskCategory_TASK_CATEGORY_SCHEDULE_OR_TIMER      TaskCategory = 5
+	TaskCategory_TASK_CATEGORY_USER_QUICK_SHELL       TaskCategory = 6
 )
 
 // Enum value maps for TaskCategory.
@@ -41,6 +42,7 @@ var (
 		3: "TASK_CATEGORY_ACP_HOSTED_TERMINAL",
 		4: "TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND",
 		5: "TASK_CATEGORY_SCHEDULE_OR_TIMER",
+		6: "TASK_CATEGORY_USER_QUICK_SHELL",
 	}
 	TaskCategory_value = map[string]int32{
 		"TASK_CATEGORY_UNSPECIFIED":            0,
@@ -49,6 +51,7 @@ var (
 		"TASK_CATEGORY_ACP_HOSTED_TERMINAL":    3,
 		"TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND": 4,
 		"TASK_CATEGORY_SCHEDULE_OR_TIMER":      5,
+		"TASK_CATEGORY_USER_QUICK_SHELL":       6,
 	}
 )
 
@@ -77,6 +80,61 @@ func (x TaskCategory) Number() protoreflect.EnumNumber {
 // Deprecated: Use TaskCategory.Descriptor instead.
 func (TaskCategory) EnumDescriptor() ([]byte, []int) {
 	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{0}
+}
+
+type QuickShellSource int32
+
+const (
+	QuickShellSource_QUICK_SHELL_SOURCE_UNSPECIFIED   QuickShellSource = 0
+	QuickShellSource_QUICK_SHELL_SOURCE_CODE_BLOCK    QuickShellSource = 1
+	QuickShellSource_QUICK_SHELL_SOURCE_BANG_COMPOSER QuickShellSource = 2
+	QuickShellSource_QUICK_SHELL_SOURCE_CLI           QuickShellSource = 3
+	QuickShellSource_QUICK_SHELL_SOURCE_MOBILE        QuickShellSource = 4
+)
+
+// Enum value maps for QuickShellSource.
+var (
+	QuickShellSource_name = map[int32]string{
+		0: "QUICK_SHELL_SOURCE_UNSPECIFIED",
+		1: "QUICK_SHELL_SOURCE_CODE_BLOCK",
+		2: "QUICK_SHELL_SOURCE_BANG_COMPOSER",
+		3: "QUICK_SHELL_SOURCE_CLI",
+		4: "QUICK_SHELL_SOURCE_MOBILE",
+	}
+	QuickShellSource_value = map[string]int32{
+		"QUICK_SHELL_SOURCE_UNSPECIFIED":   0,
+		"QUICK_SHELL_SOURCE_CODE_BLOCK":    1,
+		"QUICK_SHELL_SOURCE_BANG_COMPOSER": 2,
+		"QUICK_SHELL_SOURCE_CLI":           3,
+		"QUICK_SHELL_SOURCE_MOBILE":        4,
+	}
+)
+
+func (x QuickShellSource) Enum() *QuickShellSource {
+	p := new(QuickShellSource)
+	*p = x
+	return p
+}
+
+func (x QuickShellSource) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (QuickShellSource) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_background_proto_enumTypes[1].Descriptor()
+}
+
+func (QuickShellSource) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_background_proto_enumTypes[1]
+}
+
+func (x QuickShellSource) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use QuickShellSource.Descriptor instead.
+func (QuickShellSource) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{1}
 }
 
 type TaskLogFormat int32
@@ -112,11 +170,11 @@ func (x TaskLogFormat) String() string {
 }
 
 func (TaskLogFormat) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_background_proto_enumTypes[1].Descriptor()
+	return file_verdor_core_v1_background_proto_enumTypes[2].Descriptor()
 }
 
 func (TaskLogFormat) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_background_proto_enumTypes[1]
+	return &file_verdor_core_v1_background_proto_enumTypes[2]
 }
 
 func (x TaskLogFormat) Number() protoreflect.EnumNumber {
@@ -125,7 +183,7 @@ func (x TaskLogFormat) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TaskLogFormat.Descriptor instead.
 func (TaskLogFormat) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{1}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{2}
 }
 
 type TaskCapabilities struct {
@@ -426,6 +484,13 @@ type BackgroundTaskSummary struct {
 	LogSizeBytes          uint64                 `protobuf:"varint,26,opt,name=log_size_bytes,json=logSizeBytes,proto3" json:"log_size_bytes,omitempty"`
 	FinishedUnixMs        int64                  `protobuf:"varint,27,opt,name=finished_unix_ms,json=finishedUnixMs,proto3" json:"finished_unix_ms,omitempty"`
 	StatusReason          string                 `protobuf:"bytes,28,opt,name=status_reason,json=statusReason,proto3" json:"status_reason,omitempty"`
+	WorkingDir            string                 `protobuf:"bytes,29,opt,name=working_dir,json=workingDir,proto3" json:"working_dir,omitempty"`
+	QuickShellSource      QuickShellSource       `protobuf:"varint,30,opt,name=quick_shell_source,json=quickShellSource,proto3,enum=verdor.core.v1.QuickShellSource" json:"quick_shell_source,omitempty"`
+	TranscriptAvailable   bool                   `protobuf:"varint,31,opt,name=transcript_available,json=transcriptAvailable,proto3" json:"transcript_available,omitempty"`
+	TranscriptSizeBytes   uint64                 `protobuf:"varint,32,opt,name=transcript_size_bytes,json=transcriptSizeBytes,proto3" json:"transcript_size_bytes,omitempty"`
+	TranscriptTotalLines  uint32                 `protobuf:"varint,33,opt,name=transcript_total_lines,json=transcriptTotalLines,proto3" json:"transcript_total_lines,omitempty"`
+	SourceMessageId       string                 `protobuf:"bytes,34,opt,name=source_message_id,json=sourceMessageId,proto3" json:"source_message_id,omitempty"`
+	SourceBlockIndex      uint32                 `protobuf:"varint,35,opt,name=source_block_index,json=sourceBlockIndex,proto3" json:"source_block_index,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -654,6 +719,55 @@ func (x *BackgroundTaskSummary) GetStatusReason() string {
 		return x.StatusReason
 	}
 	return ""
+}
+
+func (x *BackgroundTaskSummary) GetWorkingDir() string {
+	if x != nil {
+		return x.WorkingDir
+	}
+	return ""
+}
+
+func (x *BackgroundTaskSummary) GetQuickShellSource() QuickShellSource {
+	if x != nil {
+		return x.QuickShellSource
+	}
+	return QuickShellSource_QUICK_SHELL_SOURCE_UNSPECIFIED
+}
+
+func (x *BackgroundTaskSummary) GetTranscriptAvailable() bool {
+	if x != nil {
+		return x.TranscriptAvailable
+	}
+	return false
+}
+
+func (x *BackgroundTaskSummary) GetTranscriptSizeBytes() uint64 {
+	if x != nil {
+		return x.TranscriptSizeBytes
+	}
+	return 0
+}
+
+func (x *BackgroundTaskSummary) GetTranscriptTotalLines() uint32 {
+	if x != nil {
+		return x.TranscriptTotalLines
+	}
+	return 0
+}
+
+func (x *BackgroundTaskSummary) GetSourceMessageId() string {
+	if x != nil {
+		return x.SourceMessageId
+	}
+	return ""
+}
+
+func (x *BackgroundTaskSummary) GetSourceBlockIndex() uint32 {
+	if x != nil {
+		return x.SourceBlockIndex
+	}
+	return 0
 }
 
 type CreateUserTerminalRequest struct {
@@ -2032,6 +2146,374 @@ func (x *DeleteBackgroundTaskHistoryResponse) GetTaskId() string {
 	return ""
 }
 
+type RunQuickShellRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	SessionId        string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	WorkingDir       string                 `protobuf:"bytes,2,opt,name=working_dir,json=workingDir,proto3" json:"working_dir,omitempty"`
+	Command          string                 `protobuf:"bytes,3,opt,name=command,proto3" json:"command,omitempty"`
+	ShellHint        string                 `protobuf:"bytes,4,opt,name=shell_hint,json=shellHint,proto3" json:"shell_hint,omitempty"`
+	Source           QuickShellSource       `protobuf:"varint,5,opt,name=source,proto3,enum=verdor.core.v1.QuickShellSource" json:"source,omitempty"`
+	SourceMessageId  string                 `protobuf:"bytes,6,opt,name=source_message_id,json=sourceMessageId,proto3" json:"source_message_id,omitempty"`
+	SourceBlockIndex uint32                 `protobuf:"varint,7,opt,name=source_block_index,json=sourceBlockIndex,proto3" json:"source_block_index,omitempty"`
+	Cols             uint32                 `protobuf:"varint,8,opt,name=cols,proto3" json:"cols,omitempty"`
+	Rows             uint32                 `protobuf:"varint,9,opt,name=rows,proto3" json:"rows,omitempty"`
+	WorkspaceRoot    string                 `protobuf:"bytes,10,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RunQuickShellRequest) Reset() {
+	*x = RunQuickShellRequest{}
+	mi := &file_verdor_core_v1_background_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunQuickShellRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunQuickShellRequest) ProtoMessage() {}
+
+func (x *RunQuickShellRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_background_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunQuickShellRequest.ProtoReflect.Descriptor instead.
+func (*RunQuickShellRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *RunQuickShellRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *RunQuickShellRequest) GetWorkingDir() string {
+	if x != nil {
+		return x.WorkingDir
+	}
+	return ""
+}
+
+func (x *RunQuickShellRequest) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+func (x *RunQuickShellRequest) GetShellHint() string {
+	if x != nil {
+		return x.ShellHint
+	}
+	return ""
+}
+
+func (x *RunQuickShellRequest) GetSource() QuickShellSource {
+	if x != nil {
+		return x.Source
+	}
+	return QuickShellSource_QUICK_SHELL_SOURCE_UNSPECIFIED
+}
+
+func (x *RunQuickShellRequest) GetSourceMessageId() string {
+	if x != nil {
+		return x.SourceMessageId
+	}
+	return ""
+}
+
+func (x *RunQuickShellRequest) GetSourceBlockIndex() uint32 {
+	if x != nil {
+		return x.SourceBlockIndex
+	}
+	return 0
+}
+
+func (x *RunQuickShellRequest) GetCols() uint32 {
+	if x != nil {
+		return x.Cols
+	}
+	return 0
+}
+
+func (x *RunQuickShellRequest) GetRows() uint32 {
+	if x != nil {
+		return x.Rows
+	}
+	return 0
+}
+
+func (x *RunQuickShellRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+type RunQuickShellResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Task          *BackgroundTaskSummary `protobuf:"bytes,1,opt,name=task,proto3" json:"task,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RunQuickShellResponse) Reset() {
+	*x = RunQuickShellResponse{}
+	mi := &file_verdor_core_v1_background_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunQuickShellResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunQuickShellResponse) ProtoMessage() {}
+
+func (x *RunQuickShellResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_background_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunQuickShellResponse.ProtoReflect.Descriptor instead.
+func (*RunQuickShellResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *RunQuickShellResponse) GetTask() *BackgroundTaskSummary {
+	if x != nil {
+		return x.Task
+	}
+	return nil
+}
+
+type GetQuickShellTranscriptRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	StartLine     uint32                 `protobuf:"varint,2,opt,name=start_line,json=startLine,proto3" json:"start_line,omitempty"`
+	EndLine       uint32                 `protobuf:"varint,3,opt,name=end_line,json=endLine,proto3" json:"end_line,omitempty"`
+	TailLines     uint32                 `protobuf:"varint,4,opt,name=tail_lines,json=tailLines,proto3" json:"tail_lines,omitempty"`
+	Grep          string                 `protobuf:"bytes,5,opt,name=grep,proto3" json:"grep,omitempty"`
+	ContextLines  uint32                 `protobuf:"varint,6,opt,name=context_lines,json=contextLines,proto3" json:"context_lines,omitempty"`
+	MaxBytes      uint32                 `protobuf:"varint,7,opt,name=max_bytes,json=maxBytes,proto3" json:"max_bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetQuickShellTranscriptRequest) Reset() {
+	*x = GetQuickShellTranscriptRequest{}
+	mi := &file_verdor_core_v1_background_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetQuickShellTranscriptRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetQuickShellTranscriptRequest) ProtoMessage() {}
+
+func (x *GetQuickShellTranscriptRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_background_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetQuickShellTranscriptRequest.ProtoReflect.Descriptor instead.
+func (*GetQuickShellTranscriptRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *GetQuickShellTranscriptRequest) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *GetQuickShellTranscriptRequest) GetStartLine() uint32 {
+	if x != nil {
+		return x.StartLine
+	}
+	return 0
+}
+
+func (x *GetQuickShellTranscriptRequest) GetEndLine() uint32 {
+	if x != nil {
+		return x.EndLine
+	}
+	return 0
+}
+
+func (x *GetQuickShellTranscriptRequest) GetTailLines() uint32 {
+	if x != nil {
+		return x.TailLines
+	}
+	return 0
+}
+
+func (x *GetQuickShellTranscriptRequest) GetGrep() string {
+	if x != nil {
+		return x.Grep
+	}
+	return ""
+}
+
+func (x *GetQuickShellTranscriptRequest) GetContextLines() uint32 {
+	if x != nil {
+		return x.ContextLines
+	}
+	return 0
+}
+
+func (x *GetQuickShellTranscriptRequest) GetMaxBytes() uint32 {
+	if x != nil {
+		return x.MaxBytes
+	}
+	return 0
+}
+
+type GetQuickShellTranscriptResponse struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	TaskId                string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Content               string                 `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
+	StartLine             uint32                 `protobuf:"varint,3,opt,name=start_line,json=startLine,proto3" json:"start_line,omitempty"`
+	EndLine               uint32                 `protobuf:"varint,4,opt,name=end_line,json=endLine,proto3" json:"end_line,omitempty"`
+	TotalLines            uint32                 `protobuf:"varint,5,opt,name=total_lines,json=totalLines,proto3" json:"total_lines,omitempty"`
+	TotalBytes            uint64                 `protobuf:"varint,6,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
+	Truncated             bool                   `protobuf:"varint,7,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	RawLogRolled          bool                   `protobuf:"varint,8,opt,name=raw_log_rolled,json=rawLogRolled,proto3" json:"raw_log_rolled,omitempty"`
+	BinaryOmitted         bool                   `protobuf:"varint,9,opt,name=binary_omitted,json=binaryOmitted,proto3" json:"binary_omitted,omitempty"`
+	TranscriptDisplayPath string                 `protobuf:"bytes,10,opt,name=transcript_display_path,json=transcriptDisplayPath,proto3" json:"transcript_display_path,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *GetQuickShellTranscriptResponse) Reset() {
+	*x = GetQuickShellTranscriptResponse{}
+	mi := &file_verdor_core_v1_background_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetQuickShellTranscriptResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetQuickShellTranscriptResponse) ProtoMessage() {}
+
+func (x *GetQuickShellTranscriptResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_background_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetQuickShellTranscriptResponse.ProtoReflect.Descriptor instead.
+func (*GetQuickShellTranscriptResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *GetQuickShellTranscriptResponse) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *GetQuickShellTranscriptResponse) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+func (x *GetQuickShellTranscriptResponse) GetStartLine() uint32 {
+	if x != nil {
+		return x.StartLine
+	}
+	return 0
+}
+
+func (x *GetQuickShellTranscriptResponse) GetEndLine() uint32 {
+	if x != nil {
+		return x.EndLine
+	}
+	return 0
+}
+
+func (x *GetQuickShellTranscriptResponse) GetTotalLines() uint32 {
+	if x != nil {
+		return x.TotalLines
+	}
+	return 0
+}
+
+func (x *GetQuickShellTranscriptResponse) GetTotalBytes() uint64 {
+	if x != nil {
+		return x.TotalBytes
+	}
+	return 0
+}
+
+func (x *GetQuickShellTranscriptResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+func (x *GetQuickShellTranscriptResponse) GetRawLogRolled() bool {
+	if x != nil {
+		return x.RawLogRolled
+	}
+	return false
+}
+
+func (x *GetQuickShellTranscriptResponse) GetBinaryOmitted() bool {
+	if x != nil {
+		return x.BinaryOmitted
+	}
+	return false
+}
+
+func (x *GetQuickShellTranscriptResponse) GetTranscriptDisplayPath() string {
+	if x != nil {
+		return x.TranscriptDisplayPath
+	}
+	return ""
+}
+
 var File_verdor_core_v1_background_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_background_proto_rawDesc = "" +
@@ -2063,7 +2545,7 @@ const file_verdor_core_v1_background_proto_rawDesc = "" +
 	"\asummary\x18\x03 \x01(\tR\asummary\x12\x16\n" +
 	"\x06detail\x18\x04 \x01(\tR\x06detail\x12*\n" +
 	"\x11linked_session_id\x18\x05 \x01(\tR\x0flinkedSessionId\x12*\n" +
-	"\x11timestamp_unix_ms\x18\x06 \x01(\x03R\x0ftimestampUnixMs\"\xf0\b\n" +
+	"\x11timestamp_unix_ms\x18\x06 \x01(\x03R\x0ftimestampUnixMs\"\xd8\v\n" +
 	"\x15BackgroundTaskSummary\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1d\n" +
 	"\n" +
@@ -2097,7 +2579,15 @@ const file_verdor_core_v1_background_proto_rawDesc = "" +
 	"\rlog_truncated\x18\x19 \x01(\bR\flogTruncated\x12$\n" +
 	"\x0elog_size_bytes\x18\x1a \x01(\x04R\flogSizeBytes\x12(\n" +
 	"\x10finished_unix_ms\x18\x1b \x01(\x03R\x0efinishedUnixMs\x12#\n" +
-	"\rstatus_reason\x18\x1c \x01(\tR\fstatusReason\"\x96\x01\n" +
+	"\rstatus_reason\x18\x1c \x01(\tR\fstatusReason\x12\x1f\n" +
+	"\vworking_dir\x18\x1d \x01(\tR\n" +
+	"workingDir\x12N\n" +
+	"\x12quick_shell_source\x18\x1e \x01(\x0e2 .verdor.core.v1.QuickShellSourceR\x10quickShellSource\x121\n" +
+	"\x14transcript_available\x18\x1f \x01(\bR\x13transcriptAvailable\x122\n" +
+	"\x15transcript_size_bytes\x18  \x01(\x04R\x13transcriptSizeBytes\x124\n" +
+	"\x16transcript_total_lines\x18! \x01(\rR\x14transcriptTotalLines\x12*\n" +
+	"\x11source_message_id\x18\" \x01(\tR\x0fsourceMessageId\x12,\n" +
+	"\x12source_block_index\x18# \x01(\rR\x10sourceBlockIndex\"\x96\x01\n" +
 	"\x19CreateUserTerminalRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12\x14\n" +
 	"\x05shell\x18\x02 \x01(\tR\x05shell\x12\x12\n" +
@@ -2193,25 +2683,76 @@ const file_verdor_core_v1_background_proto_rawDesc = "" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\"X\n" +
 	"#DeleteBackgroundTaskHistoryResponse\x12\x18\n" +
 	"\adeleted\x18\x01 \x01(\bR\adeleted\x12\x17\n" +
-	"\atask_id\x18\x02 \x01(\tR\x06taskId*\xdc\x01\n" +
+	"\atask_id\x18\x02 \x01(\tR\x06taskId\"\xf2\x02\n" +
+	"\x14RunQuickShellRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1f\n" +
+	"\vworking_dir\x18\x02 \x01(\tR\n" +
+	"workingDir\x12\x18\n" +
+	"\acommand\x18\x03 \x01(\tR\acommand\x12\x1d\n" +
+	"\n" +
+	"shell_hint\x18\x04 \x01(\tR\tshellHint\x128\n" +
+	"\x06source\x18\x05 \x01(\x0e2 .verdor.core.v1.QuickShellSourceR\x06source\x12*\n" +
+	"\x11source_message_id\x18\x06 \x01(\tR\x0fsourceMessageId\x12,\n" +
+	"\x12source_block_index\x18\a \x01(\rR\x10sourceBlockIndex\x12\x12\n" +
+	"\x04cols\x18\b \x01(\rR\x04cols\x12\x12\n" +
+	"\x04rows\x18\t \x01(\rR\x04rows\x12%\n" +
+	"\x0eworkspace_root\x18\n" +
+	" \x01(\tR\rworkspaceRoot\"R\n" +
+	"\x15RunQuickShellResponse\x129\n" +
+	"\x04task\x18\x01 \x01(\v2%.verdor.core.v1.BackgroundTaskSummaryR\x04task\"\xe8\x01\n" +
+	"\x1eGetQuickShellTranscriptRequest\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1d\n" +
+	"\n" +
+	"start_line\x18\x02 \x01(\rR\tstartLine\x12\x19\n" +
+	"\bend_line\x18\x03 \x01(\rR\aendLine\x12\x1d\n" +
+	"\n" +
+	"tail_lines\x18\x04 \x01(\rR\ttailLines\x12\x12\n" +
+	"\x04grep\x18\x05 \x01(\tR\x04grep\x12#\n" +
+	"\rcontext_lines\x18\x06 \x01(\rR\fcontextLines\x12\x1b\n" +
+	"\tmax_bytes\x18\a \x01(\rR\bmaxBytes\"\xf3\x02\n" +
+	"\x1fGetQuickShellTranscriptResponse\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x18\n" +
+	"\acontent\x18\x02 \x01(\tR\acontent\x12\x1d\n" +
+	"\n" +
+	"start_line\x18\x03 \x01(\rR\tstartLine\x12\x19\n" +
+	"\bend_line\x18\x04 \x01(\rR\aendLine\x12\x1f\n" +
+	"\vtotal_lines\x18\x05 \x01(\rR\n" +
+	"totalLines\x12\x1f\n" +
+	"\vtotal_bytes\x18\x06 \x01(\x04R\n" +
+	"totalBytes\x12\x1c\n" +
+	"\ttruncated\x18\a \x01(\bR\ttruncated\x12$\n" +
+	"\x0eraw_log_rolled\x18\b \x01(\bR\frawLogRolled\x12%\n" +
+	"\x0ebinary_omitted\x18\t \x01(\bR\rbinaryOmitted\x126\n" +
+	"\x17transcript_display_path\x18\n" +
+	" \x01(\tR\x15transcriptDisplayPath*\x80\x02\n" +
 	"\fTaskCategory\x12\x1d\n" +
 	"\x19TASK_CATEGORY_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16TASK_CATEGORY_USER_PTY\x10\x01\x12\x1b\n" +
 	"\x17TASK_CATEGORY_AGENT_PTY\x10\x02\x12%\n" +
 	"!TASK_CATEGORY_ACP_HOSTED_TERMINAL\x10\x03\x12(\n" +
 	"$TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND\x10\x04\x12#\n" +
-	"\x1fTASK_CATEGORY_SCHEDULE_OR_TIMER\x10\x05*z\n" +
+	"\x1fTASK_CATEGORY_SCHEDULE_OR_TIMER\x10\x05\x12\"\n" +
+	"\x1eTASK_CATEGORY_USER_QUICK_SHELL\x10\x06*\xba\x01\n" +
+	"\x10QuickShellSource\x12\"\n" +
+	"\x1eQUICK_SHELL_SOURCE_UNSPECIFIED\x10\x00\x12!\n" +
+	"\x1dQUICK_SHELL_SOURCE_CODE_BLOCK\x10\x01\x12$\n" +
+	" QUICK_SHELL_SOURCE_BANG_COMPOSER\x10\x02\x12\x1a\n" +
+	"\x16QUICK_SHELL_SOURCE_CLI\x10\x03\x12\x1d\n" +
+	"\x19QUICK_SHELL_SOURCE_MOBILE\x10\x04*z\n" +
 	"\rTaskLogFormat\x12\x1f\n" +
 	"\x1bTASK_LOG_FORMAT_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bTASK_LOG_FORMAT_ANSI_STREAM\x10\x01\x12'\n" +
-	"#TASK_LOG_FORMAT_STRUCTURED_TIMELINE\x10\x022\xc6\x05\n" +
+	"#TASK_LOG_FORMAT_STRUCTURED_TIMELINE\x10\x022\xa0\a\n" +
 	"\x11BackgroundService\x12k\n" +
 	"\x12CreateUserTerminal\x12).verdor.core.v1.CreateUserTerminalRequest\x1a*.verdor.core.v1.CreateUserTerminalResponse\x12n\n" +
 	"\x13ListBackgroundTasks\x12*.verdor.core.v1.ListBackgroundTasksRequest\x1a+.verdor.core.v1.ListBackgroundTasksResponse\x12b\n" +
 	"\x0fWatchBackground\x12&.verdor.core.v1.WatchBackgroundRequest\x1a%.verdor.core.v1.BackgroundServerFrame0\x01\x12h\n" +
 	"\x11ControlBackground\x12(.verdor.core.v1.ControlBackgroundRequest\x1a).verdor.core.v1.ControlBackgroundResponse\x12}\n" +
 	"\x18GetBackgroundTaskHistory\x12/.verdor.core.v1.GetBackgroundTaskHistoryRequest\x1a0.verdor.core.v1.GetBackgroundTaskHistoryResponse\x12\x86\x01\n" +
-	"\x1bDeleteBackgroundTaskHistory\x122.verdor.core.v1.DeleteBackgroundTaskHistoryRequest\x1a3.verdor.core.v1.DeleteBackgroundTaskHistoryResponseB\xbb\x01\n" +
+	"\x1bDeleteBackgroundTaskHistory\x122.verdor.core.v1.DeleteBackgroundTaskHistoryRequest\x1a3.verdor.core.v1.DeleteBackgroundTaskHistoryResponse\x12\\\n" +
+	"\rRunQuickShell\x12$.verdor.core.v1.RunQuickShellRequest\x1a%.verdor.core.v1.RunQuickShellResponse\x12z\n" +
+	"\x17GetQuickShellTranscript\x12..verdor.core.v1.GetQuickShellTranscriptRequest\x1a/.verdor.core.v1.GetQuickShellTranscriptResponseB\xbb\x01\n" +
 	"\x12com.verdor.core.v1B\x0fBackgroundProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -2226,80 +2767,92 @@ func file_verdor_core_v1_background_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_background_proto_rawDescData
 }
 
-var file_verdor_core_v1_background_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_verdor_core_v1_background_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_verdor_core_v1_background_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_verdor_core_v1_background_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
 var file_verdor_core_v1_background_proto_goTypes = []any{
 	(TaskCategory)(0),                           // 0: verdor.core.v1.TaskCategory
-	(TaskLogFormat)(0),                          // 1: verdor.core.v1.TaskLogFormat
-	(*TaskCapabilities)(nil),                    // 2: verdor.core.v1.TaskCapabilities
-	(*TaskScheduleMeta)(nil),                    // 3: verdor.core.v1.TaskScheduleMeta
-	(*TaskTimelineEvent)(nil),                   // 4: verdor.core.v1.TaskTimelineEvent
-	(*BackgroundTaskSummary)(nil),               // 5: verdor.core.v1.BackgroundTaskSummary
-	(*CreateUserTerminalRequest)(nil),           // 6: verdor.core.v1.CreateUserTerminalRequest
-	(*CreateUserTerminalResponse)(nil),          // 7: verdor.core.v1.CreateUserTerminalResponse
-	(*ListBackgroundTasksRequest)(nil),          // 8: verdor.core.v1.ListBackgroundTasksRequest
-	(*ListBackgroundTasksResponse)(nil),         // 9: verdor.core.v1.ListBackgroundTasksResponse
-	(*WatchBackgroundRequest)(nil),              // 10: verdor.core.v1.WatchBackgroundRequest
-	(*BackgroundServerFrame)(nil),               // 11: verdor.core.v1.BackgroundServerFrame
-	(*PtyOutputEvent)(nil),                      // 12: verdor.core.v1.PtyOutputEvent
-	(*PtyResizedEvent)(nil),                     // 13: verdor.core.v1.PtyResizedEvent
-	(*TaskStateChangedEvent)(nil),               // 14: verdor.core.v1.TaskStateChangedEvent
-	(*ViewportOwnerChangedEvent)(nil),           // 15: verdor.core.v1.ViewportOwnerChangedEvent
-	(*BackgroundHeartbeatEvent)(nil),            // 16: verdor.core.v1.BackgroundHeartbeatEvent
-	(*ControlBackgroundRequest)(nil),            // 17: verdor.core.v1.ControlBackgroundRequest
-	(*WritePtyInputAction)(nil),                 // 18: verdor.core.v1.WritePtyInputAction
-	(*ResizePtyAction)(nil),                     // 19: verdor.core.v1.ResizePtyAction
-	(*ClaimViewportAction)(nil),                 // 20: verdor.core.v1.ClaimViewportAction
-	(*KillTaskAction)(nil),                      // 21: verdor.core.v1.KillTaskAction
-	(*ControlBackgroundResponse)(nil),           // 22: verdor.core.v1.ControlBackgroundResponse
-	(*GetBackgroundTaskHistoryRequest)(nil),     // 23: verdor.core.v1.GetBackgroundTaskHistoryRequest
-	(*GetBackgroundTaskHistoryResponse)(nil),    // 24: verdor.core.v1.GetBackgroundTaskHistoryResponse
-	(*DeleteBackgroundTaskHistoryRequest)(nil),  // 25: verdor.core.v1.DeleteBackgroundTaskHistoryRequest
-	(*DeleteBackgroundTaskHistoryResponse)(nil), // 26: verdor.core.v1.DeleteBackgroundTaskHistoryResponse
-	(TaskScope)(0),                              // 27: verdor.core.v1.TaskScope
-	(TaskStatus)(0),                             // 28: verdor.core.v1.TaskStatus
+	(QuickShellSource)(0),                       // 1: verdor.core.v1.QuickShellSource
+	(TaskLogFormat)(0),                          // 2: verdor.core.v1.TaskLogFormat
+	(*TaskCapabilities)(nil),                    // 3: verdor.core.v1.TaskCapabilities
+	(*TaskScheduleMeta)(nil),                    // 4: verdor.core.v1.TaskScheduleMeta
+	(*TaskTimelineEvent)(nil),                   // 5: verdor.core.v1.TaskTimelineEvent
+	(*BackgroundTaskSummary)(nil),               // 6: verdor.core.v1.BackgroundTaskSummary
+	(*CreateUserTerminalRequest)(nil),           // 7: verdor.core.v1.CreateUserTerminalRequest
+	(*CreateUserTerminalResponse)(nil),          // 8: verdor.core.v1.CreateUserTerminalResponse
+	(*ListBackgroundTasksRequest)(nil),          // 9: verdor.core.v1.ListBackgroundTasksRequest
+	(*ListBackgroundTasksResponse)(nil),         // 10: verdor.core.v1.ListBackgroundTasksResponse
+	(*WatchBackgroundRequest)(nil),              // 11: verdor.core.v1.WatchBackgroundRequest
+	(*BackgroundServerFrame)(nil),               // 12: verdor.core.v1.BackgroundServerFrame
+	(*PtyOutputEvent)(nil),                      // 13: verdor.core.v1.PtyOutputEvent
+	(*PtyResizedEvent)(nil),                     // 14: verdor.core.v1.PtyResizedEvent
+	(*TaskStateChangedEvent)(nil),               // 15: verdor.core.v1.TaskStateChangedEvent
+	(*ViewportOwnerChangedEvent)(nil),           // 16: verdor.core.v1.ViewportOwnerChangedEvent
+	(*BackgroundHeartbeatEvent)(nil),            // 17: verdor.core.v1.BackgroundHeartbeatEvent
+	(*ControlBackgroundRequest)(nil),            // 18: verdor.core.v1.ControlBackgroundRequest
+	(*WritePtyInputAction)(nil),                 // 19: verdor.core.v1.WritePtyInputAction
+	(*ResizePtyAction)(nil),                     // 20: verdor.core.v1.ResizePtyAction
+	(*ClaimViewportAction)(nil),                 // 21: verdor.core.v1.ClaimViewportAction
+	(*KillTaskAction)(nil),                      // 22: verdor.core.v1.KillTaskAction
+	(*ControlBackgroundResponse)(nil),           // 23: verdor.core.v1.ControlBackgroundResponse
+	(*GetBackgroundTaskHistoryRequest)(nil),     // 24: verdor.core.v1.GetBackgroundTaskHistoryRequest
+	(*GetBackgroundTaskHistoryResponse)(nil),    // 25: verdor.core.v1.GetBackgroundTaskHistoryResponse
+	(*DeleteBackgroundTaskHistoryRequest)(nil),  // 26: verdor.core.v1.DeleteBackgroundTaskHistoryRequest
+	(*DeleteBackgroundTaskHistoryResponse)(nil), // 27: verdor.core.v1.DeleteBackgroundTaskHistoryResponse
+	(*RunQuickShellRequest)(nil),                // 28: verdor.core.v1.RunQuickShellRequest
+	(*RunQuickShellResponse)(nil),               // 29: verdor.core.v1.RunQuickShellResponse
+	(*GetQuickShellTranscriptRequest)(nil),      // 30: verdor.core.v1.GetQuickShellTranscriptRequest
+	(*GetQuickShellTranscriptResponse)(nil),     // 31: verdor.core.v1.GetQuickShellTranscriptResponse
+	(TaskScope)(0),                              // 32: verdor.core.v1.TaskScope
+	(TaskStatus)(0),                             // 33: verdor.core.v1.TaskStatus
 }
 var file_verdor_core_v1_background_proto_depIdxs = []int32{
-	27, // 0: verdor.core.v1.BackgroundTaskSummary.scope:type_name -> verdor.core.v1.TaskScope
-	28, // 1: verdor.core.v1.BackgroundTaskSummary.status:type_name -> verdor.core.v1.TaskStatus
+	32, // 0: verdor.core.v1.BackgroundTaskSummary.scope:type_name -> verdor.core.v1.TaskScope
+	33, // 1: verdor.core.v1.BackgroundTaskSummary.status:type_name -> verdor.core.v1.TaskStatus
 	0,  // 2: verdor.core.v1.BackgroundTaskSummary.category:type_name -> verdor.core.v1.TaskCategory
-	1,  // 3: verdor.core.v1.BackgroundTaskSummary.log_format:type_name -> verdor.core.v1.TaskLogFormat
-	2,  // 4: verdor.core.v1.BackgroundTaskSummary.capabilities:type_name -> verdor.core.v1.TaskCapabilities
-	3,  // 5: verdor.core.v1.BackgroundTaskSummary.schedule_meta:type_name -> verdor.core.v1.TaskScheduleMeta
-	5,  // 6: verdor.core.v1.CreateUserTerminalResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
-	27, // 7: verdor.core.v1.ListBackgroundTasksRequest.scope:type_name -> verdor.core.v1.TaskScope
-	5,  // 8: verdor.core.v1.ListBackgroundTasksResponse.tasks:type_name -> verdor.core.v1.BackgroundTaskSummary
-	12, // 9: verdor.core.v1.BackgroundServerFrame.pty_output:type_name -> verdor.core.v1.PtyOutputEvent
-	13, // 10: verdor.core.v1.BackgroundServerFrame.pty_resized:type_name -> verdor.core.v1.PtyResizedEvent
-	14, // 11: verdor.core.v1.BackgroundServerFrame.task_state_changed:type_name -> verdor.core.v1.TaskStateChangedEvent
-	15, // 12: verdor.core.v1.BackgroundServerFrame.viewport_owner_changed:type_name -> verdor.core.v1.ViewportOwnerChangedEvent
-	16, // 13: verdor.core.v1.BackgroundServerFrame.heartbeat:type_name -> verdor.core.v1.BackgroundHeartbeatEvent
-	4,  // 14: verdor.core.v1.BackgroundServerFrame.task_timeline_event:type_name -> verdor.core.v1.TaskTimelineEvent
-	28, // 15: verdor.core.v1.TaskStateChangedEvent.status:type_name -> verdor.core.v1.TaskStatus
-	18, // 16: verdor.core.v1.ControlBackgroundRequest.write_pty_input:type_name -> verdor.core.v1.WritePtyInputAction
-	19, // 17: verdor.core.v1.ControlBackgroundRequest.resize_pty:type_name -> verdor.core.v1.ResizePtyAction
-	20, // 18: verdor.core.v1.ControlBackgroundRequest.claim_viewport:type_name -> verdor.core.v1.ClaimViewportAction
-	21, // 19: verdor.core.v1.ControlBackgroundRequest.kill_task:type_name -> verdor.core.v1.KillTaskAction
-	5,  // 20: verdor.core.v1.ControlBackgroundResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
-	5,  // 21: verdor.core.v1.GetBackgroundTaskHistoryResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
-	4,  // 22: verdor.core.v1.GetBackgroundTaskHistoryResponse.events:type_name -> verdor.core.v1.TaskTimelineEvent
-	6,  // 23: verdor.core.v1.BackgroundService.CreateUserTerminal:input_type -> verdor.core.v1.CreateUserTerminalRequest
-	8,  // 24: verdor.core.v1.BackgroundService.ListBackgroundTasks:input_type -> verdor.core.v1.ListBackgroundTasksRequest
-	10, // 25: verdor.core.v1.BackgroundService.WatchBackground:input_type -> verdor.core.v1.WatchBackgroundRequest
-	17, // 26: verdor.core.v1.BackgroundService.ControlBackground:input_type -> verdor.core.v1.ControlBackgroundRequest
-	23, // 27: verdor.core.v1.BackgroundService.GetBackgroundTaskHistory:input_type -> verdor.core.v1.GetBackgroundTaskHistoryRequest
-	25, // 28: verdor.core.v1.BackgroundService.DeleteBackgroundTaskHistory:input_type -> verdor.core.v1.DeleteBackgroundTaskHistoryRequest
-	7,  // 29: verdor.core.v1.BackgroundService.CreateUserTerminal:output_type -> verdor.core.v1.CreateUserTerminalResponse
-	9,  // 30: verdor.core.v1.BackgroundService.ListBackgroundTasks:output_type -> verdor.core.v1.ListBackgroundTasksResponse
-	11, // 31: verdor.core.v1.BackgroundService.WatchBackground:output_type -> verdor.core.v1.BackgroundServerFrame
-	22, // 32: verdor.core.v1.BackgroundService.ControlBackground:output_type -> verdor.core.v1.ControlBackgroundResponse
-	24, // 33: verdor.core.v1.BackgroundService.GetBackgroundTaskHistory:output_type -> verdor.core.v1.GetBackgroundTaskHistoryResponse
-	26, // 34: verdor.core.v1.BackgroundService.DeleteBackgroundTaskHistory:output_type -> verdor.core.v1.DeleteBackgroundTaskHistoryResponse
-	29, // [29:35] is the sub-list for method output_type
-	23, // [23:29] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	2,  // 3: verdor.core.v1.BackgroundTaskSummary.log_format:type_name -> verdor.core.v1.TaskLogFormat
+	3,  // 4: verdor.core.v1.BackgroundTaskSummary.capabilities:type_name -> verdor.core.v1.TaskCapabilities
+	4,  // 5: verdor.core.v1.BackgroundTaskSummary.schedule_meta:type_name -> verdor.core.v1.TaskScheduleMeta
+	1,  // 6: verdor.core.v1.BackgroundTaskSummary.quick_shell_source:type_name -> verdor.core.v1.QuickShellSource
+	6,  // 7: verdor.core.v1.CreateUserTerminalResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
+	32, // 8: verdor.core.v1.ListBackgroundTasksRequest.scope:type_name -> verdor.core.v1.TaskScope
+	6,  // 9: verdor.core.v1.ListBackgroundTasksResponse.tasks:type_name -> verdor.core.v1.BackgroundTaskSummary
+	13, // 10: verdor.core.v1.BackgroundServerFrame.pty_output:type_name -> verdor.core.v1.PtyOutputEvent
+	14, // 11: verdor.core.v1.BackgroundServerFrame.pty_resized:type_name -> verdor.core.v1.PtyResizedEvent
+	15, // 12: verdor.core.v1.BackgroundServerFrame.task_state_changed:type_name -> verdor.core.v1.TaskStateChangedEvent
+	16, // 13: verdor.core.v1.BackgroundServerFrame.viewport_owner_changed:type_name -> verdor.core.v1.ViewportOwnerChangedEvent
+	17, // 14: verdor.core.v1.BackgroundServerFrame.heartbeat:type_name -> verdor.core.v1.BackgroundHeartbeatEvent
+	5,  // 15: verdor.core.v1.BackgroundServerFrame.task_timeline_event:type_name -> verdor.core.v1.TaskTimelineEvent
+	33, // 16: verdor.core.v1.TaskStateChangedEvent.status:type_name -> verdor.core.v1.TaskStatus
+	19, // 17: verdor.core.v1.ControlBackgroundRequest.write_pty_input:type_name -> verdor.core.v1.WritePtyInputAction
+	20, // 18: verdor.core.v1.ControlBackgroundRequest.resize_pty:type_name -> verdor.core.v1.ResizePtyAction
+	21, // 19: verdor.core.v1.ControlBackgroundRequest.claim_viewport:type_name -> verdor.core.v1.ClaimViewportAction
+	22, // 20: verdor.core.v1.ControlBackgroundRequest.kill_task:type_name -> verdor.core.v1.KillTaskAction
+	6,  // 21: verdor.core.v1.ControlBackgroundResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
+	6,  // 22: verdor.core.v1.GetBackgroundTaskHistoryResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
+	5,  // 23: verdor.core.v1.GetBackgroundTaskHistoryResponse.events:type_name -> verdor.core.v1.TaskTimelineEvent
+	1,  // 24: verdor.core.v1.RunQuickShellRequest.source:type_name -> verdor.core.v1.QuickShellSource
+	6,  // 25: verdor.core.v1.RunQuickShellResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
+	7,  // 26: verdor.core.v1.BackgroundService.CreateUserTerminal:input_type -> verdor.core.v1.CreateUserTerminalRequest
+	9,  // 27: verdor.core.v1.BackgroundService.ListBackgroundTasks:input_type -> verdor.core.v1.ListBackgroundTasksRequest
+	11, // 28: verdor.core.v1.BackgroundService.WatchBackground:input_type -> verdor.core.v1.WatchBackgroundRequest
+	18, // 29: verdor.core.v1.BackgroundService.ControlBackground:input_type -> verdor.core.v1.ControlBackgroundRequest
+	24, // 30: verdor.core.v1.BackgroundService.GetBackgroundTaskHistory:input_type -> verdor.core.v1.GetBackgroundTaskHistoryRequest
+	26, // 31: verdor.core.v1.BackgroundService.DeleteBackgroundTaskHistory:input_type -> verdor.core.v1.DeleteBackgroundTaskHistoryRequest
+	28, // 32: verdor.core.v1.BackgroundService.RunQuickShell:input_type -> verdor.core.v1.RunQuickShellRequest
+	30, // 33: verdor.core.v1.BackgroundService.GetQuickShellTranscript:input_type -> verdor.core.v1.GetQuickShellTranscriptRequest
+	8,  // 34: verdor.core.v1.BackgroundService.CreateUserTerminal:output_type -> verdor.core.v1.CreateUserTerminalResponse
+	10, // 35: verdor.core.v1.BackgroundService.ListBackgroundTasks:output_type -> verdor.core.v1.ListBackgroundTasksResponse
+	12, // 36: verdor.core.v1.BackgroundService.WatchBackground:output_type -> verdor.core.v1.BackgroundServerFrame
+	23, // 37: verdor.core.v1.BackgroundService.ControlBackground:output_type -> verdor.core.v1.ControlBackgroundResponse
+	25, // 38: verdor.core.v1.BackgroundService.GetBackgroundTaskHistory:output_type -> verdor.core.v1.GetBackgroundTaskHistoryResponse
+	27, // 39: verdor.core.v1.BackgroundService.DeleteBackgroundTaskHistory:output_type -> verdor.core.v1.DeleteBackgroundTaskHistoryResponse
+	29, // 40: verdor.core.v1.BackgroundService.RunQuickShell:output_type -> verdor.core.v1.RunQuickShellResponse
+	31, // 41: verdor.core.v1.BackgroundService.GetQuickShellTranscript:output_type -> verdor.core.v1.GetQuickShellTranscriptResponse
+	34, // [34:42] is the sub-list for method output_type
+	26, // [26:34] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_background_proto_init() }
@@ -2327,8 +2880,8 @@ func file_verdor_core_v1_background_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_background_proto_rawDesc), len(file_verdor_core_v1_background_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   25,
+			NumEnums:      3,
+			NumMessages:   29,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

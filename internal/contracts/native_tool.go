@@ -19,7 +19,7 @@ type MCPTokenAuthenticator interface {
 }
 
 // BuiltinToolEnumerator 由所有第一方内置工具提供者实现，用于无视会话开关与动态裁剪静态枚举全部内建工具定义，
-// 供 CI 门禁单测验证 63 项第一方工具 100% 登记于 NativeToolCatalog。
+// 供 CI 门禁单测验证 64 项第一方工具 100% 登记于 NativeToolCatalog。
 type BuiltinToolEnumerator interface {
 	// AllBuiltinToolDefinitions 返回该提供者可能暴露的全部第一方内置工具定义静态全集。
 	AllBuiltinToolDefinitions() []MCPToolDefinition

@@ -10,7 +10,7 @@ import (
 )
 
 // ==============================
-// 导出内建工具单一真源目录契约（63 项 + 历史别名）
+// 导出内建工具单一真源目录契约（64 项 + 历史别名）
 // ==============================
 
 // ToolSpec 描述单个第一方内置工具在全仓的权威元数据。
@@ -34,7 +34,7 @@ var legacyToolAliases = map[string]string{
 	"propose_project_rename": "verdor_propose_project_rename",
 }
 
-// AllSpecs 返回全部 63 项第一方内置工具的静态拷贝切片（按规范名升序）。
+// AllSpecs 返回全部 64 项第一方内置工具的静态拷贝切片（按规范名升序）。
 func AllSpecs() []ToolSpec {
 	out := make([]ToolSpec, 0, len(catalogByName))
 	for _, spec := range catalogByName {
@@ -59,7 +59,7 @@ func Lookup(name string) (ToolSpec, bool) {
 	return spec, ok
 }
 
-// IsKnownBuiltin 返回给定规范名或别名是否属于幽篁 63 项第一方内置工具。
+// IsKnownBuiltin 返回给定规范名或别名是否属于幽篁 64 项第一方内置工具。
 func IsKnownBuiltin(name string) bool {
 	_, ok := Lookup(name)
 	return ok
@@ -89,7 +89,7 @@ func ValidateBuiltinRegistration(toolName string) error {
 }
 
 // ==============================
-// 私有 63 项权威内置工具静态表
+// 私有 64 项权威内置工具静态表
 // ==============================
 
 var catalogByName = func() map[string]ToolSpec {
@@ -174,6 +174,9 @@ var catalogByName = func() map[string]ToolSpec {
 		{CanonicalName: "verdor_manage_session_tags", Domain: corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SESSION_META, Action: "manage_tags"},
 		{CanonicalName: "verdor_propose_project_rename", Domain: corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SESSION_META, Action: "propose_rename"},
 		{CanonicalName: "request_session_archive", Domain: corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SESSION_META, Action: "request_archive", LegacyNoPrefix: true},
+
+		// 10. Quick Shell 快捷终端溯源（1 项，design/0104）
+		{CanonicalName: "verdor_read_shell_output", Domain: corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_QUICK_SHELL, Action: "read_output", ReadOnly: true},
 	}
 	m := make(map[string]ToolSpec, len(entries))
 	for _, e := range entries {

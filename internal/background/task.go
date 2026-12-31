@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/netproxy"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/charmbracelet/x/xpty"
@@ -109,19 +110,25 @@ type backgroundSubscriber struct {
 }
 
 type spawnSpec struct {
-	scope         corev1.TaskScope    // 任务作用域（工作区级或会话级）
-	category      corev1.TaskCategory // 任务物理类别（USER_PTY / AGENT_PTY）
-	sourceEngine  string              // 来源引擎标识（如 "local"）
-	sessionID     string              // 所属会话 ID（仅会话级任务非空）
-	workspaceRoot string              // 子进程启动工作目录
-	command       string              // 待启动可执行命令或 Shell 路径
-	args          []string            // 命令参数列表
-	env           []string            // 子进程环境变量列表
-	cols          uint32              // 初始终端列数
-	rows          uint32              // 初始终端行数
-	title         string              // 任务展示标题
-	kind          string              // 任务类型标识（如 user_pty / agent_pty / harness_auth_pty）
-	initialOwner  string              // 初始视口所有者客户端 ID
+	scope            corev1.TaskScope        // 任务作用域（工作区级或会话级）
+	category         corev1.TaskCategory     // 任务物理类别（USER_PTY / AGENT_PTY / USER_QUICK_SHELL）
+	sourceEngine     string                  // 来源引擎标识（如 "local"）
+	sessionID        string                  // 所属会话 ID（仅会话级任务非空）
+	workspaceRoot    string                  // 任务归属顶层工作区根目录
+	workingDir       string                  // 可选显式子进程 cmd.Dir（为空时沿用 workspaceRoot）
+	command          string                  // 待启动可执行命令或 Shell 路径（execPath）
+	displayCommand   string                  // 可选脱敏后的展示命令（为空时沿用 command）
+	args             []string                // 命令参数列表
+	env              []string                // 子进程环境变量列表
+	cols             uint32                  // 初始终端列数
+	rows             uint32                  // 初始终端行数
+	title            string                  // 任务展示标题
+	kind             string                  // 任务类型标识（如 user_pty / agent_pty / user_quick_shell / harness_auth_pty）
+	initialOwner     string                  // 初始视口所有者客户端 ID
+	quickShellSource corev1.QuickShellSource // 快捷终端触发来源（仅 USER_QUICK_SHELL）
+	sourceMessageID  string                  // 可选触发代码块来源消息 ID
+	sourceBlockIndex uint32                  // 可选触发代码块序号
+	tempScriptPath   string                  // 可选超长命令临时脚本路径（pumpTask 退出时 defer 删除）
 }
 
 // taskLogWriter 为单个任务提供非阻塞合批的异步滚存落盘队列，
@@ -303,29 +310,37 @@ func joinByteChunks(chunks [][]byte) []byte {
 // 流式脱敏器、订阅列表与可变运行态。
 // 锁序红线：task.ioMu -> m.mu -> task.mu（绝不允许反向加锁）。
 type managedTask struct {
-	id             string               // 任务全局唯一标识
-	sessionID      string               // 归属会话 ID
-	workspaceRoot  string               // 任务工作目录
-	scope          corev1.TaskScope     // 任务生命周期作用域
-	category       corev1.TaskCategory  // 任务物理归属分类
-	logFormat      corev1.TaskLogFormat // 日志承载格式（ANSI 字节流或结构化时间线）
-	kind           string               // 任务类型标签
-	command        string               // 启动命令摘要
-	createdUnixMs  int64                // 创建时间戳（Unix 毫秒）
-	isObserved     bool                 // 是否为外部引擎观测任务（无宿主子进程句柄）
+	id               string                  // 任务全局唯一标识
+	sessionID        string                  // 归属会话 ID
+	workspaceRoot    string                  // 任务归属工作区根目录
+	workingDir       string                  // 实际子进程启动目录
+	scope            corev1.TaskScope        // 任务生命周期作用域
+	category         corev1.TaskCategory     // 任务物理归属分类
+	logFormat        corev1.TaskLogFormat    // 日志承载格式（ANSI 字节流或结构化时间线）
+	kind             string                  // 任务类型标签
+	command          string                  // 启动命令摘要（快捷终端保存脱敏后的用户命令）
+	quickShellSource corev1.QuickShellSource // 快捷终端触发来源
+	sourceMessageID  string                  // 快捷终端来源消息 ID
+	sourceBlockIndex uint32                  // 快捷终端来源代码块序号
+	tempScriptPath   string                  // 超长快捷命令的 0600 临时脚本绝对路径
+	createdUnixMs    int64                   // 创建时间戳（Unix 毫秒）
+	isObserved       bool                    // 是否为外部引擎观测任务（无宿主子进程句柄）
 
-	pty       xpty.Pty         // 底层跨平台伪终端句柄（仅 USER_PTY / AGENT_PTY 非空）
-	cmd       *exec.Cmd        // 启动的子进程命令实例（托管进程非空）
-	pid       int              // 子进程 PID
-	pgid      int              // 子进程所属进程组 PGID
-	ring      *ByteRingBuffer  // 累计字节偏移量环形输出缓冲区
-	sanitizer *StreamSanitizer // 每任务独立流式 UTF-8 脱敏器
-	acpOut    *acpOutputBuffer // 仅 ACP 代管终端使用：独立 OutputByteLimit UTF-8 头部截断缓冲
+	pty               xpty.Pty           // 底层跨平台伪终端句柄（仅 USER_PTY / AGENT_PTY / USER_QUICK_SHELL 非空）
+	cmd               *exec.Cmd          // 启动的子进程命令实例（托管进程非空）
+	pid               int                // 子进程 PID
+	pgid              int                // 子进程所属进程组 PGID
+	ring              *ByteRingBuffer    // 累计字节偏移量环形输出缓冲区
+	sanitizer         *StreamSanitizer   // 每任务独立流式 UTF-8 脱敏器
+	acpOut            *acpOutputBuffer   // 仅 ACP 代管终端使用：独立 OutputByteLimit UTF-8 头部截断缓冲
+	transcriptCleaner *TranscriptCleaner // 仅 USER_QUICK_SHELL 使用：恒定 <=64 KiB 活动行流式增量清洗器
 
-	ioMu          sync.Mutex     // 串行化输出脱敏、环形缓冲写入与落盘入队
-	logRelPath    string         // 滚存日志相对路径（写入前固定或晋升时生成）
-	logWriter     *taskLogWriter // 懒启动的有界异步滚存写盘器
-	prePromoteBuf []byte         // 未晋升前的 <=64 KiB 首段脱敏输出缓冲
+	ioMu              sync.Mutex            // 串行化输出脱敏、环形缓冲写入与落盘入队
+	logRelPath        string                // 滚存日志相对路径（写入前固定或晋升时生成）
+	logWriter         *taskLogWriter        // 懒启动的有界异步滚存写盘器
+	transcriptRelPath string                // 配对洁净文本相对路径（.txt）
+	transcriptWriter  *taskTranscriptWriter // 懒启动的异步洁净文本写盘器
+	prePromoteBuf     []byte                // 未晋升前的 <=64 KiB 首段脱敏输出缓冲
 
 	mu                    sync.RWMutex                     // 保护以下运行态字段与订阅表的读写锁
 	title                 string                           // 任务展示标题
@@ -336,6 +351,7 @@ type managedTask struct {
 	status                corev1.TaskStatus                // 当前任务运行状态
 	statusReason          string                           // 状态收敛或日志淘汰原因码
 	userStopping          bool                             // 标记用户已发起协议原生直停且尚未完全收敛（防止晚到终态误标失败）
+	stoppedByUser         bool                             // 标记由用户主动经停止按钮/Ctrl+C 终止
 	exitCode              int32                            // 子进程退出码
 	hasExitCode           bool                             // 是否存在有效退出码
 	exitSignal            string                           // 子进程终止信号（如 "killed" / "terminated"）
@@ -347,6 +363,10 @@ type managedTask struct {
 	logTruncated          bool                             // 滚存日志是否发生过截断
 	logSizeBytes          uint64                           // 累计脱敏写入总字节偏移
 	logEarliestOffset     uint64                           // 滚存文件当前保留的最早逻辑偏移
+	transcriptAvailable   bool                             // 配对 .txt 洁净输出当前是否可读
+	transcriptSizeBytes   uint64                           // 洁净输出累计字节数
+	transcriptTotalLines  uint32                           // 洁净输出累计行数
+	binaryOmitted         bool                             // 是否因前 8 KiB 二进制抽样超阈值省略正文
 	updatedUnixMs         int64                            // 最近一次状态或尺寸变更时间戳（Unix 毫秒）
 	finishedUnixMs        int64                            // 进入终态时间戳（活跃态为 0）
 	promoted              bool                             // 是否已通过 10s 晋升门禁对外暴露
@@ -435,6 +455,13 @@ func (t *managedTask) summaryLocked() *corev1.BackgroundTaskSummary {
 		LogSizeBytes:          logSizeBytes,
 		FinishedUnixMs:        t.finishedUnixMs,
 		StatusReason:          t.statusReason,
+		WorkingDir:            t.workingDir,
+		QuickShellSource:      t.quickShellSource,
+		TranscriptAvailable:   t.transcriptAvailable,
+		TranscriptSizeBytes:   t.transcriptSizeBytes,
+		TranscriptTotalLines:  t.transcriptTotalLines,
+		SourceMessageId:       t.sourceMessageID,
+		SourceBlockIndex:      t.sourceBlockIndex,
 	}
 }
 
@@ -535,6 +562,51 @@ func (m *BackgroundManager) ensureLogWriterLocked(task *managedTask) *taskLogWri
 	return task.logWriter
 }
 
+func (m *BackgroundManager) ensureTranscriptWriterLocked(task *managedTask) *taskTranscriptWriter {
+	if task.transcriptWriter != nil && !task.transcriptWriter.isClosed() {
+		return task.transcriptWriter
+	}
+	logStore := m.getLogStore()
+	if logStore == nil || task.kind == authPtyTaskKind {
+		return nil
+	}
+	if task.transcriptRelPath == "" {
+		if task.logRelPath == "" {
+			rel, err := RelPathForTask(task.sessionID, task.workspaceRoot, task.id)
+			if err != nil {
+				return nil
+			}
+			task.logRelPath = rel
+		}
+		tRel, err := TranscriptRelPath(task.logRelPath)
+		if err != nil {
+			return nil
+		}
+		task.transcriptRelPath = tRel
+	}
+	task.transcriptWriter = newTaskTranscriptWriter(logStore, task.transcriptRelPath, logStore.maxTaskBytes, func(diskSize uint64, _ bool) {
+		task.mu.Lock()
+		task.transcriptAvailable = true
+		if diskSize > task.transcriptSizeBytes {
+			task.transcriptSizeBytes = diskSize
+		}
+		task.mu.Unlock()
+	})
+	return task.transcriptWriter
+}
+
+func (m *BackgroundManager) flushTaskTranscriptWriter(ctx context.Context, task *managedTask) {
+	if task == nil {
+		return
+	}
+	task.ioMu.Lock()
+	w := task.transcriptWriter
+	task.ioMu.Unlock()
+	if w != nil {
+		w.flush(ctx)
+	}
+}
+
 func (m *BackgroundManager) flushTaskLogWriter(ctx context.Context, task *managedTask) {
 	if task == nil {
 		return
@@ -569,6 +641,21 @@ func (m *BackgroundManager) ingestSanitizedOutputLocked(task *managedTask, sanit
 
 	if w := m.ensureLogWriterLocked(task); w != nil {
 		w.enqueue(sanitized)
+	}
+
+	if task.transcriptCleaner != nil {
+		task.transcriptCleaner.Write(sanitized)
+		st := task.transcriptCleaner.Stats()
+		task.mu.Lock()
+		task.transcriptTotalLines = st.TotalLines
+		if st.TotalBytes > task.transcriptSizeBytes {
+			task.transcriptSizeBytes = st.TotalBytes
+		}
+		task.binaryOmitted = st.BinaryOmitted
+		if st.BinaryOmitted {
+			task.transcriptAvailable = false
+		}
+		task.mu.Unlock()
 	}
 
 	frameData := make([]byte, len(sanitized))
@@ -612,9 +699,27 @@ func (m *BackgroundManager) flushAndCloseTaskOutput(task *managedTask) {
 			m.ingestSanitizedOutputLocked(task, tail)
 		}
 	}
+	if task.transcriptCleaner != nil {
+		task.transcriptCleaner.Flush()
+		st := task.transcriptCleaner.Stats()
+		task.mu.Lock()
+		task.transcriptTotalLines = st.TotalLines
+		if st.TotalBytes > task.transcriptSizeBytes {
+			task.transcriptSizeBytes = st.TotalBytes
+		}
+		task.binaryOmitted = st.BinaryOmitted
+		if st.BinaryOmitted {
+			task.transcriptAvailable = false
+		}
+		task.mu.Unlock()
+	}
 	if w := task.logWriter; w != nil {
 		w.closeAndWait()
 		task.logWriter = nil
+	}
+	if tw := task.transcriptWriter; tw != nil {
+		tw.closeAndWait()
+		task.transcriptWriter = nil
 	}
 }
 
@@ -625,7 +730,11 @@ func (m *BackgroundManager) spawnPtyTask(spec spawnSpec) (*managedTask, error) {
 	}
 
 	cmd := exec.Command(spec.command, spec.args...)
-	cmd.Dir = spec.workspaceRoot
+	cmdDir := strings.TrimSpace(spec.workingDir)
+	if cmdDir == "" {
+		cmdDir = spec.workspaceRoot
+	}
+	cmd.Dir = cmdDir
 	cmd.Env = m.buildPtyTaskEnv(spec)
 	supervisor.ConfigureCommand(cmd, true)
 
@@ -667,27 +776,43 @@ func (m *BackgroundManager) spawnPtyTask(spec spawnSpec) (*managedTask, error) {
 	nowMs := time.Now().UnixMilli()
 	taskID := "bg_" + uuid.NewString()
 	var (
-		sanitizer  *StreamSanitizer
-		logRelPath string
+		sanitizer         *StreamSanitizer
+		logRelPath        string
+		transcriptRelPath string
 	)
 	if spec.kind != authPtyTaskKind {
 		sanitizer = m.newStreamSanitizer(spec.sessionID)
 		if m.getLogStore() != nil {
 			if rel, relErr := RelPathForTask(spec.sessionID, spec.workspaceRoot, taskID); relErr == nil {
 				logRelPath = rel
+				if category == corev1.TaskCategory_TASK_CATEGORY_USER_QUICK_SHELL {
+					if tRel, tErr := TranscriptRelPath(rel); tErr == nil {
+						transcriptRelPath = tRel
+					}
+				}
 			}
 		}
+	}
+
+	displayCmd := spec.displayCommand
+	if displayCmd == "" {
+		displayCmd = spec.command
 	}
 
 	task := &managedTask{
 		id:                    taskID,
 		sessionID:             spec.sessionID,
 		workspaceRoot:         spec.workspaceRoot,
+		workingDir:            cmdDir,
 		scope:                 spec.scope,
 		category:              category,
 		logFormat:             corev1.TaskLogFormat_TASK_LOG_FORMAT_ANSI_STREAM,
 		kind:                  spec.kind,
-		command:               spec.command,
+		command:               displayCmd,
+		quickShellSource:      spec.quickShellSource,
+		sourceMessageID:       spec.sourceMessageID,
+		sourceBlockIndex:      spec.sourceBlockIndex,
+		tempScriptPath:        spec.tempScriptPath,
 		title:                 spec.title,
 		sourceEngine:          spec.sourceEngine,
 		createdUnixMs:         nowMs,
@@ -699,6 +824,8 @@ func (m *BackgroundManager) spawnPtyTask(spec spawnSpec) (*managedTask, error) {
 		ring:                  NewByteRingBuffer(m.ringBufferBytes),
 		sanitizer:             sanitizer,
 		logRelPath:            logRelPath,
+		transcriptRelPath:     transcriptRelPath,
+		transcriptAvailable:   category == corev1.TaskCategory_TASK_CATEGORY_USER_QUICK_SHELL,
 		status:                corev1.TaskStatus_TASK_STATUS_RUNNING,
 		cols:                  spec.cols,
 		rows:                  spec.rows,
@@ -706,6 +833,17 @@ func (m *BackgroundManager) spawnPtyTask(spec spawnSpec) (*managedTask, error) {
 		promoted:              true,
 		subs:                  make(map[uint64]*backgroundSubscriber),
 		done:                  make(chan struct{}),
+	}
+	if category == corev1.TaskCategory_TASK_CATEGORY_USER_QUICK_SHELL {
+		memKeep := 0
+		if m.getLogStore() == nil {
+			memKeep = 512 * 1024
+		}
+		task.transcriptCleaner = NewTranscriptCleaner(func(chunk []byte) {
+			if tw := m.ensureTranscriptWriterLocked(task); tw != nil {
+				tw.enqueue(chunk)
+			}
+		}, memKeep)
 	}
 
 	m.mu.Lock()
@@ -734,12 +872,23 @@ func (m *BackgroundManager) buildPtyTaskEnv(spec spawnSpec) []string {
 		base = proxyMgr.ApplyProcessEnv(base, scope)
 	}
 	if len(spec.env) > 0 {
-		return netproxy.FinalizeChildEnv(mergeCommandEnv(base, spec.env))
+		extra := append([]string(nil), spec.env...)
+		if spec.category == corev1.TaskCategory_TASK_CATEGORY_USER_QUICK_SHELL {
+			extra = append(extra, "VERDOR_QUICK_SHELL=1")
+		}
+		return netproxy.FinalizeChildEnv(mergeCommandEnv(base, extra))
 	}
-	return netproxy.FinalizeChildEnv(mergeCommandEnv(base, []string{"TERM=xterm-256color"}))
+	defaults := []string{"TERM=xterm-256color"}
+	if spec.category == corev1.TaskCategory_TASK_CATEGORY_USER_QUICK_SHELL {
+		defaults = append(defaults, "VERDOR_QUICK_SHELL=1")
+	}
+	return netproxy.FinalizeChildEnv(mergeCommandEnv(base, defaults))
 }
 
 func (m *BackgroundManager) pumpTask(task *managedTask) {
+	if task.tempScriptPath != "" {
+		defer func() { _ = os.Remove(task.tempScriptPath) }()
+	}
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
@@ -834,12 +983,32 @@ func (m *BackgroundManager) pumpTask(task *managedTask) {
 	task.statusReason = msg
 	task.updatedUnixMs = nowMs
 	task.finishedUnixMs = nowMs
+	stoppedByUser := task.stoppedByUser || (finalStatus == corev1.TaskStatus_TASK_STATUS_KILLED && (msg == "stopped_by_user" || msg == "session_teardown"))
+	durationMs := uint64(0)
+	if nowMs > task.createdUnixMs {
+		durationMs = uint64(nowMs - task.createdUnixMs)
+	}
 	summary := task.summaryLocked()
 	task.mu.Unlock()
 
 	if task.kind != authPtyTaskKind {
 		m.persistTaskMeta(context.Background(), task)
 		m.pruneExcessTasks(context.Background(), task.sessionID, task.workspaceRoot)
+	}
+
+	var exitExcerpt contracts.QuickShellExcerpt
+	if task.category == corev1.TaskCategory_TASK_CATEGORY_USER_QUICK_SHELL {
+		if ex, exErr := m.buildQuickShellExcerptForTask(context.Background(), task, summary, contracts.QuickShellPreviewMaxBytes, contracts.QuickShellPreviewMaxLines); exErr == nil && ex != nil {
+			exitExcerpt = *ex
+		} else {
+			exitExcerpt = contracts.QuickShellExcerpt{
+				TaskID:              task.id,
+				TotalLines:          summary.GetTranscriptTotalLines(),
+				TotalBytes:          summary.GetTranscriptSizeBytes(),
+				RawLogRolled:        summary.GetLogTruncated(),
+				TranscriptAvailable: summary.GetTranscriptAvailable(),
+			}
+		}
 	}
 
 	task.broadcast(&corev1.BackgroundServerFrame{
@@ -859,8 +1028,25 @@ func (m *BackgroundManager) pumpTask(task *managedTask) {
 	if task.ring != nil {
 		task.ring.Compact(exitedTaskRingKeepBytes)
 	}
+	// AB-BA 死锁防线（design/0104 §异常与兼容.1）：
+	// 必须严格先完成元数据持久化与 task.closeDone()，再异步派生协程触发 OnQuickShellExit，
+	// 彻底消除与 KillBySession 等待 <-task.done 之间的双向死锁。
 	task.closeDone()
 	m.pruneExitedTasks(time.Now().UnixMilli())
+
+	if task.category == corev1.TaskCategory_TASK_CATEGORY_USER_QUICK_SHELL {
+		if hook := m.getQuickShellExitHook(); hook != nil {
+			ev := contracts.QuickShellExitEvent{
+				SessionID:     task.sessionID,
+				TaskID:        task.id,
+				Summary:       summary,
+				StoppedByUser: stoppedByUser,
+				DurationMs:    durationMs,
+				Excerpt:       exitExcerpt,
+			}
+			go hook(context.Background(), ev)
+		}
+	}
 }
 
 func (m *BackgroundManager) killTask(task *managedTask) error {
@@ -884,16 +1070,24 @@ func (m *BackgroundManager) killTaskWithReason(task *managedTask, reason string)
 		nowMs := time.Now().UnixMilli()
 		task.status = corev1.TaskStatus_TASK_STATUS_KILLED
 		task.statusReason = r
+		if r == "stopped_by_user" || r == "session_teardown" {
+			task.stoppedByUser = true
+		}
 		task.updatedUnixMs = nowMs
 		task.finishedUnixMs = nowMs
 	}
 	task.mu.Unlock()
 
 	var killErr error
-	if m.supervisor != nil && task.pgid > 0 {
-		killErr = m.supervisor.KillGroup(task.pgid)
-	} else if task.cmd != nil && task.cmd.Process != nil {
-		killErr = task.cmd.Process.Kill()
+	if !alreadyDone {
+		if m.supervisor != nil && task.pgid > 0 {
+			killErr = m.supervisor.KillGroup(task.pgid)
+		} else if task.cmd != nil && task.cmd.Process != nil {
+			killErr = task.cmd.Process.Kill()
+		}
+		if errors.Is(killErr, os.ErrProcessDone) {
+			killErr = nil
+		}
 	}
 
 	task.closeOnce.Do(func() {

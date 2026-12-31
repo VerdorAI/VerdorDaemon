@@ -1037,10 +1037,11 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			}
 			r.corePool.NotifyUserStoppedBackgroundTask(ctx, ev)
 		},
-		AutoProjector:   autoProjector,
-		NoticePublisher: r.noticeBus,
-		DaemonEpoch:     r.daemonEpoch,
-		NetworkProxy:    r.proxyMgr,
+		QuickShellScopeResolver: r.corePool,
+		AutoProjector:           autoProjector,
+		NoticePublisher:         r.noticeBus,
+		DaemonEpoch:             r.daemonEpoch,
+		NetworkProxy:            r.proxyMgr,
 	})
 
 	defer func() {
@@ -2048,6 +2049,31 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 		}); err != nil {
 			return nil, nil, err
 		}
+	}
+
+	// 快捷终端只读溯源内置工具（verdor_read_shell_output，支持 nil-safe runner 静态枚举 64 项门禁，design/0104 P0-08）。
+	var qsRunner contracts.QuickShellRunner
+	if r.background != nil {
+		qsRunner = r.background.QuickShellRunner()
+	}
+	quickShellProv := mcpbridge.NewQuickShellToolProvider(qsRunner)
+	if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
+		Name:     "quick_shell",
+		Provider: quickShellProv,
+		Executor: quickShellProv,
+	}); err != nil {
+		return nil, nil, err
+	}
+	if r.corePool != nil {
+		scopedQuickShell, sqErr := mcpbridge.NewScopedNativeRouter(mcpbridge.ScopedNativeRouterOptions{
+			Router:       router,
+			ProviderName: "quick_shell",
+			AllowedNames: []string{mcpbridge.ToolNameReadShellOutput},
+		})
+		if sqErr != nil {
+			return nil, nil, sqErr
+		}
+		r.corePool.SetQuickShellTools(scopedQuickShell)
 	}
 
 	approvalHook := mcpbridge.ToolApprovalHook(func(c context.Context, req contracts.MCPToolCallRequest, def contracts.MCPToolDefinition) (bool, string, error) {

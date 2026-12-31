@@ -506,6 +506,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			MCPBridge:              mcpSpec,
 			ArtifactTools:          p.artifactToolRouter(),
 			BrowserTools:           p.browserToolRouterForSession(ctx, sessionID),
+			QuickShellTools:        p.quickShellToolRouter(),
 			ComputerTools:          p.computerToolRouter(),
 			ComputerTokenAuth:      p.computerTokenAuthenticator(),
 		})
@@ -794,6 +795,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		CallbackBus:                   p.callbackBus,
 		QuotaObserver:                 p.quotaObserver,
 		BackgroundSink:                p.backgroundSink(),
+		QuickShellRunner:              p.quickShellRunnerOrDefault(),
 		OnResolveAccountLabel:         p.resolveAccountLabel,
 		OnAutomationTurnSettled:       p.notifyAutomationTurnSettled,
 		Projects:                      pm,
@@ -1772,7 +1774,9 @@ func (p *DaemonCorePool) sendSessionCommandAs(ctx context.Context, req *corev1.S
 			*corev1.SendSessionCommandRequest_TakeoverSession,
 			*corev1.SendSessionCommandRequest_ReleaseSessionControl,
 			*corev1.SendSessionCommandRequest_SetConfigOption,
-			*corev1.SendSessionCommandRequest_SlashCommand:
+			*corev1.SendSessionCommandRequest_SlashCommand,
+			*corev1.SendSessionCommandRequest_RunQuickShell,
+			*corev1.SendSessionCommandRequest_ContinueQuickShell:
 			if cb := p.ComputerBackend(); cb != nil {
 				cb.InvalidatePreparedForSession(req.GetSessionId(), "non_computer_command")
 			}

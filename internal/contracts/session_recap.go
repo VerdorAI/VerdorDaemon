@@ -59,13 +59,29 @@ type SessionPlatformEnhancementStore interface {
 	SetSessionAutoTagState(ctx context.Context, sessionID string, state int) error
 }
 
-// RecapText 只允许消息本身的普通文本块，不递归展开工具、附件或思考块。
+// RecapText 提取消息中的普通文本块与快捷终端命令块摘要，不递归展开工具、附件或思考块。
 func RecapText(msg *StoredMessage) string {
 	var parts []string
 	if msg != nil {
 		for _, block := range msg.Blocks {
+			if block == nil {
+				continue
+			}
 			if text := strings.TrimSpace(block.GetText().GetText()); text != "" {
 				parts = append(parts, text)
+				continue
+			}
+			if qs := block.GetQuickShell(); qs != nil {
+				var qParts []string
+				if cmd := strings.TrimSpace(qs.GetCommand()); cmd != "" {
+					qParts = append(qParts, "$ "+cmd)
+				}
+				if note := strings.TrimSpace(qs.GetUserNote()); note != "" {
+					qParts = append(qParts, note)
+				}
+				if len(qParts) > 0 {
+					parts = append(parts, strings.Join(qParts, "\n"))
+				}
 			}
 		}
 	}

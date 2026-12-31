@@ -95,21 +95,23 @@ const (
 	NativeToolDomain_NATIVE_TOOL_DOMAIN_AUTOMATION      NativeToolDomain = 7
 	NativeToolDomain_NATIVE_TOOL_DOMAIN_SKILL           NativeToolDomain = 8
 	NativeToolDomain_NATIVE_TOOL_DOMAIN_SESSION_META    NativeToolDomain = 9
+	NativeToolDomain_NATIVE_TOOL_DOMAIN_QUICK_SHELL     NativeToolDomain = 10
 )
 
 // Enum value maps for NativeToolDomain.
 var (
 	NativeToolDomain_name = map[int32]string{
-		0: "NATIVE_TOOL_DOMAIN_UNSPECIFIED",
-		1: "NATIVE_TOOL_DOMAIN_BROWSER",
-		2: "NATIVE_TOOL_DOMAIN_ARTIFACT",
-		3: "NATIVE_TOOL_DOMAIN_COMMENT",
-		4: "NATIVE_TOOL_DOMAIN_COMPUTER",
-		5: "NATIVE_TOOL_DOMAIN_SUBSESSION",
-		6: "NATIVE_TOOL_DOMAIN_WORKSPACE_MOUNT",
-		7: "NATIVE_TOOL_DOMAIN_AUTOMATION",
-		8: "NATIVE_TOOL_DOMAIN_SKILL",
-		9: "NATIVE_TOOL_DOMAIN_SESSION_META",
+		0:  "NATIVE_TOOL_DOMAIN_UNSPECIFIED",
+		1:  "NATIVE_TOOL_DOMAIN_BROWSER",
+		2:  "NATIVE_TOOL_DOMAIN_ARTIFACT",
+		3:  "NATIVE_TOOL_DOMAIN_COMMENT",
+		4:  "NATIVE_TOOL_DOMAIN_COMPUTER",
+		5:  "NATIVE_TOOL_DOMAIN_SUBSESSION",
+		6:  "NATIVE_TOOL_DOMAIN_WORKSPACE_MOUNT",
+		7:  "NATIVE_TOOL_DOMAIN_AUTOMATION",
+		8:  "NATIVE_TOOL_DOMAIN_SKILL",
+		9:  "NATIVE_TOOL_DOMAIN_SESSION_META",
+		10: "NATIVE_TOOL_DOMAIN_QUICK_SHELL",
 	}
 	NativeToolDomain_value = map[string]int32{
 		"NATIVE_TOOL_DOMAIN_UNSPECIFIED":     0,
@@ -122,6 +124,7 @@ var (
 		"NATIVE_TOOL_DOMAIN_AUTOMATION":      7,
 		"NATIVE_TOOL_DOMAIN_SKILL":           8,
 		"NATIVE_TOOL_DOMAIN_SESSION_META":    9,
+		"NATIVE_TOOL_DOMAIN_QUICK_SHELL":     10,
 	}
 )
 
@@ -1861,6 +1864,106 @@ func (x *PluginToolDetail) GetCardSchemaVersion() uint32 {
 	return 0
 }
 
+type QuickShellReadToolDetail struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	TaskId         string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	CommandSummary string                 `protobuf:"bytes,2,opt,name=command_summary,json=commandSummary,proto3" json:"command_summary,omitempty"`
+	StartLine      uint32                 `protobuf:"varint,3,opt,name=start_line,json=startLine,proto3" json:"start_line,omitempty"`
+	EndLine        uint32                 `protobuf:"varint,4,opt,name=end_line,json=endLine,proto3" json:"end_line,omitempty"`
+	TotalLines     uint32                 `protobuf:"varint,5,opt,name=total_lines,json=totalLines,proto3" json:"total_lines,omitempty"`
+	GrepQuery      string                 `protobuf:"bytes,6,opt,name=grep_query,json=grepQuery,proto3" json:"grep_query,omitempty"`
+	ReturnedBytes  uint32                 `protobuf:"varint,7,opt,name=returned_bytes,json=returnedBytes,proto3" json:"returned_bytes,omitempty"`
+	Truncated      bool                   `protobuf:"varint,8,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *QuickShellReadToolDetail) Reset() {
+	*x = QuickShellReadToolDetail{}
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QuickShellReadToolDetail) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QuickShellReadToolDetail) ProtoMessage() {}
+
+func (x *QuickShellReadToolDetail) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QuickShellReadToolDetail.ProtoReflect.Descriptor instead.
+func (*QuickShellReadToolDetail) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *QuickShellReadToolDetail) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *QuickShellReadToolDetail) GetCommandSummary() string {
+	if x != nil {
+		return x.CommandSummary
+	}
+	return ""
+}
+
+func (x *QuickShellReadToolDetail) GetStartLine() uint32 {
+	if x != nil {
+		return x.StartLine
+	}
+	return 0
+}
+
+func (x *QuickShellReadToolDetail) GetEndLine() uint32 {
+	if x != nil {
+		return x.EndLine
+	}
+	return 0
+}
+
+func (x *QuickShellReadToolDetail) GetTotalLines() uint32 {
+	if x != nil {
+		return x.TotalLines
+	}
+	return 0
+}
+
+func (x *QuickShellReadToolDetail) GetGrepQuery() string {
+	if x != nil {
+		return x.GrepQuery
+	}
+	return ""
+}
+
+func (x *QuickShellReadToolDetail) GetReturnedBytes() uint32 {
+	if x != nil {
+		return x.ReturnedBytes
+	}
+	return 0
+}
+
+func (x *QuickShellReadToolDetail) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
 // ToolInvocationMeta is the single authoritative typed projection attached to tool events,
 // persisted content blocks, and pending approvals. Max serialized size <= 16 KiB.
 type ToolInvocationMeta struct {
@@ -1885,6 +1988,7 @@ type ToolInvocationMeta struct {
 	//	*ToolInvocationMeta_Skill
 	//	*ToolInvocationMeta_SessionMeta
 	//	*ToolInvocationMeta_Plugin
+	//	*ToolInvocationMeta_QuickShellRead
 	Detail        isToolInvocationMeta_Detail `protobuf_oneof:"detail"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1892,7 +1996,7 @@ type ToolInvocationMeta struct {
 
 func (x *ToolInvocationMeta) Reset() {
 	*x = ToolInvocationMeta{}
-	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1904,7 +2008,7 @@ func (x *ToolInvocationMeta) String() string {
 func (*ToolInvocationMeta) ProtoMessage() {}
 
 func (x *ToolInvocationMeta) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1917,7 +2021,7 @@ func (x *ToolInvocationMeta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolInvocationMeta.ProtoReflect.Descriptor instead.
 func (*ToolInvocationMeta) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{13}
+	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ToolInvocationMeta) GetOrigin() ToolOrigin {
@@ -2073,6 +2177,15 @@ func (x *ToolInvocationMeta) GetPlugin() *PluginToolDetail {
 	return nil
 }
 
+func (x *ToolInvocationMeta) GetQuickShellRead() *QuickShellReadToolDetail {
+	if x != nil {
+		if x, ok := x.Detail.(*ToolInvocationMeta_QuickShellRead); ok {
+			return x.QuickShellRead
+		}
+	}
+	return nil
+}
+
 type isToolInvocationMeta_Detail interface {
 	isToolInvocationMeta_Detail()
 }
@@ -2117,6 +2230,10 @@ type ToolInvocationMeta_Plugin struct {
 	Plugin *PluginToolDetail `protobuf:"bytes,29,opt,name=plugin,proto3,oneof"`
 }
 
+type ToolInvocationMeta_QuickShellRead struct {
+	QuickShellRead *QuickShellReadToolDetail `protobuf:"bytes,30,opt,name=quick_shell_read,json=quickShellRead,proto3,oneof"`
+}
+
 func (*ToolInvocationMeta_Browser) isToolInvocationMeta_Detail() {}
 
 func (*ToolInvocationMeta_Artifact) isToolInvocationMeta_Detail() {}
@@ -2137,6 +2254,8 @@ func (*ToolInvocationMeta_SessionMeta) isToolInvocationMeta_Detail() {}
 
 func (*ToolInvocationMeta_Plugin) isToolInvocationMeta_Detail() {}
 
+func (*ToolInvocationMeta_QuickShellRead) isToolInvocationMeta_Detail() {}
+
 // NativeToolUpdatedEvent streams discrete mid-execution phase transitions and authoritative
 // typed projections before the external harness emits ToolCallCompleted.
 type NativeToolUpdatedEvent struct {
@@ -2151,7 +2270,7 @@ type NativeToolUpdatedEvent struct {
 
 func (x *NativeToolUpdatedEvent) Reset() {
 	*x = NativeToolUpdatedEvent{}
-	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2163,7 +2282,7 @@ func (x *NativeToolUpdatedEvent) String() string {
 func (*NativeToolUpdatedEvent) ProtoMessage() {}
 
 func (x *NativeToolUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_native_tool_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2176,7 +2295,7 @@ func (x *NativeToolUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NativeToolUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*NativeToolUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{14}
+	return file_verdor_core_v1_native_tool_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *NativeToolUpdatedEvent) GetToolCallId() string {
@@ -2344,7 +2463,19 @@ const file_verdor_core_v1_native_tool_proto_rawDesc = "" +
 	"\x12compact_sdui_title\x18\f \x01(\tR\x10compactSduiTitle\x12*\n" +
 	"\x11compact_sdui_json\x18\r \x01(\tR\x0fcompactSduiJson\x12*\n" +
 	"\x11has_live_progress\x18\x0e \x01(\bR\x0fhasLiveProgress\x12.\n" +
-	"\x13card_schema_version\x18\x0f \x01(\rR\x11cardSchemaVersion\"\xaf\b\n" +
+	"\x13card_schema_version\x18\x0f \x01(\rR\x11cardSchemaVersion\"\x9b\x02\n" +
+	"\x18QuickShellReadToolDetail\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12'\n" +
+	"\x0fcommand_summary\x18\x02 \x01(\tR\x0ecommandSummary\x12\x1d\n" +
+	"\n" +
+	"start_line\x18\x03 \x01(\rR\tstartLine\x12\x19\n" +
+	"\bend_line\x18\x04 \x01(\rR\aendLine\x12\x1f\n" +
+	"\vtotal_lines\x18\x05 \x01(\rR\n" +
+	"totalLines\x12\x1d\n" +
+	"\n" +
+	"grep_query\x18\x06 \x01(\tR\tgrepQuery\x12%\n" +
+	"\x0ereturned_bytes\x18\a \x01(\rR\rreturnedBytes\x12\x1c\n" +
+	"\ttruncated\x18\b \x01(\bR\ttruncated\"\x85\t\n" +
 	"\x12ToolInvocationMeta\x122\n" +
 	"\x06origin\x18\x01 \x01(\x0e2\x1a.verdor.core.v1.ToolOriginR\x06origin\x12%\n" +
 	"\x0ecanonical_name\x18\x02 \x01(\tR\rcanonicalName\x12\x1b\n" +
@@ -2367,7 +2498,8 @@ const file_verdor_core_v1_native_tool_proto_rawDesc = "" +
 	"automation\x127\n" +
 	"\x05skill\x18\x1b \x01(\v2\x1f.verdor.core.v1.SkillToolDetailH\x00R\x05skill\x12J\n" +
 	"\fsession_meta\x18\x1c \x01(\v2%.verdor.core.v1.SessionMetaToolDetailH\x00R\vsessionMeta\x12:\n" +
-	"\x06plugin\x18\x1d \x01(\v2 .verdor.core.v1.PluginToolDetailH\x00R\x06pluginB\b\n" +
+	"\x06plugin\x18\x1d \x01(\v2 .verdor.core.v1.PluginToolDetailH\x00R\x06plugin\x12T\n" +
+	"\x10quick_shell_read\x18\x1e \x01(\v2(.verdor.core.v1.QuickShellReadToolDetailH\x00R\x0equickShellReadB\b\n" +
 	"\x06detail\"\xcc\x01\n" +
 	"\x16NativeToolUpdatedEvent\x12 \n" +
 	"\ftool_call_id\x18\x01 \x01(\tR\n" +
@@ -2382,7 +2514,7 @@ const file_verdor_core_v1_native_tool_proto_rawDesc = "" +
 	"\x1bTOOL_ORIGIN_HARNESS_BUILTIN\x10\x01\x12\x1d\n" +
 	"\x19TOOL_ORIGIN_VERDOR_NATIVE\x10\x02\x12\x1d\n" +
 	"\x19TOOL_ORIGIN_VERDOR_PLUGIN\x10\x03\x12\x1c\n" +
-	"\x18TOOL_ORIGIN_EXTERNAL_MCP\x10\x04*\xe9\x02\n" +
+	"\x18TOOL_ORIGIN_EXTERNAL_MCP\x10\x04*\x8d\x03\n" +
 	"\x10NativeToolDomain\x12\"\n" +
 	"\x1eNATIVE_TOOL_DOMAIN_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aNATIVE_TOOL_DOMAIN_BROWSER\x10\x01\x12\x1f\n" +
@@ -2393,7 +2525,9 @@ const file_verdor_core_v1_native_tool_proto_rawDesc = "" +
 	"\"NATIVE_TOOL_DOMAIN_WORKSPACE_MOUNT\x10\x06\x12!\n" +
 	"\x1dNATIVE_TOOL_DOMAIN_AUTOMATION\x10\a\x12\x1c\n" +
 	"\x18NATIVE_TOOL_DOMAIN_SKILL\x10\b\x12#\n" +
-	"\x1fNATIVE_TOOL_DOMAIN_SESSION_META\x10\t*\xbf\x02\n" +
+	"\x1fNATIVE_TOOL_DOMAIN_SESSION_META\x10\t\x12\"\n" +
+	"\x1eNATIVE_TOOL_DOMAIN_QUICK_SHELL\x10\n" +
+	"*\xbf\x02\n" +
 	"\x0fNativeToolPhase\x12!\n" +
 	"\x1dNATIVE_TOOL_PHASE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bNATIVE_TOOL_PHASE_PREPARING\x10\x01\x12\x1d\n" +
@@ -2476,7 +2610,7 @@ func file_verdor_core_v1_native_tool_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_native_tool_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_verdor_core_v1_native_tool_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_verdor_core_v1_native_tool_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_verdor_core_v1_native_tool_proto_goTypes = []any{
 	(ToolOrigin)(0),                  // 0: verdor.core.v1.ToolOrigin
 	(NativeToolDomain)(0),            // 1: verdor.core.v1.NativeToolDomain
@@ -2499,13 +2633,14 @@ var file_verdor_core_v1_native_tool_proto_goTypes = []any{
 	(*PluginToolField)(nil),          // 18: verdor.core.v1.PluginToolField
 	(*PluginToolAction)(nil),         // 19: verdor.core.v1.PluginToolAction
 	(*PluginToolDetail)(nil),         // 20: verdor.core.v1.PluginToolDetail
-	(*ToolInvocationMeta)(nil),       // 21: verdor.core.v1.ToolInvocationMeta
-	(*NativeToolUpdatedEvent)(nil),   // 22: verdor.core.v1.NativeToolUpdatedEvent
-	(BrowserControlState)(0),         // 23: verdor.core.v1.BrowserControlState
+	(*QuickShellReadToolDetail)(nil), // 21: verdor.core.v1.QuickShellReadToolDetail
+	(*ToolInvocationMeta)(nil),       // 22: verdor.core.v1.ToolInvocationMeta
+	(*NativeToolUpdatedEvent)(nil),   // 23: verdor.core.v1.NativeToolUpdatedEvent
+	(BrowserControlState)(0),         // 24: verdor.core.v1.BrowserControlState
 }
 var file_verdor_core_v1_native_tool_proto_depIdxs = []int32{
 	3,  // 0: verdor.core.v1.BrowserToolDetail.action:type_name -> verdor.core.v1.BrowserToolAction
-	23, // 1: verdor.core.v1.BrowserToolDetail.control_state:type_name -> verdor.core.v1.BrowserControlState
+	24, // 1: verdor.core.v1.BrowserToolDetail.control_state:type_name -> verdor.core.v1.BrowserControlState
 	4,  // 2: verdor.core.v1.ArtifactToolDetail.action:type_name -> verdor.core.v1.ArtifactToolAction
 	5,  // 3: verdor.core.v1.CommentToolDetail.action:type_name -> verdor.core.v1.CommentToolAction
 	6,  // 4: verdor.core.v1.ComputerToolDetail.action:type_name -> verdor.core.v1.ComputerToolAction
@@ -2526,12 +2661,13 @@ var file_verdor_core_v1_native_tool_proto_depIdxs = []int32{
 	15, // 19: verdor.core.v1.ToolInvocationMeta.skill:type_name -> verdor.core.v1.SkillToolDetail
 	16, // 20: verdor.core.v1.ToolInvocationMeta.session_meta:type_name -> verdor.core.v1.SessionMetaToolDetail
 	20, // 21: verdor.core.v1.ToolInvocationMeta.plugin:type_name -> verdor.core.v1.PluginToolDetail
-	21, // 22: verdor.core.v1.NativeToolUpdatedEvent.tool_meta:type_name -> verdor.core.v1.ToolInvocationMeta
-	23, // [23:23] is the sub-list for method output_type
-	23, // [23:23] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	21, // 22: verdor.core.v1.ToolInvocationMeta.quick_shell_read:type_name -> verdor.core.v1.QuickShellReadToolDetail
+	22, // 23: verdor.core.v1.NativeToolUpdatedEvent.tool_meta:type_name -> verdor.core.v1.ToolInvocationMeta
+	24, // [24:24] is the sub-list for method output_type
+	24, // [24:24] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_native_tool_proto_init() }
@@ -2540,7 +2676,7 @@ func file_verdor_core_v1_native_tool_proto_init() {
 		return
 	}
 	file_verdor_core_v1_browser_proto_init()
-	file_verdor_core_v1_native_tool_proto_msgTypes[13].OneofWrappers = []any{
+	file_verdor_core_v1_native_tool_proto_msgTypes[14].OneofWrappers = []any{
 		(*ToolInvocationMeta_Browser)(nil),
 		(*ToolInvocationMeta_Artifact)(nil),
 		(*ToolInvocationMeta_Comment)(nil),
@@ -2551,6 +2687,7 @@ func file_verdor_core_v1_native_tool_proto_init() {
 		(*ToolInvocationMeta_Skill)(nil),
 		(*ToolInvocationMeta_SessionMeta)(nil),
 		(*ToolInvocationMeta_Plugin)(nil),
+		(*ToolInvocationMeta_QuickShellRead)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -2558,7 +2695,7 @@ func file_verdor_core_v1_native_tool_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_native_tool_proto_rawDesc), len(file_verdor_core_v1_native_tool_proto_rawDesc)),
 			NumEnums:      8,
-			NumMessages:   15,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

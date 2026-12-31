@@ -25,6 +25,8 @@ const (
 	BackgroundService_ControlBackground_FullMethodName           = "/verdor.core.v1.BackgroundService/ControlBackground"
 	BackgroundService_GetBackgroundTaskHistory_FullMethodName    = "/verdor.core.v1.BackgroundService/GetBackgroundTaskHistory"
 	BackgroundService_DeleteBackgroundTaskHistory_FullMethodName = "/verdor.core.v1.BackgroundService/DeleteBackgroundTaskHistory"
+	BackgroundService_RunQuickShell_FullMethodName               = "/verdor.core.v1.BackgroundService/RunQuickShell"
+	BackgroundService_GetQuickShellTranscript_FullMethodName     = "/verdor.core.v1.BackgroundService/GetQuickShellTranscript"
 )
 
 // BackgroundServiceClient is the client API for BackgroundService service.
@@ -41,6 +43,8 @@ type BackgroundServiceClient interface {
 	ControlBackground(ctx context.Context, in *ControlBackgroundRequest, opts ...grpc.CallOption) (*ControlBackgroundResponse, error)
 	GetBackgroundTaskHistory(ctx context.Context, in *GetBackgroundTaskHistoryRequest, opts ...grpc.CallOption) (*GetBackgroundTaskHistoryResponse, error)
 	DeleteBackgroundTaskHistory(ctx context.Context, in *DeleteBackgroundTaskHistoryRequest, opts ...grpc.CallOption) (*DeleteBackgroundTaskHistoryResponse, error)
+	RunQuickShell(ctx context.Context, in *RunQuickShellRequest, opts ...grpc.CallOption) (*RunQuickShellResponse, error)
+	GetQuickShellTranscript(ctx context.Context, in *GetQuickShellTranscriptRequest, opts ...grpc.CallOption) (*GetQuickShellTranscriptResponse, error)
 }
 
 type backgroundServiceClient struct {
@@ -120,6 +124,26 @@ func (c *backgroundServiceClient) DeleteBackgroundTaskHistory(ctx context.Contex
 	return out, nil
 }
 
+func (c *backgroundServiceClient) RunQuickShell(ctx context.Context, in *RunQuickShellRequest, opts ...grpc.CallOption) (*RunQuickShellResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RunQuickShellResponse)
+	err := c.cc.Invoke(ctx, BackgroundService_RunQuickShell_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *backgroundServiceClient) GetQuickShellTranscript(ctx context.Context, in *GetQuickShellTranscriptRequest, opts ...grpc.CallOption) (*GetQuickShellTranscriptResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetQuickShellTranscriptResponse)
+	err := c.cc.Invoke(ctx, BackgroundService_GetQuickShellTranscript_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // BackgroundServiceServer is the server API for BackgroundService service.
 // All implementations must embed UnimplementedBackgroundServiceServer
 // for forward compatibility.
@@ -134,6 +158,8 @@ type BackgroundServiceServer interface {
 	ControlBackground(context.Context, *ControlBackgroundRequest) (*ControlBackgroundResponse, error)
 	GetBackgroundTaskHistory(context.Context, *GetBackgroundTaskHistoryRequest) (*GetBackgroundTaskHistoryResponse, error)
 	DeleteBackgroundTaskHistory(context.Context, *DeleteBackgroundTaskHistoryRequest) (*DeleteBackgroundTaskHistoryResponse, error)
+	RunQuickShell(context.Context, *RunQuickShellRequest) (*RunQuickShellResponse, error)
+	GetQuickShellTranscript(context.Context, *GetQuickShellTranscriptRequest) (*GetQuickShellTranscriptResponse, error)
 	mustEmbedUnimplementedBackgroundServiceServer()
 }
 
@@ -161,6 +187,12 @@ func (UnimplementedBackgroundServiceServer) GetBackgroundTaskHistory(context.Con
 }
 func (UnimplementedBackgroundServiceServer) DeleteBackgroundTaskHistory(context.Context, *DeleteBackgroundTaskHistoryRequest) (*DeleteBackgroundTaskHistoryResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteBackgroundTaskHistory not implemented")
+}
+func (UnimplementedBackgroundServiceServer) RunQuickShell(context.Context, *RunQuickShellRequest) (*RunQuickShellResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RunQuickShell not implemented")
+}
+func (UnimplementedBackgroundServiceServer) GetQuickShellTranscript(context.Context, *GetQuickShellTranscriptRequest) (*GetQuickShellTranscriptResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetQuickShellTranscript not implemented")
 }
 func (UnimplementedBackgroundServiceServer) mustEmbedUnimplementedBackgroundServiceServer() {}
 func (UnimplementedBackgroundServiceServer) testEmbeddedByValue()                           {}
@@ -284,6 +316,42 @@ func _BackgroundService_DeleteBackgroundTaskHistory_Handler(srv interface{}, ctx
 	return interceptor(ctx, in, info, handler)
 }
 
+func _BackgroundService_RunQuickShell_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RunQuickShellRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BackgroundServiceServer).RunQuickShell(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BackgroundService_RunQuickShell_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BackgroundServiceServer).RunQuickShell(ctx, req.(*RunQuickShellRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BackgroundService_GetQuickShellTranscript_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetQuickShellTranscriptRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BackgroundServiceServer).GetQuickShellTranscript(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BackgroundService_GetQuickShellTranscript_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BackgroundServiceServer).GetQuickShellTranscript(ctx, req.(*GetQuickShellTranscriptRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // BackgroundService_ServiceDesc is the grpc.ServiceDesc for BackgroundService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -310,6 +378,14 @@ var BackgroundService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteBackgroundTaskHistory",
 			Handler:    _BackgroundService_DeleteBackgroundTaskHistory_Handler,
+		},
+		{
+			MethodName: "RunQuickShell",
+			Handler:    _BackgroundService_RunQuickShell_Handler,
+		},
+		{
+			MethodName: "GetQuickShellTranscript",
+			Handler:    _BackgroundService_GetQuickShellTranscript_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

@@ -61,7 +61,8 @@ func ComputeTaskCapabilities(category corev1.TaskCategory, status corev1.TaskSta
 		return &corev1.TaskCapabilities{}
 	}
 	switch category {
-	case corev1.TaskCategory_TASK_CATEGORY_USER_PTY:
+	case corev1.TaskCategory_TASK_CATEGORY_USER_PTY,
+		corev1.TaskCategory_TASK_CATEGORY_USER_QUICK_SHELL:
 		if status != corev1.TaskStatus_TASK_STATUS_RUNNING {
 			return &corev1.TaskCapabilities{}
 		}

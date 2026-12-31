@@ -9,6 +9,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -967,6 +968,15 @@ func attachPreProjectionDomainDetail(meta *corev1.ToolInvocationMeta, u Unwrappe
 				SubAction:      subAction,
 			},
 		}
+
+	case corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_QUICK_SHELL:
+		meta.Detail = &corev1.ToolInvocationMeta_QuickShellRead{
+			QuickShellRead: &corev1.QuickShellReadToolDetail{
+				TaskId:    readStr(args, "task_id", "taskId"),
+				StartLine: uint32(readUint64(args, "start_line", "startLine")),
+				GrepQuery: readStr(args, "grep", "grep_query", "grepQuery"),
+			},
+		}
 	}
 }
 
@@ -1072,6 +1082,18 @@ func sanitizeDetailFields(cp *corev1.ToolInvocationMeta) {
 		}
 	case *corev1.ToolInvocationMeta_Plugin:
 		SanitizePluginToolDetail(d.Plugin)
+	case *corev1.ToolInvocationMeta_QuickShellRead:
+		if q := d.QuickShellRead; q != nil {
+			q.TaskId = truncateRunes(strings.TrimSpace(q.TaskId), 128)
+			if q.CommandSummary != "" {
+				redacted, _ := redact.SanitizeSecretsWithoutEmail(q.CommandSummary)
+				q.CommandSummary = truncateRunes(SanitizeVirtualPath(redacted), 160)
+			}
+			if q.GrepQuery != "" {
+				redacted, _ := redact.SanitizeSecretsWithoutEmail(q.GrepQuery)
+				q.GrepQuery = truncateRunes(SanitizeVirtualPath(redacted), 128)
+			}
+		}
 	}
 }
 
@@ -1096,6 +1118,11 @@ func enforceByteBudgetWithLimit(cp *corev1.ToolInvocationMeta, limit int) {
 		if d.Artifact != nil {
 			d.Artifact.Note = ""
 			d.Artifact.Title = truncateRunes(d.Artifact.Title, 80)
+		}
+	case *corev1.ToolInvocationMeta_QuickShellRead:
+		if d.QuickShellRead != nil {
+			d.QuickShellRead.CommandSummary = truncateRunes(d.QuickShellRead.CommandSummary, 80)
+			d.QuickShellRead.GrepQuery = truncateRunes(d.QuickShellRead.GrepQuery, 64)
 		}
 	case *corev1.ToolInvocationMeta_Plugin:
 		if p := d.Plugin; p != nil {

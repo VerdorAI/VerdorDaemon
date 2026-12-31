@@ -179,6 +179,15 @@ const (
 	ReasonProxyUnreachable         ErrorReason = "PROXY_UNREACHABLE"
 	ReasonProxyTimeout             ErrorReason = "PROXY_TIMEOUT"
 	ReasonProxyTargetRejected      ErrorReason = "PROXY_TARGET_REJECTED"
+
+	// Quick Shell 快捷终端执行与溯源域（design/0104）。
+	ReasonQuickShellEmptyCommand      ErrorReason = "QUICK_SHELL_EMPTY_COMMAND"
+	ReasonQuickShellCommandTooLarge   ErrorReason = "QUICK_SHELL_COMMAND_TOO_LARGE"
+	ReasonQuickShellInvalidCWD        ErrorReason = "QUICK_SHELL_INVALID_CWD"
+	ReasonQuickShellConcurrencyLimit  ErrorReason = "QUICK_SHELL_CONCURRENCY_LIMIT"
+	ReasonQuickShellTaskStillRunning  ErrorReason = "QUICK_SHELL_TASK_STILL_RUNNING"
+	ReasonQuickShellAlreadyContinued  ErrorReason = "QUICK_SHELL_ALREADY_CONTINUED"
+	ReasonQuickShellTranscriptEvicted ErrorReason = "QUICK_SHELL_TRANSCRIPT_EVICTED"
 )
 
 // AllErrorReasons 返回本仓统一登记的全部结构化错误原因码副本，供 CI 与 i18n 词典对称性测试对账。
@@ -335,4 +344,11 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonProxyUnreachable,
 	ReasonProxyTimeout,
 	ReasonProxyTargetRejected,
+	ReasonQuickShellEmptyCommand,
+	ReasonQuickShellCommandTooLarge,
+	ReasonQuickShellInvalidCWD,
+	ReasonQuickShellConcurrencyLimit,
+	ReasonQuickShellTaskStillRunning,
+	ReasonQuickShellAlreadyContinued,
+	ReasonQuickShellTranscriptEvicted,
 }

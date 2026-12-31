@@ -163,7 +163,14 @@
     "PROXY_AUTH_REQUIRED": "代理服务器拒绝认证，请检查用户名与密码后重试",
     "PROXY_UNREACHABLE": "无法连接到代理服务器，请确认代理服务已启动且地址端口正确",
     "PROXY_TIMEOUT": "经代理连接测试目标超时，请检查代理节点或网络状况",
-    "PROXY_TARGET_REJECTED": "测试目标地址不受支持，仅允许探测公网 HTTP 或 HTTPS 地址"
+    "PROXY_TARGET_REJECTED": "测试目标地址不受支持，仅允许探测公网 HTTP 或 HTTPS 地址",
+    "QUICK_SHELL_EMPTY_COMMAND": "请输入要运行的命令后再执行",
+    "QUICK_SHELL_COMMAND_TOO_LARGE": "命令内容过长，单次快捷执行上限为 128 KiB",
+    "QUICK_SHELL_INVALID_CWD": "指定的运行目录无效或超出当前工作区权限范围",
+    "QUICK_SHELL_CONCURRENCY_LIMIT": "当前对话同时运行的快捷命令已达上限（最多 4 个），请等待部分命令结束或停止后再试",
+    "QUICK_SHELL_TASK_STILL_RUNNING": "命令仍在运行中，请等待结束、手动停止或选择「转入后台并让助手继续」",
+    "QUICK_SHELL_ALREADY_CONTINUED": "该命令的执行结果已发送给助手继续回答，无需重复提交",
+    "QUICK_SHELL_TRANSCRIPT_EVICTED": "该命令的完整输出记录已因历史容量限制被自动清理，仅可查看摘要预览"
   },
   "session": {
     "new_chat": "新对话",

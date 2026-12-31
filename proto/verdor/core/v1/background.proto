@@ -16,6 +16,8 @@ service BackgroundService {
   rpc ControlBackground(ControlBackgroundRequest) returns (ControlBackgroundResponse);
   rpc GetBackgroundTaskHistory(GetBackgroundTaskHistoryRequest) returns (GetBackgroundTaskHistoryResponse);
   rpc DeleteBackgroundTaskHistory(DeleteBackgroundTaskHistoryRequest) returns (DeleteBackgroundTaskHistoryResponse);
+  rpc RunQuickShell(RunQuickShellRequest) returns (RunQuickShellResponse);
+  rpc GetQuickShellTranscript(GetQuickShellTranscriptRequest) returns (GetQuickShellTranscriptResponse);
 }
 
 enum TaskCategory {
@@ -25,6 +27,15 @@ enum TaskCategory {
   TASK_CATEGORY_ACP_HOSTED_TERMINAL = 3;
   TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND = 4;
   TASK_CATEGORY_SCHEDULE_OR_TIMER = 5;
+  TASK_CATEGORY_USER_QUICK_SHELL = 6;
+}
+
+enum QuickShellSource {
+  QUICK_SHELL_SOURCE_UNSPECIFIED = 0;
+  QUICK_SHELL_SOURCE_CODE_BLOCK = 1;
+  QUICK_SHELL_SOURCE_BANG_COMPOSER = 2;
+  QUICK_SHELL_SOURCE_CLI = 3;
+  QUICK_SHELL_SOURCE_MOBILE = 4;
 }
 
 enum TaskLogFormat {
@@ -91,6 +102,13 @@ message BackgroundTaskSummary {
   uint64 log_size_bytes = 26;
   int64 finished_unix_ms = 27;
   string status_reason = 28;
+  string working_dir = 29;
+  QuickShellSource quick_shell_source = 30;
+  bool transcript_available = 31;
+  uint64 transcript_size_bytes = 32;
+  uint32 transcript_total_lines = 33;
+  string source_message_id = 34;
+  uint32 source_block_index = 35;
 }
 
 message CreateUserTerminalRequest {
@@ -222,4 +240,44 @@ message DeleteBackgroundTaskHistoryRequest {
 message DeleteBackgroundTaskHistoryResponse {
   bool deleted = 1;
   string task_id = 2;
+}
+
+message RunQuickShellRequest {
+  string session_id = 1;
+  string working_dir = 2;
+  string command = 3;
+  string shell_hint = 4;
+  QuickShellSource source = 5;
+  string source_message_id = 6;
+  uint32 source_block_index = 7;
+  uint32 cols = 8;
+  uint32 rows = 9;
+  string workspace_root = 10;
+}
+
+message RunQuickShellResponse {
+  BackgroundTaskSummary task = 1;
+}
+
+message GetQuickShellTranscriptRequest {
+  string task_id = 1;
+  uint32 start_line = 2;
+  uint32 end_line = 3;
+  uint32 tail_lines = 4;
+  string grep = 5;
+  uint32 context_lines = 6;
+  uint32 max_bytes = 7;
+}
+
+message GetQuickShellTranscriptResponse {
+  string task_id = 1;
+  string content = 2;
+  uint32 start_line = 3;
+  uint32 end_line = 4;
+  uint32 total_lines = 5;
+  uint64 total_bytes = 6;
+  bool truncated = 7;
+  bool raw_log_rolled = 8;
+  bool binary_omitted = 9;
+  string transcript_display_path = 10;
 }

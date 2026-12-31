@@ -136,11 +136,11 @@ func Next(items []contracts.DeliveryRecord, merge bool) []contracts.DeliveryReco
 	}
 	first := items[0]
 	n := 1
-	// 决策回复（AskQuestion）独立成批，严禁与普通排队消息合并拼接；
+	// 决策回复（AskQuestion）与快捷终端接续排队项独立成批，严禁与普通排队消息合并拼接；
 	// 当 ClientID 为空时仍按同源 (ClientID, ClientKind, Intent, TargetTurnID) 正常合并，修复 BUG 0096 静默失效。
-	if merge && !first.IsDecisionReply {
+	if merge && !first.IsDecisionReply && first.QuickShellTaskID == "" {
 		for _, item := range items[1:] {
-			if item.IsDecisionReply || item.ClientID != first.ClientID || item.ClientKind != first.ClientKind || item.Intent != first.Intent || item.TargetTurnID != first.TargetTurnID {
+			if item.IsDecisionReply || item.QuickShellTaskID != "" || item.ClientID != first.ClientID || item.ClientKind != first.ClientKind || item.Intent != first.Intent || item.TargetTurnID != first.TargetTurnID {
 				break
 			}
 			n++

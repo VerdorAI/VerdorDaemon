@@ -261,6 +261,79 @@ func (s *memStore) AppendEventTx(_ context.Context, sessionID string, event *con
 	return seq, nil
 }
 
+func (s *memStore) UpdateMessageAndAppendEventTx(
+	_ context.Context,
+	sessionID, messageID string,
+	updatedBlocks []*corev1.ContentBlock,
+	bindTurnID *string,
+	event *contracts.StoredEvent,
+	upd *contracts.SessionStatusUpdate,
+) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.sessions[sessionID]
+	if !ok {
+		return 0, contracts.ErrNotFound
+	}
+	var target *contracts.StoredMessage
+	for _, m := range s.messages[sessionID] {
+		if m != nil && m.MessageID == messageID {
+			target = m
+			break
+		}
+	}
+	if target == nil {
+		return 0, contracts.ErrNotFound
+	}
+	clonedBlocks := make([]*corev1.ContentBlock, len(updatedBlocks))
+	for i, b := range updatedBlocks {
+		if b != nil {
+			clonedBlocks[i] = proto.Clone(b).(*corev1.ContentBlock)
+		}
+	}
+	target.Blocks = clonedBlocks
+	if bindTurnID != nil {
+		target.TurnID = *bindTurnID
+	}
+
+	rec.LatestSeq++
+	seq := rec.LatestSeq
+	if event != nil {
+		cp := *event
+		cp.Seq = seq
+		if cp.Frame != nil {
+			f := proto.Clone(cp.Frame).(*corev1.SessionServerFrame)
+			f.Seq = seq
+			cp.Frame = f
+		}
+		s.events[sessionID] = append(s.events[sessionID], &cp)
+	}
+	if upd != nil {
+		if upd.ActiveTurnID != nil {
+			rec.ActiveTurnID = *upd.ActiveTurnID
+		}
+		if upd.TurnStatus != nil {
+			rec.TurnStatus = *upd.TurnStatus
+		}
+		if upd.ExternalSessionID != nil {
+			rec.ExternalSessionID = *upd.ExternalSessionID
+		}
+		if upd.UndoCount != nil {
+			rec.UndoCount = *upd.UndoCount
+		}
+		if upd.RedoCount != nil {
+			rec.RedoCount = *upd.RedoCount
+		}
+		if upd.RedoStackJSON != nil {
+			rec.RedoStackJSON = *upd.RedoStackJSON
+		}
+		if upd.UpdatedUnixMs > 0 {
+			rec.UpdatedUnixMs = upd.UpdatedUnixMs
+		}
+	}
+	return seq, nil
+}
+
 func (s *memStore) CommitTurnTx(ctx context.Context, params contracts.CommitTurnParams) (uint64, error) {
 	running := corev1.TurnStatus_TURN_STATUS_RUNNING
 	turnID := params.TurnID

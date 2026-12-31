@@ -163,7 +163,14 @@
     "PROXY_AUTH_REQUIRED": "Proxy authentication was rejected. Check your username and password and try again.",
     "PROXY_UNREACHABLE": "Unable to reach the proxy server. Verify it is running and the host and port are correct.",
     "PROXY_TIMEOUT": "Timed out connecting to the test target through the proxy. Check your proxy server or network.",
-    "PROXY_TARGET_REJECTED": "Unsupported test target URL. Only public HTTP or HTTPS URLs are allowed."
+    "PROXY_TARGET_REJECTED": "Unsupported test target URL. Only public HTTP or HTTPS URLs are allowed.",
+    "QUICK_SHELL_EMPTY_COMMAND": "Enter a command before running.",
+    "QUICK_SHELL_COMMAND_TOO_LARGE": "Command exceeds the 128 KiB limit for quick execution.",
+    "QUICK_SHELL_INVALID_CWD": "The selected working directory is invalid or outside the authorized workspace scope.",
+    "QUICK_SHELL_CONCURRENCY_LIMIT": "Maximum concurrent quick commands reached (4 per conversation). Wait for one to finish or stop it first.",
+    "QUICK_SHELL_TASK_STILL_RUNNING": "The command is still running. Wait for it to finish, stop it, or choose to keep it running in the background and continue.",
+    "QUICK_SHELL_ALREADY_CONTINUED": "This command result has already been sent to the assistant.",
+    "QUICK_SHELL_TRANSCRIPT_EVICTED": "The full output transcript was automatically cleaned up due to log retention limits. Only the preview excerpt remains available."
   },
   "session": {
     "new_chat": "New Chat",

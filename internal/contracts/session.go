@@ -755,6 +755,10 @@ type Store interface {
 	// 写入事件（及可选的结构化消息与会话状态变更），并返回新分配的 seq。
 	AppendEventTx(ctx context.Context, sessionID string, event *StoredEvent, msg *StoredMessage, statusUpdate *SessionStatusUpdate) (uint64, error)
 
+	// UpdateMessageAndAppendEventTx 在单一写事务内按 (sessionID, messageID) 原位更新已落盘消息的
+	// blocks_proto 与可选 turn_id（严禁修改 messages.seq），并同步分配单调递增 seq 追加关联事件与可选会话状态更新（design/0104）。
+	UpdateMessageAndAppendEventTx(ctx context.Context, sessionID, messageID string, updatedBlocks []*corev1.ContentBlock, bindTurnID *string, event *StoredEvent, statusUpdate *SessionStatusUpdate) (uint64, error)
+
 	// CommitTurnTx 在单个事务内原子持久化新受理的用户回合（写入用户消息、UserTurnCommittedEvent 并置会话为运行中）。
 	CommitTurnTx(ctx context.Context, params CommitTurnParams) (uint64, error)
 

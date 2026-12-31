@@ -108,6 +108,21 @@ func buildSessionToolsWithTracker(opts contracts.OpenSessionOptions, tracker *to
 		}
 	}
 
+	if opts.QuickShellTools != nil {
+		if defs, err := opts.QuickShellTools.ListTools(context.Background(), opts.SessionID); err == nil {
+			for _, def := range defs {
+				tools = append(tools, &nativeBridgeTool{
+					def:                def,
+					router:             opts.QuickShellTools,
+					sessionID:          opts.SessionID,
+					readOnly:           nativetool.IsReadOnlyBuiltin(def.Name),
+					maxResultSizeChars: 150000, // 覆盖 128 KiB 洁净日志 + JSON 封装开销（design/0104 P0-08）
+					tracker:            tracker,
+				})
+			}
+		}
+	}
+
 	var routedPluginTools map[string]struct{}
 	if opts.PluginToolRouter != nil {
 		if defs, err := opts.PluginToolRouter.ListTools(context.Background(), opts.SessionID); err == nil {

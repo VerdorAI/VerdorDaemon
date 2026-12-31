@@ -8,8 +8,8 @@ import (
 
 func TestCatalogCountsAndAliases(t *testing.T) {
 	specs := AllSpecs()
-	if got := len(specs); got != 63 {
-		t.Fatalf("expected 63 first-party built-in tools in catalog, got %d", got)
+	if got := len(specs); got != 64 {
+		t.Fatalf("expected 64 first-party built-in tools in catalog, got %d", got)
 	}
 
 	legacyCount := 0
@@ -44,6 +44,7 @@ func TestCatalogCountsAndAliases(t *testing.T) {
 		corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_AUTOMATION:      7,
 		corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SKILL:           2,
 		corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_SESSION_META:    3,
+		corev1.NativeToolDomain_NATIVE_TOOL_DOMAIN_QUICK_SHELL:     1,
 	}
 	for dom, want := range wantDomainCounts {
 		if got := domainCounts[dom]; got != want {
@@ -70,6 +71,9 @@ func TestReadOnlyAndRegistrationValidation(t *testing.T) {
 	}
 	if !IsReadOnlyBuiltin("verdor_computer_observe") {
 		t.Error("verdor_computer_observe should be read-only")
+	}
+	if !IsReadOnlyBuiltin("verdor_read_shell_output") {
+		t.Error("verdor_read_shell_output should be read-only")
 	}
 	if IsReadOnlyBuiltin("verdor_browser_click") {
 		t.Error("verdor_browser_click must not be read-only")

@@ -41,6 +41,121 @@ func (s *SQLiteStore) AppendEventTx(
 	return s.appendEventTxLocked(ctx, sessionID, event, msg, statusUpdate, nil)
 }
 
+// UpdateMessageAndAppendEventTx 在单一写事务内按 (sessionID, messageID) 原位更新已落盘消息的
+// blocks_proto 与可选 turn_id（严禁修改 messages.seq），并同步递增 sessions.latest_seq 追加事件与会话状态更新（design/0104 P0-03）。
+func (s *SQLiteStore) UpdateMessageAndAppendEventTx(
+	ctx context.Context,
+	sessionID, messageID string,
+	updatedBlocks []*corev1.ContentBlock,
+	bindTurnID *string,
+	event *contracts.StoredEvent,
+	statusUpdate *contracts.SessionStatusUpdate,
+) (uint64, error) {
+	return s.updateMessageAndAppendEventWithMutation(ctx, sessionID, messageID, updatedBlocks, bindTurnID, event, statusUpdate, nil)
+}
+
+// UpdateMessageAndStartDeliveriesTx 在单一写事务内原子完成快捷终端续答消息原位绑定 turn_id、
+// 推进排队投递状态（pending -> started）与追加事件，供运行中排队出队路径使用（design/0104 P0-04）。
+func (s *SQLiteStore) UpdateMessageAndStartDeliveriesTx(
+	ctx context.Context,
+	sessionID, messageID string,
+	updatedBlocks []*corev1.ContentBlock,
+	turnID string,
+	deliveryIDs []string,
+	event *contracts.StoredEvent,
+	statusUpdate *contracts.SessionStatusUpdate,
+) (uint64, error) {
+	var extra eventMutation
+	if len(deliveryIDs) > 0 {
+		extra = transitionDeliveries(ctx, sessionID, deliveryIDs, "pending", "started", turnID)
+	}
+	return s.updateMessageAndAppendEventWithMutation(ctx, sessionID, messageID, updatedBlocks, &turnID, event, statusUpdate, extra)
+}
+
+func (s *SQLiteStore) updateMessageAndAppendEventWithMutation(
+	ctx context.Context,
+	sessionID, messageID string,
+	updatedBlocks []*corev1.ContentBlock,
+	bindTurnID *string,
+	event *contracts.StoredEvent,
+	statusUpdate *contracts.SessionStatusUpdate,
+	extra eventMutation,
+) (uint64, error) {
+	sid := strings.TrimSpace(sessionID)
+	mid := strings.TrimSpace(messageID)
+	if sid == "" || mid == "" {
+		return 0, fmt.Errorf("%w: session_id and message_id are required", contracts.ErrInvalidArgument)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	mutate := func(tx *sql.Tx, nextSeq uint64) error {
+		var (
+			role          int32
+			existingProto []byte
+			msgSeq        int64
+			createdUnixMs int64
+			existingTurn  string
+		)
+		err := tx.QueryRowContext(ctx, `
+SELECT role, blocks_proto, seq, created_unix_ms, turn_id
+FROM messages
+WHERE session_id = ? AND message_id = ?`, sid, mid).Scan(&role, &existingProto, &msgSeq, &createdUnixMs, &existingTurn)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: message %q in session %q", contracts.ErrNotFound, mid, sid)
+		}
+		if err != nil {
+			return fmt.Errorf("load message %q for in-place update: %w", mid, err)
+		}
+
+		var pbMsg corev1.StoredMessage
+		if len(existingProto) > 0 {
+			if unmErr := proto.Unmarshal(existingProto, &pbMsg); unmErr != nil {
+				return fmt.Errorf("unmarshal existing message %q: %w", mid, unmErr)
+			}
+		}
+		pbMsg.MessageId = mid
+		pbMsg.SessionId = sid
+		pbMsg.Role = corev1.MessageRole(role)
+		if msgSeq > 0 {
+			pbMsg.Seq = uint64(msgSeq)
+		}
+		pbMsg.CreatedUnixMs = createdUnixMs
+		pbMsg.Blocks = updatedBlocks
+
+		var bindNull sql.NullString
+		if bindTurnID != nil {
+			bindNull = sql.NullString{String: *bindTurnID, Valid: true}
+			pbMsg.TurnId = *bindTurnID
+		} else {
+			pbMsg.TurnId = existingTurn
+		}
+
+		newBlocksProto, err := proto.Marshal(&pbMsg)
+		if err != nil {
+			return fmt.Errorf("marshal updated message %q: %w", mid, err)
+		}
+
+		// 严格原地更新 blocks_proto 与可选 turn_id，绝不改写 messages.seq。
+		if _, err := tx.ExecContext(ctx, `
+UPDATE messages
+SET blocks_proto = ?, turn_id = COALESCE(?, turn_id)
+WHERE session_id = ? AND message_id = ?`,
+			newBlocksProto, bindNull, sid, mid,
+		); err != nil {
+			return fmt.Errorf("update message %q in place: %w", mid, err)
+		}
+
+		if extra != nil {
+			return extra(tx, nextSeq)
+		}
+		return nil
+	}
+
+	return s.appendEventTxLocked(ctx, sid, event, nil, statusUpdate, mutate)
+}
+
 // CommitTurnTx 在单个写事务内原子持久化新受理的用户回合：
 // 递增 sessions.latest_seq，写入用户结构化消息（若非 nil），插入 UserTurnCommittedEvent，
 // 并将对应会话更新为指定活跃回合及 TURN_STATUS_RUNNING 状态。

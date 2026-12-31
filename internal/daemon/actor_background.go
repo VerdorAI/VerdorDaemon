@@ -358,7 +358,8 @@ func (a *SessionActor) trackObservedTaskLiveness(task *corev1.BackgroundTaskSumm
 		durable := task.GetScheduleMeta() != nil && task.GetScheduleMeta().GetDurable()
 		isLiveExternal = !durable && background.IsTaskStatusActive(task.GetStatus())
 	case corev1.TaskCategory_TASK_CATEGORY_ACP_HOSTED_TERMINAL,
-		corev1.TaskCategory_TASK_CATEGORY_AGENT_PTY:
+		corev1.TaskCategory_TASK_CATEGORY_AGENT_PTY,
+		corev1.TaskCategory_TASK_CATEGORY_USER_QUICK_SHELL:
 		isLiveExternal = task.GetStatus() == corev1.TaskStatus_TASK_STATUS_RUNNING
 	}
 	if isLiveExternal {

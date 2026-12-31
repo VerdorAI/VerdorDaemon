@@ -807,6 +807,14 @@ func (l *compositionLedger) applyBlock(
 			l.convMessageTokens += estimateTokens(meta) + contextOverheadPerMessage
 			return true
 		}
+	case *corev1.ContentBlock_QuickShell:
+		if b.QuickShell != nil {
+			text := strings.TrimSpace(b.QuickShell.GetCommand() + "\n" + b.QuickShell.GetOutputPreview() + "\n" + b.QuickShell.GetUserNote())
+			if text != "" {
+				l.convMessageTokens += estimateTokens(text) + contextOverheadPerMessage
+				return true
+			}
+		}
 	case *corev1.ContentBlock_Thinking:
 		if b.Thinking != nil && b.Thinking.GetThinking() != "" {
 			l.reasoningTokens += estimateTokens(b.Thinking.GetThinking())

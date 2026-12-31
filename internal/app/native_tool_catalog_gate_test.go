@@ -15,6 +15,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/artifact"
 	"github.com/VerdorAI/VerdorDaemon/internal/automation"
+	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/browser"
 	"github.com/VerdorAI/VerdorDaemon/internal/computer"
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
@@ -80,6 +81,7 @@ func TestDefaultMCPBridgeStaticBuiltinCatalog63Gate(t *testing.T) {
 		t.Fatalf("automation.NewService: %v", err)
 	}
 
+	bgMgr := background.NewBackgroundManager(background.ManagerConfig{DaemonEpoch: "gate_epoch"})
 	rt := &Runtime{
 		deps: RuntimeDeps{
 			Config:        cfgMgr,
@@ -88,6 +90,7 @@ func TestDefaultMCPBridgeStaticBuiltinCatalog63Gate(t *testing.T) {
 		},
 		skills:         skills.NewRegistry(skills.Options{}),
 		corePool:       pool,
+		background:     bgMgr,
 		mcpToolAdapter: daemon.NewDaemonMCPToolAdapter(pool),
 		browserHub:     browser.NewClientBridgeHub(browser.BridgeHubOptions{ConfigManager: cfgMgr}),
 		computerHub:    computer.NewBridgeHub(computer.BridgeHubOptions{ConfigManager: cfgMgr}),
@@ -111,14 +114,14 @@ func TestDefaultMCPBridgeStaticBuiltinCatalog63Gate(t *testing.T) {
 		t.Fatal("expected buildDefaultMCPBridge to bind rt.mcpRouter")
 	}
 
-	// 1. 静态全集校验：全部 BuiltinToolEnumerator 汇总必须精确等于 63 项，且与 nativetool.AllSpecs() 双向完全一致。
+	// 1. 静态全集校验：全部 BuiltinToolEnumerator 汇总必须精确等于 64 项，且与 nativetool.AllSpecs() 双向完全一致。
 	builtinDefs := rt.mcpRouter.AllBuiltinToolDefinitions()
 	specs := nativetool.AllSpecs()
-	if len(specs) != 63 {
-		t.Fatalf("expected 63 canonical specs in nativetool catalog, got %d", len(specs))
+	if len(specs) != 64 {
+		t.Fatalf("expected 64 canonical specs in nativetool catalog, got %d", len(specs))
 	}
-	if len(builtinDefs) != 63 {
-		t.Fatalf("expected 63 static builtin tools from buildDefaultMCPBridge, got %d", len(builtinDefs))
+	if len(builtinDefs) != 64 {
+		t.Fatalf("expected 64 static builtin tools from buildDefaultMCPBridge, got %d", len(builtinDefs))
 	}
 
 	seen := make(map[string]struct{}, len(builtinDefs))

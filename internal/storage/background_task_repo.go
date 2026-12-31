@@ -43,7 +43,7 @@ func (s *SQLiteStore) UpsertBackgroundTask(ctx context.Context, rec *corev1.Back
 		updatedMs = nowMs
 	}
 
-	capsJSON, err := marshalTaskCapabilities(rec.GetCapabilities())
+	capsJSON, err := marshalTaskCapabilitiesWithQuickShell(rec)
 	if err != nil {
 		return err
 	}
@@ -463,68 +463,74 @@ func (s *SQLiteStore) ReconcileStaleTasksOnStartup(ctx context.Context, currentD
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// 1. 守护进程托管的进程类别（USER_PTY / AGENT_PTY / ACP_HOSTED_TERMINAL）随旧进程退出统一收敛为 EXITED。
-	managedRes, err := tx.ExecContext(ctx, `
-UPDATE session_background_tasks
-SET status = ?,
-	status_reason = 'daemon_restarted',
-	finished_unix_ms = CASE WHEN finished_unix_ms = 0 THEN ? ELSE finished_unix_ms END,
-	updated_unix_ms = ?,
-	capabilities_json = '{}'
+	// 读取上代遗留的所有活跃任务并逐条收敛，保留 capabilities_json 中可选的 quick_shell 扩展元数据（0 迁移，design/0104 P0-07）。
+	type staleRow struct {
+		taskID   string
+		category corev1.TaskCategory
+		capsJSON string
+	}
+	rows, err := tx.QueryContext(ctx, `
+SELECT task_id, category, capabilities_json
+FROM session_background_tasks
 WHERE daemon_epoch != ?
-  AND status IN (?, ?)
-  AND category IN (?, ?, ?)`,
-		int32(corev1.TaskStatus_TASK_STATUS_EXITED),
-		nowMs,
-		nowMs,
+  AND status IN (?, ?)`,
 		epoch,
 		int32(corev1.TaskStatus_TASK_STATUS_RUNNING),
 		int32(corev1.TaskStatus_TASK_STATUS_SCHEDULED),
-		int32(corev1.TaskCategory_TASK_CATEGORY_USER_PTY),
-		int32(corev1.TaskCategory_TASK_CATEGORY_AGENT_PTY),
-		int32(corev1.TaskCategory_TASK_CATEGORY_ACP_HOSTED_TERMINAL),
 	)
 	if err != nil {
-		return 0, fmt.Errorf("reconcile managed stale background tasks: %w", err)
+		return 0, fmt.Errorf("query stale background tasks: %w", err)
 	}
-	managedAffected, err := managedRes.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("rows affected managed stale background tasks: %w", err)
+	var stale []staleRow
+	for rows.Next() {
+		var (
+			r   staleRow
+			cat int32
+		)
+		if scanErr := rows.Scan(&r.taskID, &cat, &r.capsJSON); scanErr != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("scan stale background task: %w", scanErr)
+		}
+		r.category = corev1.TaskCategory(cat)
+		stale = append(stale, r)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("iterate stale background tasks: %w", err)
+	}
+	_ = rows.Close()
 
-	// 2. 外部异步命令、外部定时及其余非托管类别重启后无法证实存活态，收敛为 UNKNOWN 且能力位归零。
-	extRes, err := tx.ExecContext(ctx, `
+	for _, r := range stale {
+		nextStatus := corev1.TaskStatus_TASK_STATUS_UNKNOWN
+		switch r.category {
+		case corev1.TaskCategory_TASK_CATEGORY_USER_PTY,
+			corev1.TaskCategory_TASK_CATEGORY_AGENT_PTY,
+			corev1.TaskCategory_TASK_CATEGORY_ACP_HOSTED_TERMINAL:
+			nextStatus = corev1.TaskStatus_TASK_STATUS_EXITED
+		}
+		clearedCaps := clearCapabilitiesKeepQuickShellMeta(r.capsJSON)
+		if _, err := tx.ExecContext(ctx, `
 UPDATE session_background_tasks
 SET status = ?,
 	status_reason = 'daemon_restarted',
 	finished_unix_ms = CASE WHEN finished_unix_ms = 0 THEN ? ELSE finished_unix_ms END,
 	updated_unix_ms = ?,
-	capabilities_json = '{}'
-WHERE daemon_epoch != ?
-  AND status IN (?, ?)
-  AND category NOT IN (?, ?, ?)`,
-		int32(corev1.TaskStatus_TASK_STATUS_UNKNOWN),
-		nowMs,
-		nowMs,
-		epoch,
-		int32(corev1.TaskStatus_TASK_STATUS_RUNNING),
-		int32(corev1.TaskStatus_TASK_STATUS_SCHEDULED),
-		int32(corev1.TaskCategory_TASK_CATEGORY_USER_PTY),
-		int32(corev1.TaskCategory_TASK_CATEGORY_AGENT_PTY),
-		int32(corev1.TaskCategory_TASK_CATEGORY_ACP_HOSTED_TERMINAL),
-	)
-	if err != nil {
-		return 0, fmt.Errorf("reconcile external stale background tasks: %w", err)
-	}
-	extAffected, err := extRes.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("rows affected external stale background tasks: %w", err)
+	capabilities_json = ?
+WHERE task_id = ?`,
+			int32(nextStatus),
+			nowMs,
+			nowMs,
+			clearedCaps,
+			r.taskID,
+		); err != nil {
+			return 0, fmt.Errorf("reconcile stale background task %q: %w", r.taskID, err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit reconcile stale background tasks: %w", err)
 	}
-	return int(managedAffected + extAffected), nil
+	return len(stale), nil
 }
 
 // PruneExcessBackgroundTasks 保留目标作用域内全部活跃任务，对终态任务按 updated_unix_ms DESC
@@ -629,11 +635,22 @@ SELECT
 	log_rel_path, log_size_bytes, is_log_truncated,
 	created_unix_ms, updated_unix_ms, finished_unix_ms`
 
+type persistedQuickShellMeta struct {
+	WorkingDir           string `json:"working_dir,omitempty"`
+	QuickShellSource     int32  `json:"quick_shell_source,omitempty"`
+	TranscriptAvailable  bool   `json:"transcript_available,omitempty"`
+	TranscriptSizeBytes  uint64 `json:"transcript_size_bytes,omitempty"`
+	TranscriptTotalLines uint32 `json:"transcript_total_lines,omitempty"`
+	SourceMessageID      string `json:"source_message_id,omitempty"`
+	SourceBlockIndex     uint32 `json:"source_block_index,omitempty"`
+}
+
 type persistedTaskCapabilities struct {
-	CanWriteInput       bool `json:"can_write_input"`
-	CanResizeViewport   bool `json:"can_resize_viewport"`
-	CanStopDirectly     bool `json:"can_stop_directly"`
-	CanRequestAgentStop bool `json:"can_request_agent_stop"`
+	CanWriteInput       bool                     `json:"can_write_input"`
+	CanResizeViewport   bool                     `json:"can_resize_viewport"`
+	CanStopDirectly     bool                     `json:"can_stop_directly"`
+	CanRequestAgentStop bool                     `json:"can_request_agent_stop"`
+	QuickShell          *persistedQuickShellMeta `json:"quick_shell,omitempty"`
 }
 
 type persistedTaskScheduleMeta struct {
@@ -649,26 +666,68 @@ type persistedTaskScheduleMeta struct {
 	AutomationID   string `json:"automation_id,omitempty"`
 }
 
-func marshalTaskCapabilities(caps *corev1.TaskCapabilities) (string, error) {
-	if caps == nil {
+func extractPersistedQuickShellMeta(rec *corev1.BackgroundTaskSummary) *persistedQuickShellMeta {
+	if rec == nil {
+		return nil
+	}
+	m := persistedQuickShellMeta{
+		WorkingDir:           strings.TrimSpace(rec.GetWorkingDir()),
+		QuickShellSource:     int32(rec.GetQuickShellSource()),
+		TranscriptAvailable:  rec.GetTranscriptAvailable(),
+		TranscriptSizeBytes:  rec.GetTranscriptSizeBytes(),
+		TranscriptTotalLines: rec.GetTranscriptTotalLines(),
+		SourceMessageID:      strings.TrimSpace(rec.GetSourceMessageId()),
+		SourceBlockIndex:     rec.GetSourceBlockIndex(),
+	}
+	if m == (persistedQuickShellMeta{}) {
+		return nil
+	}
+	return &m
+}
+
+func marshalTaskCapabilitiesWithQuickShell(rec *corev1.BackgroundTaskSummary) (string, error) {
+	caps := rec.GetCapabilities()
+	qs := extractPersistedQuickShellMeta(rec)
+	hasCaps := caps != nil && (caps.CanWriteInput || caps.CanResizeViewport || caps.CanStopDirectly || caps.CanRequestAgentStop)
+	if !hasCaps && qs == nil {
 		return "{}", nil
 	}
-	if !caps.CanWriteInput && !caps.CanResizeViewport && !caps.CanStopDirectly && !caps.CanRequestAgentStop {
-		return "{}", nil
+	payload := persistedTaskCapabilities{
+		QuickShell: qs,
 	}
-	raw, err := json.Marshal(persistedTaskCapabilities{
-		CanWriteInput:       caps.CanWriteInput,
-		CanResizeViewport:   caps.CanResizeViewport,
-		CanStopDirectly:     caps.CanStopDirectly,
-		CanRequestAgentStop: caps.CanRequestAgentStop,
-	})
+	if caps != nil {
+		payload.CanWriteInput = caps.CanWriteInput
+		payload.CanResizeViewport = caps.CanResizeViewport
+		payload.CanStopDirectly = caps.CanStopDirectly
+		payload.CanRequestAgentStop = caps.CanRequestAgentStop
+	}
+	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("marshal task capabilities: %w", err)
 	}
 	return string(raw), nil
 }
 
-func unmarshalTaskCapabilities(raw string) (*corev1.TaskCapabilities, error) {
+func clearCapabilitiesKeepQuickShellMeta(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return "{}"
+	}
+	var p persistedTaskCapabilities
+	if err := json.Unmarshal([]byte(trimmed), &p); err != nil || p.QuickShell == nil {
+		return "{}"
+	}
+	cleared := persistedTaskCapabilities{
+		QuickShell: p.QuickShell,
+	}
+	out, err := json.Marshal(cleared)
+	if err != nil {
+		return "{}"
+	}
+	return string(out)
+}
+
+func unmarshalTaskCapabilitiesWithQuickShell(raw string, dst *corev1.BackgroundTaskSummary) (*corev1.TaskCapabilities, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "{}" {
 		return &corev1.TaskCapabilities{}, nil
@@ -676,6 +735,15 @@ func unmarshalTaskCapabilities(raw string) (*corev1.TaskCapabilities, error) {
 	var p persistedTaskCapabilities
 	if err := json.Unmarshal([]byte(trimmed), &p); err != nil {
 		return nil, fmt.Errorf("unmarshal task capabilities_json: %w", err)
+	}
+	if dst != nil && p.QuickShell != nil {
+		dst.WorkingDir = p.QuickShell.WorkingDir
+		dst.QuickShellSource = corev1.QuickShellSource(p.QuickShell.QuickShellSource)
+		dst.TranscriptAvailable = p.QuickShell.TranscriptAvailable
+		dst.TranscriptSizeBytes = p.QuickShell.TranscriptSizeBytes
+		dst.TranscriptTotalLines = p.QuickShell.TranscriptTotalLines
+		dst.SourceMessageId = p.QuickShell.SourceMessageID
+		dst.SourceBlockIndex = p.QuickShell.SourceBlockIndex
 	}
 	return &corev1.TaskCapabilities{
 		CanWriteInput:       p.CanWriteInput,
@@ -791,7 +859,7 @@ func scanBackgroundTask(scanner rowScanner) (*corev1.BackgroundTaskSummary, stri
 	}
 	rec.LogTruncated = isLogTruncInt != 0
 
-	caps, err := unmarshalTaskCapabilities(capsJSON)
+	caps, err := unmarshalTaskCapabilitiesWithQuickShell(capsJSON, &rec)
 	if err != nil {
 		return nil, "", err
 	}

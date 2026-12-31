@@ -1830,6 +1830,7 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 		MCPBridge:              mcpSpec,
 		ArtifactTools:          p.artifactToolRouter(),
 		BrowserTools:           p.browserToolRouterForSession(ctx, srcRec.SessionID),
+		QuickShellTools:        p.quickShellToolRouter(),
 		ComputerTools:          p.computerToolRouter(),
 		ComputerTokenAuth:      p.computerTokenAuthenticator(),
 	})

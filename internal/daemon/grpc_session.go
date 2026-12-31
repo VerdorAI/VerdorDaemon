@@ -428,6 +428,12 @@ func sessionCommandKindName(req *corev1.SendSessionCommandRequest) string {
 		return "takeover_session"
 	case *corev1.SendSessionCommandRequest_ReleaseSessionControl:
 		return "release_session_control"
+	case *corev1.SendSessionCommandRequest_CancelPendingArchive:
+		return "cancel_pending_archive"
+	case *corev1.SendSessionCommandRequest_RunQuickShell:
+		return "run_quick_shell"
+	case *corev1.SendSessionCommandRequest_ContinueQuickShell:
+		return "continue_quick_shell"
 	default:
 		return "unspecified"
 	}

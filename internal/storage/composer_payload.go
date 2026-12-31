@@ -26,11 +26,13 @@ type persistedTurnAttachment struct {
 
 // persistedDeliveryPayload 保存 session_deliveries 中除基础文本列外的富载荷字段。
 type persistedDeliveryPayload struct {
-	Mentions        []string                  `json:"mentions,omitempty"`
-	ModelProvider   string                    `json:"model_provider,omitempty"`
-	ModelID         string                    `json:"model_id,omitempty"`
-	Attachments     []persistedTurnAttachment `json:"attachments,omitempty"`
-	IsDecisionReply bool                      `json:"is_decision_reply,omitempty"`
+	Mentions           []string                  `json:"mentions,omitempty"`
+	ModelProvider      string                    `json:"model_provider,omitempty"`
+	ModelID            string                    `json:"model_id,omitempty"`
+	Attachments        []persistedTurnAttachment `json:"attachments,omitempty"`
+	IsDecisionReply    bool                      `json:"is_decision_reply,omitempty"`
+	QuickShellTaskID   string                    `json:"quick_shell_task_id,omitempty"`
+	QuickShellUserNote string                    `json:"quick_shell_user_note,omitempty"`
 }
 
 // persistedDraftPayload 保存 session_drafts 中的附件列表与扩展 JSON 字段。
@@ -103,13 +105,15 @@ func decodeTurnAttachments(items []persistedTurnAttachment) ([]*corev1.TurnAttac
 
 func encodeDeliveryPayloadJSON(r contracts.DeliveryRecord) (string, error) {
 	p := persistedDeliveryPayload{
-		Mentions:        r.Mentions,
-		ModelProvider:   r.ModelProvider,
-		ModelID:         r.ModelID,
-		Attachments:     encodeTurnAttachments(r.Attachments),
-		IsDecisionReply: r.IsDecisionReply,
+		Mentions:           r.Mentions,
+		ModelProvider:      r.ModelProvider,
+		ModelID:            r.ModelID,
+		Attachments:        encodeTurnAttachments(r.Attachments),
+		IsDecisionReply:    r.IsDecisionReply,
+		QuickShellTaskID:   r.QuickShellTaskID,
+		QuickShellUserNote: r.QuickShellUserNote,
 	}
-	if len(p.Mentions) == 0 && p.ModelProvider == "" && p.ModelID == "" && len(p.Attachments) == 0 && !p.IsDecisionReply {
+	if len(p.Mentions) == 0 && p.ModelProvider == "" && p.ModelID == "" && len(p.Attachments) == 0 && !p.IsDecisionReply && p.QuickShellTaskID == "" && p.QuickShellUserNote == "" {
 		return "", nil
 	}
 	raw, err := json.Marshal(p)
@@ -139,6 +143,8 @@ func applyDeliveryPayloadJSON(r *contracts.DeliveryRecord, payloadJSON string) e
 	r.ModelID = p.ModelID
 	r.Attachments = atts
 	r.IsDecisionReply = p.IsDecisionReply
+	r.QuickShellTaskID = p.QuickShellTaskID
+	r.QuickShellUserNote = p.QuickShellUserNote
 	return nil
 }
 

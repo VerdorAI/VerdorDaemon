@@ -366,16 +366,18 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 }
 
 type deliveryAcceptParams struct {
-	intent           delivery.Intent
-	text             string
-	targetTurnID     string
-	mentions         []string
-	modelProvider    string
-	modelID          string
-	attachments      []*corev1.TurnAttachment
-	isDecisionReply  bool
-	headPriority     bool // 强制插入队首（用于 SEND_NOW 与决策回复）
-	allowWhilePaused bool // 允许在暂停态先持久化入队（用于 SEND_NOW 随后立即中断并续发）
+	intent             delivery.Intent
+	text               string
+	targetTurnID       string
+	mentions           []string
+	modelProvider      string
+	modelID            string
+	attachments        []*corev1.TurnAttachment
+	isDecisionReply    bool
+	headPriority       bool // 强制插入队首（用于 SEND_NOW 与决策回复）
+	allowWhilePaused   bool // 允许在暂停态先持久化入队（用于 SEND_NOW 随后立即中断并续发）
+	quickShellTaskID   string
+	quickShellUserNote string
 }
 
 func (a *SessionActor) acceptDeliveryWithParams(ctx context.Context, cmdID string, client ClientIdentity, p deliveryAcceptParams) (*corev1.SendSessionCommandResponse, error) {
@@ -471,19 +473,21 @@ func (a *SessionActor) acceptDeliveryWithParams(ctx context.Context, cmdID strin
 		return nil, status.Error(codes.ResourceExhausted, "session delivery queue full")
 	}
 	item := contracts.DeliveryRecord{
-		SessionID:       a.sessionID,
-		ClientCmdID:     cmdID,
-		ClientID:        client.ID,
-		ClientKind:      client.Kind,
-		Intent:          string(intent),
-		Text:            text,
-		TargetTurnID:    a.session.ActiveTurnID,
-		State:           "pending",
-		Mentions:        mentions,
-		ModelProvider:   modelProvider,
-		ModelID:         modelID,
-		Attachments:     attachments,
-		IsDecisionReply: isDecisionReply,
+		SessionID:          a.sessionID,
+		ClientCmdID:        cmdID,
+		ClientID:           client.ID,
+		ClientKind:         client.Kind,
+		Intent:             string(intent),
+		Text:               text,
+		TargetTurnID:       a.session.ActiveTurnID,
+		State:              "pending",
+		Mentions:           mentions,
+		ModelProvider:      modelProvider,
+		ModelID:            modelID,
+		Attachments:        attachments,
+		IsDecisionReply:    isDecisionReply,
+		QuickShellTaskID:   strings.TrimSpace(p.quickShellTaskID),
+		QuickShellUserNote: strings.TrimSpace(p.quickShellUserNote),
 	}
 	displayText := deliveryDisplayText(item)
 	q := d.snapshot()
@@ -1125,6 +1129,16 @@ func (a *SessionActor) onDeliveryBoundary(completed bool) bool {
 		_, merge = d.settings()
 	}
 	batch := delivery.Next(d.pending, merge)
+	if len(batch) == 1 && strings.TrimSpace(batch[0].QuickShellTaskID) != "" {
+		ctx, cancel := a.contextWithStop(defaultControlRPCTimeout)
+		defer cancel()
+		_, err := a.dispatchQueuedQuickShellContinuation(ctx, batch[0])
+		if err != nil {
+			a.pauseDeliveries()
+		}
+		a.publishQueue(ctx)
+		return err == nil
+	}
 	ids := make([]string, len(batch))
 	parts := make([]string, 0, len(batch))
 	mentionSeen := make(map[string]struct{})

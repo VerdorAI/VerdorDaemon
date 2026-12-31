@@ -81,6 +81,7 @@ type SessionActorConfig struct {
 	OnAutomationTurnSettled             func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)  // 可选自动化回合结算回调（design/0065）
 	QuotaObserver                       contracts.QuotaObserver                                                                       // 可选旁路订阅配额观测器（异步接收活跃会话捕获的限额快照）
 	BackgroundSink                      contracts.SessionBackgroundSink                                                               // 可选后台异步任务与只读日志观测接收器（design/0081）
+	QuickShellRunner                    contracts.QuickShellRunner                                                                    // 可选单命令 PTY 快捷终端执行器（design/0104）
 	InitialStaticContext                *ContextStaticBaseline                                                                        // 可选初始静态上下文构成基线（design/0095）
 	InitialStaticContextDeferred        bool                                                                                          // 延迟建会快路径标记：仅填零扫盘基础基线，首屏由 GetSessionSnapshot/WatchSession 按需水合完整 ESTIMATED_ONLY
 	InitialContextTracker               *ContextCompositionTracker                                                                    // 可选冷恢复已重建的上下文构成追踪器（design/0095）
@@ -148,6 +149,9 @@ type SessionActor struct {
 	onHydrateContextWindow              func(ctx context.Context, sessionID string) *contracts.ContextWindowSnapshot
 	quotaObserver                       contracts.QuotaObserver
 	bgSink                              contracts.SessionBackgroundSink // 后台异步任务与只读日志观测接收器（design/0081）
+	quickShellRunner                    contracts.QuickShellRunner      // 单命令 PTY 快捷终端执行与溯源器（design/0104）
+	quickShellExitCh                    chan contracts.QuickShellExitEvent
+	quickShellMeta                      map[string]*quickShellTrackedEntry // 仅由主循环维护的 task_id -> 消息与续答元数据映射
 	bgTaskCh                            chan bgTaskOp                   // 每会话有界保序后台任务投递通道（仅由主循环写入与关闭）
 	bgWorkerStarted                     bool                            // 标记单消费者后台协程是否已按需启动（仅由主循环读写）
 	bgWorkerDone                        chan struct{}                   // 后台消费者协程排空退出信号（经 metaMu 发布供 Close 等待）
@@ -510,6 +514,9 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onHydrateContextWindow:              cfg.OnHydrateContextWindow,
 		quotaObserver:                       cfg.QuotaObserver,
 		bgSink:                              cfg.BackgroundSink,
+		quickShellRunner:                    cfg.QuickShellRunner,
+		quickShellExitCh:                    make(chan contracts.QuickShellExitEvent, 32),
+		quickShellMeta:                      make(map[string]*quickShellTrackedEntry),
 		liveObservedTaskIDs:                 make(map[string]struct{}),
 		observedTasks:                       make(map[string]observedTaskTrack),
 		workspaceCheckpointer:               cfg.WorkspaceCheckpointer,
@@ -2289,6 +2296,8 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 		a.drainPendingUserStoppedTasks()
 	case <-a.childSubSessionWakeCh:
 		a.drainPendingChildSubSessionUpdates()
+	case ev := <-a.quickShellExitCh:
+		a.handleQuickShellExitInLoop(ev)
 	case frame := <-a.liveFrameCh:
 		if frame != nil {
 			a.fanoutLiveFrame(frame)

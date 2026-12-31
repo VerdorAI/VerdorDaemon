@@ -1273,7 +1273,8 @@ func (m *BackgroundManager) CountLiveExternalTasks(sessionID string) int {
 		t.mu.RUnlock()
 
 		switch cat {
-		case corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND:
+		case corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
+			corev1.TaskCategory_TASK_CATEGORY_USER_QUICK_SHELL:
 			if st == corev1.TaskStatus_TASK_STATUS_RUNNING {
 				count++
 			}

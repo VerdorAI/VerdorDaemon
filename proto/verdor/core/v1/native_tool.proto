@@ -31,6 +31,7 @@ enum NativeToolDomain {
   NATIVE_TOOL_DOMAIN_AUTOMATION = 7;
   NATIVE_TOOL_DOMAIN_SKILL = 8;
   NATIVE_TOOL_DOMAIN_SESSION_META = 9;
+  NATIVE_TOOL_DOMAIN_QUICK_SHELL = 10;
 }
 
 // NativeToolPhase tracks authoritative execution lifecycle emitted by Daemon.
@@ -259,6 +260,17 @@ message PluginToolDetail {
   uint32 card_schema_version = 15;
 }
 
+message QuickShellReadToolDetail {
+  string task_id = 1;
+  string command_summary = 2;
+  uint32 start_line = 3;
+  uint32 end_line = 4;
+  uint32 total_lines = 5;
+  string grep_query = 6;
+  uint32 returned_bytes = 7;
+  bool truncated = 8;
+}
+
 // ToolInvocationMeta is the single authoritative typed projection attached to tool events,
 // persisted content blocks, and pending approvals. Max serialized size <= 16 KiB.
 message ToolInvocationMeta {
@@ -282,6 +294,7 @@ message ToolInvocationMeta {
     SkillToolDetail skill = 27;
     SessionMetaToolDetail session_meta = 28;
     PluginToolDetail plugin = 29;
+    QuickShellReadToolDetail quick_shell_read = 30;
   }
 }
 

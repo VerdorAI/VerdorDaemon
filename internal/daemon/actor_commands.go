@@ -30,7 +30,9 @@ func isSegmentGuardedWriteCommand(req *corev1.SendSessionCommandRequest) bool {
 		*corev1.SendSessionCommandRequest_Steer,
 		*corev1.SendSessionCommandRequest_FollowUp,
 		*corev1.SendSessionCommandRequest_SetConfigOption,
-		*corev1.SendSessionCommandRequest_SlashCommand:
+		*corev1.SendSessionCommandRequest_SlashCommand,
+		*corev1.SendSessionCommandRequest_RunQuickShell,
+		*corev1.SendSessionCommandRequest_ContinueQuickShell:
 		return true
 	default:
 		return false
@@ -50,7 +52,9 @@ func (a *SessionActor) checkContinuationCommandAdmission(req *corev1.SendSession
 			*corev1.SendSessionCommandRequest_SetConfigOption,
 			*corev1.SendSessionCommandRequest_SlashCommand,
 			*corev1.SendSessionCommandRequest_ClearQueue,
-			*corev1.SendSessionCommandRequest_ManageDelivery:
+			*corev1.SendSessionCommandRequest_ManageDelivery,
+			*corev1.SendSessionCommandRequest_RunQuickShell,
+			*corev1.SendSessionCommandRequest_ContinueQuickShell:
 			if a.continuationOp.reconcileRequired {
 				return status.Errorf(codes.FailedPrecondition, "%s: continuation delivery outcome is pending reconciliation", corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_RECONCILE_PENDING.String())
 			}
@@ -188,6 +192,10 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 		return a.handleReleaseSessionControl(ctx, cmdID, client, cmd.ReleaseSessionControl)
 	case *corev1.SendSessionCommandRequest_CancelPendingArchive:
 		return a.handleCancelPendingArchive(ctx, cmdID, cmd.CancelPendingArchive)
+	case *corev1.SendSessionCommandRequest_RunQuickShell:
+		return a.handleRunQuickShell(ctx, cmdID, client, cmd.RunQuickShell)
+	case *corev1.SendSessionCommandRequest_ContinueQuickShell:
+		return a.handleContinueQuickShell(ctx, cmdID, client, cmd.ContinueQuickShell)
 	default:
 		return nil, status.Error(codes.InvalidArgument, "command payload is required")
 	}
@@ -630,6 +638,10 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	}
 	if skillNotice != "" {
 		preambles = append(preambles, skillNotice)
+	}
+	if shellRefBlock := a.expandQuickShellReferencesForHarness(ctx, effectiveUserPrompt); shellRefBlock != "" {
+		preambles = append(preambles, shellRefBlock)
+		envPreambles = append(envPreambles, shellRefBlock)
 	}
 	if computerAllocated {
 		compPreamble := "[Computer Use Authorized Turn]\nThis turn is bound to a single authorized desktop window. Use verdor_computer_* MCP tools rather than shell automation such as osascript. Call verdor_computer_observe first (pass {\"image\": true} when visual inspection is needed or when accessibility nodes are empty). Use verdor_computer_act with semantic ref actions (press/set_value) when nodes exist, or universal window-normalized actions (click/scroll with ratio_x, ratio_y in [0,1], type with value and optional ratio_x/ratio_y, or key) for any custom-rendered app. Call verdor_computer_release when done."

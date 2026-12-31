@@ -58,15 +58,16 @@ type ManagerConfig struct {
 // RuntimeDeps 封装由装配层（internal/app）在启动期注入的持久化、滚存日志、脱敏与自动化投影依赖，
 // 严守 internal/background 不反向导入 internal/daemon、internal/storage 或 internal/automation 的分层红线。
 type RuntimeDeps struct {
-	Repo            contracts.BackgroundTaskRepository   // SQLite 任务元数据与时间线事件仓储
-	LogStore        *TaskLogStore                        // 受 0700/0600 保护的有界滚存日志库
-	Sanitizer       contracts.LogTextSanitizer           // 可选虚拟路径还原与附加文本脱敏钩子
-	AutoProjector   contracts.SessionAutomationProjector // 会话关联自动化只读投影器
-	NoticePublisher NoticePublisher                      // 全局后台任务状态变更通知发布器
-	ExternalStopper contracts.ExternalTaskStopper        // 可选外部引擎协议原生单任务直停路由器（如 Claude stop_task）
-	OnUserStopped   contracts.TaskUserStoppedHook        // 可选用户主动直停后的会话时间线原位收敛钩子
-	NetworkProxy    *netproxy.Manager                    // 可选统一网络代理管理器（非 nil 时注入替换）
-	DaemonEpoch     string                               // 可选覆盖当前守护进程代际标识
+	Repo                    contracts.BackgroundTaskRepository   // SQLite 任务元数据与时间线事件仓储
+	LogStore                *TaskLogStore                        // 受 0700/0600 保护的有界滚存日志库
+	Sanitizer               contracts.LogTextSanitizer           // 可选虚拟路径还原与附加文本脱敏钩子
+	AutoProjector           contracts.SessionAutomationProjector // 会话关联自动化只读投影器
+	NoticePublisher         NoticePublisher                      // 全局后台任务状态变更通知发布器
+	ExternalStopper         contracts.ExternalTaskStopper        // 可选外部引擎协议原生单任务直停路由器（如 Claude stop_task）
+	OnUserStopped           contracts.TaskUserStoppedHook        // 可选用户主动直停后的会话时间线原位收敛钩子
+	QuickShellScopeResolver contracts.QuickShellScopeResolver    // 可选快捷终端作用域与目录边界授权校验器（design/0104）
+	NetworkProxy            *netproxy.Manager                    // 可选统一网络代理管理器（非 nil 时注入替换）
+	DaemonEpoch             string                               // 可选覆盖当前守护进程代际标识
 }
 
 // StartSessionPtySpec 描述待派生的会话级 Agent 后台 PTY 启动规格。
@@ -103,18 +104,23 @@ type BackgroundManager struct {
 	secretMu       sync.RWMutex      // 保护会话级精确敏感令牌映射
 	sessionSecrets map[string]string // sessionID -> 注册的会话 MCP Bearer Token
 
-	mu              sync.RWMutex                         // 保护 tasks、acpHandles 及运行时注入依赖
-	repo            contracts.BackgroundTaskRepository   // 可选持久化任务仓储
-	logStore        *TaskLogStore                        // 可选有界滚存日志库
-	sanitizer       contracts.LogTextSanitizer           // 可选虚拟路径还原脱敏钩子
-	autoProjector   contracts.SessionAutomationProjector // 可选自动化只读投影器
-	noticePublisher NoticePublisher                      // 全局状态通知发布器
-	externalStopper contracts.ExternalTaskStopper        // 可选外部引擎协议原生单任务直停回调
-	onUserStopped   contracts.TaskUserStoppedHook        // 可选用户主动直停会话原位收敛钩子
-	daemonEpoch     string                               // 守护进程启动纪元标识
-	promoteDelay    time.Duration                        // ACP 短命令 10s 晋升门禁延迟
-	tasks           map[string]*managedTask              // 以 taskID 为键的受管与观测任务表
-	acpHandles      map[string]*managedTask              // 尚未被代理 Release 的 ACP 终端句柄索引
+	quickShellConcMu   sync.Mutex     // 串行化同会话快捷终端并发上限预留与扣减
+	quickShellInFlight map[string]int // sessionID -> 正在启动中的快捷终端预留计数
+
+	mu                      sync.RWMutex                         // 保护 tasks、acpHandles 及运行时注入依赖
+	repo                    contracts.BackgroundTaskRepository   // 可选持久化任务仓储
+	logStore                *TaskLogStore                        // 可选有界滚存日志库
+	sanitizer               contracts.LogTextSanitizer           // 可选虚拟路径还原脱敏钩子
+	autoProjector           contracts.SessionAutomationProjector // 可选自动化只读投影器
+	noticePublisher         NoticePublisher                      // 全局状态通知发布器
+	externalStopper         contracts.ExternalTaskStopper        // 可选外部引擎协议原生单任务直停回调
+	onUserStopped           contracts.TaskUserStoppedHook        // 可选用户主动直停会话原位收敛钩子
+	quickShellScopeResolver contracts.QuickShellScopeResolver    // 可选快捷终端授权与目录边界解析器（design/0104）
+	quickShellExitHook      contracts.QuickShellExitHook         // 可选快捷终端退出异步通知钩子（design/0104）
+	daemonEpoch             string                               // 守护进程启动纪元标识
+	promoteDelay            time.Duration                        // ACP 短命令 10s 晋升门禁延迟
+	tasks                   map[string]*managedTask              // 以 taskID 为键的受管与观测任务表
+	acpHandles              map[string]*managedTask              // 尚未被代理 Release 的 ACP 终端句柄索引
 }
 
 // NewBackgroundManager 根据 cfg 创建并初始化一个 [BackgroundManager] 实例。
@@ -142,10 +148,11 @@ func NewBackgroundManager(cfg ManagerConfig) *BackgroundManager {
 		homeDir:           strings.TrimSpace(cfg.HomeDir),
 		heartbeatInterval: hb,
 		ringBufferBytes:   ringBytes,
-		promoteDelay:      defaultPromoteDelay,
-		sessionSecrets:    make(map[string]string),
-		tasks:             make(map[string]*managedTask),
-		acpHandles:        make(map[string]*managedTask),
+		promoteDelay:       defaultPromoteDelay,
+		sessionSecrets:     make(map[string]string),
+		quickShellInFlight: make(map[string]int),
+		tasks:              make(map[string]*managedTask),
+		acpHandles:         make(map[string]*managedTask),
 	}
 	m.proxyMgr.Store(cfg.NetworkProxy)
 	return m
@@ -195,6 +202,9 @@ func (m *BackgroundManager) SetRuntimeDeps(deps RuntimeDeps) {
 	}
 	if deps.OnUserStopped != nil {
 		m.onUserStopped = deps.OnUserStopped
+	}
+	if deps.QuickShellScopeResolver != nil {
+		m.quickShellScopeResolver = deps.QuickShellScopeResolver
 	}
 	if deps.NetworkProxy != nil {
 		m.proxyMgr.Store(deps.NetworkProxy)
@@ -631,8 +641,12 @@ func (m *BackgroundManager) EstimatedGoroutineCount() uint32 {
 			count += uint32(len(t.subs))
 		}
 		lw := t.logWriter
+		tw := t.transcriptWriter
 		t.mu.RUnlock()
 		if lw != nil && !lw.isClosed() {
+			count++
+		}
+		if tw != nil && !tw.isClosed() {
 			count++
 		}
 	}
@@ -665,9 +679,10 @@ func (m *BackgroundManager) RunningTaskCount() uint32 {
 	return count
 }
 
-// KillBySession 级联终止归属于 sessionID 的所有宿主受管会话级进程任务（AGENT_PTY / ACP_HOSTED_TERMINAL）。
+// KillBySession 级联终止归属于 sessionID 的所有运行中宿主受管会话级进程任务
+// （AGENT_PTY / ACP_HOSTED_TERMINAL / USER_QUICK_SHELL）。
 //
-// 返回成功发出终止信号的任务数量与汇总错误；TASK_SCOPE_WORKSPACE 作用域的用户交互终端不受影响。
+// 返回成功发出终止信号的任务数量与汇总错误；TASK_SCOPE_WORKSPACE 作用域的用户交互终端与已终态历史任务不受影响。
 func (m *BackgroundManager) KillBySession(sessionID string) (uint32, error) {
 	if sessionID == "" {
 		return 0, nil
@@ -676,7 +691,12 @@ func (m *BackgroundManager) KillBySession(sessionID string) (uint32, error) {
 	var targets []*managedTask
 	for _, t := range m.tasks {
 		if t != nil && !t.isObserved && t.scope == corev1.TaskScope_TASK_SCOPE_SESSION && t.sessionID == sessionID {
-			targets = append(targets, t)
+			t.mu.RLock()
+			running := t.status == corev1.TaskStatus_TASK_STATUS_RUNNING
+			t.mu.RUnlock()
+			if running {
+				targets = append(targets, t)
+			}
 		}
 	}
 	m.mu.RUnlock()
@@ -684,7 +704,7 @@ func (m *BackgroundManager) KillBySession(sessionID string) (uint32, error) {
 	var errs []error
 	var killed uint32
 	for _, t := range targets {
-		if err := m.killTask(t); err != nil {
+		if err := m.killTaskWithReason(t, "session_teardown"); err != nil {
 			errs = append(errs, err)
 		} else {
 			killed++
@@ -711,7 +731,7 @@ func (m *BackgroundManager) KillAll() error {
 			m.flushAndCloseTaskOutput(t)
 			continue
 		}
-		if err := m.killTask(t); err != nil {
+		if err := m.killTaskWithReason(t, "session_teardown"); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -770,6 +790,18 @@ func (m *BackgroundManager) getOnUserStopped() contracts.TaskUserStoppedHook {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.onUserStopped
+}
+
+func (m *BackgroundManager) getQuickShellScopeResolver() contracts.QuickShellScopeResolver {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.quickShellScopeResolver
+}
+
+func (m *BackgroundManager) getQuickShellExitHook() contracts.QuickShellExitHook {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.quickShellExitHook
 }
 
 func (m *BackgroundManager) getDaemonEpoch() string {
@@ -876,6 +908,7 @@ func (m *BackgroundManager) markTaskLogEvicted(taskID string) {
 		t.mu.Lock()
 		if !IsTaskStatusActive(t.status) {
 			t.statusReason = "log_evicted"
+			t.transcriptAvailable = false
 		}
 		t.mu.Unlock()
 	}
@@ -889,6 +922,7 @@ func (m *BackgroundManager) markTaskLogEvicted(taskID string) {
 		return
 	}
 	rec.StatusReason = "log_evicted"
+	rec.TranscriptAvailable = false
 	rec.Capabilities = ComputeTaskCapabilitiesForTask(rec.GetCategory(), rec.GetStatus(), rec.GetScheduleMeta(), rec.GetSourceEngine(), rec.GetExternalTaskId())
 	_ = repo.UpsertBackgroundTask(ctx, rec, relPath, m.getDaemonEpoch())
 }
