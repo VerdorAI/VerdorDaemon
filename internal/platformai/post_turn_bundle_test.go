@@ -237,25 +237,58 @@ func extractBundleTestMessageText(msgs []bamboo.BambooMessage) string {
 
 func TestPostTurnBundle_NextActionsPromptEnforcesIndependentChoicesAndCleansLabels(t *testing.T) {
 	zhPrompt := buildPostTurnSystemPromptForLocale("zh-CN", PostTurnMask{NextActions: true})
-	for _, want := range []string{"独立快捷指令", "严禁把同一线性流程拆成", "第 1 条为当前语境下最推荐的主线下一步", "发散可选项"} {
+	for _, want := range []string{
+		"最后一条是刚刚结束的最新一轮对话",
+		"最近 2–3 轮对话",
+		"完整祈使句或问句",
+		"严禁只说半截话",
+		"独立快捷指令",
+		"严禁把同一线性流程拆成",
+		"第 1 条直接呼应最推荐的主线决定或执行动作",
+		"发散收尾方向",
+		"角色前缀",
+		"输出 JSON 硬性格式约束",
+		`"next_actions":["完整快捷指令1","完整快捷指令2"]`,
+		"严禁使用 null",
+	} {
 		if !strings.Contains(zhPrompt, want) {
 			t.Fatalf("zh next_actions prompt missing %q: %s", want, zhPrompt)
 		}
 	}
 
 	enPrompt := buildPostTurnSystemPromptForLocale("en-US", PostTurnMask{NextActions: true})
-	for _, want := range []string{"independent, clickable English prompts", "Never split a single linear workflow", "top recommended next step", "exploratory alternatives"} {
+	for _, want := range []string{
+		"ordered chronologically from earliest to latest",
+		"most recent 2–3 turns",
+		"Complete sentences only",
+		"Never output half-finished clauses",
+		"independent, clickable English prompts",
+		"Never split a single linear workflow",
+		"top recommended next step",
+		"exploratory alternatives",
+		"Strict JSON output contract",
+		`"next_actions":["complete prompt 1","complete prompt 2"]`,
+		"use [] instead of null",
+	} {
 		if !strings.Contains(enPrompt, want) {
 			t.Fatalf("en next_actions prompt missing %q: %s", want, enPrompt)
 		}
 	}
 
-	raw := `{"next_actions":["1. 推荐：先跑一轮全量单测验证改动","【推荐】检查接口异常边界处理","Recommended: 补充变更说明到文档"]}`
+	raw := `{"next_actions":[
+		"1. 推荐：先跑一轮全量单测验证改动",
+		"【推荐】检查「下一步推荐」的边界情况",
+		"「方案 A」和「方案 B」各自有什么取舍？"
+	]}`
 	res, err := parsePostTurnBundle(raw, PostTurnMask{NextActions: true}, nil)
 	if err != nil {
 		t.Fatalf("parsePostTurnBundle failed: %v", err)
 	}
-	want := []string{"先跑一轮全量单测验证改动", "检查接口异常边界处理", "补充变更说明到文档"}
+	want := []string{
+		"先跑一轮全量单测验证改动",
+		"检查「下一步推荐」的边界情况",
+		"「方案 A」和「方案 B」各自有什么取舍？",
+	}
 	if len(res.NextActions) != len(want) {
 		t.Fatalf("unexpected next_actions length: got %v want %v", res.NextActions, want)
 	}
@@ -263,5 +296,97 @@ func TestPostTurnBundle_NextActionsPromptEnforcesIndependentChoicesAndCleansLabe
 		if res.NextActions[i] != want[i] {
 			t.Fatalf("next_actions[%d] = %q, want %q", i, res.NextActions[i], want[i])
 		}
+	}
+
+	// 验证成对外层引号可正常剥离，尾随成对引号不被削尾，明显截断半句被拦截，56 字中文完整句不再被 48 字旧上限误杀。
+	zhComplete56 := "请运行平台高阶能力与会话回顾相关的单元测试并核对最近三轮上下文窗口及提示词清洗逻辑有没有回归问题"
+	rawMixed := `{"next_actions":[
+		"帮我检查一下刚才修改的…",
+		"补充单元测试，",
+		"检查「下一步推荐」",
+		"` + zhComplete56 + `",
+		"「运行全量回归测试并检查结果」"
+	]}`
+	resMixed, err := parsePostTurnBundle(rawMixed, PostTurnMask{NextActions: true}, nil)
+	if err != nil {
+		t.Fatalf("parsePostTurnBundle(mixed) failed: %v", err)
+	}
+	wantMixed := []string{
+		"检查「下一步推荐」",
+		zhComplete56,
+		"运行全量回归测试并检查结果",
+	}
+	if len(resMixed.NextActions) != len(wantMixed) {
+		t.Fatalf("unexpected filtered next_actions: got %v want %v", resMixed.NextActions, wantMixed)
+	}
+	for i := range wantMixed {
+		if resMixed.NextActions[i] != wantMixed[i] {
+			t.Fatalf("mixed[%d] = %q, want %q", i, resMixed.NextActions[i], wantMixed[i])
+		}
+	}
+
+	// 验证角色/建议前缀清洗，以及单条 done 仅略超字数上限时不连坐作废同批合法的 next_actions。
+	overlongDone := strings.Repeat("完成本轮重构与验证步骤说明", 10) // 120 字 > 100 字中文上限
+	rawOverlongDone := `{"done":["已完成提示词清洗逻辑打磨","` + overlongDone + `"],"next_actions":["用户：运行 platformai 单测验证提示词和清洗规则","建议：复核独立回顾与提交建议提示词"]}`
+	resOverlong, err := parsePostTurnBundle(rawOverlongDone, PostTurnMask{Recap: true, NextActions: true}, nil)
+	if err != nil {
+		t.Fatalf("expected overlong single done not to fail whole bundle, got err=%v", err)
+	}
+	if len(resOverlong.Done) != 1 || resOverlong.Done[0] != "已完成提示词清洗逻辑打磨" {
+		t.Fatalf("unexpected done after skipping single overlong item: %+v", resOverlong.Done)
+	}
+	wantCleaned := []string{
+		"运行 platformai 单测验证提示词和清洗规则",
+		"复核独立回顾与提交建议提示词",
+	}
+	if len(resOverlong.NextActions) != len(wantCleaned) || resOverlong.NextActions[0] != wantCleaned[0] || resOverlong.NextActions[1] != wantCleaned[1] {
+		t.Fatalf("unexpected next_actions after speaker/label prefix cleaning: %+v", resOverlong.NextActions)
+	}
+}
+
+func TestOtherJSONCapabilityPromptsEnforceStrictJSONContract(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prompt string
+		wants  []string
+	}{
+		{
+			name:   "session_recap_zh",
+			prompt: sessionRecapInstruction("zh-CN"),
+			wants:  []string{"简体中文", "最近 2–3 轮对话", "严禁半截话", "严禁 Markdown 代码围栏", "或 null"},
+		},
+		{
+			name:   "session_recap_en",
+			prompt: sessionRecapInstruction("en-US"),
+			wants:  []string{"in English", "most recent 2–3 turns", "no half-finished clauses", "no Markdown fences", "or null"},
+		},
+		{
+			name:   "auto_tag_zh",
+			prompt: autoTagInstruction("zh-CN"),
+			wants:  []string{"existing_tags", "严格输出单个合法 JSON 对象", "严禁 Markdown 代码围栏", "或 null"},
+		},
+		{
+			name:   "auto_tag_en",
+			prompt: autoTagInstruction("en-US"),
+			wants:  []string{"existing_tags", "strictly valid JSON object", "no Markdown fences", "or null"},
+		},
+		{
+			name:   "commit_assist_zh",
+			prompt: commitAssistInstruction("zh-CN"),
+			wants:  []string{"简体中文", "截断半句", `""（空字符串）`, "严禁 Markdown 代码围栏", "或 null"},
+		},
+		{
+			name:   "commit_assist_en",
+			prompt: commitAssistInstruction("en-US"),
+			wants:  []string{"in English", "half-finished clauses", `"" (empty string)`, "no Markdown fences", "or null"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, w := range tc.wants {
+				if !strings.Contains(tc.prompt, w) {
+					t.Fatalf("%s prompt missing %q: %s", tc.name, w, tc.prompt)
+				}
+			}
+		})
 	}
 }

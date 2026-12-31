@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -117,6 +118,7 @@ func (s *SQLiteStore) LoadSessionRecapInput(ctx context.Context, id string, seqs
 	if err != nil {
 		return nil, err
 	}
+	validAfter := after
 	after = max(after, input.Previous.GetThroughSeq())
 	for _, seq := range seqs {
 		if seq <= after {
@@ -126,17 +128,107 @@ func (s *SQLiteStore) LoadSessionRecapInput(ctx context.Context, id string, seqs
 		if err != nil {
 			return nil, err
 		}
-		user, _, err := scanStoredMessageWithSize(tx.QueryRowContext(ctx, `SELECT message_id,session_id,turn_id,role,blocks_proto,seq,created_unix_ms FROM messages WHERE session_id=? AND turn_id=? AND seq<? AND role=1 AND superseded_by_seq=0 ORDER BY seq DESC LIMIT 1`, id, assistant.TurnID, seq))
+		userText, err := loadTurnUserTextInTx(ctx, tx, id, assistant.TurnID, seq, true)
 		if err != nil {
 			return nil, err
 		}
-		turn := contracts.RecapTurn{User: contracts.RecapText(user), Assistant: contracts.RecapText(assistant)}
+		turn := contracts.RecapTurn{User: userText, Assistant: contracts.RecapText(assistant)}
 		if turn.Assistant == "" {
 			return nil, nil
 		}
 		input.Turns = append(input.Turns, turn)
 	}
+	if len(input.Turns) > 0 {
+		recentTurns, rErr := loadRecentRecapTurnsInTx(ctx, tx, id, validAfter, seqs[len(seqs)-1], 3)
+		if rErr != nil {
+			return nil, rErr
+		}
+		input.RecentTurns = recentTurns
+	}
 	return &input, nil
+}
+
+// loadRecentRecapTurnsInTx 在同一只读事务内按时间升序读取 (validAfter, maxSeq] 范围内最近最多 maxTurns 轮非空可见问答，
+// 既严格尊重 ClearSessionRecap/回退留下的 valid_after 水位，又确保下一步推荐始终能看到最近 2–3 轮完整对话上下文。
+func loadRecentRecapTurnsInTx(ctx context.Context, tx *sql.Tx, id string, validAfter, maxSeq uint64, maxTurns int) ([]contracts.RecapTurn, error) {
+	if maxTurns <= 0 {
+		maxTurns = 3
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT message_id,session_id,turn_id,role,blocks_proto,seq,created_unix_ms
+ FROM messages WHERE session_id=? AND role=2 AND superseded_by_seq=0 AND seq>? AND seq<=?
+ ORDER BY seq DESC LIMIT ?`, id, validAfter, maxSeq, maxTurns*4)
+	if err != nil {
+		return nil, err
+	}
+	var assistants []*contracts.StoredMessage
+	for rows.Next() {
+		msg, _, sErr := scanStoredMessageWithSize(rows)
+		if sErr != nil {
+			rows.Close()
+			return nil, sErr
+		}
+		if contracts.RecapText(msg) != "" {
+			assistants = append(assistants, msg)
+			if len(assistants) >= maxTurns {
+				break
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(assistants) == 0 {
+		return nil, nil
+	}
+	for i, j := 0, len(assistants)-1; i < j; i, j = i+1, j-1 {
+		assistants[i], assistants[j] = assistants[j], assistants[i]
+	}
+	turns := make([]contracts.RecapTurn, 0, len(assistants))
+	for _, assistant := range assistants {
+		userText, uErr := loadTurnUserTextInTx(ctx, tx, id, assistant.TurnID, assistant.Seq, false)
+		if uErr != nil {
+			return nil, uErr
+		}
+		turns = append(turns, contracts.RecapTurn{
+			User:      userText,
+			Assistant: contracts.RecapText(assistant),
+		})
+	}
+	return turns, nil
+}
+
+// loadTurnUserTextInTx 按时间升序聚合同一回合在助手消息之前的用户可见文本（兼顾常规单条提问与回合中 Steer 补充指令）。
+func loadTurnUserTextInTx(ctx context.Context, tx *sql.Tx, id, turnID string, beforeSeq uint64, requireUser bool) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT message_id,session_id,turn_id,role,blocks_proto,seq,created_unix_ms
+ FROM messages WHERE session_id=? AND turn_id=? AND seq<? AND role=1 AND superseded_by_seq=0
+ ORDER BY seq ASC`, id, turnID, beforeSeq)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var (
+		parts   []string
+		matched int
+	)
+	for rows.Next() {
+		msg, _, sErr := scanStoredMessageWithSize(rows)
+		if sErr != nil {
+			return "", sErr
+		}
+		matched++
+		if text := contracts.RecapText(msg); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if requireUser && matched == 0 {
+		return "", sql.ErrNoRows
+	}
+	return strings.Join(parts, "\n"), nil
 }
 
 // SaveSessionRecap 仅当历史代次、最新成功回合和会话权限范围仍匹配时写入。
@@ -249,12 +341,7 @@ func (s *SQLiteStore) LoadLatestSessionRecapInput(ctx context.Context, id string
 
 	turns := make([]contracts.RecapTurn, 0, len(assistants))
 	for _, assistant := range assistants {
-		var userText string
-		user, _, uErr := scanStoredMessageWithSize(tx.QueryRowContext(ctx, `SELECT message_id,session_id,turn_id,role,blocks_proto,seq,created_unix_ms
- FROM messages WHERE session_id=? AND turn_id=? AND seq<? AND role=1 AND superseded_by_seq=0 ORDER BY seq DESC LIMIT 1`, id, assistant.TurnID, assistant.Seq))
-		if uErr == nil && user != nil {
-			userText = contracts.RecapText(user)
-		}
+		userText, _ := loadTurnUserTextInTx(ctx, tx, id, assistant.TurnID, assistant.Seq, false)
 		turns = append(turns, contracts.RecapTurn{
 			User:      userText,
 			Assistant: contracts.RecapText(assistant),

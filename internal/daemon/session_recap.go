@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -663,11 +664,7 @@ func (s *recapScheduler) generateBundled(
 		}
 	}
 
-	previous, turns, partial := recapMaterial(input)
-	var previousDone []string
-	if effectiveMask.Recap && previous != nil {
-		previousDone = previous.Done
-	}
+	previousDone, turns, partial := postTurnBundleMaterial(input, effectiveMask)
 	bundleRes, err := grant.Generate(ctx, effectiveMask, platformai.PostTurnBundleInput{
 		Title:        sessionTitle,
 		PreviousDone: previousDone,
@@ -1052,7 +1049,17 @@ func (s *recapScheduler) runManualRefreshBundled(
 	runCtx, cancel := context.WithTimeout(baseCtx, s.generateTimeout())
 	defer cancel()
 
-	input, err := refreshStore.LoadLatestSessionRecapInput(runCtx, id, 6)
+	effectiveMask := grant.CurrentMask(runCtx)
+	effectiveMask.AutoTag = false
+	if !effectiveMask.Any() {
+		return nil, nil, status.Error(codes.FailedPrecondition, "session recap capability is disabled or model is not ready")
+	}
+
+	maxLoadTurns := 6
+	if !effectiveMask.Recap {
+		maxLoadTurns = postTurnRecentTurnsWindow
+	}
+	input, err := refreshStore.LoadLatestSessionRecapInput(runCtx, id, maxLoadTurns)
 	if err != nil {
 		return nil, nil, mapDomainError(err)
 	}
@@ -1063,26 +1070,16 @@ func (s *recapScheduler) runManualRefreshBundled(
 		return nil, nil, status.Error(codes.FailedPrecondition, "session has no completed turns to recap")
 	}
 
-	effectiveMask := grant.CurrentMask(runCtx)
-	effectiveMask.AutoTag = false
-	if !effectiveMask.Any() {
-		return nil, nil, status.Error(codes.FailedPrecondition, "session recap capability is disabled or model is not ready")
-	}
-
 	s.setStatusIfEpoch(id, epoch, &corev1.SessionRecapStatus{
 		State:         corev1.SessionRecapState_SESSION_RECAP_STATE_GENERATING,
 		UpdatedUnixMs: time.Now().UnixMilli(),
 	})
 
-	previous, turns, matPartial := recapMaterial(&contracts.SessionRecapInput{
+	previousDone, turns, matPartial := postTurnBundleMaterial(&contracts.SessionRecapInput{
 		Generation: input.Generation,
 		Previous:   input.Previous,
 		Turns:      input.Turns,
-	})
-	var previousDone []string
-	if effectiveMask.Recap && previous != nil {
-		previousDone = previous.Done
-	}
+	}, effectiveMask)
 
 	bundleRes, err := grant.Generate(runCtx, effectiveMask, platformai.PostTurnBundleInput{
 		PreviousDone: previousDone,
@@ -1395,6 +1392,255 @@ func toPlatformVisibleTurns(raw []contracts.RecapTurn) []platformai.VisibleTurn 
 		})
 	}
 	return turns
+}
+
+const (
+	postTurnMaterialMaxRunes  = 8000
+	postTurnRecentTurnsWindow = 3
+)
+
+// postTurnBundleMaterial 为回合后单次合并整理（对话回顾 / 下一步推荐 / 智能标签）构造上下文材料：
+//   - 当启用下一步推荐或智能标签且新增增量不足 3 轮时，优先使用遵循 valid_after 水位的 RecentTurns 补齐最近 2–3 轮对话，避免上下文脱节；
+//   - 仅开启下一步推荐（未开自动回顾）时严格只发送最近最多 3 轮对话，不携带陈旧轮次与 previous_done；
+//   - 超出 8000 字符总预算时先丢弃第 4–6 轮更早历史，对最近 3 轮采用按近度加权水满分配（2:3:5）并执行首尾保留裁剪（助手回复保留 35% 开头 + 65% 末尾结论），绝不因末轮较长而一刀切丢弃前 1–2 轮或截掉回复结尾。
+func postTurnBundleMaterial(input *contracts.SessionRecapInput, mask platformai.PostTurnMask) ([]string, []platformai.VisibleTurn, bool) {
+	if input == nil {
+		return nil, nil, false
+	}
+
+	remaining := postTurnMaterialMaxRunes
+	var previousDone []string
+	if mask.Recap && input.Previous != nil && len(input.Previous.Done) > 0 {
+		for _, item := range input.Previous.Done {
+			if len(previousDone) >= 3 {
+				break
+			}
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			previousDone = append(previousDone, trimmed)
+			remaining -= utf8.RuneCountInString(trimmed)
+		}
+	}
+
+	recent := input.RecentTurns
+	if len(recent) == 0 && len(input.Turns) > 0 {
+		start := max(0, len(input.Turns)-postTurnRecentTurnsWindow)
+		recent = input.Turns[start:]
+	}
+
+	var rawTurns []contracts.RecapTurn
+	switch {
+	case !mask.Recap:
+		rawTurns = recent
+	case mask.NextActions || mask.AutoTag:
+		if len(recent) > len(input.Turns) {
+			rawTurns = recent
+		} else {
+			rawTurns = input.Turns
+		}
+	default:
+		rawTurns = input.Turns
+	}
+
+	cleaned := make([]platformai.VisibleTurn, 0, len(rawTurns))
+	for _, t := range rawTurns {
+		userText := strings.TrimSpace(stripContextDeltaPrefix(t.User))
+		assistantText := strings.TrimSpace(t.Assistant)
+		if assistantText == "" {
+			continue
+		}
+		cleaned = append(cleaned, platformai.VisibleTurn{
+			User:      userText,
+			Assistant: assistantText,
+		})
+	}
+	if len(cleaned) == 0 {
+		return previousDone, nil, input.Previous.GetPartial()
+	}
+
+	partial := input.Previous.GetPartial()
+	if len(cleaned) > 6 {
+		cleaned = cleaned[len(cleaned)-6:]
+		partial = true
+	}
+
+	sizes := make([]int, len(cleaned))
+	totalRunes := 0
+	for i, t := range cleaned {
+		sizes[i] = utf8.RuneCountInString(t.User) + utf8.RuneCountInString(t.Assistant)
+		totalRunes += sizes[i]
+	}
+	if totalRunes <= remaining {
+		return previousDone, cleaned, partial
+	}
+
+	// 超预算时优先从更早的第 4–6 轮开始收敛，始终保住最近 3 轮对话的上下文完整性。
+	partial = true
+	for len(cleaned) > postTurnRecentTurnsWindow && totalRunes > remaining {
+		totalRunes -= sizes[0]
+		cleaned = cleaned[1:]
+		sizes = sizes[1:]
+	}
+	if totalRunes <= remaining {
+		return previousDone, cleaned, true
+	}
+
+	weights := make([]int, len(cleaned))
+	switch len(cleaned) {
+	case 1:
+		weights[0] = 1
+	case 2:
+		weights[0], weights[1] = 3, 5
+	default:
+		weights[0], weights[1], weights[2] = 2, 3, 5
+	}
+	budgets := allocateTurnBudgets(sizes, weights, remaining)
+
+	out := make([]platformai.VisibleTurn, 0, len(cleaned))
+	for i, t := range cleaned {
+		if budgets[i] <= 0 {
+			continue
+		}
+		out = append(out, trimTurnHeadTail(t.User, t.Assistant, budgets[i]))
+	}
+	return previousDone, out, true
+}
+
+// allocateTurnBudgets 按权重做水满式预算分配：短轮次吃满原长，盈余预算自动回流给较长轮次，确保总和不超过 totalBudget。
+func allocateTurnBudgets(sizes, weights []int, totalBudget int) []int {
+	n := len(sizes)
+	budgets := make([]int, n)
+	if n == 0 || totalBudget <= 0 {
+		return budgets
+	}
+	active := make([]bool, n)
+	for i := range n {
+		if sizes[i] > 0 {
+			active[i] = true
+		}
+	}
+	remBudget := totalBudget
+	for remBudget > 0 {
+		totalWeight := 0
+		for i := range n {
+			if active[i] {
+				totalWeight += weights[i]
+			}
+		}
+		if totalWeight == 0 {
+			break
+		}
+		progressed := false
+		for i := range n {
+			if !active[i] || remBudget <= 0 {
+				continue
+			}
+			share := remBudget * weights[i] / totalWeight
+			if share <= 0 {
+				share = 1
+			}
+			if share > remBudget {
+				share = remBudget
+			}
+			need := sizes[i] - budgets[i]
+			if need <= share {
+				budgets[i] += need
+				remBudget -= need
+				active[i] = false
+				progressed = true
+			}
+		}
+		if !progressed {
+			allocated := 0
+			lastActive := -1
+			for i := range n {
+				if !active[i] {
+					continue
+				}
+				share := remBudget * weights[i] / totalWeight
+				need := sizes[i] - budgets[i]
+				if share > need {
+					share = need
+				}
+				budgets[i] += share
+				allocated += share
+				lastActive = i
+			}
+			remBudget -= allocated
+			if remBudget > 0 && lastActive >= 0 {
+				need := sizes[lastActive] - budgets[lastActive]
+				extra := min(remBudget, need)
+				budgets[lastActive] += extra
+				remBudget -= extra
+			}
+			break
+		}
+	}
+	return budgets
+}
+
+// trimTurnHeadTail 在单轮预算内执行首尾保留裁剪：优先保证助手回复非空，并为其保留 35% 开头 + 65% 结尾结论。
+func trimTurnHeadTail(user, assistant string, budget int) platformai.VisibleTurn {
+	u := utf8.RuneCountInString(user)
+	a := utf8.RuneCountInString(assistant)
+	if u+a <= budget {
+		return platformai.VisibleTurn{User: user, Assistant: assistant}
+	}
+	if budget <= 1 {
+		return platformai.VisibleTurn{User: "", Assistant: trimHeadTailRunes(assistant, max(budget, 1), 35)}
+	}
+	userLimit := min(u, max(budget/3, budget-a))
+	if userLimit >= budget {
+		userLimit = budget - 1
+	}
+	assistantLimit := budget - userLimit
+	return platformai.VisibleTurn{
+		User:      trimHeadTailRunes(user, userLimit, 40),
+		Assistant: trimHeadTailRunes(assistant, assistantLimit, 35),
+	}
+}
+
+// trimHeadTailRunes 按 headPercent 比例保留文本首尾并以 "\n…\n" 衔接，避免只取开头丢掉助手回复末尾结论与待办选项。
+func trimHeadTailRunes(text string, limit, headPercent int) string {
+	if limit <= 0 {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	const (
+		ellipsis    = "\n…\n"
+		ellipsisLen = 3
+	)
+	if limit <= ellipsisLen+2 {
+		return strings.TrimSpace(string(runes[len(runes)-limit:]))
+	}
+	avail := limit - ellipsisLen
+	headLen := avail * headPercent / 100
+	if headLen < 1 {
+		headLen = 1
+	}
+	if headLen >= avail {
+		headLen = avail - 1
+	}
+	tailLen := avail - headLen
+	head := strings.TrimRightFunc(string(runes[:headLen]), unicode.IsSpace)
+	tail := strings.TrimLeftFunc(string(runes[len(runes)-tailLen:]), unicode.IsSpace)
+	if head == "" {
+		return strings.TrimSpace(string(runes[len(runes)-limit:]))
+	}
+	if tail == "" {
+		return strings.TrimSpace(string(runes[:limit]))
+	}
+	out := head + ellipsis + tail
+	if utf8.RuneCountInString(out) > limit {
+		r := []rune(out)
+		out = string(r[:limit])
+	}
+	return out
 }
 
 // 按 Unicode 字符计数，先保留上一版，再由近及远填充完整问答；末轮过长时为回答留出空间。

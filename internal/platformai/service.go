@@ -224,9 +224,16 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 	if maxTokens <= 0 {
 		maxTokens = defaultInvokeMaxTokens
 	}
-	// 推理模型在部分网关会将思考与正文计入同一 max_output_tokens 预算，保留下限防止思考耗尽导致正文为空。
-	if target.Model != nil && target.Model.Reasoning && maxTokens < defaultInvokeMaxTokens {
-		maxTokens = defaultInvokeMaxTokens
+	// 推理模型在部分网关会将思考与正文计入同一 max_output_tokens 预算，保留足够下限防止思考耗尽导致正文截断或为空。
+	thinkingCfg := buildThinkingConfig(thinkingLevel, target.Model)
+	if target.Model != nil && target.Model.Reasoning {
+		minReasoningTokens := int64(defaultInvokeMaxTokens)
+		if thinkingCfg != nil {
+			minReasoningTokens = 2048
+		}
+		if maxTokens < minReasoningTokens {
+			maxTokens = minReasoningTokens
+		}
 	}
 	if maxTokens > hardMaxInvokeTokens {
 		maxTokens = hardMaxInvokeTokens
@@ -239,8 +246,8 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 		ResponseFormat: strings.TrimSpace(req.ResponseFormat),
 		// 零工具调用时绝不设置 ToolChoice="none"，避免 OpenAI 兼容网关报 400（design/0067）。
 	}
-	if tc := buildThinkingConfig(thinkingLevel, target.Model); tc != nil {
-		rc.ThinkingConfig = tc
+	if thinkingCfg != nil {
+		rc.ThinkingConfig = thinkingCfg
 	}
 
 	if hasManagedGrant && !grantStillValid(runCtx) {

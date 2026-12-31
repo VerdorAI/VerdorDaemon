@@ -294,6 +294,60 @@ func TestSessionRecapCharacterBudget(t *testing.T) {
 	}
 }
 
+func TestPostTurnBundleMaterial_RecentTurnsBudgetAndHeadTail(t *testing.T) {
+	// 1. 常规增量仅有 1 轮但 RecentTurns 有 3 轮时，开启 NextActions 必须补齐最近 3 轮完整对话。
+	prevDone, turns, _ := postTurnBundleMaterial(&contracts.SessionRecapInput{
+		Previous: &corev1.SessionRecap{Done: []string{"已完成接口初稿"}},
+		Turns:    []contracts.RecapTurn{{User: "好，继续", Assistant: "改完了，请确认是否运行测试。"}},
+		RecentTurns: []contracts.RecapTurn{
+			{User: "排查下一步推荐上下文脱节", Assistant: "发现自动路径只送了最后 1 轮"},
+			{User: "先把查询窗口改成最近 3 轮", Assistant: "已完成 SQLite 查询窗口调整"},
+			{User: "好，继续", Assistant: "改完了，请确认是否运行测试。"},
+		},
+	}, platformai.PostTurnMask{Recap: true, NextActions: true})
+	if len(prevDone) != 1 || len(turns) != 3 || turns[0].User != "排查下一步推荐上下文脱节" || turns[2].User != "好，继续" {
+		t.Fatalf("expected 3 recent turns with previous_done, got prev=%v turns=%+v", prevDone, turns)
+	}
+
+	// 2. 仅开启 NextActions 时忽略 previous_done 并严格限制在最近 3 轮（不带第 1–3 轮旧历史）。
+	prevOnlyNext, turnsOnlyNext, _ := postTurnBundleMaterial(&contracts.SessionRecapInput{
+		Previous: &corev1.SessionRecap{Done: []string{"旧进展"}},
+		Turns: []contracts.RecapTurn{
+			{User: "t1", Assistant: "a1"},
+			{User: "t2", Assistant: "a2"},
+			{User: "t3", Assistant: "a3"},
+			{User: "t4", Assistant: "a4"},
+			{User: "t5", Assistant: "a5"},
+		},
+	}, platformai.PostTurnMask{NextActions: true})
+	if len(prevOnlyNext) != 0 || len(turnsOnlyNext) != 3 || turnsOnlyNext[0].User != "t3" || turnsOnlyNext[2].User != "t5" {
+		t.Fatalf("next-only must keep only recent 3 turns without previous_done, got prev=%v turns=%+v", prevOnlyNext, turnsOnlyNext)
+	}
+
+	// 3. 最近 3 轮超 8000 字符时绝不一刀切丢弃前 1–2 轮，且长助手回复必须保留末尾结论（tail）而非只留开头。
+	longLatest := "开头背景：" + strings.Repeat("中间分析内容", 1200) + "【最终结论：请运行回归测试并决定是否合并分支】"
+	_, fitted, partial := postTurnBundleMaterial(&contracts.SessionRecapInput{
+		Turns: []contracts.RecapTurn{
+			{User: "第1轮问题", Assistant: strings.Repeat("甲", 2500)},
+			{User: "第2轮追问", Assistant: strings.Repeat("乙", 2500)},
+			{User: "第3轮指令", Assistant: longLatest},
+		},
+	}, platformai.PostTurnMask{NextActions: true})
+	if !partial || len(fitted) != 3 {
+		t.Fatalf("expected all 3 recent turns preserved under budget with partial=true, got partial=%v len=%d", partial, len(fitted))
+	}
+	total := 0
+	for _, turn := range fitted {
+		total += utf8.RuneCountInString(turn.User) + utf8.RuneCountInString(turn.Assistant)
+	}
+	if total > postTurnMaterialMaxRunes {
+		t.Fatalf("total runes %d exceeded budget %d", total, postTurnMaterialMaxRunes)
+	}
+	if !strings.Contains(fitted[2].Assistant, "【最终结论：请运行回归测试并决定是否合并分支】") {
+		t.Fatalf("expected latest assistant tail conclusion preserved, got %q", fitted[2].Assistant)
+	}
+}
+
 func TestSessionRecapAutoEmptySkipsWithoutErrorBanner(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newRecapFixture(t)

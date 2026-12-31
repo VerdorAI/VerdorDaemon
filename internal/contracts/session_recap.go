@@ -9,9 +9,10 @@ import (
 
 // SessionRecapInput 是同一历史代次中已授权的可见回合与上一版回顾（design/0053 · design/0067）。
 type SessionRecapInput struct {
-	Generation uint64               // 防止并发清空/回退覆写结果的回顾代次号
-	Previous   *corev1.SessionRecap // 上一版已落盘的会话回顾（首次生成为 nil）
-	Turns      []RecapTurn          // 待增量吸收的授权可见问答回合列表
+	Generation  uint64               // 防止并发清空/回退覆写结果的回顾代次号
+	Previous    *corev1.SessionRecap // 上一版已落盘的会话回顾（首次生成为 nil）
+	Turns       []RecapTurn          // 待增量吸收的授权可见问答回合列表（seq > max(valid_after, Previous.ThroughSeq)）
+	RecentTurns []RecapTurn          // 遵守 valid_after 水位与本批锚点上限的最近最多 3 轮可见问答，保障下一步推荐具备近 2–3 轮对话语境
 }
 
 // RecapTurn 不携带任何非文本块或内部事件。

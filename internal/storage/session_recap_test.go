@@ -92,6 +92,10 @@ func TestSessionRecapSQLite(t *testing.T) {
 	if next == nil || !proto.Equal(next.Previous, r) || len(next.Turns) != 1 || next.Turns[0].User != "q2" {
 		t.Fatalf("incremental material: %+v", next)
 	}
+	// RecentTurns 在保留 Turns 严格增量语义的同时，滚动返回 (valid_after, latest_seq] 内最近最多 3 轮对话。
+	if len(next.RecentTurns) != 3 || next.RecentTurns[0].User != "qbefore" || next.RecentTurns[1].User != "q1" || next.RecentTurns[2].User != "q2" {
+		t.Fatalf("unexpected recent turns before clear: %+v", next.RecentTurns)
+	}
 	r.ThroughTurnId = "2"
 	r.ThroughSeq = second
 	check(s.ClearSessionRecap(ctx, "main"))
@@ -104,13 +108,27 @@ func TestSessionRecapSQLite(t *testing.T) {
 	if input == nil || len(input.Turns) != 1 || input.Turns[0].User != "q3" {
 		t.Fatal("pre-clear material was reused")
 	}
+	if len(input.RecentTurns) != 1 || input.RecentTurns[0].User != "q3" {
+		t.Fatalf("RecentTurns must honor ClearSessionRecap valid_after watermark, got %+v", input.RecentTurns)
+	}
 	r.ThroughSeq = third
 	r.ThroughTurnId = "3"
 	save(input.Generation, r, true)
+	fourth := settle("4")
+	input4 := load(fourth)
+	if input4 == nil || len(input4.Turns) != 1 || input4.Turns[0].User != "q4" {
+		t.Fatalf("unexpected turn 4 incremental material: %+v", input4)
+	}
+	if len(input4.RecentTurns) != 2 || input4.RecentTurns[0].User != "q3" || input4.RecentTurns[1].User != "q4" {
+		t.Fatalf("expected post-clear recent turns [q3, q4], got %+v", input4.RecentTurns)
+	}
+	r.ThroughSeq = fourth
+	r.ThroughTurnId = "4"
+	save(input4.Generation, r, true)
 	for _, superseded := range []int{99, 0} {
-		_, err = s.sqlDB.ExecContext(ctx, `UPDATE messages SET superseded_by_seq=? WHERE session_id='main' AND turn_id='3'`, superseded)
+		_, err = s.sqlDB.ExecContext(ctx, `UPDATE messages SET superseded_by_seq=? WHERE session_id='main' AND turn_id='4'`, superseded)
 		check(err)
-		save(input.Generation, r, false)
+		save(input4.Generation, r, false)
 		if snapshot("main").Recap != nil {
 			t.Fatal("rollback or redo restored recap")
 		}

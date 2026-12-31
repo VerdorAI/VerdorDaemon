@@ -19,7 +19,6 @@ import (
 
 const (
 	maxNextActionSuggestions = 3
-	maxNextActionRunes       = 48
 	maxBundleTagAdd          = 2
 	maxBundleTagRemove       = 2
 )
@@ -298,7 +297,7 @@ func (g *PostTurnGrant) Generate(
 		SystemPrompt:     buildPostTurnSystemPromptForLocale(outLoc, effectiveMask),
 		UserPrompt:       string(userData),
 		ResponseFormat:   "json_object",
-		MaxTokens:        768,
+		MaxTokens:        1024,
 		Timeout:          timeout,
 	})
 	if err != nil {
@@ -472,9 +471,18 @@ func parseStringListField(raw json.RawMessage, maxItems, maxRunes int, stripList
 		if text == "" {
 			continue
 		}
+		if stripListPrefix && looksTruncatedNextAction(text) {
+			// 拦截模型偶发输出的截断半句（如以省略号或悬空逗号/冒号/左括号收尾），避免把半截话展示给用户。
+			continue
+		}
 		if !validLine(text, maxRunes) {
 			if stripListPrefix {
 				// 下一步推荐若略微超长则温和丢弃该条而不拖垮整批回顾结果。
+				continue
+			}
+			// 回顾要点若仅因单条超出字数上限（但本身不含控制符/代码围栏），温和跳过该条，
+			// 避免连坐作废同一合并批次里完全合法的 next_actions 与 tags。
+			if utf8.RuneCountInString(text) > maxRunes && validLine(truncateRunes(text, maxRunes), maxRunes) {
 				continue
 			}
 			return nil, errGeneration
@@ -501,20 +509,97 @@ func cleanSuggestedActionText(raw string) string {
 			break
 		}
 	}
-	s = strings.TrimSpace(strings.Trim(s, `"'「」『』`))
-	// 去除模型偶发附带的「推荐：」/「Recommended:」等标签前缀，确保点击即发送自然指令。
+	s = unwrapOuterQuotes(s)
+	// 去除模型偶发附带的「推荐：」「用户：」/「Recommended:」「User:」等标签或角色前缀，确保点击即发送自然指令。
 	lower := strings.ToLower(s)
 	for _, labelPrefix := range []string{
 		"推荐：", "推荐:", "首选：", "首选:", "【推荐】", "[推荐]", "可选：", "可选:",
+		"建议：", "建议:", "下一步：", "下一步:", "用户：", "用户:", "我可以问：", "我可以问:",
 		"recommended:", "recommended：", "[recommended]", "optional:", "optional：",
+		"next:", "next：", "suggestion:", "suggestion：", "user:", "user：",
 	} {
 		if strings.HasPrefix(lower, labelPrefix) {
 			s = strings.TrimSpace(s[len(labelPrefix):])
 			break
 		}
 	}
-	s = strings.Trim(s, `"'「」『』`)
+	s = unwrapOuterQuotes(s)
 	return strings.TrimSpace(s)
+}
+
+// unwrapOuterQuotes 仅在整条文本被成对外层引号包裹时剥离外层引号，
+// 避免像 `检查「下一步推荐」` 或 `「A」和「B」` 这类内嵌/尾随配对引号被错误截断。
+func unwrapOuterQuotes(s string) string {
+	pairs := [][2]rune{
+		{'"', '"'},
+		{'\'', '\''},
+		{'“', '”'},
+		{'‘', '’'},
+		{'「', '」'},
+		{'『', '』'},
+	}
+	for {
+		trimmed := strings.TrimSpace(s)
+		runes := []rune(trimmed)
+		if len(runes) < 2 {
+			return trimmed
+		}
+		unwrapped := false
+		for _, pair := range pairs {
+			openQ, closeQ := pair[0], pair[1]
+			if runes[0] != openQ || runes[len(runes)-1] != closeQ {
+				continue
+			}
+			// 若中间提前闭合（如 `「A」和「B」`），说明不是包裹整句的外层引号，禁止误剥。
+			closedEarly := false
+			depth := 0
+			for i, r := range runes {
+				if openQ == closeQ {
+					if i > 0 && i < len(runes)-1 && r == closeQ {
+						closedEarly = true
+						break
+					}
+					continue
+				}
+				if r == openQ {
+					depth++
+				} else if r == closeQ {
+					depth--
+					if depth == 0 && i < len(runes)-1 {
+						closedEarly = true
+						break
+					}
+				}
+			}
+			if !closedEarly {
+				s = strings.TrimSpace(string(runes[1 : len(runes)-1]))
+				unwrapped = true
+				break
+			}
+		}
+		if !unwrapped {
+			return trimmed
+		}
+	}
+}
+
+// looksTruncatedNextAction 判断推荐文本是否以明显未收尾的截断标记或悬空标点结束。
+func looksTruncatedNextAction(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return true
+	}
+	for _, suffix := range []string{"...", "……", "…", "——", "--"} {
+		if strings.HasSuffix(s, suffix) {
+			return true
+		}
+	}
+	last, _ := utf8.DecodeLastRuneInString(s)
+	switch last {
+	case '，', ',', '、', '：', ':', '；', ';', '（', '(', '「', '『', '【', '[', '—':
+		return true
+	}
+	return false
 }
 
 func parseBundleTagField(raw json.RawMessage, byLowerName map[string]ExistingTagHint) []TagSuggestion {
