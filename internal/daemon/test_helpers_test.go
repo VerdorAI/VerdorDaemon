@@ -4,6 +4,9 @@ package daemon
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -110,7 +113,13 @@ func (w *mockWorkspace) ListWorktrees(_ context.Context, _ string) ([]*corev1.Wo
 	return nil, nil
 }
 func (w *mockWorkspace) CreateWorktree(_ context.Context, root, branch, _, _ string) (*corev1.WorktreeInfo, error) {
-	return &corev1.WorktreeInfo{Path: root + "/wt-" + branch, Branch: branch}, nil
+	safeBranch := strings.ReplaceAll(strings.TrimSpace(branch), "/", "-")
+	wtDir := filepath.Join(filepath.Dir(root), ".verdor-worktrees", "wt-"+safeBranch)
+	_ = os.MkdirAll(wtDir, 0o700)
+	if resolved, err := filepath.EvalSymlinks(wtDir); err == nil {
+		wtDir = resolved
+	}
+	return &corev1.WorktreeInfo{Path: wtDir, Branch: branch}, nil
 }
 func (w *mockWorkspace) RemoveWorktree(_ context.Context, _, _ string, _ bool) error {
 	w.removed = true

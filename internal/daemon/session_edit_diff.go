@@ -991,7 +991,11 @@ func (t *SessionEditDiffTracker) SettleSessionRepo(ctx context.Context, sessionI
 	return nil
 }
 
-// MigrateSessionRepoRoot 在解档恢复 Worktree 至新物理目录时迁移记录并切换活跃仓守望句柄。
+// MigrateSessionRepoRoot 在解档恢复 Worktree 至新物理目录或临时克隆一键转正原位换链后迁移记录并切换活跃仓守望句柄。
+//
+// 针对转正场景（design/0105 §2.1）：源实体目录原别名此时已被原位替换为指向 newRepoRoot 的软链/Junction，
+// 因此严禁先对 oldRepoRoot 调用 EvalSymlinks 再判等短路，而是通过保留预存旧规范键与仅解析父目录的方式
+// 精确命中旧 repo_root 行并迁移至 newNorm。
 func (t *SessionEditDiffTracker) MigrateSessionRepoRoot(ctx context.Context, sessionID, oldRepoRoot, newRepoRoot string) error {
 	if t == nil || strings.TrimSpace(sessionID) == "" {
 		return nil
@@ -999,24 +1003,118 @@ func (t *SessionEditDiffTracker) MigrateSessionRepoRoot(ctx context.Context, ses
 	if ctx == nil {
 		ctx = t.ctx
 	}
-	oldNorm := normalizeRepoKeyFast(oldRepoRoot)
 	newNorm := normalizeRepoKeyFast(newRepoRoot)
-	if oldNorm == "" || newNorm == "" || oldNorm == newNorm {
+	if newNorm == "" {
 		return nil
 	}
-	if err := t.editStore.MigrateSessionEditedFilesRepoRoot(ctx, sessionID, oldNorm, newNorm); err != nil {
-		return err
+	oldCandidates := collectMigrationOldRepoKeys(oldRepoRoot, newNorm)
+	if len(oldCandidates) == 0 {
+		return nil
 	}
-	if rawOld := filepath.Clean(strings.TrimSpace(oldRepoRoot)); rawOld != "" && rawOld != oldNorm {
-		_ = t.editStore.MigrateSessionEditedFilesRepoRoot(ctx, sessionID, rawOld, newNorm)
+
+	var firstErr error
+	for _, oldKey := range oldCandidates {
+		if err := t.editStore.MigrateSessionEditedFilesRepoRoot(ctx, sessionID, oldKey, newNorm); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
+	if firstErr != nil {
+		return firstErr
+	}
+
+	// 失效旧路径的 Git 布局缓存，防止后续查表误命中换链前快照。
+	t.mu.Lock()
+	for _, oldKey := range oldCandidates {
+		delete(t.repoGitCache, oldKey)
+	}
+	t.mu.Unlock()
+
 	// 仅当旧仓库下已无其他会话的活跃追踪记录时才摘除监听，避免多会话共享同一仓库时误踢 activeRepoSet。
-	if remaining, err := t.editStore.ListActiveEditedFilesByRepo(ctx, oldNorm); err == nil && len(remaining) == 0 {
-		t.unwatchActiveRepo(oldNorm)
+	for _, oldKey := range oldCandidates {
+		if remaining, err := t.editStore.ListActiveEditedFilesByRepo(ctx, oldKey); err == nil && len(remaining) == 0 {
+			t.unwatchActiveRepo(oldKey)
+		}
 	}
 	t.ensureActiveRepoWatched(ctx, newNorm)
 	t.ensureFallbackPollRunning()
 	return nil
+}
+
+// UnwatchRepo 立即关闭命中 targetPath 及其子树的全部活跃仓库 fsnotify 句柄、防抖定时器与 Git 布局缓存，
+// 供实体临时克隆目录卸载、归档清理及转正前的句柄释放屏障调用（design/0105 §2.1）。
+func (t *SessionEditDiffTracker) UnwatchRepo(targetPath string) {
+	if t == nil || strings.TrimSpace(targetPath) == "" {
+		return
+	}
+	matchKeys := collectUnwatchTargetKeys(targetPath)
+	if len(matchKeys) == 0 {
+		return
+	}
+
+	matchesAny := func(candidate string) bool {
+		if candidate == "" {
+			return false
+		}
+		for _, k := range matchKeys {
+			if pathEqualsOrWithinDir(candidate, k) {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.mu.Lock()
+	var (
+		dirsToRemove []string
+		pollStop     chan struct{}
+	)
+	for repo, tm := range t.repoTimers {
+		if matchesAny(repo) {
+			tm.Stop()
+			delete(t.repoTimers, repo)
+			delete(t.requeueRepos, repo)
+		}
+	}
+	for repo := range t.activeRepoSet {
+		if matchesAny(repo) {
+			delete(t.activeRepoSet, repo)
+		}
+	}
+	for repo, entry := range t.watchedRepos {
+		if matchesAny(repo) || (entry != nil && matchesAny(entry.gitDir)) {
+			delete(t.watchedRepos, repo)
+			delete(t.lstatFingerprints, repo)
+			if entry != nil {
+				delete(t.watcherDirToRepo, entry.gitDir)
+				dirsToRemove = append(dirsToRemove, entry.gitDir)
+				if entry.hasLogs {
+					delete(t.watcherDirToRepo, entry.logsDir)
+					dirsToRemove = append(dirsToRemove, entry.logsDir)
+				}
+			}
+		}
+	}
+	for k, cached := range t.repoGitCache {
+		if matchesAny(k) || matchesAny(cached.topLevel) || matchesAny(cached.gitDir) {
+			delete(t.repoGitCache, k)
+		}
+	}
+	fsw := t.fsw
+	if len(t.watchedRepos) == 0 && t.pollRunning {
+		pollStop = t.pollStopCh
+		t.pollStopCh = nil
+		t.pollRunning = false
+	}
+	t.mu.Unlock()
+
+	if fsw != nil {
+		for _, dir := range dirsToRemove {
+			_ = fsw.Remove(dir)
+		}
+	}
+	if pollStop != nil {
+		close(pollStop)
+	}
 }
 
 // SettleDetachedProjectRepos 在虚拟项目卸载挂载或热切 Worktree 后，自动收口已脱离当前活跃挂载集合的旧物理仓库。
@@ -1611,4 +1709,90 @@ func normalizeRepoKeyFast(raw string) string {
 		return filepath.Clean(resolved)
 	}
 	return cleaned
+}
+
+// resolveRepoPathParentOnly 仅对父目录链执行 EvalSymlinks 而保留末段目录名，
+// 用于在末段被替换为软链/Junction 后仍能准确还原换链前的物理顶层路径键（design/0105 §2.1）。
+func resolveRepoPathParentOnly(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(trimmed))
+	parent := filepath.Dir(cleaned)
+	base := filepath.Base(cleaned)
+	if parent == cleaned || base == "" || base == "." || base == string(filepath.Separator) {
+		return cleaned
+	}
+	if evalParent, err := filepath.EvalSymlinks(parent); err == nil && evalParent != "" {
+		return filepath.Clean(filepath.Join(evalParent, base))
+	}
+	return cleaned
+}
+
+func collectMigrationOldRepoKeys(oldRepoRoot, newNorm string) []string {
+	trimmed := strings.TrimSpace(oldRepoRoot)
+	if trimmed == "" {
+		return nil
+	}
+	seen := make(map[string]struct{}, 4)
+	var out []string
+	add := func(cand string) {
+		c := strings.TrimSpace(cand)
+		if c == "" || c == newNorm {
+			return
+		}
+		if _, dup := seen[c]; dup {
+			return
+		}
+		seen[c] = struct{}{}
+		out = append(out, c)
+	}
+	add(resolveRepoPathParentOnly(trimmed))
+	add(filepath.Clean(filepath.FromSlash(trimmed)))
+	add(filepath.Clean(trimmed))
+	if evalOld := normalizeRepoKeyFast(trimmed); evalOld != newNorm {
+		add(evalOld)
+	}
+	return out
+}
+
+func collectUnwatchTargetKeys(targetPath string) []string {
+	trimmed := strings.TrimSpace(targetPath)
+	if trimmed == "" {
+		return nil
+	}
+	seen := make(map[string]struct{}, 4)
+	var out []string
+	add := func(cand string) {
+		c := strings.TrimSpace(cand)
+		if c == "" {
+			return
+		}
+		if _, dup := seen[c]; dup {
+			return
+		}
+		seen[c] = struct{}{}
+		out = append(out, c)
+	}
+	add(normalizeRepoKeyFast(trimmed))
+	add(resolveRepoPathParentOnly(trimmed))
+	add(filepath.Clean(filepath.FromSlash(trimmed)))
+	add(filepath.Clean(trimmed))
+	return out
+}
+
+func pathEqualsOrWithinDir(candidate, ancestor string) bool {
+	if candidate == "" || ancestor == "" {
+		return false
+	}
+	if candidate == ancestor {
+		return true
+	}
+	sep := string(filepath.Separator)
+	prefix := ancestor
+	if !strings.HasSuffix(prefix, sep) {
+		prefix += sep
+	}
+	return strings.HasPrefix(candidate, prefix)
 }

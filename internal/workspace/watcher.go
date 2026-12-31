@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -112,6 +114,7 @@ func (m *Manager) WatchWorkspaceDirsWithSubscription(
 			watcher:    watcher,
 			healthy:    true,
 			metaEvents: make(chan struct{}, 1),
+			done:       make(chan struct{}),
 			subs:       make(map[string]watchSubscription),
 		}
 		if state.roots == nil {
@@ -167,6 +170,85 @@ func (m *Manager) WatchWorkspaceDirsWithSubscription(
 		Truncated:     truncated,
 		WorkspaceRoot: root.Name(),
 	}, nil
+}
+
+// ForceUnwatchRoot 立即关闭命中 targetPath 及其子树或将其作为子目录的全部工作区目录监听与底层 os.OpenRoot 句柄（design/0105）。
+//
+// 该方法供临时克隆卸载、清理或一键转正前的句柄释放屏障调用，突破常规孤儿订阅 TTL 延迟，
+// 严守 current.opMu -> state.mu 锁序，等待命中监听协程完全退出并触发 onRootUnwatched 清理关联缓存，
+// 且不影响任何其他无关工作区的目录监听。若 targetPath 为空或未命中任何监听，返回 nil。
+func (m *Manager) ForceUnwatchRoot(targetPath string) error {
+	if m == nil {
+		return nil
+	}
+	targets := normalizeUnwatchTargetPaths(targetPath)
+	if len(targets) == 0 {
+		return nil
+	}
+
+	type matchedWatch struct {
+		rootName string
+		current  *workspaceWatch
+	}
+
+	state := &m.watches
+	state.mu.Lock()
+	if state.closed || len(state.roots) == 0 {
+		state.mu.Unlock()
+		return nil
+	}
+	var matched []matchedWatch
+	for rootName, current := range state.roots {
+		if current == nil {
+			continue
+		}
+		if isWatchRootAffectedByTarget(rootName, current.metaSpecs, targets) {
+			matched = append(matched, matchedWatch{
+				rootName: rootName,
+				current:  current,
+			})
+		}
+	}
+	state.mu.Unlock()
+
+	var closeErr error
+	for _, item := range matched {
+		// 严守 current.opMu -> state.mu 锁序，确保在途 syncWorkspaceWatch 完全结束并释放临时 os.OpenRoot。
+		item.current.opMu.Lock()
+
+		var (
+			removed     bool
+			oldMeta     []*gitMetaWatcher
+			onUnwatched func(string)
+		)
+		state.mu.Lock()
+		if !state.closed && state.roots[item.rootName] == item.current {
+			item.current.healthy = false
+			delete(state.roots, item.rootName)
+			oldMeta = item.current.metaWatchers
+			item.current.metaWatchers = nil
+			item.current.metaSpecs = nil
+			item.current.dirs = nil
+			item.current.subs = nil
+			item.current.watchGit = false
+			onUnwatched = state.onRootUnwatched
+			removed = true
+		}
+		state.mu.Unlock()
+		item.current.opMu.Unlock()
+
+		if !removed {
+			continue
+		}
+		closeErr = errors.Join(closeErr, item.current.watcher.Close(), closeGitMetaWatchers(oldMeta))
+		if item.current.done != nil {
+			<-item.current.done
+		}
+		if onUnwatched != nil {
+			onUnwatched(item.rootName)
+		}
+	}
+	return closeErr
 }
 
 // Close 停止全部目录监听、后台 Git 预热与通知协程并等待退出。可并发调用，且关闭后不能重新注册监听。
@@ -476,6 +558,7 @@ type workspaceWatch struct {
 	watchGit     bool            // 标识是否处于 Git 仓库且已启用 Git 变更监听
 	healthy      bool            // 标识底层 watcher 协程仍存活且未异常退出
 	metaEvents   chan struct{}   // 附加 Git 元数据监听器（Worktree gitdir / refs/heads）的信号通道
+	done         chan struct{}   // run 协程完全退出后关闭，供 ForceUnwatchRoot 同步等待句柄释放（design/0105）
 	metaSpecs    []gitMetaWatchSpec
 	metaWatchers []*gitMetaWatcher
 	subs         map[string]watchSubscription // 按 (clientInstanceID, subscriptionID) 隔离的订阅集合（BUG 0113）
@@ -830,6 +913,9 @@ func updateWatchPaths(root *os.Root, current *workspaceWatch, paths map[string]b
 }
 
 func (s *watchState) run(root string, current *workspaceWatch) {
+	if current.done != nil {
+		defer close(current.done)
+	}
 	defer func() {
 		var oldMeta []*gitMetaWatcher
 		var onUnwatched func(string)
@@ -1040,4 +1126,92 @@ func (s *watchState) publishChanges(
 	if publish != nil && (len(changed) > 0 || gitChanged) {
 		publish(&corev1.WorkspaceFsChangedNotice{WorkspaceRoot: root, ChangedDirs: changed, GitChanged: gitChanged})
 	}
+}
+
+func normalizeUnwatchTargetPaths(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	cleaned := filepath.Clean(trimmed)
+	var (
+		out  []string
+		seen = make(map[string]struct{}, 2)
+	)
+	add := func(p string) {
+		c := filepath.Clean(p)
+		if c == "" {
+			return
+		}
+		key := canonicalPathCompareKey(c)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, c)
+	}
+	add(cleaned)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		add(resolved)
+	} else {
+		// 目标路径已改名或已删除时，向上逐级解析首个仍存在的祖先目录以对齐符号链接前缀（如 macOS /var -> /private/var）。
+		cur := cleaned
+		var tail []string
+		for {
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			tail = append(tail, filepath.Base(cur))
+			cur = parent
+			if resolvedParent, rErr := filepath.EvalSymlinks(cur); rErr == nil {
+				rebuilt := resolvedParent
+				for i := len(tail) - 1; i >= 0; i-- {
+					rebuilt = filepath.Join(rebuilt, tail[i])
+				}
+				add(rebuilt)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func canonicalPathCompareKey(p string) string {
+	cleaned := filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func isWatchRootAffectedByTarget(rootName string, metaSpecs []gitMetaWatchSpec, targets []string) bool {
+	if pathsEqualOrNested(rootName, targets) {
+		return true
+	}
+	for _, spec := range metaSpecs {
+		if spec.dir != "" && pathsEqualOrNested(spec.dir, targets) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathsEqualOrNested(candidate string, targets []string) bool {
+	normCand := canonicalPathCompareKey(candidate)
+	if normCand == "" {
+		return false
+	}
+	for _, target := range targets {
+		normTarget := canonicalPathCompareKey(target)
+		if normTarget == "" {
+			continue
+		}
+		if normCand == normTarget ||
+			utility.IsPathWithinBase(normCand, normTarget) ||
+			utility.IsPathWithinBase(normTarget, normCand) {
+			return true
+		}
+	}
+	return false
 }

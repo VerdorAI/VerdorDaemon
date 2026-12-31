@@ -83,3 +83,60 @@ type WorkspaceManager interface {
 	// ImportSkill 将本地目录或 Git 仓库中的合法技能防软链逃逸地原子导入至全局或工作区托管目录。
 	ImportSkill(ctx context.Context, req *corev1.ImportSkillRequest) (*corev1.ImportSkillResponse, error)
 }
+
+// ValidatedRemoteGitURL 描述经安全校验并规范化后的远端 Git URL 解析结果（design/0105）。
+type ValidatedRemoteGitURL struct {
+	NormalizedURL     string // 规范化后的远端地址（绝不含明文凭据）
+	Scheme            string // "https" | "http" | "ssh" | "scp"
+	Host              string // 解析出的主机名（含可选端口）
+	DefaultAlias      string // 从仓库末段推导的默认安全挂载别名
+	InsecureTransport bool   // true 表示使用了明文 http:// 传输，界面与审批卡须强制警示
+}
+
+// CloneRemoteRepoInput 封装安全隔离远端 Git 克隆参数（design/0105）。
+type CloneRemoteRepoInput struct {
+	RemoteURL  string                                                 // 远端 Git URL
+	CloneRef   string                                                 // 可选目标分支 / Tag / 40 位 Commit SHA
+	Depth      uint32                                                 // 浅克隆深度（0 使用默认 1；FullClone=true 时忽略）
+	FullClone  bool                                                   // 是否完整克隆
+	TargetDir  string                                                 // 目标临时目录绝对路径（须尚未存在）
+	OnProgress func(stage string, percent uint32, detail string)      // 可选进度回调
+}
+
+// CloneRemoteRepoResult 封装远端克隆完成后的元数据快照。
+type CloneRemoteRepoResult struct {
+	NormalizedURL     string // 规范化远端 URL
+	HeadCommitSHA     string // 检出后的 HEAD 提交 SHA
+	ActiveBranch      string // 当前分支名（detached HEAD 时为空）
+	CloneDepth        uint32 // 实际应用的克隆深度（0=完整）
+	InsecureTransport bool   // 是否采用明文 http:// 传输
+	GitCommonDir      string // 克隆体 .git 公共目录绝对路径
+}
+
+// LightWorktreeEntry 表示仅通过单次 porcelain 解析得到的轻量 Worktree 条目（不触发逐树 git status）。
+type LightWorktreeEntry struct {
+	Path       string // Worktree 物理绝对路径
+	Branch     string // 关联分支名（detached 时为空）
+	HeadCommit string // HEAD 提交 SHA
+	Bare       bool   // 是否为裸仓条目
+	Locked     bool   // 是否处于 git worktree locked 中间态
+	Prunable   bool   // 是否为悬空可清理条目
+}
+
+// TempCloneWorkspaceOps 定义远端临时克隆、三合一脏检、强制释放目录监听与轻量 Worktree 探测的可选扩展契约（design/0105）。
+type TempCloneWorkspaceOps interface {
+	// ValidateRemoteGitURL 校验并规范化远端 Git URL，拦截 file://、本地路径、userinfo 凭据、ext:: 与选项注入。
+	ValidateRemoteGitURL(rawURL string) (*ValidatedRemoteGitURL, error)
+
+	// CloneRemoteRepo 在受控安全标志、并发限流、代理环境与进程组取消管理下克隆远端仓库至 TargetDir。
+	CloneRemoteRepo(ctx context.Context, req CloneRemoteRepoInput) (*CloneRemoteRepoResult, error)
+
+	// InspectTempClone 对指定实体临时克隆目录执行三合一 Fail-Closed 未保存改动检测。
+	InspectTempClone(ctx context.Context, cloneDir string) (*TempCloneInspectResult, error)
+
+	// ForceUnwatchRoot 立即关闭命中 targetPath 及其子树的全部目录监听与底层 os.OpenRoot 句柄。
+	ForceUnwatchRoot(targetPath string) error
+
+	// ListWorktreesPorcelainLight 仅运行单次只读 worktree list --porcelain，绝不并发触发逐树 git status。
+	ListWorktreesPorcelainLight(ctx context.Context, workspaceRoot string) ([]LightWorktreeEntry, error)
+}

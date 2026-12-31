@@ -1182,6 +1182,12 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			errMsg := ev.ErrorMessage
 			go cb(context.Background(), sid, tid, st, errMsg)
 		}
+		if a.onTurnSettledWorktreeReconcile != nil {
+			if projID := strings.TrimSpace(a.ProjectID()); projID != "" {
+				cb := a.onTurnSettledWorktreeReconcile
+				go cb(projID)
+			}
+		}
 
 		// BUG 0108 / BUG 0147: 若回合已结算但仍有悬挂未回执、已受理未消费或审批期暂存的原生插入，
 		// 立即收敛为可追踪状态，绝不误标为已消费，并在存在结果未知项时暂停普通队列抢跑。

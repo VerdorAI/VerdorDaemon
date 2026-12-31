@@ -116,6 +116,17 @@ func (m *Manager) changeProjectionLocked(ctx context.Context, p *contracts.Proje
 		if mt.ProjectID != p.ProjectID || !filepath.IsLocal(mt.MountAlias) || filepath.Base(mt.MountAlias) != mt.MountAlias || mt.MountAlias == "." || isReservedProjectionEntry(mt.MountAlias) {
 			return fmt.Errorf("%w: invalid mount alias %q", contracts.ErrPreconditionFailed, mt.MountAlias)
 		}
+		// 实体临时克隆目录不走软链摘除与重建，保留实目录原位不动且严禁通过 targets 重定向（design/0105）。
+		if mt.IsTempClone() {
+			if !archive {
+				if _, override := targets[mt.MountID]; override {
+					return fmt.Errorf("%w: cannot retarget temp_clone mount %q", contracts.ErrPreconditionFailed, mt.MountID)
+				}
+			}
+			updated[i] = mt
+			links[i] = ""
+			continue
+		}
 		link := filepath.Join(p.ProjectionDir, mt.MountAlias)
 		old, readErr := os.Readlink(link)
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
@@ -168,6 +179,9 @@ func (m *Manager) changeProjectionLocked(ctx context.Context, p *contracts.Proje
 		}
 	}()
 	for i, mt := range updated {
+		if mt.IsTempClone() {
+			continue
+		}
 		link, old := filepath.Join(p.ProjectionDir, mt.MountAlias), links[i]
 		if archive {
 			if shared || old == "" {

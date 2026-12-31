@@ -52,7 +52,7 @@ type ProjectMountBatchItem struct {
 
 // ProjectMountToolRequest 描述 AI 调用 request_project_mount 时提交的结构化 JSON 入参。
 type ProjectMountToolRequest struct {
-	Action             string                  `json:"action"`                         // "attach" | "batch_attach" | "attach_workspace" | "detach" | "batch_detach" | "detach_workspace" | "switch_worktree"
+	Action             string                  `json:"action"`                         // "attach" | "attach_temp_clone" | "batch_attach" | "attach_workspace" | "detach" | "batch_detach" | "detach_workspace" | "switch_worktree"
 	RepoID             string                  `json:"repo_id,omitempty"`              // attach（或单挂载 detach）目标仓库 ID
 	MountID            string                  `json:"mount_id,omitempty"`             // detach / switch_worktree 目标挂载 ID
 	MountAlias         string                  `json:"mount_alias,omitempty"`          // 可选挂载别名（<= 32 字符）
@@ -60,6 +60,10 @@ type ProjectMountToolRequest struct {
 	CreateBranch       string                  `json:"create_branch,omitempty"`        // attach / batch_attach / attach_workspace / switch_worktree 新建 Worktree 分支名
 	BaseRef            string                  `json:"base_ref,omitempty"`             // 新建 Worktree 的基线引用
 	ResetToOrigin      bool                    `json:"reset_to_origin,omitempty"`      // switch_worktree 是否回切至主仓 origin_root_path
+	RemoteURL          string                  `json:"remote_url,omitempty"`           // attach_temp_clone 远端 Git URL（仅限 https/http/ssh/scp，严禁 file:// 或明文凭据）
+	CloneRef           string                  `json:"clone_ref,omitempty"`            // attach_temp_clone 可选分支 / Tag / Commit SHA
+	Depth              uint32                  `json:"depth,omitempty"`                // attach_temp_clone 浅克隆深度（0 使用默认 1；full_clone=true 时忽略）
+	FullClone          bool                    `json:"full_clone,omitempty"`           // attach_temp_clone 为 true 时执行完整克隆
 	Items              []ProjectMountBatchItem `json:"items,omitempty"`                // batch_attach 详细条目列表（支持同仓主目录与多个并行工作树共存）
 	RepoIDs            []string                `json:"repo_ids,omitempty"`             // batch_attach / batch_detach 仓库 ID 简写列表
 	MountIDs           []string                `json:"mount_ids,omitempty"`            // batch_detach 精确挂载 ID 列表
@@ -88,7 +92,7 @@ func BuiltinProjectMountToolSpec() contracts.PluginToolSpec {
 		PluginID:         "verdor_builtin",
 		ToolName:         ToolNameRequestProjectMount,
 		QualifiedName:    ToolNameRequestProjectMount,
-		Description:      "Request user approval to attach/batch_attach repositories (including creating parallel Git worktrees alongside main), attach_workspace by saved virtual workspace preset, detach/batch_detach mounts, detach_workspace (preset members or clear_all), or switch_worktree in the current virtual project. Call verdor_list_registered_repos first to discover repo_id, workspace_id, and current mount_id values.",
+		Description:      "Request user approval to attach/batch_attach repositories (including creating parallel Git worktrees alongside main), attach_temp_clone a remote Git URL as a temporary clone directory (top-level sessions only), attach_workspace by saved virtual workspace preset, detach/batch_detach mounts, detach_workspace (preset members or clear_all), or switch_worktree in the current virtual project. Call verdor_list_registered_repos first to discover repo_id, workspace_id, and current mount_id values.",
 		RequiresApproval: true,
 		InputSchemaJSON:  requestProjectMountSchemaJSON,
 	}
@@ -139,6 +143,8 @@ func (p *DaemonCorePool) ExecuteListRegisteredReposTool(
 		MountID        string `json:"mount_id"`
 		RepoID         string `json:"repo_id,omitempty"`
 		MountAlias     string `json:"mount_alias"`
+		MountKind      string `json:"mount_kind,omitempty"`
+		RemoteURL      string `json:"remote_url,omitempty"`
 		IsWorktree     bool   `json:"is_worktree"`
 		WorktreeBranch string `json:"worktree_branch,omitempty"`
 		Status         string `json:"status"`
@@ -157,6 +163,8 @@ func (p *DaemonCorePool) ExecuteListRegisteredReposTool(
 					MountID:        m.MountID,
 					RepoID:         m.RepoID,
 					MountAlias:     m.MountAlias,
+					MountKind:      m.NormalizedMountKind(),
+					RemoteURL:      m.RemoteURL,
 					IsWorktree:     m.IsWorktree,
 					WorktreeBranch: m.ActiveWorktreeBranch,
 					Status:         m.Status,
@@ -338,21 +346,20 @@ func (p *DaemonCorePool) SubmitProjectMountApproval(
 		return nil, nil, status.Error(codes.FailedPrecondition, "session is not bound to a virtual project")
 	}
 
-	parsed, repo, targetMount, plan, err := validateProjectMountToolPlan(ctx, pm, projectID, inputJSON)
+	isSubSession := sessionRec.ParentSessionID != "" || sessionRec.SubSessionDepth > 0 || sessionRec.SubSessionDepth >= contracts.MaxSubSessionDepth
+	parsed, repo, targetMount, plan, err := validateProjectMountToolPlan(ctx, pm, p.workspace, projectID, isSubSession, inputJSON)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	var (
-		isSubSession           bool
 		parentSessionID        string
 		parentProjectID        string
 		expandsParentScope     bool
 		syncProjectIDs         []string
 		resolvedWorktreeBranch string
 	)
-	if sessionRec.ParentSessionID != "" || sessionRec.SubSessionDepth >= contracts.MaxSubSessionDepth {
-		isSubSession = true
+	if isSubSession {
 		parentSessionID = sessionRec.ParentSessionID
 		parentRec, pErr := p.getSessionRecord(ctx, parentSessionID)
 		if pErr != nil {
@@ -651,8 +658,8 @@ func (p *DaemonCorePool) ExecuteProjectMountTool(
 	}
 
 	// SubSession 接入 ScopeArbiter 三段确定性策略（Denied / AutoAllow / NeedsApproval）。
-	if (sessionRec.ParentSessionID != "" || sessionRec.SubSessionDepth >= contracts.MaxSubSessionDepth) && p.ScopeArbiter() != nil {
-		parsed, repo, targetMount, plan, valErr := validateProjectMountToolPlan(ctx, pm, projectID, inputJSON)
+	if (sessionRec.ParentSessionID != "" || sessionRec.SubSessionDepth > 0 || sessionRec.SubSessionDepth >= contracts.MaxSubSessionDepth) && p.ScopeArbiter() != nil {
+		parsed, repo, targetMount, plan, valErr := validateProjectMountToolPlan(ctx, pm, p.workspace, projectID, true, inputJSON)
 		if valErr != nil {
 			return "", valErr
 		}
@@ -1017,8 +1024,8 @@ const requestProjectMountSchemaJSON = `{
   "properties": {
     "action": {
       "type": "string",
-      "enum": ["attach", "batch_attach", "attach_workspace", "detach", "batch_detach", "detach_workspace", "switch_worktree"],
-      "description": "Mount operation. Use batch_attach / attach_workspace to mount multiple repos or parallel worktrees at once; use detach / batch_detach / detach_workspace to unmount mounts or clear the virtual workspace."
+      "enum": ["attach", "attach_temp_clone", "batch_attach", "attach_workspace", "detach", "batch_detach", "detach_workspace", "switch_worktree"],
+      "description": "Mount operation. Use attach_temp_clone (top-level sessions only) to clone a remote Git URL into a temporary directory; use batch_attach / attach_workspace to mount multiple repos or parallel worktrees at once; use detach / batch_detach / detach_workspace to unmount mounts or clear the virtual workspace."
     },
     "repo_id": { "type": "string", "description": "Registered repository ID (or unique display_name) for single attach or uniquely-mounted detach." },
     "mount_id": { "type": "string", "description": "Target mount ID in the current virtual project (for detach or switch_worktree; discover via verdor_list_registered_repos current_mounts)." },
@@ -1027,6 +1034,10 @@ const requestProjectMountSchemaJSON = `{
     "create_branch": { "type": "string", "description": "New branch name to create an isolated Git worktree and mount it directly alongside any existing main mount (for attach, batch_attach, attach_workspace, or switch_worktree)." },
     "base_ref": { "type": "string", "description": "Optional base ref when creating a new worktree." },
     "reset_to_origin": { "type": "boolean", "description": "Switch mount back to origin_root_path (switch_worktree only)." },
+    "remote_url": { "type": "string", "description": "Remote Git repository URL (https://, http://, ssh://, or git@host:owner/repo) for attach_temp_clone. Local paths, file://, and embedded credentials are forbidden." },
+    "clone_ref": { "type": "string", "description": "Optional branch, tag, or 40-char commit SHA to checkout for attach_temp_clone." },
+    "depth": { "type": "integer", "minimum": 0, "description": "Shallow clone depth for attach_temp_clone (0 defaults to 1; ignored when full_clone=true)." },
+    "full_clone": { "type": "boolean", "description": "When true, perform a full clone instead of shallow clone for attach_temp_clone." },
     "items": {
       "type": "array",
       "description": "Batch mount items for batch_attach. Supports mounting the main repo and multiple parallel worktrees of the same repo in one virtual project.",
@@ -1322,25 +1333,82 @@ func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 	}
 
 	var (
-		details          *contracts.ProjectDetails
-		mount            *contracts.ProjectMountRecord
-		execErr          error
-		alreadyBroadcast bool
+		details               *contracts.ProjectDetails
+		mount                 *contracts.ProjectMountRecord
+		execErr               error
+		alreadyBroadcast      bool
+		tempCloneHeadSHA      string
+		tempCloneActiveBranch string
+		tempCloneInsecure     bool
 	)
 	switch pending.req.Action {
+	case contracts.MountRevisionActionAttachTempClone:
+		if pending.isSubSession {
+			execErr = contracts.NewCodedError(
+				contracts.ErrPermissionDenied,
+				contracts.ReasonProjectTempCloneSubSessionForbidden,
+				"subsessions are not allowed to attach temporary clones",
+				nil,
+			)
+			break
+		}
+		tcm, ok := pm.(contracts.TempCloneAndWorktreeManager)
+		if !ok {
+			execErr = status.Error(codes.Unimplemented, "temp clone mount unavailable")
+			break
+		}
+		res, tcErr := tcm.AttachTempCloneMount(ctx, contracts.AttachTempCloneMountInput{
+			ProjectID: pending.projectID,
+			Spec: contracts.TempCloneSpec{
+				RemoteURL:  pending.req.RemoteURL,
+				CloneRef:   pending.req.CloneRef,
+				Depth:      pending.req.Depth,
+				FullClone:  pending.req.FullClone,
+				MountAlias: pending.req.MountAlias,
+			},
+			OnProgress: func(ev contracts.TempCloneProgressEvent) {
+				if p.noticeBus != nil {
+					p.noticeBus.PublishTempCloneProgress(tempCloneProgressEventToProto(ev))
+				}
+			},
+		})
+		if tcErr != nil {
+			execErr = tcErr
+			break
+		}
+		if res != nil {
+			details = res.Project
+			mount = res.Mount
+			tempCloneHeadSHA = res.HeadCommitSHA
+			tempCloneActiveBranch = res.ActiveBranch
+			tempCloneInsecure = res.InsecureTransport
+		}
 	case contracts.MountRevisionActionAttach:
 		// 支持挂入已登记主仓、经归属核验的已有 Worktree 或新建受控隔离 Worktree（可与同仓主目录并存）。
+		parentMountID := ""
+		if pending.plan != nil && pending.plan.ParentMountID != "" &&
+			(pending.req.CreateBranch != "" || pending.req.TargetWorktreePath != "") {
+			parentMountID = pending.plan.ParentMountID
+		}
 		details, mount, execErr = pm.AttachProjectMount(ctx, contracts.AttachProjectMountInput{
-			ProjectID:    pending.projectID,
-			RepoID:       pending.req.RepoID,
-			MountAlias:   pending.req.MountAlias,
-			WorktreePath: pending.req.TargetWorktreePath,
-			CreateBranch: pending.req.CreateBranch,
-			BaseRef:      pending.req.BaseRef,
+			ProjectID:     pending.projectID,
+			RepoID:        pending.req.RepoID,
+			MountAlias:    pending.req.MountAlias,
+			WorktreePath:  pending.req.TargetWorktreePath,
+			CreateBranch:  pending.req.CreateBranch,
+			BaseRef:       pending.req.BaseRef,
+			ParentMountID: parentMountID,
 		})
 	case contracts.MountRevisionActionDetach:
+		// AI 卸载 temp_clone 前执行 TOCTOU 复检：存在未保存改动或探测失败时严禁静默丢弃，必须由用户在界面决定转正或丢弃。
+		if pending.mount != nil && pending.mount.IsTempClone() {
+			if guardErr := ensureAITempCloneCleanForDetach(ctx, pm, pending.projectID, pending.mount); guardErr != nil {
+				execErr = guardErr
+				break
+			}
+		}
 		if !pending.isSubSession {
-			// 顶层父会话卸载：经由 DetachProjectMountWithCascade 保护自身与子会话写锁并按「先子后父」级联摘除。
+			// 顶层父会话卸载：经由 DetachProjectMountWithCascade 保护自身与子会话写锁并按「先子后父」级联摘除（永不传 confirmDiscardTempClone=true）。
 			var detachedMount *contracts.ProjectMountRecord
 			details, detachedMount, _, execErr = p.DetachProjectMountWithCascade(ctx, pending.projectID, pending.req.MountID, pending.sessionID, false)
 			if detachedMount != nil {
@@ -1356,7 +1424,11 @@ func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 			execErr = fmt.Errorf("%w: another active turn (%s) is writing to project %q", contracts.ErrPreconditionFailed, otherTurnID, pending.projectID)
 			break
 		}
-		details, execErr = pm.DetachProjectMount(ctx, pending.projectID, pending.req.MountID, true)
+		if tcm, ok := pm.(contracts.TempCloneAndWorktreeManager); ok {
+			details, execErr = tcm.DetachProjectMountWithOptions(ctx, pending.projectID, pending.req.MountID, true, false)
+		} else {
+			details, execErr = pm.DetachProjectMount(ctx, pending.projectID, pending.req.MountID, true)
+		}
 		mount = pending.mount
 	case contracts.MountRevisionActionSwitchWorktree:
 		if active, otherTurnID := p.hasOtherActiveWriteOnProject(pending.projectID, pending.sessionID); active {
@@ -1398,6 +1470,8 @@ func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 	}
 	mountID := pending.req.MountID
 	mountAlias := ""
+	mountKind := ""
+	remoteURL := ""
 	originRootPath := ""
 	activeTargetPath := ""
 	activeWorktreeBranch := ""
@@ -1406,6 +1480,8 @@ func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 			mountID = mount.MountID
 		}
 		mountAlias = mount.MountAlias
+		mountKind = mount.NormalizedMountKind()
+		remoteURL = mount.RemoteURL
 		originRootPath = mount.OriginRootPath
 		if pending.req.Action != contracts.MountRevisionActionDetach {
 			activeTargetPath = mount.ActiveTargetPath
@@ -1414,8 +1490,9 @@ func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 	}
 
 	if !alreadyBroadcast {
+		isWT := mount != nil && mount.IsWorktree
 		if p.noticeBus != nil {
-			p.noticeBus.PublishProjectTopologyChanged(
+			p.noticeBus.PublishProjectTopologyChangedWithMeta(
 				pending.projectID,
 				pending.req.Action,
 				mountID,
@@ -1423,6 +1500,9 @@ func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 				activeTargetPath,
 				activeWorktreeBranch,
 				layoutMode,
+				isWT,
+				mountKind,
+				remoteURL,
 			)
 		}
 		p.NotifyProjectTopologyChanged(
@@ -1441,6 +1521,15 @@ func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 		"origin_root_path":       originRootPath,
 		"active_target_path":     activeTargetPath,
 		"active_worktree_branch": activeWorktreeBranch,
+	}
+	if mountKind != "" {
+		resPayload["mount_kind"] = mountKind
+	}
+	if pending.req.Action == contracts.MountRevisionActionAttachTempClone {
+		resPayload["remote_url"] = remoteURL
+		resPayload["head_commit_sha"] = tempCloneHeadSHA
+		resPayload["active_branch"] = tempCloneActiveBranch
+		resPayload["insecure_transport"] = tempCloneInsecure
 	}
 	outBytes, _ := json.Marshal(resPayload)
 	pending.resultCh <- ProjectMountToolResult{

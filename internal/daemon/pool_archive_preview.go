@@ -176,19 +176,23 @@ func (p *DaemonCorePool) previewArchiveSingleSession(
 	// 阶段 2 · 运行时与后台任务（TASK_SCOPE_SESSION 后台任务与受控内置浏览器）。
 	p.populateArchivePreviewStage2(ctx, batch, item)
 
-	// 阶段 3 & 阶段 4 · 主项目代码提醒（仅 is_worktree == false）与受管工作树 Git 处置（仅 is_worktree == true）。
+	// 阶段 3、阶段 4 & 阶段 5 · 三路分流：远端临时克隆（temp_clone）、受管工作树（is_worktree）与直挂主项目提醒（design/0105 §2.6）。
 	mounts, err := p.archiveMounts(ctx, rec)
 	if err == nil {
 		for _, m := range mounts {
 			if m == nil {
 				continue
 			}
+			if m.IsTempClone() {
+				item.TempCloneMounts = append(item.TempCloneMounts, p.buildArchiveTempClonePreview(ctx, rec.ProjectID, m))
+				continue
+			}
 			if !m.IsWorktree {
-				// 阶段 3：主项目直挂仓仅做 3s 只读探测提醒，绝不阻断归档。
+				// 主项目直挂仓仅做 3s 只读探测提醒，绝不阻断归档。
 				item.MainRepos = append(item.MainRepos, buildArchiveMainRepoNotice(ctx, m))
 				continue
 			}
-			// 阶段 4：受管工作树只读就绪度探测与四道安全红线评估。
+			// 受管工作树只读就绪度探测与四道安全红线评估。
 			wt := p.buildArchiveWorktreePreview(ctx, rec, m, registeredRepos, regErr)
 			item.Worktrees = append(item.Worktrees, wt)
 		}
@@ -285,6 +289,79 @@ func (p *DaemonCorePool) populateArchivePreviewStage2(
 	}
 }
 
+func (p *DaemonCorePool) inspectTempCloneForArchive(
+	ctx context.Context,
+	projectID string,
+	m *contracts.ProjectMountRecord,
+) *contracts.TempCloneInspectResult {
+	fallback := &contracts.TempCloneInspectResult{
+		MountID:           m.MountID,
+		RemoteURL:         m.RemoteURL,
+		ActiveBranch:      m.ActiveWorktreeBranch,
+		InspectFailed:     true,
+		HasUnsavedChanges: true,
+	}
+	if tcm, ok := p.projectManager().(contracts.TempCloneAndWorktreeManager); ok && projectID != "" {
+		res, err := tcm.InspectTempCloneMount(ctx, projectID, m.MountID)
+		if err == nil && res != nil {
+			return res
+		}
+		return fallback
+	}
+	if wsOps, ok := p.workspace.(contracts.TempCloneWorkspaceOps); ok && wsOps != nil && strings.TrimSpace(m.ActiveTargetPath) != "" {
+		res, err := wsOps.InspectTempClone(ctx, m.ActiveTargetPath)
+		if err == nil && res != nil {
+			res.MountID = m.MountID
+			if res.RemoteURL == "" {
+				res.RemoteURL = m.RemoteURL
+			}
+			return res
+		}
+	}
+	return fallback
+}
+
+func (p *DaemonCorePool) buildArchiveTempClonePreview(
+	ctx context.Context,
+	projectID string,
+	m *contracts.ProjectMountRecord,
+) *corev1.ArchiveTempClonePreview {
+	inspect := p.inspectTempCloneForArchive(ctx, projectID, m)
+	activeBranch := strings.TrimSpace(inspect.ActiveBranch)
+	if activeBranch == "" {
+		activeBranch = strings.TrimSpace(m.ActiveWorktreeBranch)
+	}
+	remoteURL := strings.TrimSpace(inspect.RemoteURL)
+	if remoteURL == "" {
+		remoteURL = strings.TrimSpace(m.RemoteURL)
+	}
+
+	riskLevel := corev1.ArchiveRiskLevel_ARCHIVE_RISK_LEVEL_NOTICE
+	recommendedAction := corev1.ArchiveTempCloneAction_ARCHIVE_TEMP_CLONE_ACTION_CLEANUP_IF_CLEAN
+	if inspect.InspectFailed || inspect.HasUnsavedChanges {
+		riskLevel = corev1.ArchiveRiskLevel_ARCHIVE_RISK_LEVEL_DANGER
+		recommendedAction = corev1.ArchiveTempCloneAction_ARCHIVE_TEMP_CLONE_ACTION_KEEP_DIRECTORY
+	}
+
+	return &corev1.ArchiveTempClonePreview{
+		MountId:             m.MountID,
+		MountAlias:          archiveMountLabel(m),
+		RemoteUrl:           remoteURL,
+		CloneRef:            m.CloneRef,
+		CloneDepth:          m.CloneDepth,
+		ActiveBranch:        activeBranch,
+		HeadCommitSha:       inspect.HeadCommitSHA,
+		DirtyFileCount:      inspect.DirtyFileCount,
+		UnpushedCommitCount: inspect.UnpushedCommitCount,
+		StashCount:          inspect.StashCount,
+		InspectFailed:       inspect.InspectFailed,
+		HasUnsavedChanges:   inspect.HasUnsavedChanges,
+		DiskUsageBytes:      inspect.DiskUsageBytes,
+		RiskLevel:           riskLevel,
+		RecommendedAction:   recommendedAction,
+	}
+}
+
 func (p *DaemonCorePool) buildArchiveWorktreePreview(
 	ctx context.Context,
 	rec *contracts.SessionRecord,
@@ -296,7 +373,7 @@ func (p *DaemonCorePool) buildArchiveWorktreePreview(
 
 	candidate := *rec
 	candidate.WorktreePath = m.ActiveTargetPath
-	isShared := !p.canSafelyRemoveSessionWorktree(ctx, rec.SessionID, &candidate)
+	isShared := !p.isSessionWorktreeUnshared(ctx, rec.SessionID, &candidate)
 
 	canForceRemove := false
 	if !readiness.DirMissing && !isShared && regErr == nil {
@@ -393,6 +470,11 @@ func computeArchivePreviewHighestRisk(item *corev1.ArchiveSessionPreviewItem) co
 	for _, wt := range item.Worktrees {
 		if wt != nil {
 			highest = maxArchiveRiskLevel(highest, wt.RiskLevel)
+		}
+	}
+	for _, tc := range item.TempCloneMounts {
+		if tc != nil {
+			highest = maxArchiveRiskLevel(highest, tc.RiskLevel)
 		}
 	}
 	if item.IsRunning || item.ActiveSubsessionCount > 0 || item.PendingApprovalCount > 0 || item.PendingDeliveryCount > 0 {

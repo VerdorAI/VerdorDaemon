@@ -169,6 +169,7 @@ type DaemonCorePool struct {
 	rollbackFactory           contracts.RollbackCoordinatorFactory    // 跨层注入的回退薄封装协调器工厂
 	workspaceCheckpointer     contracts.WorkspaceCheckpointer         // 跨层注入的宿主工作区文件检查点引擎
 	editDiff                  *SessionEditDiffTracker                 // 会话级已编辑内容差异追踪、防 GC 钉扎与活跃仓守望协调器（design/0098）
+	worktreeBridge            *WorktreeDiscoveryBridge                // 零启发式主项目 Worktree 动态发现与自动挂入桥接器（design/0105，受 mu 保护）
 	purgeWorker               contracts.ExternalPurgeRunner           // 后台消费 pending_external_purges 发件箱的无锁外部快照销毁工作器
 	recaps                    *recapScheduler
 	autoTagger                *autoTagScheduler
@@ -1050,6 +1051,118 @@ func (p *DaemonCorePool) SetProjectManager(pm contracts.ProjectManager) {
 	}
 }
 
+// SetWorktreeDiscoveryBridge 动态挂载或替换零启发式 Worktree 动态发现桥接器（design/0105 §3.2）。
+func (p *DaemonCorePool) SetWorktreeDiscoveryBridge(bridge *WorktreeDiscoveryBridge) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.worktreeBridge = bridge
+	p.mu.Unlock()
+}
+
+// WorktreeDiscoveryBridge 返回当前挂载的 [WorktreeDiscoveryBridge]；未装配时返回 nil。
+func (p *DaemonCorePool) WorktreeDiscoveryBridge() *WorktreeDiscoveryBridge {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.worktreeBridge
+}
+
+// SyncWorktreeDiscovery 刷新底层主项目 `<git_common_dir>/worktrees` 监听表；未装配桥接器时静默忽略。
+func (p *DaemonCorePool) SyncWorktreeDiscovery(ctx context.Context) {
+	bridge := p.WorktreeDiscoveryBridge()
+	if bridge == nil {
+		return
+	}
+	if err := bridge.Sync(ctx); err != nil {
+		slog.Warn("sync worktree discovery watches failed", "error", err)
+	}
+}
+
+// ReconcileProjectWorktreesAfterTurn 在回合或快捷终端结束后触发指定项目的零 fork Worktree 目录快照对账（design/0105 §3.2）。
+func (p *DaemonCorePool) ReconcileProjectWorktreesAfterTurn(ctx context.Context, projectID string) {
+	bridge := p.WorktreeDiscoveryBridge()
+	if bridge == nil || strings.TrimSpace(projectID) == "" {
+		return
+	}
+	bridge.ReconcileProjectAfterTurn(ctx, projectID)
+}
+
+func (p *DaemonCorePool) triggerAsyncWorktreeReconcileAfterTurn(projectID string) {
+	p.ReconcileProjectWorktreesAfterTurn(context.Background(), projectID)
+}
+
+func (p *DaemonCorePool) resolveProjectIDForSessionFast(ctx context.Context, sessionID string) string {
+	if p == nil || strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	if a := p.liveActor(sessionID); a != nil {
+		if pid := strings.TrimSpace(a.ProjectID()); pid != "" {
+			return pid
+		}
+	}
+	if p.store != nil {
+		if rec, err := p.store.GetSession(ctx, sessionID); err == nil && rec != nil {
+			return strings.TrimSpace(rec.ProjectID)
+		}
+	}
+	return ""
+}
+
+// projectHasTempCloneMountOrHistory 判断指定虚拟项目当前是否存在活跃 temp_clone 挂载，
+// 或在其 project_mount_revisions 历史中曾发生过 attach_temp_clone / promote_temp_clone（design/0105 §4）。
+//
+// 该标记用于引导外部复用池将当前会话（含本会话内转正后）稳定路由至独立快收桶 isolated_temp_clone:<projectID>，
+// 而新开会话挂载已转正项目库条目因新项目无 temp_clone 历史正常进入公共复用池。
+func (p *DaemonCorePool) projectHasTempCloneMountOrHistory(
+	ctx context.Context,
+	projectID string,
+	details *contracts.ProjectDetails,
+) bool {
+	if p == nil {
+		return false
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if details != nil {
+		for _, m := range details.Mounts {
+			if m != nil && m.Status != contracts.MountStatusDetached && m.IsTempClone() {
+				return true
+			}
+		}
+	} else if pm := p.projectManager(); pm != nil {
+		if d, err := pm.GetProject(ctx, projectID); err == nil && d != nil {
+			for _, m := range d.Mounts {
+				if m != nil && m.Status != contracts.MountStatusDetached && m.IsTempClone() {
+					return true
+				}
+			}
+		}
+	}
+	if p.store != nil {
+		if revs, err := p.store.ListProjectMountRevisions(ctx, projectID); err == nil {
+			for _, rev := range revs {
+				if rev == nil {
+					continue
+				}
+				if rev.Action == contracts.MountRevisionActionAttachTempClone ||
+					rev.Action == contracts.MountRevisionActionPromoteTempClone {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // SetScopeArbiter 动态挂载或替换单层 SubSession 作用域仲裁器。
 func (p *DaemonCorePool) SetScopeArbiter(arbiter contracts.ScopeArbiter) {
 	p.mu.Lock()
@@ -1330,6 +1443,7 @@ func (p *DaemonCorePool) NotifyProjectTopologyChanged(projectID, summary string)
 	if latest != nil && p.editDiff != nil {
 		p.reconcileEditDiffOnProjectTopologyChanged(context.Background(), projectID, latest, actors)
 	}
+	p.SyncWorktreeDiscovery(context.Background())
 }
 
 // ScheduleEditDiffReconcileRepo 排入指定物理 Git 仓库的会话编辑差异防抖核销（供本地写钩子与 Watcher 扇出调用）。
@@ -1533,6 +1647,11 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 	}
 	if p.editDiff != nil {
 		p.editDiff.Close()
+	}
+	if bridge := p.WorktreeDiscoveryBridge(); bridge != nil {
+		if err := bridge.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if p.noticeBus != nil {
 		p.noticeBus.Close()
@@ -1978,6 +2097,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		QuickShellRunner:                 p.quickShellRunnerOrDefault(),
 		OnResolveAccountLabel:            p.resolveAccountLabel,
 		OnAutomationTurnSettled:          p.notifyAutomationTurnSettled,
+		OnTurnSettledWorktreeReconcile:   p.triggerAsyncWorktreeReconcileAfterTurn,
 		Projects:                         pm,
 		Skills:                           skills,
 		ProjectionDir:                    projectionDir,
@@ -2193,10 +2313,12 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		reposSummary  string
 		sandboxPaths  []string
 		projectionDir string
+		projDetails   *contracts.ProjectDetails
 	)
 	if pm != nil {
 		if rec.ProjectID != "" {
 			if details, derr := pm.GetProject(ctx, rec.ProjectID); derr == nil && details != nil {
+				projDetails = details
 				if details.Project != nil {
 					projectionDir = details.Project.ProjectionDir
 				}
@@ -2362,6 +2484,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		ComputerTools:          p.computerToolRouter(),
 		ComputerTokenAuth:      p.computerTokenAuthenticator(),
 		InitialPlans:           initialPlans,
+		HasTempCloneMount:      p.projectHasTempCloneMountOrHistory(ctx, rec.ProjectID, projDetails),
 	})
 	if err != nil {
 		p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)

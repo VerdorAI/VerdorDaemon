@@ -150,6 +150,7 @@ type Runtime struct {
 	externalMCPPool *mcpbridge.ExternalMCPPool         // 守护进程级外部 MCP 单例复用池
 	mcpToolAdapter  *daemon.DaemonMCPToolAdapter       // 面向 MCPBridge 暴露 request_project_mount 与插件工具的适配器
 	corePool        *daemon.DaemonCorePool             // 多会话 Actor 池核心调度器
+	worktreeBridge  *daemon.WorktreeDiscoveryBridge    // 零启发式 Worktree 发现事件桥接器（design/0105）
 	pluginBroker    *plugin.Broker                     // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
 	browserMgr      *browser.Manager                   // Daemon 统一内置浏览器与受控唯一 Cookie 管理器
 	browserHub      *browser.ClientBridgeHub           // 在线桌面端 Browser Use 双向控制枢纽（design/0061）
@@ -542,6 +543,10 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 					if m == nil {
 						continue
 					}
+					// 安全防线（design/0105 §2.1）：跳过远端未授信 temp_clone 挂载，阻止自动注入 .agents/skills。
+					if m.IsTempClone() {
+						continue
+					}
 					rootPath := m.ActiveTargetPath
 					if rootPath == "" {
 						rootPath = m.OriginRootPath
@@ -754,6 +759,24 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		SubscriberBufSize:     r.deps.SubscriberBufSize,
 	}, poolOpts...)
 	editDiffPool.Store(r.corePool)
+	if tcm, ok := projectMgr.(contracts.TempCloneAndWorktreeManager); ok && r.corePool != nil {
+		// 装配临时克隆句柄释放屏障与零启发式 Worktree 动态发现桥接器，并纳入优雅停机（design/0105）。
+		tcm.SetMountHandleReleaseHook(r.corePool.ReleaseProjectMountHandles)
+		wtBridge, wtErr := daemon.NewWorktreeDiscoveryBridge(r.corePool)
+		if wtErr != nil {
+			slog.Warn("app: initialize worktree discovery bridge failed", "error", wtErr)
+		} else {
+			r.worktreeBridge = wtBridge
+			r.corePool.SetWorktreeDiscoveryBridge(wtBridge)
+			tcm.SetWorktreeInFlightSuppressor(wtBridge.SuppressGitCommonDir)
+			if syncErr := wtBridge.Sync(ctx); syncErr != nil {
+				slog.Warn("app: initial worktree discovery sync failed", "error", syncErr)
+			}
+			defer func() {
+				_ = wtBridge.Close()
+			}()
+		}
+	}
 	if wsMut, ok := r.deps.Workspace.(interface {
 		SetLocalMutationHook(func(string))
 	}); ok {
@@ -1634,6 +1657,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	if r.gitTrigger != nil {
 		watcherCounters = append(watcherCounters, r.gitTrigger)
+	}
+	if r.worktreeBridge != nil {
+		watcherCounters = append(watcherCounters, r.worktreeBridge)
 	}
 	if wsCounter, ok := r.deps.Workspace.(contracts.SubsystemGoroutineCounter); ok && wsCounter != nil {
 		watcherCounters = append(watcherCounters, wsCounter)

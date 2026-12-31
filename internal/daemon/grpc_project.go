@@ -255,7 +255,8 @@ func (s *ProjectServer) UnregisterRepo(ctx context.Context, req *corev1.Unregist
 	return &corev1.UnregisterRepoResponse{Removed: removed}, nil
 }
 
-// CreateProject 创建新的虚拟项目空间（允许 initial_repo_ids 为空以建立 0 挂载空沙盒）。
+// CreateProject 创建新的虚拟项目空间（允许 initial_repo_ids 与 initial_mounts 均为空以建立 0 挂载空沙盒）。
+// 当请求包含结构化 initial_mounts 时委托给 [contracts.TempCloneAndWorktreeManager.CreateProjectWithMounts] 执行。
 func (s *ProjectServer) CreateProject(ctx context.Context, req *corev1.CreateProjectRequest) (*corev1.CreateProjectResponse, error) {
 	if s.pm == nil {
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
@@ -263,9 +264,35 @@ func (s *ProjectServer) CreateProject(ctx context.Context, req *corev1.CreatePro
 	if req == nil {
 		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is required", nil))
 	}
-	details, err := s.pm.CreateProject(ctx, req.GetDisplayName(), append([]string(nil), req.GetInitialRepoIds()...))
+	var (
+		details *contracts.ProjectDetails
+		err     error
+	)
+	if len(req.GetInitialMounts()) > 0 {
+		tcm, ok := s.pm.(contracts.TempCloneAndWorktreeManager)
+		if !ok {
+			return nil, status.Error(codes.Unimplemented, "temp_clone and structured initial mounts unavailable")
+		}
+		onProgress := func(ev contracts.TempCloneProgressEvent) {
+			if s.noticeBus != nil {
+				s.noticeBus.PublishTempCloneProgress(tempCloneProgressEventToProto(ev))
+			}
+		}
+		details, err = tcm.CreateProjectWithMounts(
+			ctx,
+			req.GetDisplayName(),
+			append([]string(nil), req.GetInitialRepoIds()...),
+			protoProjectMountSpecsToContracts(req.GetInitialMounts()),
+			onProgress,
+		)
+	} else {
+		details, err = s.pm.CreateProject(ctx, req.GetDisplayName(), append([]string(nil), req.GetInitialRepoIds()...))
+	}
 	if err != nil {
 		return nil, rpcerr.ToStatus(ctx, err)
+	}
+	if s.pool != nil {
+		s.pool.SyncWorktreeDiscovery(ctx)
 	}
 	return &corev1.CreateProjectResponse{Project: details.ToProto()}, nil
 }
@@ -393,6 +420,10 @@ func (s *ProjectServer) AttachProjectMount(ctx context.Context, req *corev1.Atta
 	mountAlias := strings.TrimSpace(req.GetMountAlias())
 	wtPath := strings.TrimSpace(req.GetWorktreePath())
 	wtBranch := strings.TrimSpace(req.GetWorktreeBranch())
+	createBranch := strings.TrimSpace(req.GetCreateBranch())
+	baseRef := strings.TrimSpace(req.GetBaseRef())
+	autoAttach := req.GetAutoAttachNewWorktrees()
+	parentMountID := strings.TrimSpace(req.GetParentMountId())
 
 	// 若目标 project_id 属于某 SubSession（subsession_depth >= 1），绝不允许绕过 ScopeArbiter 直接挂载：
 	// 未登记拒签；父范围内原子挂载；越界显式用户 RPC 调用走 ExecuteSyncExpand「先父后子」同步开启并双侧刷新，
@@ -404,11 +435,15 @@ func (s *ProjectServer) AttachProjectMount(ctx context.Context, req *corev1.Atta
 	}
 
 	details, mount, err := s.pm.AttachProjectMount(ctx, contracts.AttachProjectMountInput{
-		ProjectID:      projectID,
-		RepoID:         repoID,
-		MountAlias:     mountAlias,
-		WorktreePath:   wtPath,
-		WorktreeBranch: wtBranch,
+		ProjectID:              projectID,
+		RepoID:                 repoID,
+		MountAlias:             mountAlias,
+		WorktreePath:           wtPath,
+		WorktreeBranch:         wtBranch,
+		CreateBranch:           createBranch,
+		BaseRef:                baseRef,
+		AutoAttachNewWorktrees: autoAttach,
+		ParentMountID:          parentMountID,
 	})
 	if err != nil {
 		return nil, rpcerr.ToStatus(ctx, err)
@@ -546,7 +581,7 @@ func (s *ProjectServer) DetachProjectMount(ctx context.Context, req *corev1.Deta
 	mountID := strings.TrimSpace(req.GetMountId())
 
 	if s.pool != nil {
-		details, _, _, err := s.pool.DetachProjectMountWithCascade(ctx, projectID, mountID, "", req.GetForce())
+		details, _, _, err := s.pool.DetachProjectMountWithCascadeOptions(ctx, projectID, mountID, "", req.GetForce(), req.GetConfirmDiscardTempClone())
 		if err != nil {
 			return nil, rpcerr.ToStatus(ctx, err)
 		}
@@ -567,7 +602,15 @@ func (s *ProjectServer) DetachProjectMount(ctx context.Context, req *corev1.Deta
 		}
 	}
 
-	details, err := s.pm.DetachProjectMount(ctx, projectID, mountID, req.GetForce())
+	var (
+		details *contracts.ProjectDetails
+		err     error
+	)
+	if tcm, ok := s.pm.(contracts.TempCloneAndWorktreeManager); ok {
+		details, err = tcm.DetachProjectMountWithOptions(ctx, projectID, mountID, req.GetForce(), req.GetConfirmDiscardTempClone())
+	} else {
+		details, err = s.pm.DetachProjectMount(ctx, projectID, mountID, req.GetForce())
+	}
 	if err != nil {
 		return nil, rpcerr.ToStatus(ctx, err)
 	}
@@ -630,6 +673,223 @@ func (s *ProjectServer) TranslateProjectPaths(ctx context.Context, req *corev1.T
 	return &corev1.TranslateProjectPathsResponse{Entries: entries}, nil
 }
 
+// AttachTempCloneMount 向虚拟项目以无软链实体目录形式克隆并挂载远端 Git 仓库，
+// 实时将克隆进度转发至全局 [NoticeBus]，完成后广播拓扑变更并刷新受影响会话（design/0105 §2.1）。
+func (s *ProjectServer) AttachTempCloneMount(ctx context.Context, req *corev1.AttachTempCloneMountRequest) (*corev1.AttachTempCloneMountResponse, error) {
+	if s.pm == nil {
+		return nil, status.Error(codes.Unimplemented, "project service unavailable")
+	}
+	tcm, ok := s.pm.(contracts.TempCloneAndWorktreeManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "temp_clone mount unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GetProjectId()) == "" || req.GetSpec() == nil {
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"project_id and spec are required",
+			nil,
+		))
+	}
+	projectID := strings.TrimSpace(req.GetProjectId())
+	if s.pool != nil && s.pool.findSubSessionForProject(ctx, projectID) != nil {
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPermissionDenied,
+			contracts.ReasonProjectTempCloneSubSessionForbidden,
+			"temp_clone mounts are private to top-level sessions and forbidden in subsessions",
+			nil,
+		))
+	}
+
+	res, err := tcm.AttachTempCloneMount(ctx, contracts.AttachTempCloneMountInput{
+		ProjectID:         projectID,
+		Spec:              protoTempCloneSpecToContracts(req.GetSpec()),
+		ClientOperationID: strings.TrimSpace(req.GetClientOperationId()),
+		OnProgress: func(ev contracts.TempCloneProgressEvent) {
+			if s.noticeBus != nil {
+				s.noticeBus.PublishTempCloneProgress(tempCloneProgressEventToProto(ev))
+			}
+		},
+	})
+	if err != nil {
+		return nil, rpcerr.ToStatus(ctx, err)
+	}
+	s.broadcastTopologyChange(contracts.MountRevisionActionAttachTempClone, res.Project, res.Mount, "")
+	return &corev1.AttachTempCloneMountResponse{
+		Project:           res.Project.ToProto(),
+		Mount:             res.Mount.ToProto(),
+		HeadCommitSha:     res.HeadCommitSHA,
+		ActiveBranch:      res.ActiveBranch,
+		InsecureTransport: res.InsecureTransport,
+	}, nil
+}
+
+// InspectTempCloneMount 对指定虚拟项目内的 temp_clone 挂载执行三合一 Fail-Closed 未保存改动预检（design/0105 §2.1）。
+func (s *ProjectServer) InspectTempCloneMount(ctx context.Context, req *corev1.InspectTempCloneMountRequest) (*corev1.InspectTempCloneMountResponse, error) {
+	if s.pm == nil {
+		return nil, status.Error(codes.Unimplemented, "project service unavailable")
+	}
+	tcm, ok := s.pm.(contracts.TempCloneAndWorktreeManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "temp_clone inspection unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GetProjectId()) == "" || strings.TrimSpace(req.GetMountId()) == "" {
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"project_id and mount_id are required",
+			nil,
+		))
+	}
+	res, err := tcm.InspectTempCloneMount(ctx, strings.TrimSpace(req.GetProjectId()), strings.TrimSpace(req.GetMountId()))
+	if err != nil {
+		return nil, rpcerr.ToStatus(ctx, err)
+	}
+	return res.ToProto(), nil
+}
+
+// PromoteTempCloneMount 在 archiveGate 并发保护下将 temp_clone 一键转正入项目库并原位换链，
+// 成功后迁移全部受影响会话的编辑差异追踪根路径、广播拓扑与项目库变更并刷新监听表（design/0105 §2.1）。
+func (s *ProjectServer) PromoteTempCloneMount(ctx context.Context, req *corev1.PromoteTempCloneMountRequest) (*corev1.PromoteTempCloneMountResponse, error) {
+	if s.pm == nil {
+		return nil, status.Error(codes.Unimplemented, "project service unavailable")
+	}
+	tcm, ok := s.pm.(contracts.TempCloneAndWorktreeManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "temp_clone promote unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GetProjectId()) == "" || strings.TrimSpace(req.GetMountId()) == "" {
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"project_id and mount_id are required",
+			nil,
+		))
+	}
+	projectID := strings.TrimSpace(req.GetProjectId())
+	mountID := strings.TrimSpace(req.GetMountId())
+
+	var (
+		boundSessionIDs []string
+		releaseGates    []func()
+	)
+	if s.pool != nil {
+		boundSessionIDs = s.pool.listSessionIDsForProject(ctx, projectID)
+		for _, sid := range boundSessionIDs {
+			leave, gateErr := s.pool.archiveGate.enter(sid, true)
+			if gateErr != nil {
+				for i := len(releaseGates) - 1; i >= 0; i-- {
+					releaseGates[i]()
+				}
+				return nil, gateErr
+			}
+			releaseGates = append(releaseGates, leave)
+		}
+		defer func() {
+			for i := len(releaseGates) - 1; i >= 0; i-- {
+				releaseGates[i]()
+			}
+		}()
+	}
+
+	res, err := tcm.PromoteTempCloneMount(ctx, contracts.PromoteTempCloneInput{
+		ProjectID:      projectID,
+		MountID:        mountID,
+		TargetRootPath: strings.TrimSpace(req.GetTargetRootPath()),
+		DisplayName:    req.GetDisplayName(),
+		Description:    req.GetDescription(),
+		TagIDs:         append([]string(nil), req.GetTagIds()...),
+		Force:          req.GetForce(),
+	})
+	if err != nil {
+		return nil, rpcerr.ToStatus(ctx, err)
+	}
+
+	// 须在 NotifyProjectTopologyChanged 之前完成 SessionEditDiff 根路径迁移，
+	// 避免 reconcileEditDiffOnProjectTopologyChanged 将旧实体路径误判为已卸载并收口清空（design/0105 §2.1）。
+	if s.pool != nil && s.pool.editDiff != nil &&
+		strings.TrimSpace(res.OldNormalizedTargetPath) != "" &&
+		res.Repo != nil && strings.TrimSpace(res.Repo.OriginRootPath) != "" {
+		for _, sid := range boundSessionIDs {
+			_ = s.pool.editDiff.MigrateSessionRepoRoot(ctx, sid, res.OldNormalizedTargetPath, res.Repo.OriginRootPath)
+		}
+	}
+
+	s.broadcastTopologyChange(contracts.MountRevisionActionPromoteTempClone, res.Project, res.Mount, mountID)
+	if s.noticeBus != nil && res.Repo != nil {
+		s.noticeBus.PublishRepoLibraryChanged(res.Repo.RepoID, "registered")
+		if len(res.Repo.TagRefs) > 0 {
+			s.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+				Action: "tag_definitions_changed",
+			})
+		}
+	}
+
+	return &corev1.PromoteTempCloneMountResponse{
+		Repo:    res.Repo.ToProto(),
+		Project: res.Project.ToProto(),
+		Mount:   res.Mount.ToProto(),
+	}, nil
+}
+
+// UpdateProjectMountOptions 更新已挂载主项目的自动挂入后续新建 Worktree 选项并刷新监听表与拓扑通知（design/0105 §3.2）。
+func (s *ProjectServer) UpdateProjectMountOptions(ctx context.Context, req *corev1.UpdateProjectMountOptionsRequest) (*corev1.UpdateProjectMountOptionsResponse, error) {
+	if s.pm == nil {
+		return nil, status.Error(codes.Unimplemented, "project service unavailable")
+	}
+	tcm, ok := s.pm.(contracts.TempCloneAndWorktreeManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "update project mount options unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GetProjectId()) == "" || strings.TrimSpace(req.GetMountId()) == "" {
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"project_id and mount_id are required",
+			nil,
+		))
+	}
+	projectID := strings.TrimSpace(req.GetProjectId())
+	mountID := strings.TrimSpace(req.GetMountId())
+	details, mount, err := tcm.UpdateProjectMountOptions(ctx, projectID, mountID, req.GetAutoAttachNewWorktrees())
+	if err != nil {
+		return nil, rpcerr.ToStatus(ctx, err)
+	}
+	s.broadcastTopologyChange("update_mount_options", details, mount, mountID)
+	return &corev1.UpdateProjectMountOptionsResponse{
+		Project: details.ToProto(),
+		Mount:   mount.ToProto(),
+	}, nil
+}
+
+// DiscoverProjectWorktrees 轻量扫描虚拟项目内已挂载 Git 主项目关联的全部候选 Worktree 列表（design/0105 §3.2）。
+func (s *ProjectServer) DiscoverProjectWorktrees(ctx context.Context, req *corev1.DiscoverProjectWorktreesRequest) (*corev1.DiscoverProjectWorktreesResponse, error) {
+	if s.pm == nil {
+		return nil, status.Error(codes.Unimplemented, "project service unavailable")
+	}
+	tcm, ok := s.pm.(contracts.TempCloneAndWorktreeManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "worktree discovery unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GetProjectId()) == "" {
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"project_id is required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("project_id", contracts.ReasonInvalidArgument, nil)))
+	}
+	candidates, err := tcm.DiscoverProjectWorktrees(ctx, strings.TrimSpace(req.GetProjectId()))
+	if err != nil {
+		return nil, rpcerr.ToStatus(ctx, err)
+	}
+	out := make([]*corev1.DiscoveredWorktreeItem, 0, len(candidates))
+	for _, c := range candidates {
+		out = append(out, c.ToProto())
+	}
+	return &corev1.DiscoverProjectWorktreesResponse{Candidates: out}, nil
+}
+
 // ==============================
 // 私有拓扑广播与声明构造辅助
 // ==============================
@@ -659,11 +919,15 @@ func (s *ProjectServer) publishTopologyChange(action string, details *contracts.
 	activeTargetPath := ""
 	activeWorktreeBranch := ""
 	isWorktree := false
+	mountKind := ""
+	remoteURL := ""
 	if mount != nil {
 		if mount.MountID != "" {
 			mountID = mount.MountID
 		}
 		mountAlias = mount.MountAlias
+		mountKind = mount.NormalizedMountKind()
+		remoteURL = mount.RemoteURL
 		if action != contracts.MountRevisionActionDetach {
 			activeTargetPath = mount.ActiveTargetPath
 			activeWorktreeBranch = mount.ActiveWorktreeBranch
@@ -671,7 +935,7 @@ func (s *ProjectServer) publishTopologyChange(action string, details *contracts.
 		}
 	}
 	if s.noticeBus != nil && projectID != "" {
-		s.noticeBus.PublishProjectTopologyChanged(
+		s.noticeBus.PublishProjectTopologyChangedWithMeta(
 			projectID,
 			action,
 			mountID,
@@ -680,6 +944,8 @@ func (s *ProjectServer) publishTopologyChange(action string, details *contracts.
 			activeWorktreeBranch,
 			layoutMode,
 			isWorktree,
+			mountKind,
+			remoteURL,
 		)
 	}
 	return projectID, formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, activeWorktreeBranch, layoutMode)
@@ -698,6 +964,18 @@ func formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, 
 			return fmt.Sprintf("mount %q attached (branch %q, target %q, layout=%s)", label, activeWorktreeBranch, activeTargetPath, layoutMode)
 		}
 		return fmt.Sprintf("mount %q attached (target %q, layout=%s)", label, activeTargetPath, layoutMode)
+	case contracts.MountRevisionActionAttachTempClone:
+		if activeWorktreeBranch != "" {
+			return fmt.Sprintf("temp_clone mount %q attached (branch %q, layout=%s)", label, activeWorktreeBranch, layoutMode)
+		}
+		return fmt.Sprintf("temp_clone mount %q attached (layout=%s)", label, layoutMode)
+	case contracts.MountRevisionActionPromoteTempClone:
+		return fmt.Sprintf("temp_clone mount %q promoted to registered repo (target %q, layout=%s)", label, activeTargetPath, layoutMode)
+	case contracts.MountRevisionActionAutoAttachWorktree:
+		if activeWorktreeBranch != "" {
+			return fmt.Sprintf("worktree mount %q auto-attached (branch %q, target %q, layout=%s)", label, activeWorktreeBranch, activeTargetPath, layoutMode)
+		}
+		return fmt.Sprintf("worktree mount %q auto-attached (target %q, layout=%s)", label, activeTargetPath, layoutMode)
 	case contracts.MountRevisionActionDetach:
 		return fmt.Sprintf("mount %q detached (layout=%s)", label, layoutMode)
 	case contracts.MountRevisionActionSwitchWorktree:
@@ -707,5 +985,58 @@ func formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, 
 		return fmt.Sprintf("mount %q switched target to %q", label, activeTargetPath)
 	default:
 		return fmt.Sprintf("project topology updated (%s: %q)", action, label)
+	}
+}
+
+func protoTempCloneSpecToContracts(spec *corev1.TempCloneSpec) contracts.TempCloneSpec {
+	if spec == nil {
+		return contracts.TempCloneSpec{}
+	}
+	return contracts.TempCloneSpec{
+		RemoteURL:  strings.TrimSpace(spec.GetRemoteUrl()),
+		CloneRef:   strings.TrimSpace(spec.GetCloneRef()),
+		Depth:      spec.GetDepth(),
+		FullClone:  spec.GetFullClone(),
+		MountAlias: strings.TrimSpace(spec.GetMountAlias()),
+	}
+}
+
+func protoProjectMountSpecsToContracts(specs []*corev1.ProjectMountSpec) []contracts.ProjectMountSpec {
+	if len(specs) == 0 {
+		return nil
+	}
+	out := make([]contracts.ProjectMountSpec, 0, len(specs))
+	for _, spec := range specs {
+		if spec == nil {
+			continue
+		}
+		item := contracts.ProjectMountSpec{
+			RepoID:                 strings.TrimSpace(spec.GetRepoId()),
+			MountAlias:             strings.TrimSpace(spec.GetMountAlias()),
+			WorktreePath:           strings.TrimSpace(spec.GetWorktreePath()),
+			WorktreeBranch:         strings.TrimSpace(spec.GetWorktreeBranch()),
+			CreateBranch:           strings.TrimSpace(spec.GetCreateBranch()),
+			BaseRef:                strings.TrimSpace(spec.GetBaseRef()),
+			AutoAttachNewWorktrees: spec.GetAutoAttachNewWorktrees(),
+		}
+		if tc := spec.GetTempClone(); tc != nil {
+			converted := protoTempCloneSpecToContracts(tc)
+			item.TempClone = &converted
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func tempCloneProgressEventToProto(ev contracts.TempCloneProgressEvent) *corev1.TempCloneProgressNotice {
+	return &corev1.TempCloneProgressNotice{
+		ProjectId:         ev.ProjectID,
+		ClientOperationId: ev.ClientOperationID,
+		RemoteUrl:         ev.RemoteURL,
+		MountAlias:        ev.MountAlias,
+		Stage:             ev.Stage,
+		Percent:           ev.Percent,
+		Detail:            ev.Detail,
+		ErrorReason:       ev.ErrorReason,
 	}
 }

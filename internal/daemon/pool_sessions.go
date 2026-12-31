@@ -298,13 +298,26 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	pm := p.projectManager()
 	if pm != nil && parentID != "" {
 		// 子会话必须拥有独立虚拟项目空间 p/<sub_hash>/，仅允许空（0 挂载沙盒）或指定 repo_ids，
-		// 严禁混传不支持的 project_id 或 workspace_root。
+		// 严禁混传不支持的 project_id、workspace_root 或 initial_mounts（其中 temp_clone 严禁向子会话开放）。
 		if strings.TrimSpace(req.GetProjectId()) != "" || strings.TrimSpace(req.GetWorkspaceRoot()) != "" {
 			return nil, status.Error(codes.InvalidArgument, "subsession CreateSession does not accept project_id or workspace_root; pass repo_ids or leave empty for a 0-mount isolated project")
 		}
+		if len(req.GetInitialMounts()) > 0 {
+			for _, spec := range req.GetInitialMounts() {
+				if spec.GetTempClone() != nil {
+					return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+						contracts.ErrPermissionDenied,
+						contracts.ReasonProjectTempCloneSubSessionForbidden,
+						"temp_clone mounts are private to top-level sessions and forbidden in subsessions",
+						nil,
+					))
+				}
+			}
+			return nil, status.Error(codes.InvalidArgument, "subsession CreateSession does not accept initial_mounts; pass repo_ids or leave empty for a 0-mount isolated project")
+		}
 	}
 
-	wsCtx, err := p.resolveSessionProjectAndWorktree(ctx, pm, req, parentID, parentRec, sessionID, emitStep)
+	wsCtx, err := p.resolveSessionProjectAndWorktree(ctx, pm, req, parentID, parentRec, sessionID, emitStep, observer)
 	if err != nil {
 		return nil, err
 	}
@@ -509,6 +522,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			QuickShellTools:        p.quickShellToolRouter(),
 			ComputerTools:          p.computerToolRouter(),
 			ComputerTokenAuth:      p.computerTokenAuthenticator(),
+			HasTempCloneMount:      p.projectHasTempCloneMountOrHistory(ctx, wsCtx.projectID, wsCtx.projDetails),
 		})
 		if err != nil {
 			cCtx, cancel := newCleanupCtx()
@@ -798,6 +812,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		QuickShellRunner:              p.quickShellRunnerOrDefault(),
 		OnResolveAccountLabel:         p.resolveAccountLabel,
 		OnAutomationTurnSettled:       p.notifyAutomationTurnSettled,
+		OnTurnSettledWorktreeReconcile: p.triggerAsyncWorktreeReconcileAfterTurn,
 		Projects:                      pm,
 		Skills:                        p.SkillRegistry(),
 		ProjectionDir:                 wsCtx.projectionDir,
@@ -948,6 +963,10 @@ func (p *DaemonCorePool) createSessionWithObserver(
 				ModelId:         rec.ModelID,
 			})
 		}
+	}
+
+	if wsCtx.projectID != "" {
+		p.SyncWorktreeDiscovery(context.Background())
 	}
 
 	return summary, nil
@@ -1371,6 +1390,23 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 		}
 	}
 
+	// 顶层独占会话删除前预检其虚拟项目内的活跃 temp_clone 挂载：存在未保存改动且未传强制确认时拦截，绝不静默丢码（design/0105 §2.1）。
+	if projID, tempClones := p.exclusiveTopLevelTempCloneMounts(ctx, sessionID, rec); len(tempClones) > 0 && !req.GetForceDirtyWorktree() {
+		if tcm, ok := p.projectManager().(contracts.TempCloneAndWorktreeManager); ok {
+			for _, mt := range tempClones {
+				inspectRes, iErr := tcm.InspectTempCloneMount(ctx, projID, mt.MountID)
+				if iErr != nil || inspectRes == nil || inspectRes.HasUnsavedChanges || inspectRes.InspectFailed {
+					return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+						contracts.ErrPreconditionFailed,
+						contracts.ReasonProjectTempCloneDirty,
+						fmt.Sprintf("temp_clone mount %q has unsaved changes; promote or pass force_dirty_worktree=true to discard", mt.MountAlias),
+						map[string]string{"mount_alias": mt.MountAlias},
+					))
+				}
+			}
+		}
+	}
+
 	// 0. 若删除顶层父会话，先在池锁内标记 deletingParents 阻断新派生并等待在途预留完成，
 	// 随后级联清理全部直属子会话；任一子会话清理失败立即传播错误，绝不删父记录留下孤儿子会话。
 	result := &sessionDeleteResult{DeleteSessionResponse: &corev1.DeleteSessionResponse{
@@ -1633,13 +1669,27 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		}
 	}
 
-	// 3. 如请求清理则二次核验 Worktree 确属本会话独占且未被父或任意其他活跃会话/挂载共享后再移除物理目录。
+	// 3. 如请求清理则二次核验 Worktree 确属本会话独占且位于受管目录后再移除物理目录。
 	worktreeRemoved := false
 	if cleanupWorktree && p.workspace != nil && p.canSafelyRemoveSessionWorktree(ctx, sessionID, rec) {
 		if err := p.workspace.RemoveWorktree(ctx, rec.WorkspaceRoot, rec.WorktreePath, forceDirtyWorktree); err != nil {
 			return killedTasks, false, mapDomainError(err)
 		}
 		worktreeRemoved = true
+	}
+
+	// 3.5 顶层独占会话删除时安全清理其项目内全部活跃 temp_clone 挂载（含句柄屏障与五重守卫），杜绝磁盘孤儿（design/0105 §2.1）。
+	if projID, tempClones := p.exclusiveTopLevelTempCloneMounts(ctx, sessionID, rec); len(tempClones) > 0 {
+		if tcm, ok := p.projectManager().(contracts.TempCloneAndWorktreeManager); ok {
+			for _, mt := range tempClones {
+				if _, tcErr := tcm.RemoveTempCloneForArchive(ctx, projID, mt.MountID, forceDirtyWorktree); tcErr != nil {
+					return killedTasks, worktreeRemoved, rpcerr.ToStatus(ctx, tcErr)
+				}
+				if p.editDiff != nil && strings.TrimSpace(mt.ActiveTargetPath) != "" {
+					_ = p.editDiff.SettleSessionRepo(ctx, sessionID, mt.ActiveTargetPath)
+				}
+			}
+		}
 	}
 
 	// 4. 主线、检查点和 redo 销毁任务与本地删行一起提交。快路径在提交后执行。
@@ -1703,7 +1753,8 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		}
 	}
 
-	// 5. 向全局订阅者广播会话删除通知（子会话同步广播 SubSessionChangedNotice）。
+	// 5. 向全局订阅者广播会话删除通知（子会话同步广播 SubSessionChangedNotice）并刷新 Worktree 发现监听表。
+	p.SyncWorktreeDiscovery(context.Background())
 	if p.noticeBus != nil {
 		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 			SessionId: sessionID,
@@ -2438,6 +2489,7 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 	parentRec *contracts.SessionRecord,
 	sessionID string,
 	emitStep bootstrapStepEmitter,
+	observer createSessionObserver,
 ) (resolvedWorkspaceContext, error) {
 	var out resolvedWorkspaceContext
 	projStart := time.Now()
@@ -2446,6 +2498,7 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 	if pm != nil {
 		reqProjectID := strings.TrimSpace(req.GetProjectId())
 		reqRepoIDs := utility.UniqueTrimmed(req.GetRepoIds()...)
+		reqInitialMounts := protoProjectMountSpecsToContracts(req.GetInitialMounts())
 		reqWSRoot := strings.TrimSpace(req.GetWorkspaceRoot())
 		worktreeStepEmitted := false
 
@@ -2462,6 +2515,17 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 			projTarget := formatProjectProjectionTarget(ctx, pm, out.projDetails, "")
 			emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, projTarget, "", "", uint64(time.Since(projStart).Milliseconds()))
 		} else {
+			if len(reqInitialMounts) > 0 && (reqProjectID != "" || reqWSRoot != "") {
+				argErr := contracts.NewCodedError(
+					contracts.ErrInvalidArgument,
+					contracts.ReasonInvalidArgument,
+					"initial_mounts cannot be combined with project_id or workspace_root",
+					nil,
+				).WithViolations(contracts.NewFieldViolation("initial_mounts", contracts.ReasonInvalidArgument, nil))
+				emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", argErr.Error(), uint64(time.Since(projStart).Milliseconds()), argErr)
+				return out, rpcerr.ToStatus(ctx, argErr)
+			}
+
 			switch {
 			case reqProjectID != "":
 				details, err := pm.GetProject(ctx, reqProjectID)
@@ -2470,6 +2534,79 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 					return out, rpcerr.ToStatus(ctx, err)
 				}
 				out.projDetails = details
+				projTarget := formatProjectProjectionTarget(ctx, pm, out.projDetails, "")
+				emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, projTarget, "", "", uint64(time.Since(projStart).Milliseconds()))
+
+			case len(reqInitialMounts) > 0:
+				tcm, ok := pm.(contracts.TempCloneAndWorktreeManager)
+				if !ok {
+					uErr := status.Error(codes.Unimplemented, "initial_mounts unavailable")
+					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", uErr.Error(), uint64(time.Since(projStart).Milliseconds()), uErr)
+					return out, uErr
+				}
+				var (
+					cloneStartMu sync.Mutex
+					cloneStarts  = make(map[string]time.Time)
+				)
+				onProgress := func(ev contracts.TempCloneProgressEvent) {
+					if p.noticeBus != nil {
+						p.noticeBus.PublishTempCloneProgress(tempCloneProgressEventToProto(ev))
+					}
+					if observer == nil {
+						return
+					}
+					alias := strings.TrimSpace(ev.MountAlias)
+					if alias == "" {
+						alias = "repo"
+					}
+					phase := "temp_clone:" + alias
+					cloneStartMu.Lock()
+					startAt, seen := cloneStarts[alias]
+					if !seen {
+						startAt = time.Now()
+						cloneStarts[alias] = startAt
+					}
+					cloneStartMu.Unlock()
+
+					var (
+						stepStatus corev1.BootstrapStepStatus
+						durMs      uint64
+						errMsg     string
+					)
+					switch strings.ToLower(strings.TrimSpace(ev.Stage)) {
+					case "ready":
+						stepStatus = corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED
+						durMs = uint64(time.Since(startAt).Milliseconds())
+					case "failed", "canceled", "cancelled":
+						stepStatus = corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED
+						durMs = uint64(time.Since(startAt).Milliseconds())
+						errMsg = sanitizeBootstrapText(ev.Detail)
+					default:
+						stepStatus = corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING
+					}
+					target := sanitizeBootstrapText(ev.RemoteURL)
+					detail := sanitizeBootstrapText(ev.Detail)
+					if stepStatus == corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED && strings.TrimSpace(ev.ErrorReason) != "" {
+						observer.onStepStructured(phase, stepStatus, target, detail, errMsg, durMs, contracts.ErrorReason(strings.TrimSpace(ev.ErrorReason)), nil)
+					} else {
+						observer.onStep(phase, stepStatus, target, detail, errMsg, durMs)
+					}
+				}
+				details, err := tcm.CreateProjectWithMounts(
+					ctx,
+					strings.TrimSpace(req.GetTitle()),
+					append([]string(nil), reqRepoIDs...),
+					reqInitialMounts,
+					onProgress,
+				)
+				if err != nil {
+					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error()), uint64(time.Since(projStart).Milliseconds()), err)
+					return out, rpcerr.ToStatus(ctx, err)
+				}
+				out.projDetails = details
+				if details != nil && details.Project != nil {
+					out.ownedProjID = details.Project.ProjectID
+				}
 				projTarget := formatProjectProjectionTarget(ctx, pm, out.projDetails, "")
 				emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, projTarget, "", "", uint64(time.Since(projStart).Milliseconds()))
 
@@ -2549,6 +2686,12 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 		out.sandboxPaths = collectSandboxAllowedPaths(out.projDetails)
 		out.reposSummary, _ = pm.BuildRegisteredReposSummary(ctx)
 		return out, nil
+	}
+
+	if len(req.GetInitialMounts()) > 0 {
+		err := status.Error(codes.FailedPrecondition, "project manager unavailable for initial_mounts")
+		emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", err.Error(), uint64(time.Since(projStart).Milliseconds()), err)
+		return out, err
 	}
 
 	// 老单测或未启用 ProjectManager 场景：严格保持原单仓逻辑 100% 兼容。
@@ -3548,10 +3691,29 @@ func (p *DaemonCorePool) isWorktreeOwnedOrUsedByParent(ctx context.Context, pare
 	return false
 }
 
-// canSafelyRemoveSessionWorktree 在物理移除 Worktree 目录前执行双重安全核验：
-//  1. 子会话严禁删除非自身专属 verdor/sub-* 或与父会话/父项目共享的 Worktree；
-//  2. 只要存在任意其他未删除会话或活跃挂载引用同一规范化物理路径，绝不删除物理目录。
+// canSafelyRemoveSessionWorktree 在物理移除 Worktree 目录前执行四重安全核验（design/0105 §3.2）：
+//  1. 独占性核验（isSessionWorktreeUnshared）：子会话严禁删除非自身专属 verdor/sub-* 或与父会话共享的 Worktree，
+//     且只要存在任意其他未删除会话或活跃挂载引用同一物理路径即拒绝；
+//  2. 受管路径与红线核验（verifyWorktreeManagedAndRepoRedLines）：目标必须严格位于 <parent(origin)>/.verdor-worktrees/
+//     受管目录内、非软链、非主仓且不包含任何已登记项目库仓库，绝不误删用户直挂的外部 worktree_path。
 func (p *DaemonCorePool) canSafelyRemoveSessionWorktree(ctx context.Context, sessionID string, rec *contracts.SessionRecord) bool {
+	if !p.isSessionWorktreeUnshared(ctx, sessionID, rec) {
+		return false
+	}
+	var registered []*contracts.RegisteredRepoRecord
+	if p.store != nil {
+		list, err := p.store.ListRegisteredRepos(ctx, "")
+		if err != nil {
+			return false
+		}
+		registered = list
+	}
+	return verifyWorktreeManagedAndRepoRedLines(rec.WorkspaceRoot, rec.WorktreePath, true, registered) == nil
+}
+
+// isSessionWorktreeUnshared 仅核验 Worktree 是否被父会话、其他未删除会话或活跃项目挂载共享，
+// 供归档预检区分 is_shared 与 can_force_remove 以及 DeleteSession 独占性校验复用。
+func (p *DaemonCorePool) isSessionWorktreeUnshared(ctx context.Context, sessionID string, rec *contracts.SessionRecord) bool {
 	if rec == nil || strings.TrimSpace(rec.WorktreePath) == "" {
 		return false
 	}
@@ -3621,6 +3783,52 @@ func (p *DaemonCorePool) canSafelyRemoveSessionWorktree(ctx context.Context, ses
 	p.mu.RUnlock()
 
 	return true
+}
+
+// exclusiveTopLevelTempCloneMounts 返回顶层独占会话所属虚拟项目中当前处于活跃态的 temp_clone 挂载列表；
+// 若会话为子会话、无虚拟项目或项目被其他会话共享，则返回 nil。
+func (p *DaemonCorePool) exclusiveTopLevelTempCloneMounts(
+	ctx context.Context,
+	sessionID string,
+	rec *contracts.SessionRecord,
+) (string, []*contracts.ProjectMountRecord) {
+	if p == nil || rec == nil || rec.ParentSessionID != "" || rec.SubSessionDepth > 0 {
+		return "", nil
+	}
+	projectID := strings.TrimSpace(rec.ProjectID)
+	if projectID == "" {
+		return "", nil
+	}
+	pm := p.projectManager()
+	if pm == nil {
+		return "", nil
+	}
+	if p.store != nil {
+		peers, _, err := p.store.ListSessionsByProject(ctx, projectID, 0, 0)
+		if err != nil {
+			return "", nil
+		}
+		for _, peer := range peers {
+			if peer != nil && peer.SessionID != sessionID && peer.ParentSessionID != sessionID {
+				return "", nil
+			}
+		}
+	}
+	if p.hasOtherActiveSessionOnProject(projectID, sessionID) {
+		return "", nil
+	}
+	details, err := pm.GetProject(ctx, projectID)
+	if err != nil || details == nil {
+		return "", nil
+	}
+	var out []*contracts.ProjectMountRecord
+	for _, m := range details.Mounts {
+		if m != nil && m.Status != contracts.MountStatusDetached && m.IsTempClone() {
+			cp := *m
+			out = append(out, &cp)
+		}
+	}
+	return projectID, out
 }
 
 func (p *DaemonCorePool) cleanupOwnedSubSessionProjectIfOrphan(ctx context.Context, sessionID, parentID, projectID string) {

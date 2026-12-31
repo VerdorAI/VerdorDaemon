@@ -137,6 +137,7 @@ type OpenSessionOptions struct {
 	ComputerTools          MCPToolRouter                 // 受控 Computer Use 进程内受观测工具路由器，供内生 Bamboo 内存直通（未启用时可为 nil）
 	ComputerTokenAuth      MCPTokenAuthenticator         // 逐轮 Computer Use C2 令牌内存实时核验器（未启用时可为 nil）
 	InitialPlans           []*corev1.SessionPlanSnapshot // 休眠唤醒或模式重启恢复会话时注入的已持久化权威计划基线（design/0075）
+	HasTempCloneMount      bool                          // 当前项目存在活跃或历史 temp_clone 挂载（含本会话内转正），用于引导外部复用池路由至独立快收桶（design/0105）
 }
 
 // TurnAttachment 表示随单轮用户输入附带的外部多模态图片、本地文件路径链接或受限暂存文件。
@@ -738,6 +739,13 @@ type HarnessPoolController interface {
 
 	// Close 优雅关闭共享连接池中全部连接并终止受管子进程。
 	Close(ctx context.Context) error
+}
+
+// TempCloneBucketCloser 由支持按虚拟项目精准关闭独立 temp_clone 隔离桶进程的驱动、策略或注册表实现（design/0105）。
+type TempCloneBucketCloser interface {
+	// ForceCloseIsolatedTempCloneBucket 精确等待并关闭指定 projectID 的独立 temp_clone 隔离桶进程，
+	// 严禁触碰任何公共共享桶或其他项目的进程。
+	ForceCloseIsolatedTempCloneBucket(ctx context.Context, projectID string) error
 }
 
 // SubagentControllableSession 为支持独立取消受限外部子代理的 [HarnessSession] 提供可选扩展接口。

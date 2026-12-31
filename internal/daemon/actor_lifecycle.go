@@ -57,9 +57,10 @@ type attachHarnessReq struct {
 }
 
 type hibernateReq struct {
-	idleTTL  time.Duration
-	forceLRU bool
-	respCh   chan bool
+	idleTTL         time.Duration
+	forceLRU        bool
+	forMountRelease bool
+	respCh          chan bool
 }
 
 type evictActorReq struct {
@@ -232,6 +233,62 @@ func (a *SessionActor) HibernateIfIdle(ctx context.Context, idleTTL time.Duratio
 	}
 }
 
+// CloseHarnessForMountRelease 在卸载、清理或转正实体 temp_clone 目录的句柄释放屏障期间，
+// 优雅关闭当前会话绑定的底层 [contracts.HarnessSession] 并等待后台关闭协程彻底收口（design/0105 §2.1）。
+//
+// 行为契约：
+//   - 绝不删除 SessionActor 本身或断开客户端 WatchSession 流，用户下次发消息可透明懒唤醒；
+//   - 若当前会话无进行中回合，同时取消挂起的防抖挂载同步定时器并释放底层句柄；
+//   - 若当前存在运行中回合或跨渠道接续（如 AI 回合内发起安全卸载），安全跳过而不中断在途推理。
+func (a *SessionActor) CloseHarnessForMountRelease(ctx context.Context) error {
+	if a == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if a.currentHarness() != nil {
+		respCh := make(chan bool, 1)
+		req := hibernateReq{
+			idleTTL:         0,
+			forceLRU:        true,
+			forMountRelease: true,
+			respCh:          respCh,
+		}
+		select {
+		case a.hibernateCh <- req:
+		case <-a.doneCh:
+			return nil
+		case <-ctx.Done():
+			return mapDomainError(ctx.Err())
+		}
+		select {
+		case <-respCh:
+		case <-a.doneCh:
+			return nil
+		case <-ctx.Done():
+			return mapDomainError(ctx.Err())
+		}
+	}
+
+	// 等待本次或更早触发的底层 Harness Close() 异步收口完成，确保文件/目录句柄已归零。
+	if done := a.currentHibernateDone(); done != nil {
+		select {
+		case <-done:
+		case <-a.doneCh:
+		case <-ctx.Done():
+			return mapDomainError(ctx.Err())
+		}
+	}
+	if a.onWaitHibernateDone != nil {
+		if err := a.onWaitHibernateDone(ctx, a.sessionID); err != nil {
+			return mapDomainError(err)
+		}
+	}
+	return nil
+}
+
 // LastActivityUnixMs 返回本会话最近一次有效用户交互或引擎事件的 Unix 毫秒时间戳。
 func (a *SessionActor) LastActivityUnixMs() int64 {
 	return a.lastActivityUnixMs.Load()
@@ -245,6 +302,17 @@ func (a *SessionActor) SubscriberCount() int {
 // HasLiveHarness 报告当前 Actor 是否已挂载活跃的底层 [contracts.HarnessSession]。
 func (a *SessionActor) HasLiveHarness() bool {
 	return a.currentHarness() != nil
+}
+
+// IsArchived 返回当前会话是否已归档的并发安全镜像。
+func (a *SessionActor) IsArchived() bool {
+	if a == nil {
+		return false
+	}
+	a.metaMu.RLock()
+	archived := a.archivedMirror
+	a.metaMu.RUnlock()
+	return archived
 }
 
 // RequestProxyRefreshHibernate 在网络代理变更后尝试平滑休眠外部引擎会话以切入新代理环境（design/0089）：
@@ -811,8 +879,10 @@ func (a *SessionActor) hasPendingApprovalsInLoop() bool {
 }
 
 func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
-	if a.delivery.hasActiveSteer() || len(a.delivery.steerDeferred) > 0 || a.delivery.boundary.stopping != "" || len(a.delivery.engineSteer) > 0 || len(a.delivery.engineFollow) > 0 {
-		return false
+	if !req.forMountRelease {
+		if a.delivery.hasActiveSteer() || len(a.delivery.steerDeferred) > 0 || a.delivery.boundary.stopping != "" || len(a.delivery.engineSteer) > 0 || len(a.delivery.engineFollow) > 0 {
+			return false
+		}
 	}
 	// 严格验证安全不变式，任一不满足立即拒绝休眠。
 	if a.evicting || a.harness == nil || a.waking.Load() || a.pendingWakeTurn != nil || a.reopeningHarness {
@@ -827,7 +897,15 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 	if a.nativeTools != nil && a.nativeTools.HasInFlight() {
 		return false
 	}
-	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil || a.continuationOp != nil {
+	if req.forMountRelease {
+		if a.continuationOp != nil {
+			return false
+		}
+		// 挂载句柄释放屏障关闭底层句柄后，下轮唤醒会按最新挂载重建，直接取消待防抖同步任务即可。
+		a.stopWorkspaceSyncTimer()
+		a.pendingWorkspaceSync = nil
+		a.pendingModeSwitch = nil
+	} else if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil || a.continuationOp != nil {
 		return false
 	}
 	if !req.forceLRU {

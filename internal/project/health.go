@@ -27,15 +27,48 @@ func (m *Manager) CheckMountsHealth(ctx context.Context, projectID string) ([]co
 		err    error
 	)
 	if projectID != "" {
-		if _, err := m.store.GetProject(ctx, projectID); err != nil {
-			return nil, err
+		proj, projErr := m.store.GetProject(ctx, projectID)
+		if projErr != nil {
+			return nil, projErr
 		}
 		mounts, err = m.store.ListProjectMounts(ctx, projectID, false)
+		if err != nil {
+			return nil, err
+		}
+		if m.hasRecoverablePromoteBackup(proj.ProjectionDir) {
+			m.topoMu.Lock()
+			freshMounts, listErr := m.store.ListProjectMounts(ctx, proj.ProjectID, false)
+			if listErr == nil {
+				m.recoverPromoteBackupsLocked(ctx, proj, freshMounts)
+				mounts = freshMounts
+			}
+			m.topoMu.Unlock()
+		}
 	} else {
 		mounts, err = m.store.ListActiveProjectMounts(ctx)
-	}
-	if err != nil {
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
+		mountsByProj := make(map[string][]*contracts.ProjectMountRecord)
+		for _, mt := range mounts {
+			if mt == nil || mt.Status == contracts.MountStatusDetached {
+				continue
+			}
+			mountsByProj[mt.ProjectID] = append(mountsByProj[mt.ProjectID], mt)
+		}
+		for pid := range mountsByProj {
+			proj, projErr := m.store.GetProject(ctx, pid)
+			if projErr != nil || proj == nil {
+				continue
+			}
+			if m.hasRecoverablePromoteBackup(proj.ProjectionDir) {
+				m.topoMu.Lock()
+				if freshMounts, listErr := m.store.ListProjectMounts(ctx, pid, false); listErr == nil {
+					m.recoverPromoteBackupsLocked(ctx, proj, freshMounts)
+				}
+				m.topoMu.Unlock()
+			}
+		}
 	}
 
 	var (
@@ -48,11 +81,35 @@ func (m *Manager) CheckMountsHealth(ctx context.Context, projectID string) ([]co
 			continue
 		}
 
-		info, statErr := os.Stat(mount.ActiveTargetPath)
-		healthy := statErr == nil && info.IsDir()
+		var (
+			healthy bool
+			reason  string
+		)
+		if mount.IsTempClone() {
+			linfo, lstatErr := os.Lstat(mount.ActiveTargetPath)
+			reparse, rpErr := false, error(nil)
+			if lstatErr == nil {
+				reparse, rpErr = isReparsePoint(mount.ActiveTargetPath)
+			}
+			healthy = lstatErr == nil && linfo.IsDir() && linfo.Mode()&os.ModeSymlink == 0 && rpErr == nil && !reparse
+			if !healthy {
+				if lstatErr == nil && (linfo.Mode()&os.ModeSymlink != 0 || reparse) {
+					reason = "temp_clone mount path must be a real directory, not a symlink or reparse point"
+				} else if rpErr != nil {
+					reason = rpErr.Error()
+				} else {
+					reason = healthFailureReason(lstatErr, linfo)
+				}
+			}
+		} else {
+			info, statErr := os.Stat(mount.ActiveTargetPath)
+			healthy = statErr == nil && info.IsDir()
+			if !healthy {
+				reason = healthFailureReason(statErr, info)
+			}
+		}
 
 		if !healthy {
-			reason := healthFailureReason(statErr, info)
 			if mount.Status != contracts.MountStatusMissing {
 				if err := m.store.UpdateProjectMountStatus(ctx, mount.MountID, contracts.MountStatusMissing); err != nil {
 					return nil, err

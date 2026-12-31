@@ -1474,6 +1474,57 @@ CREATE INDEX IF NOT EXISTS idx_session_edited_files_session_status
 			return nil
 		},
 	},
+	{
+		// design/0105 & spec/0006：为 project_mounts 幂等补齐远端临时克隆（temp_clone）与主项目派生 Worktree 血缘/自动挂入 6 列及 2 个辅助索引。
+		version: 39,
+		name:    "temp_clone_and_direct_worktree_mounts",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			cols := []struct {
+				name string
+				ddl  string
+			}{
+				{
+					name: "mount_kind",
+					ddl:  `ALTER TABLE project_mounts ADD COLUMN mount_kind TEXT NOT NULL DEFAULT 'repo_link'`,
+				},
+				{
+					name: "remote_url",
+					ddl:  `ALTER TABLE project_mounts ADD COLUMN remote_url TEXT NOT NULL DEFAULT ''`,
+				},
+				{
+					name: "clone_ref",
+					ddl:  `ALTER TABLE project_mounts ADD COLUMN clone_ref TEXT NOT NULL DEFAULT ''`,
+				},
+				{
+					name: "clone_depth",
+					ddl:  `ALTER TABLE project_mounts ADD COLUMN clone_depth INTEGER NOT NULL DEFAULT 0`,
+				},
+				{
+					name: "parent_mount_id",
+					ddl:  `ALTER TABLE project_mounts ADD COLUMN parent_mount_id TEXT NOT NULL DEFAULT ''`,
+				},
+				{
+					name: "auto_attach_new_worktrees",
+					ddl:  `ALTER TABLE project_mounts ADD COLUMN auto_attach_new_worktrees INTEGER NOT NULL DEFAULT 0`,
+				},
+			}
+			for _, c := range cols {
+				if err := ensureTableColumn(ctx, tx, "project_mounts", c.name, c.ddl); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `
+CREATE INDEX IF NOT EXISTS idx_project_mounts_kind_status
+	ON project_mounts(project_id, mount_kind, status);
+
+CREATE INDEX IF NOT EXISTS idx_project_mounts_parent
+	ON project_mounts(project_id, parent_mount_id) WHERE parent_mount_id != '';
+`); err != nil {
+				return fmt.Errorf("create project_mounts v39 indexes: %w", err)
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================

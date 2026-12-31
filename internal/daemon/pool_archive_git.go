@@ -86,7 +86,7 @@ func collectArchiveMainRepoNotices(ctx context.Context, mounts []*contracts.Proj
 	}
 	notices := make([]*corev1.ArchiveMainRepoNotice, 0, len(mounts))
 	for _, m := range mounts {
-		if m == nil || m.IsWorktree {
+		if m == nil || m.IsWorktree || m.IsTempClone() {
 			continue
 		}
 		notices = append(notices, buildArchiveMainRepoNotice(ctx, m))
@@ -916,7 +916,7 @@ func (p *DaemonCorePool) verifyWorktreeRedLines(
 	}
 	candidate := *r
 	candidate.WorktreePath = wtPath
-	if !owned || !p.canSafelyRemoveSessionWorktree(ctx, r.SessionID, &candidate) {
+	if !owned || !p.isSessionWorktreeUnshared(ctx, r.SessionID, &candidate) {
 		return errorWithReason(codes.FailedPrecondition, string(contracts.ReasonArchiveWorktreeShared), "worktree is shared or no longer owned")
 	}
 	return nil

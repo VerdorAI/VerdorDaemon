@@ -7,6 +7,7 @@ import "verdor/core/v1/common.proto";
 import "verdor/core/v1/computer.proto";
 import "verdor/core/v1/node.proto";
 import "verdor/core/v1/plugin.proto";
+import "verdor/core/v1/project.proto";
 
 option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
 
@@ -53,6 +54,8 @@ message NoticeFrame {
     ArtifactChangedNotice artifact_changed = 35;
     DirectEndpointsChangedNotice direct_endpoints_changed = 36;
     PluginWindowCommandNotice plugin_window_command = 37;
+    TempCloneProgressNotice temp_clone_progress = 38;
+    WorktreeDiscoveredNotice worktree_discovered = 39;
   }
 }
 
@@ -215,13 +218,33 @@ message WorkspaceFsChangedNotice {
 
 message ProjectTopologyChangedNotice {
   string project_id = 1;
-  string action = 2; // "attach" | "detach" | "switch_worktree" | "missing" | "archived" | "unarchived" | "deleted"
+  string action = 2; // "attach" | "detach" | "switch_worktree" | "missing" | "archived" | "unarchived" | "deleted" | "attach_temp_clone" | "promote_temp_clone" | "auto_attach_worktree"
   string mount_id = 3;
   string mount_alias = 4;
   string active_target_path = 5;
   string active_worktree_branch = 6;
   string layout_mode = 7;
   bool is_worktree = 8;
+  string mount_kind = 9;
+  string remote_url = 10;
+}
+
+message TempCloneProgressNotice {
+  string project_id = 1;
+  string client_operation_id = 2;
+  string remote_url = 3;
+  string mount_alias = 4;
+  string stage = 5; // "validating" | "cloning" | "verifying" | "ready" | "failed" | "cancelled"
+  uint32 percent = 6;
+  string detail = 7;
+  string error_reason = 8;
+}
+
+message WorktreeDiscoveredNotice {
+  string project_id = 1;
+  repeated string session_ids = 2;
+  DiscoveredWorktreeItem item = 3;
+  bool auto_attached = 4;
 }
 
 message SubSessionChangedNotice {

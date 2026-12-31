@@ -711,7 +711,20 @@ func resolveVirtualProjectEditTarget(
 		res, rErr := resolveVirtual(cand)
 		if rErr == nil && res.Matched && strings.TrimSpace(res.TranslatedPath) != "" {
 			if m := mountByID[res.MountID]; m != nil {
-				if target, ok := resolveSingleRepoEditTarget(ctx, m.ActiveTargetPath, m.ActiveTargetPath, m.MountID, res.TranslatedPath); ok {
+				targetInput := res.TranslatedPath
+				if m.IsTempClone() {
+					// temp_clone 的 TranslateVirtualToReal 返回脱敏的 <mount_alias>/<rel>，
+					// 须先剥离 <mount_alias> 取得仓内相对路径，防止 resolveSingleRepoEditTarget 双叠 <alias>/<alias>/...（design/0105 §1）。
+					if _, authMount, mountRel, authErr := pm.ResolveAuthorizedMountPath(ctx, cand); authErr == nil &&
+						authMount != nil && authMount.MountID == m.MountID && strings.TrimSpace(mountRel) != "" {
+						targetInput = mountRel
+					} else if mountRel, ok := extractTempCloneMountRelPath(res.TranslatedPath, firstNonEmpty(res.MountAlias, m.MountAlias)); ok {
+						targetInput = mountRel
+					} else {
+						continue
+					}
+				}
+				if target, ok := resolveSingleRepoEditTarget(ctx, m.ActiveTargetPath, m.ActiveTargetPath, m.MountID, targetInput); ok {
 					return target, true
 				}
 			}
@@ -866,4 +879,25 @@ func firstNonBlankPath(paths ...string) string {
 		}
 	}
 	return ""
+}
+
+// extractTempCloneMountRelPath 从 temp_clone 的脱敏展示路径（<mount_alias>/<rel>）中剥离 <mount_alias> 前缀，
+// 还原仓内相对文件路径，供 resolveSingleRepoEditTarget 在实体目录上精确定位目标文件（design/0105 §1）。
+func extractTempCloneMountRelPath(translatedPath, mountAlias string) (string, bool) {
+	clean := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(translatedPath)), "./")
+	alias := strings.Trim(strings.TrimSpace(mountAlias), `/\`)
+	if clean == "" || alias == "" {
+		return "", false
+	}
+	if strings.EqualFold(clean, alias) {
+		return "", false
+	}
+	prefix := alias + "/"
+	if len(clean) > len(prefix) && strings.EqualFold(clean[:len(prefix)], prefix) {
+		rel := strings.TrimLeft(clean[len(prefix):], "/")
+		if rel != "" {
+			return rel, true
+		}
+	}
+	return "", false
 }

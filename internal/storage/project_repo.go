@@ -743,11 +743,13 @@ func (s *SQLiteStore) CreateProjectMount(ctx context.Context, rec *contracts.Pro
 	if status == "" {
 		status = contracts.MountStatusActive
 	}
+	mountKind := rec.NormalizedMountKind()
 	attached := rec.AttachedUnixMs
 	if attached <= 0 {
 		attached = time.Now().UnixMilli()
 	}
 	isWorktreeInt := boolToInt(rec.IsWorktree)
+	autoAttachInt := boolToInt(rec.AutoAttachNewWorktrees)
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -766,8 +768,9 @@ func (s *SQLiteStore) CreateProjectMount(ctx context.Context, rec *contracts.Pro
 INSERT INTO project_mounts (
 	mount_id, project_id, repo_id, mount_alias, origin_root_path, active_target_path,
 	active_worktree_branch, git_common_dir, is_worktree, sort_order, status,
-	attached_unix_ms, detached_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	attached_unix_ms, detached_unix_ms,
+	mount_kind, remote_url, clone_ref, clone_depth, parent_mount_id, auto_attach_new_worktrees
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		strings.TrimSpace(rec.MountID),
 		strings.TrimSpace(rec.ProjectID),
 		strings.TrimSpace(rec.RepoID),
@@ -781,6 +784,12 @@ INSERT INTO project_mounts (
 		status,
 		attached,
 		rec.DetachedUnixMs,
+		mountKind,
+		strings.TrimSpace(rec.RemoteURL),
+		strings.TrimSpace(rec.CloneRef),
+		rec.CloneDepth,
+		strings.TrimSpace(rec.ParentMountID),
+		autoAttachInt,
 	)
 	if err != nil {
 		if isUniqueConstraintError(err) {
@@ -960,6 +969,222 @@ WHERE mount_id = ? AND effective_to_unix_ms = 0`,
 	return nil
 }
 
+// UpdateProjectMountOptions 更新指定挂载的自动挂入后续新建 Worktree 选项开关（design/0105）。
+func (s *SQLiteStore) UpdateProjectMountOptions(ctx context.Context, projectID, mountID string, autoAttachNewWorktrees bool) error {
+	pid := strings.TrimSpace(projectID)
+	mid := strings.TrimSpace(mountID)
+	if pid == "" || mid == "" {
+		return fmt.Errorf("%w: project_id and mount_id are required", contracts.ErrInvalidArgument)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.sqlDB.ExecContext(ctx, `
+UPDATE project_mounts
+SET auto_attach_new_worktrees = ?
+WHERE project_id = ? AND mount_id = ? AND status != 'detached'`,
+		boolToInt(autoAttachNewWorktrees), pid, mid,
+	)
+	if err != nil {
+		return fmt.Errorf("update project_mount options %q/%q: %w", pid, mid, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: active project mount %q", contracts.ErrNotFound, mid)
+	}
+	return nil
+}
+
+// PromoteTempCloneMountTx 在单写者事务内将实体 temp_clone 挂载原子转正入项目库：
+// 插入 registered_repos、可选绑定全局标签并同步 tags_json、升格 project_mounts 为 repo_link（清空临时克隆列）、
+// 关闭旧修订窗口并追加 promote_temp_clone 修订记录（design/0105）。
+func (s *SQLiteStore) PromoteTempCloneMountTx(
+	ctx context.Context,
+	repo *contracts.RegisteredRepoRecord,
+	tagIDs []string,
+	mountID string,
+	originRootPath string,
+	activeTargetPath string,
+	gitCommonDir string,
+	updatedUnixMs int64,
+	closePrevRevisionUnixMs int64,
+	promoteRev *contracts.ProjectMountRevisionRecord,
+) error {
+	mid := strings.TrimSpace(mountID)
+	if repo == nil ||
+		strings.TrimSpace(repo.RepoID) == "" ||
+		strings.TrimSpace(repo.DisplayName) == "" ||
+		strings.TrimSpace(repo.OriginRootPath) == "" ||
+		strings.TrimSpace(repo.NormalizedPathKey) == "" ||
+		mid == "" ||
+		strings.TrimSpace(originRootPath) == "" ||
+		strings.TrimSpace(activeTargetPath) == "" {
+		return fmt.Errorf("%w: repo, mount_id, origin_root_path and active_target_path are required", contracts.ErrInvalidArgument)
+	}
+
+	uniqueTagIDs := utility.UniqueTrimmed(tagIDs...)
+	if len(uniqueTagIDs) > contracts.MaxRepoTags {
+		return fmt.Errorf("%w: repo cannot have more than %d tags", contracts.ErrInvalidArgument, contracts.MaxRepoTags)
+	}
+
+	tagsJSON, err := marshalStringSlice(repo.Tags)
+	if err != nil {
+		return err
+	}
+	gitMetaJSON, err := marshalRepoGitMeta(repo.GitMeta)
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().UnixMilli()
+	created := repo.CreatedUnixMs
+	if created <= 0 {
+		created = now
+	}
+	updated := updatedUnixMs
+	if updated <= 0 {
+		updated = now
+	}
+	closeAt := closePrevRevisionUnixMs
+	if closeAt <= 0 {
+		closeAt = updated
+	}
+	repoID := strings.TrimSpace(repo.RepoID)
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin promote temp_clone tx: %w", err)
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO registered_repos (
+	repo_id, display_name, origin_root_path, normalized_path_key,
+	description, tags_json, created_unix_ms, updated_unix_ms,
+	git_meta_json, icon_source
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		repoID,
+		strings.TrimSpace(repo.DisplayName),
+		repo.OriginRootPath,
+		repo.NormalizedPathKey,
+		repo.Description,
+		tagsJSON,
+		created,
+		updated,
+		gitMetaJSON,
+		strings.TrimSpace(repo.IconSource),
+	)
+	if err != nil {
+		if isUniqueConstraintError(err) {
+			return fmt.Errorf("%w: registered repo %q (%s) already exists", contracts.ErrAlreadyExists, repoID, repo.NormalizedPathKey)
+		}
+		return fmt.Errorf("insert promoted registered_repo %q: %w", repoID, err)
+	}
+
+	if len(uniqueTagIDs) > 0 {
+		defsByID, loadErr := loadTagDefinitionsByIDsTx(ctx, tx, uniqueTagIDs)
+		if loadErr != nil {
+			return loadErr
+		}
+		for _, tid := range uniqueTagIDs {
+			if _, ok := defsByID[tid]; !ok {
+				return fmt.Errorf("%w: tag definition %q", contracts.ErrNotFound, tid)
+			}
+		}
+		for i, tid := range uniqueTagIDs {
+			if _, err := tx.ExecContext(ctx, `
+INSERT INTO repo_tag_bindings (repo_id, tag_id, created_unix_ms)
+VALUES (?, ?, ?)`, repoID, tid, updated+int64(i)); err != nil {
+				return fmt.Errorf("insert promoted repo tag binding %q/%q: %w", repoID, tid, err)
+			}
+		}
+		if err := syncReposTagsJSONTx(ctx, tx, []string{repoID}); err != nil {
+			return err
+		}
+		refs, refErr := queryRepoTagRefs(ctx, tx, repoID)
+		if refErr != nil {
+			return refErr
+		}
+		repo.TagRefs = refs
+		names := make([]string, 0, len(refs))
+		for _, ref := range refs {
+			names = append(names, ref.Name)
+		}
+		repo.Tags = names
+	}
+
+	res, err := tx.ExecContext(ctx, `
+UPDATE project_mounts SET
+	repo_id = ?,
+	origin_root_path = ?,
+	active_target_path = ?,
+	active_worktree_branch = '',
+	git_common_dir = ?,
+	is_worktree = 0,
+	status = 'active',
+	mount_kind = 'repo_link',
+	remote_url = '',
+	clone_ref = '',
+	clone_depth = 0
+WHERE mount_id = ? AND mount_kind = 'temp_clone' AND status != 'detached'`,
+		repoID,
+		originRootPath,
+		activeTargetPath,
+		gitCommonDir,
+		mid,
+	)
+	if err != nil {
+		return fmt.Errorf("promote project_mount %q: %w", mid, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		var existingKind, existingStatus string
+		checkErr := tx.QueryRowContext(ctx, `SELECT mount_kind, status FROM project_mounts WHERE mount_id = ?`, mid).Scan(&existingKind, &existingStatus)
+		if errors.Is(checkErr, sql.ErrNoRows) {
+			return fmt.Errorf("%w: project mount %q", contracts.ErrNotFound, mid)
+		}
+		if checkErr != nil {
+			return fmt.Errorf("inspect project_mount %q on promote miss: %w", mid, checkErr)
+		}
+		return fmt.Errorf("%w: project mount %q (kind=%s, status=%s) is not an active temp_clone", contracts.ErrPreconditionFailed, mid, existingKind, existingStatus)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+UPDATE project_mount_revisions SET effective_to_unix_ms = ?
+WHERE mount_id = ? AND effective_to_unix_ms = 0`,
+		closeAt, mid,
+	); err != nil {
+		return fmt.Errorf("close mount revisions on promote %q: %w", mid, err)
+	}
+
+	if promoteRev != nil {
+		if err := insertMountRevisionTx(ctx, tx, promoteRev, closeAt); err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit promote temp_clone tx: %w", err)
+	}
+	tx = nil
+	repo.Revision = 1
+	return nil
+}
+
 // UpdateProjectMountStatus 更新指定挂载的健康状态字段（如 active / missing）。
 func (s *SQLiteStore) UpdateProjectMountStatus(ctx context.Context, mountID, status string) error {
 	if strings.TrimSpace(mountID) == "" || strings.TrimSpace(status) == "" {
@@ -1136,7 +1361,8 @@ const selectProjectColumns = `SELECT
 const selectProjectMountColumns = `SELECT
 	mount_id, project_id, repo_id, mount_alias, origin_root_path, active_target_path,
 	active_worktree_branch, git_common_dir, is_worktree, sort_order, status,
-	attached_unix_ms, detached_unix_ms`
+	attached_unix_ms, detached_unix_ms,
+	mount_kind, remote_url, clone_ref, clone_depth, parent_mount_id, auto_attach_new_worktrees`
 
 const selectMountRevisionColumns = `SELECT
 	revision_id, project_id, mount_id, mount_alias, target_path,
@@ -1209,6 +1435,7 @@ func scanProjectMountRecord(s rowScanner) (*contracts.ProjectMountRecord, error)
 	var (
 		rec        contracts.ProjectMountRecord
 		isWorktree int
+		autoAttach int
 	)
 	if err := s.Scan(
 		&rec.MountID,
@@ -1224,10 +1451,18 @@ func scanProjectMountRecord(s rowScanner) (*contracts.ProjectMountRecord, error)
 		&rec.Status,
 		&rec.AttachedUnixMs,
 		&rec.DetachedUnixMs,
+		&rec.MountKind,
+		&rec.RemoteURL,
+		&rec.CloneRef,
+		&rec.CloneDepth,
+		&rec.ParentMountID,
+		&autoAttach,
 	); err != nil {
 		return nil, err
 	}
 	rec.IsWorktree = isWorktree != 0
+	rec.AutoAttachNewWorktrees = autoAttach != 0
+	rec.MountKind = rec.NormalizedMountKind()
 	return &rec, nil
 }
 

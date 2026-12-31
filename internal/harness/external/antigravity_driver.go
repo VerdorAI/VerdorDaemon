@@ -132,6 +132,20 @@ func (d *AntigravityDriver) ForceClosePooledProcess(ctx context.Context, process
 	return d.muxPool().ForceClosePooledProcess(ctx, processKey)
 }
 
+// ForceCloseIsolatedTempCloneBucket 实现 [contracts.TempCloneBucketCloser]，
+// 精确关闭指定 projectID 对应的独立 temp_clone 隔离桶并等待其底层 OS 进程退出，
+// 绝不触碰任何普通共享桶或其他项目的进程（design/0105）。
+func (d *AntigravityDriver) ForceCloseIsolatedTempCloneBucket(ctx context.Context, projectID string) error {
+	if d == nil {
+		return nil
+	}
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return nil
+	}
+	return d.muxPool().ForceCloseWorkspaceScope(ctx, isolatedTempCloneScopePrefix+pid)
+}
+
 // SnapshotLiveHarnessPools 实现 [contracts.HarnessRuntimeSnapshotProvider]，
 // 锁外导出 Antigravity ACP 共享连接池中的全部存活连接只读快照（design/0101）。
 func (d *AntigravityDriver) SnapshotLiveHarnessPools() []contracts.PooledHarnessSnapshot {
@@ -383,6 +397,7 @@ var (
 	_ harness.PoolHealthDriver                 = (*AntigravityDriver)(nil)
 	_ contracts.HarnessStoragePurger           = (*AntigravityDriver)(nil)
 	_ contracts.HarnessRuntimeSnapshotProvider = (*AntigravityDriver)(nil)
+	_ contracts.TempCloneBucketCloser          = (*AntigravityDriver)(nil)
 )
 
 func (d *AntigravityDriver) muxPool() *acpMuxPool {
@@ -416,6 +431,24 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
 ) (contracts.HarnessSession, error) {
+	plan, err := prepareManagedAntigravityACPLaunchPlanWithProxy(ctx, manifest, opts, cfg, deps, d.networkProxy())
+	if err != nil {
+		return nil, err
+	}
+	if plan.forceDedicated {
+		return OpenACPSession(ctx, plan.dedicatedCfg, deps)
+	}
+	return d.muxPool().AcquireSession(ctx, plan.acquireReq)
+}
+
+func prepareManagedAntigravityACPLaunchPlanWithProxy(
+	ctx context.Context,
+	manifest *ManagedAgentManifest,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+	proxyMgr *netproxy.Manager,
+) (*acpDriverLaunchPlan, error) {
 	if manifest == nil || strings.TrimSpace(manifest.EntryCmd) == "" {
 		return nil, fmt.Errorf("%w: managed antigravity manifest missing entry_cmd", contracts.ErrPreconditionFailed)
 	}
@@ -427,7 +460,7 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 		args = append(args, extraArgs...)
 	}
 	cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(manifest.EntryCmd, args)
-	baseEnv := enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnvWithProxy(d.networkProxy(), cfg, opts.HarnessOptions), manifest.Env), filepath.Dir(manifest.EntryCmd))
+	baseEnv := enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnvWithProxy(proxyMgr, cfg, opts.HarnessOptions), manifest.Env), filepath.Dir(manifest.EntryCmd))
 	env := netproxy.FinalizeChildEnv(buildAntigravityAccountRuntimeEnv(baseEnv, opts.AccountRuntime))
 	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)
 	poolCfg := resolveHarnessPoolConfig(ctx, deps)
@@ -453,44 +486,41 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 	addDirs := mergeAllowedDirs(explicitAddDirs, opts.SandboxAllowedPaths)
 
 	launchCfg := ACPLaunchConfig{
-		Kind:                   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
-		ProviderID:             "antigravity",
-		Command:                cmdPath,
-		Args:                   wrappedArgs,
-		Env:                    env,
-		SessionID:              opts.SessionID,
-		ProjectID:              opts.ProjectID,
-		WorkspaceRoot:          opts.WorkspaceRoot,
-		EffectiveCWD:           opts.EffectiveCWD,
-		ExternalSessionID:      opts.ExternalSessionID,
-		Label:                  "antigravity-managed-acp",
-		Protocol:               antigravityProtocolACP,
-		Mode:                   mode,
-		Model:                  model,
-		Effort:                 effort,
-		StaticAdditionalDirs:   explicitAddDirs,
-		AdditionalDirs:         addDirs,
-		SandboxAllowedPaths:    opts.SandboxAllowedPaths,
+		Kind:                       corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		ProviderID:                 "antigravity",
+		Command:                    cmdPath,
+		Args:                       wrappedArgs,
+		Env:                        env,
+		SessionID:                  opts.SessionID,
+		ProjectID:                  opts.ProjectID,
+		WorkspaceRoot:              opts.WorkspaceRoot,
+		EffectiveCWD:               opts.EffectiveCWD,
+		ExternalSessionID:          opts.ExternalSessionID,
+		Label:                      "antigravity-managed-acp",
+		Protocol:                   antigravityProtocolACP,
+		Mode:                       mode,
+		Model:                      model,
+		Effort:                     effort,
+		StaticAdditionalDirs:       explicitAddDirs,
+		AdditionalDirs:             addDirs,
+		SandboxAllowedPaths:        opts.SandboxAllowedPaths,
 		AllowedLogRoots:            buildAntigravityAllowedLogRoots(opts, env, nil),
 		BaseSystemPrompt:           composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
 		SkillsSummary:              opts.SkillsSummary,
 		DisableAgyMetaSystemPrompt: shouldDisableAgyMetaSystemPrompt(opts, cfg),
 		MCPBridge:                  opts.MCPBridge,
-		SupportsSkillIsolation: false,
-		AutoApprovePermissions: skipPermissions,
-		RestartOnModeSwitch:    false,
-		EnableElicitation:      poolCfg.EnableACPElicitation,
-		EnableTerminalHost:     enableTerminalHost,
-		PromoteAfter:           promoteAfter,
-		PurgeProfileJSON:       `{"managed":true}`,
+		SupportsSkillIsolation:     false,
+		AutoApprovePermissions:     skipPermissions,
+		RestartOnModeSwitch:        false,
+		EnableElicitation:          poolCfg.EnableACPElicitation,
+		EnableTerminalHost:         enableTerminalHost,
+		PromoteAfter:               promoteAfter,
+		PurgeProfileJSON:           `{"managed":true}`,
 	}
 
 	forceDedicated := !poolCfg.ACPMultiplexingEnabled ||
 		hasProcessPerSessionFlag(extraArgs, cfg, opts.HarnessOptions) ||
 		len(explicitAddDirs) > 0
-	if forceDedicated {
-		return OpenACPSession(ctx, launchCfg, deps)
-	}
 
 	key := buildACPBucketKey(acpBucketKeyInput{
 		Kind:               corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
@@ -501,17 +531,22 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 		AutoApprove:        skipPermissions,
 		EnableElicitation:  poolCfg.EnableACPElicitation,
 		EnableTerminalHost: enableTerminalHost,
-		WorkspaceScope:     resolveWorkspaceBucketScope(opts.ProjectID, opts.WorkspaceRoot, opts.EffectiveCWD),
+		WorkspaceScope:     resolveAntigravityWorkspaceScope(opts.ProjectID, opts.WorkspaceRoot, opts.EffectiveCWD, opts.HasTempCloneMount),
 		Args:               wrappedArgs,
 		Env:                env,
 	})
-	return d.muxPool().AcquireSession(ctx, acpPoolAcquireRequest{
-		Key:                   key,
-		LaunchCfg:             launchCfg,
-		DedicatedLaunchCfg:    launchCfg,
-		MaxSessionsPerProcess: poolCfg.MaxSessionsPerACPProcess,
-		Deps:                  deps,
-	})
+
+	return &acpDriverLaunchPlan{
+		forceDedicated: forceDedicated,
+		dedicatedCfg:   launchCfg,
+		acquireReq: acpPoolAcquireRequest{
+			Key:                   key,
+			LaunchCfg:             launchCfg,
+			DedicatedLaunchCfg:    launchCfg,
+			MaxSessionsPerProcess: poolCfg.MaxSessionsPerACPProcess,
+			Deps:                  deps,
+		},
+	}, nil
 }
 
 func prepareAntigravityACPLaunchPlan(
@@ -631,35 +666,35 @@ func prepareAntigravityACPLaunchPlanWithProxy(
 	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)
 
 	baseLaunchCfg := ACPLaunchConfig{
-		Kind:                   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
-		ProviderID:             "antigravity",
-		Command:                binPath,
-		Env:                    env,
-		SessionID:              opts.SessionID,
-		ProjectID:              opts.ProjectID,
-		WorkspaceRoot:          opts.WorkspaceRoot,
-		EffectiveCWD:           opts.EffectiveCWD,
-		ExternalSessionID:      opts.ExternalSessionID,
-		Label:                  "antigravity-acp",
-		Protocol:               antigravityProtocolACP,
-		Mode:                   mode,
-		Model:                  model,
-		Effort:                 effort,
-		StaticAdditionalDirs:   explicitAddDirs,
-		AdditionalDirs:         addDirs,
-		SandboxAllowedPaths:    opts.SandboxAllowedPaths,
+		Kind:                       corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		ProviderID:                 "antigravity",
+		Command:                    binPath,
+		Env:                        env,
+		SessionID:                  opts.SessionID,
+		ProjectID:                  opts.ProjectID,
+		WorkspaceRoot:              opts.WorkspaceRoot,
+		EffectiveCWD:               opts.EffectiveCWD,
+		ExternalSessionID:          opts.ExternalSessionID,
+		Label:                      "antigravity-acp",
+		Protocol:                   antigravityProtocolACP,
+		Mode:                       mode,
+		Model:                      model,
+		Effort:                     effort,
+		StaticAdditionalDirs:       explicitAddDirs,
+		AdditionalDirs:             addDirs,
+		SandboxAllowedPaths:        opts.SandboxAllowedPaths,
 		AllowedLogRoots:            buildAntigravityAllowedLogRoots(opts, env, isoProfile),
 		BaseSystemPrompt:           composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
 		SkillsSummary:              opts.SkillsSummary,
 		DisableAgyMetaSystemPrompt: shouldDisableAgyMetaSystemPrompt(opts, cfg),
 		MCPBridge:                  opts.MCPBridge,
-		SupportsSkillIsolation: isoProfile.SupportsSkillIsolation,
-		AutoApprovePermissions: skipPermissions,
-		RestartOnModeSwitch:    true,
-		EnableElicitation:      poolCfg.EnableACPElicitation,
-		EnableTerminalHost:     enableTerminalHost,
-		PromoteAfter:           promoteAfter,
-		PurgeProfileJSON:       buildAntigravityPurgeProfileJSON(binPath, accountID, isoProfile),
+		SupportsSkillIsolation:     isoProfile.SupportsSkillIsolation,
+		AutoApprovePermissions:     skipPermissions,
+		RestartOnModeSwitch:        true,
+		EnableElicitation:          poolCfg.EnableACPElicitation,
+		EnableTerminalHost:         enableTerminalHost,
+		PromoteAfter:               promoteAfter,
+		PurgeProfileJSON:           buildAntigravityPurgeProfileJSON(binPath, accountID, isoProfile),
 	}
 
 	pooledCfg := baseLaunchCfg
@@ -680,7 +715,7 @@ func prepareAntigravityACPLaunchPlanWithProxy(
 		Agent:              agent,
 		EnableElicitation:  poolCfg.EnableACPElicitation,
 		EnableTerminalHost: enableTerminalHost,
-		WorkspaceScope:     resolveWorkspaceBucketScope(opts.ProjectID, opts.WorkspaceRoot, opts.EffectiveCWD),
+		WorkspaceScope:     resolveAntigravityWorkspaceScope(opts.ProjectID, opts.WorkspaceRoot, opts.EffectiveCWD, opts.HasTempCloneMount),
 		Args:               pooledArgs,
 		Env:                env,
 	})
@@ -828,25 +863,25 @@ func openAntigravityStreamJSONWithProxy(
 
 	extID := strings.TrimSpace(opts.ExternalSessionID)
 	sess := &antigravityStreamSession{
-		sessionID:       strings.TrimSpace(opts.SessionID),
-		workspaceRoot:   workspaceRoot,
-		effectiveCWD:    effectiveCWD,
-		allowedLogRoots: buildAntigravityAllowedLogRoots(opts, streamEnv, isoProfile),
+		sessionID:         strings.TrimSpace(opts.SessionID),
+		workspaceRoot:     workspaceRoot,
+		effectiveCWD:      effectiveCWD,
+		allowedLogRoots:   buildAntigravityAllowedLogRoots(opts, streamEnv, isoProfile),
 		externalSessionID: extID,
 		// stream-json 模式无 MCP 工具通道，严禁拼入 SkillsSummary 防模型幻觉，但修复补齐 Instruction.Content（design/0095）。
 		pendingSystemPrompt: composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
 		summaryInjected:     opts.Restoring && extID != "",
 		caps:                streamCaps,
-		proc:                   mp,
-		stdinW:                 stdinW,
-		stdoutR:                stdoutR,
-		stderrBuf:              stderrBuf,
-		events:                 make(chan contracts.CanonicalEvent, defaultEventBufSize),
-		toolCallNames:          make(map[string]string),
-		closedCh:               make(chan struct{}),
-		eventsClosed:           make(chan struct{}),
-		readDone:               make(chan struct{}),
-		watchDone:              make(chan struct{}),
+		proc:                mp,
+		stdinW:              stdinW,
+		stdoutR:             stdoutR,
+		stderrBuf:           stderrBuf,
+		events:              make(chan contracts.CanonicalEvent, defaultEventBufSize),
+		toolCallNames:       make(map[string]string),
+		closedCh:            make(chan struct{}),
+		eventsClosed:        make(chan struct{}),
+		readDone:            make(chan struct{}),
+		watchDone:           make(chan struct{}),
 	}
 	sess.initBGTracker(resolveBGTrackPromoteAfter(opts, cfg), nil)
 

@@ -1833,6 +1833,7 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 		QuickShellTools:        p.quickShellToolRouter(),
 		ComputerTools:          p.computerToolRouter(),
 		ComputerTokenAuth:      p.computerTokenAuthenticator(),
+		HasTempCloneMount:      p.projectHasTempCloneMountOrHistory(ctx, srcRec.ProjectID, nil),
 	})
 	if err != nil {
 		p.revokeMCPBridgeTokenIfMatch(srcRec.SessionID, mcpSpec)

@@ -153,6 +153,10 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_DirectEndpointsChanged{DirectEndpointsChanged: p}
 	case *corev1.PluginWindowCommandNotice:
 		frame.Payload = &corev1.NoticeFrame_PluginWindowCommand{PluginWindowCommand: p}
+	case *corev1.TempCloneProgressNotice:
+		frame.Payload = &corev1.NoticeFrame_TempCloneProgress{TempCloneProgress: p}
+	case *corev1.WorktreeDiscoveredNotice:
+		frame.Payload = &corev1.NoticeFrame_WorktreeDiscovered{WorktreeDiscovered: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:
@@ -375,12 +379,33 @@ func (b *NoticeBus) PublishProjectTopologyChanged(
 	projectID, action, mountID, mountAlias, activeTargetPath, activeWorktreeBranch, layoutMode string,
 	isWorktree ...bool,
 ) {
-	if b == nil {
-		return
-	}
 	wt := false
 	if len(isWorktree) > 0 {
 		wt = isWorktree[0]
+	}
+	b.PublishProjectTopologyChangedWithMeta(
+		projectID,
+		action,
+		mountID,
+		mountAlias,
+		activeTargetPath,
+		activeWorktreeBranch,
+		layoutMode,
+		wt,
+		"",
+		"",
+	)
+}
+
+// PublishProjectTopologyChangedWithMeta 广播携带挂载形态（mount_kind）与脱敏远端地址（remote_url）的
+// 虚拟项目拓扑变更通知（design/0105）；b 为 nil 时忽略。
+func (b *NoticeBus) PublishProjectTopologyChangedWithMeta(
+	projectID, action, mountID, mountAlias, activeTargetPath, activeWorktreeBranch, layoutMode string,
+	isWorktree bool,
+	mountKind, remoteURL string,
+) {
+	if b == nil {
+		return
 	}
 	b.Publish(&corev1.ProjectTopologyChangedNotice{
 		ProjectId:            projectID,
@@ -390,8 +415,24 @@ func (b *NoticeBus) PublishProjectTopologyChanged(
 		ActiveTargetPath:     activeTargetPath,
 		ActiveWorktreeBranch: activeWorktreeBranch,
 		LayoutMode:           layoutMode,
-		IsWorktree:           wt,
+		IsWorktree:           isWorktree,
+		MountKind:            mountKind,
+		RemoteUrl:            remoteURL,
 	})
+}
+
+// PublishTempCloneProgress 广播远端 Git 临时克隆阶段进度通知（design/0105）；b 或 n 为 nil 时忽略。
+func (b *NoticeBus) PublishTempCloneProgress(n *corev1.TempCloneProgressNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
+}
+
+// PublishWorktreeDiscovered 广播基于已挂载主项目新发现的 Git Worktree 候选或自动挂入结果通知（design/0105）；b 或 n 为 nil 时忽略。
+func (b *NoticeBus) PublishWorktreeDiscovered(n *corev1.WorktreeDiscoveredNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
 }
 
 // PublishSubSessionChanged 广播单层派生子会话的创建、状态迁移、联动扩权、中止或删除通知；b 或 n 为 nil 时忽略。

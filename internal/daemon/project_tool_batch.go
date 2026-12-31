@@ -11,6 +11,8 @@ import (
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/project"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
+	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -27,16 +29,23 @@ type resolvedAttachOp struct {
 	TargetWorktreePath string
 	CreateBranch       string
 	BaseRef            string
+	ParentMountID      string
+	ParentMountAlias   string
+	ParentRepoMounted  bool
 }
 
 type resolvedProjectMountPlan struct {
-	AttachOps      []resolvedAttachOp
-	DetachMounts   []*contracts.ProjectMountRecord
-	SkippedRepoIDs []string
-	WorkspaceID    string
-	WorkspaceName  string
-	WorkspaceRev   uint64
-	ClearAll       bool
+	AttachOps         []resolvedAttachOp
+	DetachMounts      []*contracts.ProjectMountRecord
+	SkippedRepoIDs    []string
+	WorkspaceID       string
+	WorkspaceName     string
+	WorkspaceRev      uint64
+	ClearAll          bool
+	TempCloneURL      *contracts.ValidatedRemoteGitURL
+	ParentMountID     string
+	ParentMountAlias  string
+	ParentRepoMounted bool
 }
 
 func isBatchOrWorkspaceMountAction(action string) bool {
@@ -226,12 +235,81 @@ func mountBelongsToRepo(m *contracts.ProjectMountRecord, repo *contracts.Registe
 	return repoKey != "" && project.NormalizePathKey(m.OriginRootPath) == repoKey
 }
 
-// validateProjectMountToolPlan 解析并全量预检 request_project_mount 的单/批量/工作区请求，
-// 在生成任何 PendingApproval 之前拦截非法路径、未登记仓库、重复分支、空工作区与越界挂载 ID。
-func validateProjectMountToolPlan(
+// findMountedParentForRepo 在当前虚拟项目活跃挂载中查找目标仓库已挂载的主仓挂载（优先非 Worktree 主挂载），
+// 用于 AI 在已挂载主项目上新建 Worktree 时回填 parent_mount_id 并在审批卡高亮标注（design/0105 §2.6）。
+func findMountedParentForRepo(
+	mounts []*contracts.ProjectMountRecord,
+	repo *contracts.RegisteredRepoRecord,
+) *contracts.ProjectMountRecord {
+	if repo == nil {
+		return nil
+	}
+	var fallback *contracts.ProjectMountRecord
+	for _, m := range mounts {
+		if m == nil || m.Status == contracts.MountStatusDetached || m.IsTempClone() {
+			continue
+		}
+		if !mountBelongsToRepo(m, repo) {
+			continue
+		}
+		if !m.IsWorktree {
+			return m
+		}
+		if fallback == nil {
+			fallback = m
+		}
+	}
+	return fallback
+}
+
+// ensureAITempCloneCleanForDetach 在 AI 发起卸载 temp_clone 挂载前执行 Fail-Closed 未保存改动校验（design/0105 §2.6）：
+// 若存在脏文件、未推送提交、stash 或探测失败，立即拒绝 AI 卸载并提示必须由用户在界面决定转正或丢弃。
+func ensureAITempCloneCleanForDetach(
 	ctx context.Context,
 	pm contracts.ProjectManager,
 	projectID string,
+	m *contracts.ProjectMountRecord,
+) error {
+	if m == nil || !m.IsTempClone() {
+		return nil
+	}
+	tcm, ok := pm.(contracts.TempCloneAndWorktreeManager)
+	if !ok {
+		return rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonProjectTempCloneDirty,
+			fmt.Sprintf("temporary clone %q cannot be verified for AI detach; ask the user to promote or discard it in the UI", m.MountAlias),
+			map[string]string{"mount_id": m.MountID, "mount_alias": m.MountAlias},
+		))
+	}
+	res, err := tcm.InspectTempCloneMount(ctx, projectID, m.MountID)
+	if err != nil {
+		return rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonProjectTempCloneDirty,
+			fmt.Sprintf("temporary clone %q inspection failed; AI cannot discard it — ask the user to promote or discard it in the UI", m.MountAlias),
+			map[string]string{"mount_id": m.MountID, "mount_alias": m.MountAlias},
+		))
+	}
+	if res == nil || res.InspectFailed || res.HasUnsavedChanges {
+		return rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonProjectTempCloneDirty,
+			fmt.Sprintf("temporary clone %q has unsaved changes; AI cannot discard it — ask the user to promote or discard it in the UI", m.MountAlias),
+			map[string]string{"mount_id": m.MountID, "mount_alias": m.MountAlias},
+		))
+	}
+	return nil
+}
+
+// validateProjectMountToolPlan 解析并全量预检 request_project_mount 的单/批量/工作区/临时克隆请求，
+// 在生成任何 PendingApproval 之前拦截非法路径、未登记仓库、不安全远端地址、子会话临时克隆、重复分支、空工作区、脏临时克隆卸载与越界挂载 ID。
+func validateProjectMountToolPlan(
+	ctx context.Context,
+	pm contracts.ProjectManager,
+	ws contracts.WorkspaceManager,
+	projectID string,
+	isSubSession bool,
 	inputJSON string,
 ) (ProjectMountToolRequest, *contracts.RegisteredRepoRecord, *contracts.ProjectMountRecord, *resolvedProjectMountPlan, error) {
 	var req ProjectMountToolRequest
@@ -246,6 +324,8 @@ func validateProjectMountToolPlan(
 	req.TargetWorktreePath = strings.TrimSpace(req.TargetWorktreePath)
 	req.CreateBranch = strings.TrimSpace(req.CreateBranch)
 	req.BaseRef = strings.TrimSpace(req.BaseRef)
+	req.RemoteURL = strings.TrimSpace(req.RemoteURL)
+	req.CloneRef = strings.TrimSpace(req.CloneRef)
 	req.WorkspaceID = strings.TrimSpace(req.WorkspaceID)
 	req.WorkspaceName = strings.TrimSpace(req.WorkspaceName)
 	req.Reason = strings.TrimSpace(req.Reason)
@@ -277,6 +357,34 @@ func validateProjectMountToolPlan(
 	plan := &resolvedProjectMountPlan{}
 
 	switch req.Action {
+	case contracts.MountRevisionActionAttachTempClone:
+		if isSubSession {
+			return req, nil, nil, nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrPermissionDenied,
+				contracts.ReasonProjectTempCloneSubSessionForbidden,
+				"subsessions are not allowed to attach temporary clones",
+				nil,
+			))
+		}
+		var (
+			validated *contracts.ValidatedRemoteGitURL
+			vErr      error
+		)
+		if wsOps, ok := ws.(contracts.TempCloneWorkspaceOps); ok && wsOps != nil {
+			validated, vErr = wsOps.ValidateRemoteGitURL(req.RemoteURL)
+		} else {
+			validated, vErr = workspace.ValidateRemoteGitURL(req.RemoteURL)
+		}
+		if vErr != nil {
+			return req, nil, nil, nil, rpcerr.ToStatus(ctx, vErr)
+		}
+		req.RemoteURL = validated.NormalizedURL
+		if req.MountAlias == "" {
+			req.MountAlias = validated.DefaultAlias
+		}
+		plan.TempCloneURL = validated
+		return req, nil, nil, plan, nil
+
 	case contracts.MountRevisionActionAttach:
 		if req.CreateBranch != "" && req.TargetWorktreePath != "" {
 			return req, nil, nil, nil, status.Error(codes.InvalidArgument, "attach cannot specify both create_branch and target_worktree_path")
@@ -290,13 +398,24 @@ func validateProjectMountToolPlan(
 			return req, nil, nil, nil, err
 		}
 		req.RepoID = matched.RepoID
-		plan.AttachOps = []resolvedAttachOp{{
+		op := resolvedAttachOp{
 			Repo:               matched,
 			MountAlias:         req.MountAlias,
 			TargetWorktreePath: req.TargetWorktreePath,
 			CreateBranch:       req.CreateBranch,
 			BaseRef:            req.BaseRef,
-		}}
+		}
+		if existingMounts, mErr := activeProjectMounts(ctx, pm, projectID); mErr == nil {
+			if parentMount := findMountedParentForRepo(existingMounts, matched); parentMount != nil {
+				op.ParentMountID = parentMount.MountID
+				op.ParentMountAlias = parentMount.MountAlias
+				op.ParentRepoMounted = true
+				plan.ParentMountID = parentMount.MountID
+				plan.ParentMountAlias = parentMount.MountAlias
+				plan.ParentRepoMounted = true
+			}
+		}
+		plan.AttachOps = []resolvedAttachOp{op}
 		return req, matched, nil, plan, nil
 
 	case contracts.MountRevisionActionBatchAttach:
@@ -372,12 +491,18 @@ func validateProjectMountToolPlan(
 					)
 				}
 				seenBranchInBatch[branchKey] = true
-				plan.AttachOps = append(plan.AttachOps, resolvedAttachOp{
+				op := resolvedAttachOp{
 					Repo:         repo,
 					MountAlias:   item.MountAlias,
 					CreateBranch: item.CreateBranch,
 					BaseRef:      item.BaseRef,
-				})
+				}
+				if parentMount := findMountedParentForRepo(existingMounts, repo); parentMount != nil {
+					op.ParentMountID = parentMount.MountID
+					op.ParentMountAlias = parentMount.MountAlias
+					op.ParentRepoMounted = true
+				}
+				plan.AttachOps = append(plan.AttachOps, op)
 
 			case item.TargetWorktreePath != "":
 				wtKey := repo.RepoID + "::" + project.NormalizePathKey(item.TargetWorktreePath)
@@ -389,11 +514,17 @@ func validateProjectMountToolPlan(
 					continue
 				}
 				seenWTPathInBatch[wtKey] = true
-				plan.AttachOps = append(plan.AttachOps, resolvedAttachOp{
+				op := resolvedAttachOp{
 					Repo:               repo,
 					MountAlias:         item.MountAlias,
 					TargetWorktreePath: item.TargetWorktreePath,
-				})
+				}
+				if parentMount := findMountedParentForRepo(existingMounts, repo); parentMount != nil {
+					op.ParentMountID = parentMount.MountID
+					op.ParentMountAlias = parentMount.MountAlias
+					op.ParentRepoMounted = true
+				}
+				plan.AttachOps = append(plan.AttachOps, op)
 
 			default:
 				// 主目录挂载：若当前虚拟项目已存在该仓主目录活跃挂载或批内重复，则幂等跳过。
@@ -468,11 +599,17 @@ func validateProjectMountToolPlan(
 			}
 			if req.CreateBranch != "" {
 				// 显式指定 create_branch 时，为工作区全部成员并行创建分支工作树（可与已有 main 主目录共存）。
-				plan.AttachOps = append(plan.AttachOps, resolvedAttachOp{
+				op := resolvedAttachOp{
 					Repo:         repo,
 					CreateBranch: req.CreateBranch,
 					BaseRef:      req.BaseRef,
-				})
+				}
+				if parentMount := findMountedParentForRepo(existingMounts, repo); parentMount != nil {
+					op.ParentMountID = parentMount.MountID
+					op.ParentMountAlias = parentMount.MountAlias
+					op.ParentRepoMounted = true
+				}
+				plan.AttachOps = append(plan.AttachOps, op)
 				continue
 			}
 			alreadyMounted := false
@@ -502,6 +639,11 @@ func validateProjectMountToolPlan(
 			mount, err := findActiveProjectMount(ctx, pm, projectID, req.MountID)
 			if err != nil {
 				return req, nil, nil, nil, err
+			}
+			if mount.IsTempClone() {
+				if guardErr := ensureAITempCloneCleanForDetach(ctx, pm, projectID, mount); guardErr != nil {
+					return req, nil, nil, nil, guardErr
+				}
 			}
 			plan.DetachMounts = []*contracts.ProjectMountRecord{mount}
 			return req, nil, mount, plan, nil
@@ -611,6 +753,13 @@ func validateProjectMountToolPlan(
 		if len(plan.DetachMounts) > maxBatchProjectMountItems {
 			return req, nil, nil, nil, status.Errorf(codes.InvalidArgument, "batch_detach exceeds max items limit (%d)", maxBatchProjectMountItems)
 		}
+		for _, m := range plan.DetachMounts {
+			if m != nil && m.IsTempClone() {
+				if guardErr := ensureAITempCloneCleanForDetach(ctx, pm, projectID, m); guardErr != nil {
+					return req, nil, nil, nil, guardErr
+				}
+			}
+		}
 		return req, nil, plan.DetachMounts[0], plan, nil
 
 	case contracts.MountRevisionActionDetachWorkspace:
@@ -621,6 +770,13 @@ func validateProjectMountToolPlan(
 		if req.ClearAll && req.WorkspaceID == "" && req.WorkspaceName == "" {
 			if len(existingMounts) == 0 {
 				return req, nil, nil, nil, status.Error(codes.FailedPrecondition, "current virtual project has no active mounts to detach")
+			}
+			for _, m := range existingMounts {
+				if m != nil && m.IsTempClone() {
+					if guardErr := ensureAITempCloneCleanForDetach(ctx, pm, projectID, m); guardErr != nil {
+						return req, nil, nil, nil, guardErr
+					}
+				}
 			}
 			plan.ClearAll = true
 			plan.DetachMounts = existingMounts
@@ -735,12 +891,28 @@ func buildMountApprovalDisplayJSONWithPlan(
 	if req.ResetToOrigin {
 		payload["reset_to_origin"] = true
 	}
+	if req.RemoteURL != "" {
+		payload["remote_url"] = req.RemoteURL
+	}
+	if req.CloneRef != "" {
+		payload["clone_ref"] = req.CloneRef
+	}
+	if req.Depth > 0 {
+		payload["depth"] = req.Depth
+	}
+	if req.FullClone {
+		payload["full_clone"] = true
+	}
 	if repo != nil {
 		payload["display_name"] = repo.DisplayName
 		payload["origin_root_path"] = repo.OriginRootPath
 	}
 	if mount != nil {
 		payload["mount_alias"] = mount.MountAlias
+		payload["mount_kind"] = mount.NormalizedMountKind()
+		if mount.RemoteURL != "" {
+			payload["remote_url"] = mount.RemoteURL
+		}
 		payload["origin_root_path"] = mount.OriginRootPath
 		payload["active_target_path"] = mount.ActiveTargetPath
 		if mount.ActiveWorktreeBranch != "" {
@@ -748,6 +920,21 @@ func buildMountApprovalDisplayJSONWithPlan(
 		}
 	}
 	if plan != nil {
+		if plan.TempCloneURL != nil {
+			payload["remote_url"] = plan.TempCloneURL.NormalizedURL
+			payload["remote_host"] = plan.TempCloneURL.Host
+			payload["remote_scheme"] = plan.TempCloneURL.Scheme
+			payload["insecure_transport"] = plan.TempCloneURL.InsecureTransport
+		}
+		if plan.ParentRepoMounted {
+			payload["parent_repo_mounted"] = true
+			if plan.ParentMountID != "" {
+				payload["parent_mount_id"] = plan.ParentMountID
+			}
+			if plan.ParentMountAlias != "" {
+				payload["parent_mount_alias"] = plan.ParentMountAlias
+			}
+		}
 		if plan.WorkspaceID != "" {
 			payload["workspace_id"] = plan.WorkspaceID
 		}
@@ -780,6 +967,15 @@ func buildMountApprovalDisplayJSONWithPlan(
 				if op.TargetWorktreePath != "" {
 					entry["target_worktree_path"] = op.TargetWorktreePath
 				}
+				if op.ParentRepoMounted {
+					entry["parent_repo_mounted"] = true
+					if op.ParentMountID != "" {
+						entry["parent_mount_id"] = op.ParentMountID
+					}
+					if op.ParentMountAlias != "" {
+						entry["parent_mount_alias"] = op.ParentMountAlias
+					}
+				}
 				items = append(items, entry)
 			}
 			payload["items"] = items
@@ -791,9 +987,13 @@ func buildMountApprovalDisplayJSONWithPlan(
 					"repo_id":            m.RepoID,
 					"display_name":       m.MountAlias,
 					"mount_alias":        m.MountAlias,
+					"mount_kind":         m.NormalizedMountKind(),
 					"origin_root_path":   m.OriginRootPath,
 					"active_target_path": m.ActiveTargetPath,
 					"is_worktree":        m.IsWorktree,
+				}
+				if m.RemoteURL != "" {
+					entry["remote_url"] = m.RemoteURL
 				}
 				if m.ActiveWorktreeBranch != "" {
 					entry["active_worktree_branch"] = m.ActiveWorktreeBranch
@@ -819,6 +1019,15 @@ func buildMountApprovalSummaryWithPlan(
 ) string {
 	var base string
 	switch req.Action {
+	case contracts.MountRevisionActionAttachTempClone:
+		urlLabel := req.RemoteURL
+		if plan != nil && plan.TempCloneURL != nil && plan.TempCloneURL.NormalizedURL != "" {
+			urlLabel = plan.TempCloneURL.NormalizedURL
+		}
+		base = fmt.Sprintf("Clone remote repository %q into temporary directory", urlLabel)
+		if plan != nil && plan.TempCloneURL != nil && plan.TempCloneURL.InsecureTransport {
+			base += " [insecure plaintext HTTP]"
+		}
 	case contracts.MountRevisionActionAttach:
 		label := req.RepoID
 		if repo != nil {
@@ -826,7 +1035,11 @@ func buildMountApprovalSummaryWithPlan(
 		}
 		switch {
 		case req.CreateBranch != "":
-			base = fmt.Sprintf("Create worktree branch %q and attach repository %s", req.CreateBranch, label)
+			if plan != nil && plan.ParentRepoMounted {
+				base = fmt.Sprintf("Create worktree branch %q from mounted main project %s", req.CreateBranch, label)
+			} else {
+				base = fmt.Sprintf("Create worktree branch %q and attach repository %s", req.CreateBranch, label)
+			}
 		case req.TargetWorktreePath != "":
 			base = fmt.Sprintf("Attach worktree %q of repository %s", req.TargetWorktreePath, label)
 		default:
@@ -1003,13 +1216,18 @@ func (p *DaemonCorePool) executeBatchAttachOps(
 	}
 
 	for _, op := range plan.AttachOps {
+		parentMountID := ""
+		if op.CreateBranch != "" || op.TargetWorktreePath != "" {
+			parentMountID = op.ParentMountID
+		}
 		details, mount, attachErr := pm.AttachProjectMount(ctx, contracts.AttachProjectMountInput{
-			ProjectID:      pending.projectID,
-			RepoID:         op.Repo.RepoID,
-			MountAlias:     op.MountAlias,
-			WorktreePath:   op.TargetWorktreePath,
-			CreateBranch:   op.CreateBranch,
-			BaseRef:        op.BaseRef,
+			ProjectID:     pending.projectID,
+			RepoID:        op.Repo.RepoID,
+			MountAlias:    op.MountAlias,
+			WorktreePath:  op.TargetWorktreePath,
+			CreateBranch:  op.CreateBranch,
+			BaseRef:       op.BaseRef,
+			ParentMountID: parentMountID,
 		})
 		if attachErr != nil {
 			rollbackAttached()
@@ -1203,6 +1421,15 @@ func (p *DaemonCorePool) executeBatchDetachOps(
 	summaries := make([]string, 0, len(plan.DetachMounts))
 	var latestLayout string
 
+	// AI 批量卸载 temp_clone 前执行 TOCTOU 复检，绝不自动覆盖未保存改动。
+	for _, target := range plan.DetachMounts {
+		if target != nil && target.IsTempClone() {
+			if guardErr := ensureAITempCloneCleanForDetach(ctx, pm, pending.projectID, target); guardErr != nil {
+				return "", guardErr
+			}
+		}
+	}
+
 	for _, target := range plan.DetachMounts {
 		if target == nil {
 			continue
@@ -1222,7 +1449,15 @@ func (p *DaemonCorePool) executeBatchDetachOps(
 			continue
 		}
 
-		details, detachErr := pm.DetachProjectMount(ctx, pending.projectID, target.MountID, true)
+		var (
+			details   *contracts.ProjectDetails
+			detachErr error
+		)
+		if tcm, ok := pm.(contracts.TempCloneAndWorktreeManager); ok {
+			details, detachErr = tcm.DetachProjectMountWithOptions(ctx, pending.projectID, target.MountID, true, false)
+		} else {
+			details, detachErr = pm.DetachProjectMount(ctx, pending.projectID, target.MountID, true)
+		}
 		if detachErr != nil {
 			return "", mapDomainError(detachErr)
 		}
@@ -1230,7 +1465,7 @@ func (p *DaemonCorePool) executeBatchDetachOps(
 			latestLayout = details.Project.LayoutMode
 		}
 		if p.noticeBus != nil {
-			p.noticeBus.PublishProjectTopologyChanged(
+			p.noticeBus.PublishProjectTopologyChangedWithMeta(
 				pending.projectID,
 				contracts.MountRevisionActionDetach,
 				target.MountID,
@@ -1238,6 +1473,9 @@ func (p *DaemonCorePool) executeBatchDetachOps(
 				"",
 				"",
 				latestLayout,
+				target.IsWorktree,
+				target.NormalizedMountKind(),
+				target.RemoteURL,
 			)
 		}
 		summaries = append(summaries, formatTopologyUpdateMessage(

@@ -79,6 +79,7 @@ type SessionActorConfig struct {
 	OnPurgeQueued                       func()                                                                                        // 异步外部快照销毁发件箱写入新任务时的无锁唤醒回调
 	OnResolveAccountLabel               func(ctx context.Context, providerID, accountID string) string                                // 可选账号展示别名解析回调（design/0068，用于水合实时事件与握手快照）
 	OnAutomationTurnSettled             func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)  // 可选自动化回合结算回调（design/0065）
+	OnTurnSettledWorktreeReconcile      func(projectID string)                                                                        // 可选回合结算后触发零 fork Worktree 目录快照对账回调（design/0105）
 	QuotaObserver                       contracts.QuotaObserver                                                                       // 可选旁路订阅配额观测器（异步接收活跃会话捕获的限额快照）
 	BackgroundSink                      contracts.SessionBackgroundSink                                                               // 可选后台异步任务与只读日志观测接收器（design/0081）
 	QuickShellRunner                    contracts.QuickShellRunner                                                                    // 可选单命令 PTY 快捷终端执行器（design/0104）
@@ -145,6 +146,7 @@ type SessionActor struct {
 	onPurgeQueued                       func()
 	onResolveAccountLabel               func(ctx context.Context, providerID, accountID string) string
 	onAutomationTurnSettled             func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)
+	onTurnSettledWorktreeReconcile      func(projectID string)
 	onBuildStaticBaseline               func(ctx context.Context, rec contracts.SessionRecord, hSess contracts.HarnessSession) (ContextStaticBaseline, bool)
 	onHydrateContextWindow              func(ctx context.Context, sessionID string) *contracts.ContextWindowSnapshot
 	quotaObserver                       contracts.QuotaObserver
@@ -510,6 +512,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onPurgeQueued:                       cfg.OnPurgeQueued,
 		onResolveAccountLabel:               cfg.OnResolveAccountLabel,
 		onAutomationTurnSettled:             cfg.OnAutomationTurnSettled,
+		onTurnSettledWorktreeReconcile:      cfg.OnTurnSettledWorktreeReconcile,
 		onBuildStaticBaseline:               cfg.OnBuildStaticBaseline,
 		onHydrateContextWindow:              cfg.OnHydrateContextWindow,
 		quotaObserver:                       cfg.QuotaObserver,

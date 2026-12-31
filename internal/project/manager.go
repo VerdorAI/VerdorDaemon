@@ -86,6 +86,15 @@ type Manager struct {
 
 	checkerMu          sync.RWMutex                 // 保护 activeWriteChecker 读写
 	activeWriteChecker contracts.ActiveWriteChecker // 可选的活跃 Turn 写锁检查回调
+
+	tempCloneHookMu    sync.RWMutex                         // 保护句柄释放屏障与 Worktree 抑制回调
+	handleReleaseHook  contracts.MountHandleReleaseHook     // 锁外释放目录监听、差异追踪与 Harness 句柄的屏障回调
+	worktreeSuppressor contracts.WorktreeInFlightSuppressor // 自身新建 Worktree 期间抑制外部监听自触发的配对回调
+
+	inFlightTempMu   sync.Mutex          // 保护进行中临时目录登记表
+	inFlightTempDirs map[string]struct{} // 登记在途 .clone-tmp-* 与 .promote-bak-* 规范路径键，防止误删
+
+	simulateCrossDevicePromote bool // 仅用于包内单元测试模拟跨文件系统 EXDEV 转正搬迁路径
 }
 
 // 编译期契约一致性断言。
@@ -96,15 +105,16 @@ var _ contracts.ProjectManager = (*Manager)(nil)
 // ws 为可选工作区管理器，当 SwitchMountWorktree 需要自动创建新分支 Worktree 时使用。
 func NewManager(store contracts.Store, paths contracts.Paths, ws contracts.WorkspaceManager, opts ...Option) *Manager {
 	m := &Manager{
-		store:        store,
-		paths:        paths,
-		ws:           ws,
-		now:          time.Now,
-		newID:        uuid.NewString,
-		iconBaseURL:  defaultGitHubIconBaseURL,
-		iconInFlight: make(map[string]*iconFetchFlight),
-		iconFailedAt: make(map[string]time.Time),
-		lifetimeCtx:  context.Background(),
+		store:            store,
+		paths:            paths,
+		ws:               ws,
+		now:              time.Now,
+		newID:            uuid.NewString,
+		iconBaseURL:      defaultGitHubIconBaseURL,
+		iconInFlight:     make(map[string]*iconFetchFlight),
+		iconFailedAt:     make(map[string]time.Time),
+		lifetimeCtx:      context.Background(),
+		inFlightTempDirs: make(map[string]struct{}),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -568,7 +578,7 @@ func (m *Manager) CreateProject(ctx context.Context, displayName string, initial
 		mount, attachErr := m.attachMountLocked(ctx, proj, repo, "", "", "", false)
 		if attachErr != nil {
 			// 回滚清理已创建的子软链、投影目录与数据库项目记录。
-			_ = m.cleanupProjectionDirSafe(proj.ProjectionDir)
+			_ = m.cleanupProjectionDirSafe(proj.ProjectionDir, nil)
 			_ = m.store.DeleteProject(ctx, proj.ProjectID)
 			return nil, attachErr
 		}
@@ -618,6 +628,14 @@ func (m *Manager) GetProject(ctx context.Context, projectID string) (*contracts.
 	mounts, err := m.store.ListProjectMounts(ctx, proj.ProjectID, false)
 	if err != nil {
 		return nil, err
+	}
+	if m.hasRecoverablePromoteBackup(proj.ProjectionDir) && m.topoMu.TryLock() {
+		freshMounts, listErr := m.store.ListProjectMounts(ctx, proj.ProjectID, false)
+		if listErr == nil {
+			m.recoverPromoteBackupsLocked(ctx, proj, freshMounts)
+			mounts = freshMounts
+		}
+		m.topoMu.Unlock()
 	}
 	return &contracts.ProjectDetails{
 		Project: proj,
@@ -683,6 +701,45 @@ func (m *Manager) DeleteProject(ctx context.Context, projectID string, archiveOn
 		return false, fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
 	}
 
+	if archiveOnly {
+		m.topoMu.Lock()
+		defer m.topoMu.Unlock()
+
+		proj, err := m.store.GetProject(ctx, projectID)
+		if err != nil {
+			if errors.Is(err, contracts.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		err = m.changeProjectionLocked(ctx, proj, archiveExplicitProject, nil)
+		return err == nil, err
+	}
+
+	// 彻底删除项目前若含活跃 temp_clone，须先在 topoMu 锁外执行三合一脏检、句柄释放屏障与二次复检，
+	// 防止静默丢码或 Windows 句柄占用。
+	probeProj, err := m.store.GetProject(ctx, projectID)
+	if err != nil {
+		if errors.Is(err, contracts.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	probeMounts, err := m.store.ListProjectMounts(ctx, probeProj.ProjectID, false)
+	if err != nil {
+		return false, err
+	}
+	precheckedTempClones := make(map[string]struct{})
+	for _, mt := range probeMounts {
+		if mt == nil || mt.Status == contracts.MountStatusDetached || !mt.IsTempClone() {
+			continue
+		}
+		if _, prepErr := m.prepareTempCloneRemovalLockFree(ctx, probeProj.ProjectID, mt, false); prepErr != nil {
+			return false, prepErr
+		}
+		precheckedTempClones[mt.MountID] = struct{}{}
+	}
+
 	m.topoMu.Lock()
 	defer m.topoMu.Unlock()
 
@@ -694,12 +751,25 @@ func (m *Manager) DeleteProject(ctx context.Context, projectID string, archiveOn
 		return false, err
 	}
 
-	if archiveOnly {
-		err := m.changeProjectionLocked(ctx, proj, archiveExplicitProject, nil)
-		return err == nil, err
+	activeMounts, err := m.store.ListProjectMounts(ctx, proj.ProjectID, false)
+	if err != nil {
+		return false, err
+	}
+	allowedTempCloneAliases := make(map[string]struct{})
+	for _, mt := range activeMounts {
+		if mt == nil || mt.Status == contracts.MountStatusDetached || !mt.IsTempClone() {
+			continue
+		}
+		if _, ok := precheckedTempClones[mt.MountID]; !ok {
+			return false, newTempCloneDirtyErr(mt.MountAlias, nil)
+		}
+		if err := removeTempCloneDirSafe(m.paths.ProjectsDir, proj, mt); err != nil {
+			return false, err
+		}
+		allowedTempCloneAliases[mt.MountAlias] = struct{}{}
 	}
 
-	if err := m.cleanupProjectionDirSafe(proj.ProjectionDir); err != nil {
+	if err := m.cleanupProjectionDirSafe(proj.ProjectionDir, allowedTempCloneAliases); err != nil {
 		return false, err
 	}
 	if err := m.store.DeleteProject(ctx, proj.ProjectID); err != nil {
@@ -755,6 +825,28 @@ func (m *Manager) AttachProjectMount(ctx context.Context, req contracts.AttachPr
 		return nil, nil, fmt.Errorf("%w: restore the archived project before attaching mounts", contracts.ErrPreconditionFailed)
 	}
 
+	parentMountID := strings.TrimSpace(req.ParentMountID)
+	if parentMountID != "" {
+		pm, pmErr := m.store.GetProjectMount(ctx, parentMountID)
+		if pmErr != nil {
+			return nil, nil, pmErr
+		}
+		if pm.ProjectID != proj.ProjectID {
+			return nil, nil, fmt.Errorf("%w: parent_mount_id %q does not belong to project %q", contracts.ErrNotFound, parentMountID, projectID)
+		}
+		if pm.Status == contracts.MountStatusDetached {
+			return nil, nil, fmt.Errorf("%w: parent_mount_id %q is already detached", contracts.ErrPreconditionFailed, parentMountID)
+		}
+		if pm.IsTempClone() {
+			return nil, nil, contracts.NewCodedError(
+				contracts.ErrPreconditionFailed,
+				contracts.ReasonProjectTempCloneSwitchForbidden,
+				fmt.Sprintf("temp_clone mount %q cannot be referenced as parent_mount_id", pm.MountAlias),
+				map[string]string{"mount_alias": pm.MountAlias},
+			)
+		}
+	}
+
 	var createdWorktreeOrigin, createdWorktreePath string
 	cleanupCreatedWorktree := func() {
 		if createdWorktreePath == "" || createdWorktreeOrigin == "" || m.ws == nil {
@@ -773,6 +865,8 @@ func (m *Manager) AttachProjectMount(ctx context.Context, req contracts.AttachPr
 		if valErr != nil {
 			return nil, nil, valErr
 		}
+		releaseSuppress := m.suppressWorktreeDiscovery(detectGitCommonDir(ctx, originPath))
+		defer releaseSuppress()
 		wtInfo, wtErr := m.ws.CreateWorktree(ctx, originPath, createBranch, baseRef, "")
 		if wtErr != nil {
 			return nil, nil, wtErr
@@ -789,7 +883,7 @@ func (m *Manager) AttachProjectMount(ctx context.Context, req contracts.AttachPr
 		createdWorktreePath = worktreePath
 	}
 
-	mount, err := m.attachMountLocked(
+	mount, err := m.attachMountWithOptionsLocked(
 		ctx,
 		proj,
 		repo,
@@ -797,6 +891,10 @@ func (m *Manager) AttachProjectMount(ctx context.Context, req contracts.AttachPr
 		worktreePath,
 		worktreeBranch,
 		false,
+		attachMountOptions{
+			ParentMountID:          parentMountID,
+			AutoAttachNewWorktrees: req.AutoAttachNewWorktrees,
+		},
 	)
 	if err != nil {
 		cleanupCreatedWorktree()
@@ -834,10 +932,17 @@ func (m *Manager) rollbackMountBatchLocked(ctx context.Context, proj *contracts.
 	var failures []error
 	for i := len(mounts) - 1; i >= 0; i-- {
 		mount := mounts[i]
-		linkPath := filepath.Join(proj.ProjectionDir, mount.MountAlias)
-		if err := removeMountLinkSafe(linkPath); err != nil {
-			failures = append(failures, err)
-			continue
+		if mount.IsTempClone() {
+			if err := removeTempCloneDirSafe(m.paths.ProjectsDir, proj, mount); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+		} else {
+			linkPath := filepath.Join(proj.ProjectionDir, mount.MountAlias)
+			if err := removeMountLinkSafe(linkPath); err != nil {
+				failures = append(failures, err)
+				continue
+			}
 		}
 
 		nowMs := m.now().UnixMilli()
@@ -863,75 +968,10 @@ func (m *Manager) rollbackMountBatchLocked(ctx context.Context, proj *contracts.
 	return errors.Join(append(failures, err)...)
 }
 
-// DetachProjectMount 在校验活跃写锁后安全单层摘除指定子软链/Junction，
-// 将挂载标记为 detached、闭合修订时间窗并同步刷新项目布局与只读诊断快照。
+// DetachProjectMount 在校验活跃写锁后安全卸载指定挂载（委托至 [Manager.DetachProjectMountWithOptions]，
+// 默认 confirmDiscardTempClone=false，绝不因 force=true 绕过 temp_clone 脏检）。
 func (m *Manager) DetachProjectMount(ctx context.Context, projectID, mountID string, force bool) (*contracts.ProjectDetails, error) {
-	projectID = strings.TrimSpace(projectID)
-	mountID = strings.TrimSpace(mountID)
-	if projectID == "" || mountID == "" {
-		return nil, fmt.Errorf("%w: project_id and mount_id are required", contracts.ErrInvalidArgument)
-	}
-
-	if !force {
-		if err := m.enforceNoActiveWrite(ctx, projectID, mountID); err != nil {
-			return nil, err
-		}
-	}
-
-	m.topoMu.Lock()
-	defer m.topoMu.Unlock()
-
-	proj, err := m.store.GetProject(ctx, projectID)
-	if err != nil {
-		return nil, err
-	}
-	if proj.ArchivedUnixMs != 0 {
-		return nil, fmt.Errorf("%w: restore the archived project before detaching mounts", contracts.ErrPreconditionFailed)
-	}
-	mount, err := m.store.GetProjectMount(ctx, mountID)
-	if err != nil {
-		return nil, err
-	}
-	if mount.ProjectID != proj.ProjectID {
-		return nil, fmt.Errorf("%w: mount %q does not belong to project %q", contracts.ErrNotFound, mountID, projectID)
-	}
-	if mount.Status == contracts.MountStatusDetached {
-		return nil, fmt.Errorf("%w: mount %q is already detached", contracts.ErrPreconditionFailed, mountID)
-	}
-
-	linkPath := filepath.Join(proj.ProjectionDir, mount.MountAlias)
-	if err := removeMountLinkSafe(linkPath); err != nil {
-		return nil, err
-	}
-
-	nowMs := m.now().UnixMilli()
-	detachRev := &contracts.ProjectMountRevisionRecord{
-		RevisionID:          m.newID(),
-		ProjectID:           proj.ProjectID,
-		MountID:             mount.MountID,
-		MountAlias:          mount.MountAlias,
-		TargetPath:          mount.ActiveTargetPath,
-		WorktreeBranch:      mount.ActiveWorktreeBranch,
-		Action:              contracts.MountRevisionActionDetach,
-		EffectiveFromUnixMs: nowMs,
-		EffectiveToUnixMs:   nowMs,
-	}
-	if err := m.store.DetachProjectMount(ctx, mount.MountID, nowMs, detachRev); err != nil {
-		return nil, err
-	}
-
-	mounts, err := m.store.ListProjectMounts(ctx, proj.ProjectID, false)
-	if err != nil {
-		return nil, err
-	}
-	if err := m.syncProjectLayoutAndSnapshotLocked(ctx, proj, mounts); err != nil {
-		return nil, err
-	}
-
-	return &contracts.ProjectDetails{
-		Project: proj,
-		Mounts:  mounts,
-	}, nil
+	return m.DetachProjectMountWithOptions(ctx, projectID, mountID, force, false)
 }
 
 // SwitchMountWorktree 在校验活跃写锁后对已挂载仓库执行原子 Worktree 热切换或回切主仓。
@@ -973,6 +1013,14 @@ func (m *Manager) SwitchMountWorktree(ctx context.Context, req contracts.SwitchM
 	}
 	if mount.Status == contracts.MountStatusDetached {
 		return nil, nil, fmt.Errorf("%w: mount %q is already detached", contracts.ErrPreconditionFailed, mountID)
+	}
+	if mount.IsTempClone() {
+		return nil, nil, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonProjectTempCloneSwitchForbidden,
+			fmt.Sprintf("temp_clone mount %q cannot switch worktree directly; promote it to project library first", mount.MountAlias),
+			map[string]string{"mount_alias": mount.MountAlias},
+		)
 	}
 
 	var (
@@ -1016,6 +1064,12 @@ func (m *Manager) SwitchMountWorktree(ctx context.Context, req contracts.SwitchM
 		if m.ws == nil {
 			return nil, nil, fmt.Errorf("%w: workspace manager is required to create a new worktree", contracts.ErrPreconditionFailed)
 		}
+		gitCommon := strings.TrimSpace(mount.GitCommonDir)
+		if gitCommon == "" {
+			gitCommon = detectGitCommonDir(ctx, mount.OriginRootPath)
+		}
+		releaseSuppress := m.suppressWorktreeDiscovery(gitCommon)
+		defer releaseSuppress()
 		// 新建隔离 Worktree 始终交由内核在受控 Worktree 根内生成路径，绝不采信外部传入的目标路径。
 		wtInfo, wtErr := m.ws.CreateWorktree(ctx, mount.OriginRootPath, createBranch, strings.TrimSpace(req.BaseRef), "")
 		if wtErr != nil {
@@ -1209,7 +1263,7 @@ func (m *Manager) EnsureLegacyWorkspaceProject(ctx context.Context, workspaceRoo
 	}
 	mount, err := m.attachMountLocked(ctx, proj, pseudoRepo, "", wtArg, wtBranchTrimmed, true)
 	if err != nil {
-		_ = m.cleanupProjectionDirSafe(proj.ProjectionDir)
+		_ = m.cleanupProjectionDirSafe(proj.ProjectionDir, nil)
 		_ = m.store.DeleteProject(ctx, proj.ProjectID)
 		return nil, err
 	}
@@ -1284,16 +1338,20 @@ type projectSnapshotFile struct {
 }
 
 type projectSnapshotMount struct {
-	MountID              string `json:"mount_id"`
-	RepoID               string `json:"repo_id,omitempty"`
-	MountAlias           string `json:"mount_alias"`
-	OriginRootPath       string `json:"origin_root_path"`
-	ActiveTargetPath     string `json:"active_target_path"`
-	ActiveWorktreeBranch string `json:"active_worktree_branch,omitempty"`
-	GitCommonDir         string `json:"git_common_dir,omitempty"`
-	IsWorktree           bool   `json:"is_worktree"`
-	SortOrder            int32  `json:"sort_order"`
-	Status               string `json:"status"`
+	MountID                string `json:"mount_id"`
+	RepoID                 string `json:"repo_id,omitempty"`
+	MountAlias             string `json:"mount_alias"`
+	MountKind              string `json:"mount_kind,omitempty"`
+	RemoteURL              string `json:"remote_url,omitempty"`
+	ParentMountID          string `json:"parent_mount_id,omitempty"`
+	OriginRootPath         string `json:"origin_root_path"`
+	ActiveTargetPath       string `json:"active_target_path"`
+	ActiveWorktreeBranch   string `json:"active_worktree_branch,omitempty"`
+	GitCommonDir           string `json:"git_common_dir,omitempty"`
+	IsWorktree             bool   `json:"is_worktree"`
+	AutoAttachNewWorktrees bool   `json:"auto_attach_new_worktrees,omitempty"`
+	SortOrder              int32  `json:"sort_order"`
+	Status                 string `json:"status"`
 }
 
 func (m *Manager) listProjectSessionsForReuseCheck(ctx context.Context, projectID string) ([]*contracts.SessionRecord, error) {
@@ -1544,11 +1602,17 @@ func (m *Manager) createEmptyProjectLocked(ctx context.Context, displayName stri
 		return nil, err
 	}
 	if err := m.writeProjectSnapshotLocked(proj, nil); err != nil {
-		_ = m.cleanupProjectionDirSafe(projectionDir)
+		_ = m.cleanupProjectionDirSafe(projectionDir, nil)
 		_ = m.store.DeleteProject(ctx, proj.ProjectID)
 		return nil, err
 	}
 	return proj, nil
+}
+
+type attachMountOptions struct {
+	ParentMountID          string
+	AutoAttachNewWorktrees bool
+	RevisionAction         string
 }
 
 func (m *Manager) attachMountLocked(
@@ -1559,6 +1623,19 @@ func (m *Manager) attachMountLocked(
 	worktreePath string,
 	worktreeBranch string,
 	allowEmptyRepoID bool,
+) (*contracts.ProjectMountRecord, error) {
+	return m.attachMountWithOptionsLocked(ctx, proj, repo, requestedAlias, worktreePath, worktreeBranch, allowEmptyRepoID, attachMountOptions{})
+}
+
+func (m *Manager) attachMountWithOptionsLocked(
+	ctx context.Context,
+	proj *contracts.ProjectRecord,
+	repo *contracts.RegisteredRepoRecord,
+	requestedAlias string,
+	worktreePath string,
+	worktreeBranch string,
+	allowEmptyRepoID bool,
+	opts attachMountOptions,
 ) (*contracts.ProjectMountRecord, error) {
 	if !allowEmptyRepoID && strings.TrimSpace(repo.RepoID) == "" {
 		return nil, fmt.Errorf("%w: repo_id must reference a registered repo", contracts.ErrInvalidArgument)
@@ -1623,23 +1700,30 @@ func (m *Manager) attachMountLocked(
 		return nil, err
 	}
 
+	revisionAction := strings.TrimSpace(opts.RevisionAction)
+	if revisionAction == "" {
+		revisionAction = contracts.MountRevisionActionAttach
+	}
 	gitCommonDir := detectGitCommonDir(ctx, targetPath)
 	nowMs := m.now().UnixMilli()
 	mountID := m.newID()
 	mountRec := &contracts.ProjectMountRecord{
-		MountID:              mountID,
-		ProjectID:            proj.ProjectID,
-		RepoID:               repo.RepoID,
-		MountAlias:           alias,
-		OriginRootPath:       originPath,
-		ActiveTargetPath:     targetPath,
-		ActiveWorktreeBranch: branch,
-		GitCommonDir:         gitCommonDir,
-		IsWorktree:           isWorktree,
-		SortOrder:            maxSortOrder + 1,
-		Status:               contracts.MountStatusActive,
-		AttachedUnixMs:       nowMs,
-		DetachedUnixMs:       0,
+		MountID:                mountID,
+		ProjectID:              proj.ProjectID,
+		RepoID:                 repo.RepoID,
+		MountAlias:             alias,
+		OriginRootPath:         originPath,
+		ActiveTargetPath:       targetPath,
+		ActiveWorktreeBranch:   branch,
+		GitCommonDir:           gitCommonDir,
+		IsWorktree:             isWorktree,
+		SortOrder:              maxSortOrder + 1,
+		Status:                 contracts.MountStatusActive,
+		AttachedUnixMs:         nowMs,
+		DetachedUnixMs:         0,
+		MountKind:              contracts.MountKindRepoLink,
+		ParentMountID:          strings.TrimSpace(opts.ParentMountID),
+		AutoAttachNewWorktrees: opts.AutoAttachNewWorktrees,
 	}
 	attachRev := &contracts.ProjectMountRevisionRecord{
 		RevisionID:          m.newID(),
@@ -1648,7 +1732,7 @@ func (m *Manager) attachMountLocked(
 		MountAlias:          alias,
 		TargetPath:          targetPath,
 		WorktreeBranch:      branch,
-		Action:              contracts.MountRevisionActionAttach,
+		Action:              revisionAction,
 		EffectiveFromUnixMs: nowMs,
 		EffectiveToUnixMs:   0,
 	}
@@ -1697,16 +1781,20 @@ func (m *Manager) writeProjectSnapshotLocked(proj *contracts.ProjectRecord, moun
 			continue
 		}
 		snapMounts = append(snapMounts, projectSnapshotMount{
-			MountID:              mt.MountID,
-			RepoID:               mt.RepoID,
-			MountAlias:           mt.MountAlias,
-			OriginRootPath:       mt.OriginRootPath,
-			ActiveTargetPath:     mt.ActiveTargetPath,
-			ActiveWorktreeBranch: mt.ActiveWorktreeBranch,
-			GitCommonDir:         mt.GitCommonDir,
-			IsWorktree:           mt.IsWorktree,
-			SortOrder:            mt.SortOrder,
-			Status:               mt.Status,
+			MountID:                mt.MountID,
+			RepoID:                 mt.RepoID,
+			MountAlias:             mt.MountAlias,
+			MountKind:              mt.NormalizedMountKind(),
+			RemoteURL:              mt.RemoteURL,
+			ParentMountID:          mt.ParentMountID,
+			OriginRootPath:         mt.OriginRootPath,
+			ActiveTargetPath:       mt.ActiveTargetPath,
+			ActiveWorktreeBranch:   mt.ActiveWorktreeBranch,
+			GitCommonDir:           mt.GitCommonDir,
+			IsWorktree:             mt.IsWorktree,
+			AutoAttachNewWorktrees: mt.AutoAttachNewWorktrees,
+			SortOrder:              mt.SortOrder,
+			Status:                 mt.Status,
 		})
 	}
 
@@ -1732,9 +1820,10 @@ func (m *Manager) writeProjectSnapshotLocked(proj *contracts.ProjectRecord, moun
 	return writeFileAtomically(filepath.Join(proj.ProjectionDir, projectSnapshotFilename), raw, 0o600)
 }
 
-// cleanupProjectionDirSafe 严格以单层安全方式摘除投影目录内的受管软链/Junction 与诊断快照，
-// 绝不递归追随任何符号链接或删除非受管的真实用户目录。
-func (m *Manager) cleanupProjectionDirSafe(projectionDir string) error {
+// cleanupProjectionDirSafe 严格以单层安全方式摘除投影目录内的受管软链/Junction、诊断快照、
+// DB 白名单授权的 temp_clone 实目录以及不在 inFlightTempDirs 中的 .clone-tmp-* / .promote-bak-* 崩溃残留；
+// 绝不递归追随任何符号链接，遇未知非白名单实目录或文件坚决拒绝删除。
+func (m *Manager) cleanupProjectionDirSafe(projectionDir string, allowedTempCloneAliases map[string]struct{}) error {
 	if strings.TrimSpace(projectionDir) == "" {
 		return nil
 	}
@@ -1756,6 +1845,12 @@ func (m *Manager) cleanupProjectionDirSafe(projectionDir string) error {
 	entries, err := os.ReadDir(projectionDir)
 	if err != nil {
 		return fmt.Errorf("read projection dir %q: %w", projectionDir, err)
+	}
+
+	projectsRootKey := NormalizePathKey(m.paths.ProjectsDir)
+	allowedLower := make(map[string]struct{}, len(allowedTempCloneAliases))
+	for alias := range allowedTempCloneAliases {
+		allowedLower[strings.ToLower(alias)] = struct{}{}
 	}
 
 	for _, entry := range entries {
@@ -1789,6 +1884,46 @@ func (m *Manager) cleanupProjectionDirSafe(projectionDir string) error {
 		// 预留的 .agents 目录仅当其内部仅含受管软链/空子目录时安全清理，严禁追随。
 		if lower == ".agents" && entry.IsDir() {
 			if err := removeReservedAgentsDirSafe(fullPath); err != nil {
+				return err
+			}
+			continue
+		}
+
+		// 崩溃残留的 .clone-tmp-* 与 .promote-bak-* 目录：在途操作绝不误删，非在途则安全清理。
+		if strings.HasPrefix(lower, tempCloneStagingPrefix) || strings.HasPrefix(lower, promoteBackupPrefix) {
+			if m.isInFlightTempDir(fullPath) {
+				return contracts.NewCodedError(
+					contracts.ErrPreconditionFailed,
+					contracts.ReasonProjectTempCloneBusy,
+					fmt.Sprintf("refusal to remove in-flight temp directory %q", name),
+					nil,
+				)
+			}
+			fullKey := NormalizePathKey(fullPath)
+			if projectsRootKey == "" || !isPathEqualOrInside(fullKey, projectsRootKey) || fullKey == projectsRootKey {
+				return fmt.Errorf("%w: temp directory %q escapes projectsRoot", contracts.ErrPreconditionFailed, fullPath)
+			}
+			if entry.IsDir() {
+				if err := removeTempCloneDirPlatform(fullPath); err != nil {
+					return err
+				}
+			} else if err := os.Remove(fullPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("remove managed temp entry %q: %w", fullPath, err)
+			}
+			continue
+		}
+
+		// 仅允许清理 DB 真源白名单中明确登记的 temp_clone 实体目录。
+		_, inAllow := allowedTempCloneAliases[name]
+		if !inAllow && runtime.GOOS == "windows" {
+			_, inAllow = allowedLower[lower]
+		}
+		if inAllow && entry.IsDir() {
+			fullKey := NormalizePathKey(fullPath)
+			if projectsRootKey == "" || !isPathEqualOrInside(fullKey, projectsRootKey) || fullKey == projectsRootKey {
+				return fmt.Errorf("%w: temp_clone directory %q escapes projectsRoot", contracts.ErrPreconditionFailed, fullPath)
+			}
+			if err := removeTempCloneDirPlatform(fullPath); err != nil {
 				return err
 			}
 			continue

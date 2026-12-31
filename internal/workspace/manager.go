@@ -23,6 +23,7 @@ import (
 )
 
 var _ contracts.WorkspaceManager = (*Manager)(nil)
+var _ contracts.TempCloneWorkspaceOps = (*Manager)(nil)
 
 // ==============================
 // 导出配置选项与工作区管理器
@@ -55,18 +56,20 @@ func WithProjectManager(pm contracts.ProjectManager) Option {
 // Manager 实现 [contracts.WorkspaceManager] 契约，负责路径边界校验、
 // @mention 路径补全、Git 与 Worktree 管理、文件读取、目录监听及 SKILL.md 技能扫描。
 type Manager struct {
-	watches       watchState               // 活跃目录监听与通知发布状态
-	diffCallbacks diffCallbackCoordinator  // 异步文件级 Diff 变更回调合并与构帧协调器（BUG 0127）
-	gitCache      gitCache                 // Git 状态与 Worktree 单飞合并及后台异步预热缓存
-	ignoreCache   ignoreMatcherCache       // 目录 .gitignore 编译结果轻量指纹缓存
-	gitWrites     sync.Mutex               // 串行执行 Git 写操作及其状态读取
-	fileWrites    keyedWriteLocks          // 按规范化物理目标路径串行化文件原子写回的进程内互斥锁表
-	daemonDir     string                   // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
-	homeDir       string                   // 可选用户主目录覆盖项（为空时回退至 os.UserHomeDir）
+	watches         watchState               // 活跃目录监听与通知发布状态
+	diffCallbacks   diffCallbackCoordinator  // 异步文件级 Diff 变更回调合并与构帧协调器（BUG 0127）
+	gitCache        gitCache                 // Git 状态与 Worktree 单飞合并及后台异步预热缓存
+	ignoreCache     ignoreMatcherCache       // 目录 .gitignore 编译结果轻量指纹缓存
+	gitWrites       sync.Mutex               // 串行执行 Git 写操作及其状态读取
+	fileWrites      keyedWriteLocks          // 按规范化物理目标路径串行化文件原子写回的进程内互斥锁表
+	daemonDir       string                   // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
+	homeDir         string                   // 可选用户主目录覆盖项（为空时回退至 os.UserHomeDir）
 	pmMu            sync.RWMutex             // 保护虚拟项目管理器的并发读取与动态替换
 	projects        contracts.ProjectManager // 可选虚拟项目管理器（用于独立真根 os.OpenRoot 鉴权）
 	localMutationMu sync.RWMutex             // 保护本地写操作统一变更钩子的并发读取与替换
 	onLocalMutation func(repoRoot string)    // 本地 Git/文件写操作或检查点还原成功后的统一通知钩子（design/0098）
+	cloneSemMu      sync.Mutex               // 保护远端临时克隆并发信号量的惰性初始化
+	cloneSem        chan struct{}            // 限制远端临时克隆并发数的信号量（默认容量 2，design/0105）
 }
 
 // SetLocalMutationHook 注册本地 Git 写操作（暂存/丢弃/提交）、文件保存或检查点还原成功后的统一回调，
@@ -141,7 +144,9 @@ func (m *Manager) projectManager() contracts.ProjectManager {
 //
 // 未通过 [WithDaemonDir] 显式指定目录时，默认解析当前用户主目录下的 ~/.verdor/daemon。
 func NewManager(opts ...Option) *Manager {
-	m := &Manager{}
+	m := &Manager{
+		cloneSem: make(chan struct{}, defaultTempCloneConcurrency),
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(m)
@@ -902,10 +907,10 @@ func scanSkillsDir(ctx context.Context, baseDir, scope string) ([]*corev1.SkillI
 	}
 
 	var (
-		skills         []*corev1.SkillInfo
-		fileStamps     []cachedSkillFileStamp
-		dirStamps      []cachedSkillDirStamp
-		cacheableDirs  = true
+		skills        []*corev1.SkillInfo
+		fileStamps    []cachedSkillFileStamp
+		dirStamps     []cachedSkillDirStamp
+		cacheableDirs = true
 	)
 	walkErr := filepath.WalkDir(cleanedBase, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {

@@ -10,6 +10,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -100,6 +101,7 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 	// 先准备所有新目录，在恢复成功之前不触碰任何现有分支或投影。
 	projects := map[string]map[string]string{}
 	recovered := map[string]string{}
+	var parentSnap *corev1.SessionArchiveSnapshot
 	for _, r := range batch {
 		if err := p.closeArchiveActor(ctx, r.SessionID); err != nil {
 			return nil, err
@@ -107,6 +109,9 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 		snap, err := store.GetSessionArchiveSnapshot(ctx, r.SessionID)
 		if err != nil {
 			return nil, mapDomainError(err)
+		}
+		if r.SessionID == id {
+			parentSnap = snap
 		}
 		if r.ProjectID != "" && projects[r.ProjectID] == nil {
 			projects[r.ProjectID] = make(map[string]string)
@@ -205,6 +210,7 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 			}
 		}
 	}
+	restoredProjects := make([]string, 0, len(projects))
 	for projectID, targets := range projects {
 		pm, ok := p.projectManager().(contracts.ProjectProjectionManager)
 		if !ok {
@@ -213,9 +219,32 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 		if err := pm.RestoreProjectProjection(ctx, projectID, targets); err != nil {
 			return nil, mapDomainError(err)
 		}
+		restoredProjects = append(restoredProjects, projectID)
 	}
-	if len(recovered) > 0 {
+
+	// 当调用方勾选 reclone_temp_clones 且归档快照中存在已清理的 temp_clone 挂载时，
+	// 按快照元数据重建实体临时克隆（先尝试精确 HeadCommitSha，不可达时降级 CloneRef / ActiveBranch / 默认分支，design/0105 §2.6）。
+	reclonedCount := 0
+	if req.GetRecloneTempClones() && rec.ProjectID != "" && parentSnap != nil {
+		var recloneErr error
+		reclonedCount, recloneErr = p.recloneArchivedTempClones(ctx, rec.ProjectID, parentSnap.GetTempCloneMounts())
+		if recloneErr != nil {
+			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if projMgr, ok := p.projectManager().(contracts.ProjectProjectionManager); ok {
+				for _, pid := range restoredProjects {
+					_ = projMgr.ArchiveProjectProjection(rollbackCtx, pid)
+				}
+			}
+			return nil, recloneErr
+		}
+	}
+
+	if len(recovered) > 0 || reclonedCount > 0 {
 		label := "已恢复归档工作区"
+		if len(recovered) == 0 && reclonedCount > 0 {
+			label = "已重新克隆归档时清理的临时远端仓库"
+		}
 		if len(resp.ConflictFiles) > 0 {
 			label += "，请处理合并冲突：" + strings.Join(resp.ConflictFiles, ", ")
 		}
@@ -234,12 +263,138 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 		p.archiveNotice(r, "unarchived")
 		p.ScheduleEditDiffReconcileSession(r.SessionID, 0)
 	}
+	p.SyncWorktreeDiscovery(context.Background())
 	current, err := p.store.GetSession(ctx, id)
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
 	resp.Session = p.buildSessionSummary(ctx, current, nil)
 	return resp, nil
+}
+
+// recloneArchivedTempClones 在解档会话时按归档快照元数据重克已清理的 temp_clone 挂载；
+// 优先尝试精确 HeadCommitSha，远端不可达时依次降级 CloneRef、ActiveBranch 与远端默认分支，中途失败则逆序回滚本轮新建项。
+func (p *DaemonCorePool) recloneArchivedTempClones(
+	ctx context.Context,
+	projectID string,
+	snaps []*corev1.ArchiveTempCloneSnapshot,
+) (int, error) {
+	var targets []*corev1.ArchiveTempCloneSnapshot
+	for _, tc := range snaps {
+		if tc == nil || !tc.GetDirectoryCleaned() || strings.TrimSpace(tc.GetRemoteUrl()) == "" {
+			continue
+		}
+		targets = append(targets, tc)
+	}
+	if len(targets) == 0 {
+		return 0, nil
+	}
+	tcm, ok := p.projectManager().(contracts.TempCloneAndWorktreeManager)
+	if !ok {
+		return 0, status.Error(codes.Unimplemented, "temp clone reclone unavailable")
+	}
+
+	var createdMountIDs []string
+	rollbackCreated := func() {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		for i := len(createdMountIDs) - 1; i >= 0; i-- {
+			_, _ = tcm.DetachProjectMountWithOptions(cleanCtx, projectID, createdMountIDs[i], true, true)
+		}
+	}
+
+	for _, tc := range targets {
+		fullClone := tc.GetCloneDepth() == 0
+		depth := tc.GetCloneDepth()
+
+		candidateRefs := buildTempCloneRecloneCandidateRefs(tc)
+		var (
+			attachedRes *contracts.AttachTempCloneMountResult
+			lastErr     error
+		)
+		for idx, ref := range candidateRefs {
+			if ctx != nil && ctx.Err() != nil {
+				rollbackCreated()
+				return 0, rpcerr.ToStatus(ctx, ctx.Err())
+			}
+			res, err := tcm.AttachTempCloneMount(ctx, contracts.AttachTempCloneMountInput{
+				ProjectID: projectID,
+				Spec: contracts.TempCloneSpec{
+					RemoteURL:  strings.TrimSpace(tc.GetRemoteUrl()),
+					CloneRef:   ref,
+					Depth:      depth,
+					FullClone:  fullClone,
+					MountAlias: strings.TrimSpace(tc.GetMountAlias()),
+				},
+				OnProgress: func(ev contracts.TempCloneProgressEvent) {
+					if p.noticeBus != nil {
+						p.noticeBus.PublishTempCloneProgress(tempCloneProgressEventToProto(ev))
+					}
+				},
+			})
+			if err == nil && res != nil {
+				attachedRes = res
+				if idx > 0 {
+					slog.Info("unarchive temp_clone reclone succeeded with fallback ref",
+						"project_id", projectID,
+						"mount_alias", tc.GetMountAlias(),
+						"requested_sha", tc.GetHeadCommitSha(),
+						"applied_ref", ref,
+					)
+				}
+				break
+			}
+			lastErr = err
+		}
+		if attachedRes == nil {
+			rollbackCreated()
+			return 0, rpcerr.ToStatus(ctx, lastErr)
+		}
+		if attachedRes.Mount != nil {
+			createdMountIDs = append(createdMountIDs, attachedRes.Mount.MountID)
+			layoutMode := ""
+			if attachedRes.Project != nil && attachedRes.Project.Project != nil {
+				layoutMode = attachedRes.Project.Project.LayoutMode
+			}
+			if p.noticeBus != nil {
+				p.noticeBus.PublishProjectTopologyChangedWithMeta(
+					projectID,
+					contracts.MountRevisionActionAttachTempClone,
+					attachedRes.Mount.MountID,
+					attachedRes.Mount.MountAlias,
+					attachedRes.Mount.ActiveTargetPath,
+					attachedRes.Mount.ActiveWorktreeBranch,
+					layoutMode,
+					false,
+					contracts.MountKindTempClone,
+					attachedRes.Mount.RemoteURL,
+				)
+			}
+		}
+	}
+	return len(createdMountIDs), nil
+}
+
+func buildTempCloneRecloneCandidateRefs(tc *corev1.ArchiveTempCloneSnapshot) []string {
+	var refs []string
+	seen := make(map[string]struct{}, 4)
+	add := func(v string) {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		refs = append(refs, trimmed)
+	}
+	add(tc.GetHeadCommitSha())
+	add(tc.GetCloneRef())
+	add(tc.GetActiveBranch())
+	// 末尾保底空串，表示退回远端默认分支。
+	refs = append(refs, "")
+	return refs
 }
 
 // ==============================

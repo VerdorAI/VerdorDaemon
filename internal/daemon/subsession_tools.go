@@ -661,6 +661,19 @@ func (p *DaemonCorePool) DetachProjectMountWithCascade(
 	excludeSessionID string,
 	force bool,
 ) (*contracts.ProjectDetails, *contracts.ProjectMountRecord, []string, error) {
+	return p.DetachProjectMountWithCascadeOptions(ctx, projectID, mountID, excludeSessionID, force, false)
+}
+
+// DetachProjectMountWithCascadeOptions 在 [DaemonCorePool.DetachProjectMountWithCascade] 基础上
+// 额外透传独立的临时克隆脏数据确认位（confirmDiscardTempClone），严禁将 force 与丢码确认混用（design/0105 §2.1）。
+func (p *DaemonCorePool) DetachProjectMountWithCascadeOptions(
+	ctx context.Context,
+	projectID string,
+	mountID string,
+	excludeSessionID string,
+	force bool,
+	confirmDiscardTempClone bool,
+) (*contracts.ProjectDetails, *contracts.ProjectMountRecord, []string, error) {
 	pm := p.projectManager()
 	if pm == nil {
 		return nil, nil, nil, status.Error(codes.Unimplemented, "project service unavailable")
@@ -703,8 +716,9 @@ func (p *DaemonCorePool) DetachProjectMountWithCascade(
 	// 未命中白名单时退化传 OriginRootPath，确保旧单仓父卸载 100% 触发级联撤权。
 	// 若父项目同时挂载了该仓库的多个工作树/主目录（sameRepoActiveCount > 1），卸载单个 mountID 后父项目仍持有该仓库授权，
 	// 仅精确摘除目标 mountID，避免误删同仓其他挂载及子会话授权。
+	// temp_clone 挂载严格归属顶层会话私有，绝不向子会话继承，因此不走子会话级联撤权路径。
 	cascadeRepoKey := ""
-	if targetMount != nil && sameRepoActiveCount <= 1 {
+	if targetMount != nil && !targetMount.IsTempClone() && sameRepoActiveCount <= 1 {
 		cascadeRepoKey = strings.TrimSpace(targetMount.RepoID)
 		if cascadeRepoKey == "" && strings.TrimSpace(targetMount.OriginRootPath) != "" {
 			if resolvedID := p.resolveRepoIDByOriginPath(ctx, pm, targetMount.OriginRootPath); resolvedID != "" {
@@ -807,14 +821,22 @@ func (p *DaemonCorePool) DetachProjectMountWithCascade(
 		return nil, targetMount, detachedChildren, nil
 	}
 
-	// 普通单项目卸载（无子会话或未注入 ScopeArbiter）。
+	// 普通单项目卸载（无子会话、未注入 ScopeArbiter 或卸载顶层私有 temp_clone）。
 	if !force && excludeSessionID != "" {
 		if active, otherTurnID := p.hasOtherActiveWriteOnProject(projectID, excludeSessionID); active {
 			return nil, targetMount, nil, status.Errorf(codes.FailedPrecondition, "another active turn (%s) is writing to project %q", otherTurnID, projectID)
 		}
 	}
 	effectiveForce := force || excludeSessionID != ""
-	details, err := pm.DetachProjectMount(ctx, projectID, mountID, effectiveForce)
+	var (
+		details *contracts.ProjectDetails
+		err     error
+	)
+	if tcm, ok := pm.(contracts.TempCloneAndWorktreeManager); ok {
+		details, err = tcm.DetachProjectMountWithOptions(ctx, projectID, mountID, effectiveForce, confirmDiscardTempClone)
+	} else {
+		details, err = pm.DetachProjectMount(ctx, projectID, mountID, effectiveForce)
+	}
 	if err != nil {
 		return nil, targetMount, nil, mapDomainError(err)
 	}
@@ -823,11 +845,15 @@ func (p *DaemonCorePool) DetachProjectMountWithCascade(
 		layoutMode = details.Project.LayoutMode
 	}
 	mountAlias := ""
+	mountKind := ""
+	remoteURL := ""
 	if targetMount != nil {
 		mountAlias = targetMount.MountAlias
+		mountKind = targetMount.NormalizedMountKind()
+		remoteURL = targetMount.RemoteURL
 	}
 	if p.noticeBus != nil {
-		p.noticeBus.PublishProjectTopologyChanged(
+		p.noticeBus.PublishProjectTopologyChangedWithMeta(
 			projectID,
 			contracts.MountRevisionActionDetach,
 			mountID,
@@ -835,6 +861,9 @@ func (p *DaemonCorePool) DetachProjectMountWithCascade(
 			"",
 			"",
 			layoutMode,
+			false,
+			mountKind,
+			remoteURL,
 		)
 	}
 	p.NotifyProjectTopologyChanged(

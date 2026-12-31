@@ -83,6 +83,8 @@ const (
 	defaultACPPoolMaxCumulativeSessions = 24                     // 单共享连接累计创建/预热会话上限，触及后平稳轮转防外部进程慢泄漏
 	defaultACPPoolMaxConnAge            = 30 * time.Minute       // 单共享连接接纳新会话的最大生命周期，超期后滚动切至新进程
 	defaultACPPoolSoftMaxFDs            = 2048                   // 单共享连接软 FD 水位，触及后标记退场并阻止新会话继续合乘
+	isolatedTempCloneScopePrefix        = "isolated_temp_clone:" // 含 temp_clone 挂载的虚拟项目独立隔离快收桶作用域前缀（design/0105）
+	defaultIsolatedTempCloneIdleTTL     = 15 * time.Second       // 独立 temp_clone 隔离桶空闲快速回收阈值（design/0105）
 )
 
 type binaryProbeKey struct {
@@ -100,20 +102,20 @@ func (k ACPBucketKey) binaryProbeKey() binaryProbeKey {
 }
 
 type acpBucketKeyInput struct {
-	Kind              corev1.HarnessKind
-	ProviderID        string
-	AccountID         string
-	BinaryPath        string
-	IsolationMode     string
-	ProfileDir        string
-	AutoApprove       bool
-	Sandbox           bool
-	Agent             string
+	Kind               corev1.HarnessKind
+	ProviderID         string
+	AccountID          string
+	BinaryPath         string
+	IsolationMode      string
+	ProfileDir         string
+	AutoApprove        bool
+	Sandbox            bool
+	Agent              string
 	EnableElicitation  bool
 	EnableTerminalHost bool
 	WorkspaceScope     string
-	Args              []string
-	Env               []string
+	Args               []string
+	Env                []string
 }
 
 // resolveWorkspaceBucketScope 为存在进程级全局 Workspace 状态的 ACP 代理（如 agy acp）生成稳定的项目/工作区隔离桶标识：
@@ -138,6 +140,38 @@ func resolveWorkspaceBucketScope(projectID, workspaceRoot, effectiveCWD string) 
 		cleaned = filepath.Clean(resolved)
 	}
 	return "ws:" + cleaned
+}
+
+func isIsolatedTempCloneScope(workspaceScope string) bool {
+	return strings.HasPrefix(strings.TrimSpace(workspaceScope), isolatedTempCloneScopePrefix)
+}
+
+// resolveAntigravityWorkspaceScope 解析 Antigravity ACP 复用池的工作区隔离作用域（design/0105）：
+//   - 当 hasTempCloneMount 为 true 时，强制路由至独立快收桶：
+//     虚拟项目会话返回 "isolated_temp_clone:<projectID>"，非项目会话回退
+//     "isolated_temp_clone:" + resolveWorkspaceBucketScope("", workspaceRoot, effectiveCWD)；
+//   - 当 hasTempCloneMount 为 false 时，完全保持 [resolveWorkspaceBucketScope] 既有行为。
+func resolveAntigravityWorkspaceScope(projectID, workspaceRoot, effectiveCWD string, hasTempCloneMount bool) string {
+	if !hasTempCloneMount {
+		return resolveWorkspaceBucketScope(projectID, workspaceRoot, effectiveCWD)
+	}
+	if pid := strings.TrimSpace(projectID); pid != "" {
+		return isolatedTempCloneScopePrefix + pid
+	}
+	return isolatedTempCloneScopePrefix + resolveWorkspaceBucketScope("", workspaceRoot, effectiveCWD)
+}
+
+// effectiveBucketIdleTTL 计算指定桶键本次空闲淘汰的有效 TTL：
+// 对带 [isolatedTempCloneScopePrefix] 前缀的隔离桶，当调用方传入的 idleTTL 超过
+// [defaultIsolatedTempCloneIdleTTL]（15 秒）时按 15 秒执行快速回收，防止隔离进程长期滞留内存（design/0105）。
+func effectiveBucketIdleTTL(key ACPBucketKey, idleTTL time.Duration) time.Duration {
+	if idleTTL <= 0 {
+		return 0
+	}
+	if isIsolatedTempCloneScope(key.WorkspaceScope) && idleTTL > defaultIsolatedTempCloneIdleTTL {
+		return defaultIsolatedTempCloneIdleTTL
+	}
+	return idleTTL
 }
 
 func buildACPBucketKey(in acpBucketKeyInput) ACPBucketKey {
@@ -361,6 +395,7 @@ type acpMuxPool struct {
 	inflightWG            sync.WaitGroup
 	buckets               map[ACPBucketKey]*acpMuxBucket
 	drainingConns         map[*acpMuxConnection]struct{}
+	closingConns          map[*acpMuxConnection]struct{}
 	httpMCPProbeCache     map[binaryProbeKey]bool
 	maxCumulativeSessions int
 	maxConnAge            time.Duration
@@ -374,6 +409,7 @@ func newACPMuxPool() *acpMuxPool {
 		poolCancel:            poolCancel,
 		buckets:               make(map[ACPBucketKey]*acpMuxBucket),
 		drainingConns:         make(map[*acpMuxConnection]struct{}),
+		closingConns:          make(map[*acpMuxConnection]struct{}),
 		httpMCPProbeCache:     make(map[binaryProbeKey]bool),
 		maxCumulativeSessions: defaultACPPoolMaxCumulativeSessions,
 		maxConnAge:            defaultACPPoolMaxConnAge,
@@ -529,7 +565,7 @@ func (p *acpMuxPool) AcquireSession(ctx context.Context, req acpPoolAcquireReque
 		conn, retired := p.reserveLowestLoadConnLocked(bucket, maxSessions, requireVerified)
 		if conn != nil {
 			p.mu.Unlock()
-			closeRetiredConnsAsync(retired)
+			p.closeRetiredConnsAsync(retired)
 			sess, retry, fallback, err := p.openOnExistingConn(ctx, conn, req, hasBridge, probeKey)
 			if err != nil {
 				return nil, err
@@ -544,7 +580,7 @@ func (p *acpMuxPool) AcquireSession(ctx context.Context, req acpPoolAcquireReque
 		}
 		if len(retired) > 0 {
 			p.mu.Unlock()
-			closeRetiredConnsAsync(retired)
+			p.closeRetiredConnsAsync(retired)
 			continue
 		}
 
@@ -989,7 +1025,7 @@ func (p *acpMuxPool) WarmupViaPool(
 		conn, retired := p.reserveLowestLoadConnLocked(bucket, maxSessions, false)
 		if conn != nil {
 			p.mu.Unlock()
-			closeRetiredConnsAsync(retired)
+			p.closeRetiredConnsAsync(retired)
 			if p.exceededSoftFDLimit(conn) {
 				conn.releaseReservedSlot()
 				p.evictFailedProbeConn(conn)
@@ -1007,7 +1043,7 @@ func (p *acpMuxPool) WarmupViaPool(
 		}
 		if len(retired) > 0 {
 			p.mu.Unlock()
-			closeRetiredConnsAsync(retired)
+			p.closeRetiredConnsAsync(retired)
 			continue
 		}
 
@@ -1155,8 +1191,9 @@ func (p *acpMuxPool) LiveProcessCount() int {
 }
 
 // EvictIdle 回收所有空置超过 idleTTL 的共享连接（含所有已空置的 draining 旧桶连接）；
-// 当 forceCount > 0 时，按 draining 优先、最久空置优先额外回收至多 forceCount 个已无活跃逻辑会话的空桶连接。
-// 严禁回收存在活跃逻辑会话或预占槽位的连接。
+// 对带 [isolatedTempCloneScopePrefix] 前缀的独立 temp_clone 隔离桶，当 idleTTL > [defaultIsolatedTempCloneIdleTTL]
+// 时按 15 秒执行快速回收（design/0105）；当 forceCount > 0 时，按 draining 优先、隔离桶优先、最久空置优先
+// 额外回收至多 forceCount 个已无活跃逻辑会话的空桶连接。严禁回收存在活跃逻辑会话或预占槽位的连接。
 func (p *acpMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, forceCount int) int {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1166,9 +1203,10 @@ func (p *acpMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, force
 	}
 
 	type idleCandidate struct {
-		conn       *acpMuxConnection
-		emptySince time.Time
-		draining   bool
+		conn              *acpMuxConnection
+		emptySince        time.Time
+		draining          bool
+		isolatedTempClone bool
 	}
 
 	now := time.Now()
@@ -1191,11 +1229,18 @@ func (p *acpMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, force
 		if idleTTL > 0 {
 			ttlTargets = append(ttlTargets, conn)
 		} else {
-			remaining = append(remaining, idleCandidate{conn: conn, emptySince: emptySince, draining: true})
+			remaining = append(remaining, idleCandidate{
+				conn:              conn,
+				emptySince:        emptySince,
+				draining:          true,
+				isolatedTempClone: isIsolatedTempCloneScope(conn.key.WorkspaceScope),
+			})
 		}
 	}
 
-	for _, bucket := range p.buckets {
+	for key, bucket := range p.buckets {
+		bucketIdleTTL := effectiveBucketIdleTTL(key, idleTTL)
+		isolated := isIsolatedTempCloneScope(key.WorkspaceScope)
 		for _, conn := range bucket.conns {
 			if conn == nil {
 				continue
@@ -1204,10 +1249,15 @@ func (p *acpMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, force
 			if !idleEmpty {
 				continue
 			}
-			if idleTTL > 0 && (draining || (!emptySince.IsZero() && now.Sub(emptySince) >= idleTTL)) {
+			if bucketIdleTTL > 0 && (draining || (!emptySince.IsZero() && now.Sub(emptySince) >= bucketIdleTTL)) {
 				ttlTargets = append(ttlTargets, conn)
 			} else {
-				remaining = append(remaining, idleCandidate{conn: conn, emptySince: emptySince, draining: draining})
+				remaining = append(remaining, idleCandidate{
+					conn:              conn,
+					emptySince:        emptySince,
+					draining:          draining,
+					isolatedTempClone: isolated,
+				})
 			}
 		}
 	}
@@ -1215,6 +1265,7 @@ func (p *acpMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, force
 	for _, conn := range ttlTargets {
 		if conn.tryClaimForEviction() {
 			p.detachConnLocked(conn)
+			p.trackClosingConnLocked(conn)
 			claimed = append(claimed, conn)
 		}
 	}
@@ -1223,6 +1274,9 @@ func (p *acpMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, force
 		sort.Slice(remaining, func(i, j int) bool {
 			if remaining[i].draining != remaining[j].draining {
 				return remaining[i].draining
+			}
+			if remaining[i].isolatedTempClone != remaining[j].isolatedTempClone {
+				return remaining[i].isolatedTempClone
 			}
 			return remaining[i].emptySince.Before(remaining[j].emptySince)
 		})
@@ -1233,6 +1287,7 @@ func (p *acpMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, force
 			}
 			if cand.conn.tryClaimForEviction() {
 				p.detachConnLocked(cand.conn)
+				p.trackClosingConnLocked(cand.conn)
 				claimed = append(claimed, cand.conn)
 				forced++
 			}
@@ -1249,11 +1304,141 @@ func (p *acpMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, force
 		wg.Add(1)
 		go func(c *acpMuxConnection) {
 			defer wg.Done()
+			defer p.untrackClosingConn(c)
 			_ = c.Close(ctx)
 		}(conn)
 	}
 	wg.Wait()
 	return len(claimed)
+}
+
+// ForceCloseWorkspaceScope 精确匹配并强制关闭指定 workspaceScope 对应的全部活跃、排空或关闭中桶连接，
+// 等待其底层 OS 进程组在 ctx 约束下彻底退出；绝不触碰任何其他 WorkspaceScope 的共享桶进程（design/0105）。
+func (p *acpMuxPool) ForceCloseWorkspaceScope(ctx context.Context, workspaceScope string) error {
+	if p == nil {
+		return nil
+	}
+	targetScope := strings.TrimSpace(workspaceScope)
+	if targetScope == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var errs []error
+	for pass := 0; pass < 2; pass++ {
+		var (
+			targets       []*acpMuxConnection
+			waitClosing   []*acpMuxConnection
+			launchingDone []chan struct{}
+		)
+		seen := make(map[*acpMuxConnection]struct{})
+
+		p.mu.Lock()
+		for key, bucket := range p.buckets {
+			if strings.TrimSpace(key.WorkspaceScope) != targetScope {
+				continue
+			}
+			if bucket == nil {
+				delete(p.buckets, key)
+				continue
+			}
+			if bucket.launching != nil {
+				bucket.launching.invalidated = true
+				launchingDone = append(launchingDone, bucket.launching.done)
+			}
+			for _, conn := range bucket.conns {
+				if conn == nil {
+					continue
+				}
+				if _, dup := seen[conn]; !dup {
+					seen[conn] = struct{}{}
+					targets = append(targets, conn)
+				}
+			}
+			bucket.conns = nil
+			if bucket.launching == nil {
+				delete(p.buckets, key)
+			}
+		}
+		for conn := range p.drainingConns {
+			if conn == nil {
+				delete(p.drainingConns, conn)
+				continue
+			}
+			if strings.TrimSpace(conn.key.WorkspaceScope) != targetScope {
+				continue
+			}
+			delete(p.drainingConns, conn)
+			if _, dup := seen[conn]; !dup {
+				seen[conn] = struct{}{}
+				targets = append(targets, conn)
+			}
+		}
+		for _, conn := range targets {
+			conn.markForceClosing()
+			p.detachConnLocked(conn)
+			p.trackClosingConnLocked(conn)
+		}
+		for conn := range p.closingConns {
+			if conn == nil {
+				delete(p.closingConns, conn)
+				continue
+			}
+			if strings.TrimSpace(conn.key.WorkspaceScope) != targetScope {
+				continue
+			}
+			if _, dup := seen[conn]; !dup {
+				seen[conn] = struct{}{}
+				waitClosing = append(waitClosing, conn)
+			}
+		}
+		p.mu.Unlock()
+
+		if len(targets) > 0 {
+			closeErrs := make([]error, len(targets))
+			var wg sync.WaitGroup
+			for i, conn := range targets {
+				wg.Add(1)
+				go func(idx int, c *acpMuxConnection) {
+					defer wg.Done()
+					defer p.untrackClosingConn(c)
+					closeErrs[idx] = waitACPMuxConnClosed(ctx, c)
+				}(i, conn)
+			}
+			wg.Wait()
+			errs = append(errs, closeErrs...)
+		}
+
+		if len(waitClosing) > 0 {
+			waitErrs := make([]error, len(waitClosing))
+			var wg sync.WaitGroup
+			for i, conn := range waitClosing {
+				wg.Add(1)
+				go func(idx int, c *acpMuxConnection) {
+					defer wg.Done()
+					waitErrs[idx] = waitACPMuxConnClosed(ctx, c)
+				}(i, conn)
+			}
+			wg.Wait()
+			errs = append(errs, waitErrs...)
+		}
+
+		if len(launchingDone) == 0 {
+			break
+		}
+		for _, ch := range launchingDone {
+			select {
+			case <-ch:
+			case <-ctx.Done():
+				errs = append(errs, ctx.Err())
+				return errors.Join(errs...)
+			}
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // InvalidateAccount 仅将归属 accountID 的连接桶标记为 draining 并立刻回收已空置连接，绝不波及同引擎其他账号（design/0068）。
@@ -1288,6 +1473,7 @@ func (p *acpMuxPool) InvalidateAccount(accountID string) {
 		}
 		if conn.tryClaimForEviction() {
 			delete(p.drainingConns, conn)
+			p.trackClosingConnLocked(conn)
 			immediateClose = append(immediateClose, conn)
 		}
 	}
@@ -1303,6 +1489,7 @@ func (p *acpMuxPool) InvalidateAccount(accountID string) {
 		wg.Add(1)
 		go func(c *acpMuxConnection) {
 			defer wg.Done()
+			defer p.untrackClosingConn(c)
 			_ = c.Close(closeCtx)
 		}(conn)
 	}
@@ -1338,6 +1525,7 @@ func (p *acpMuxPool) InvalidateAll() {
 		}
 		if conn.tryClaimForEviction() {
 			delete(p.drainingConns, conn)
+			p.trackClosingConnLocked(conn)
 			immediateClose = append(immediateClose, conn)
 		}
 	}
@@ -1354,6 +1542,7 @@ func (p *acpMuxPool) InvalidateAll() {
 		wg.Add(1)
 		go func(c *acpMuxConnection) {
 			defer wg.Done()
+			defer p.untrackClosingConn(c)
 			_ = c.Close(closeCtx)
 		}(conn)
 	}
@@ -1393,8 +1582,17 @@ func (p *acpMuxPool) Close(ctx context.Context) error {
 			}
 		}
 	}
+	for conn := range p.closingConns {
+		if conn != nil {
+			if _, ok := seen[conn]; !ok {
+				seen[conn] = struct{}{}
+				allConns = append(allConns, conn)
+			}
+		}
+	}
 	p.buckets = make(map[ACPBucketKey]*acpMuxBucket)
 	p.drainingConns = make(map[*acpMuxConnection]struct{})
+	p.closingConns = make(map[*acpMuxConnection]struct{})
 	p.mu.Unlock()
 
 	if poolCancel != nil {
@@ -1577,6 +1775,16 @@ func formatACPBucketScopeLabel(key ACPBucketKey) string {
 			if trimmed := strings.TrimSpace(projID); trimmed != "" {
 				parts = append(parts, "project:"+trimmed)
 			}
+		} else if isoID, ok := strings.CutPrefix(scope, isolatedTempCloneScopePrefix); ok {
+			trimmed := strings.TrimSpace(isoID)
+			if wsPath, isWS := strings.CutPrefix(trimmed, "ws:"); isWS {
+				base := filepath.Base(strings.TrimSpace(wsPath))
+				if base != "" && base != "." && base != string(filepath.Separator) {
+					parts = append(parts, isolatedTempCloneScopePrefix+"ws:"+base)
+				}
+			} else if trimmed != "" {
+				parts = append(parts, isolatedTempCloneScopePrefix+trimmed)
+			}
 		}
 	}
 	if iso := strings.TrimSpace(key.IsolationMode); iso != "" {
@@ -1607,6 +1815,61 @@ func (p *acpMuxPool) markConnDraining(conn *acpMuxConnection) {
 	p.evictFailedProbeConn(conn)
 }
 
+func (c *acpMuxConnection) markForceClosing() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.draining = true
+	c.closing = true
+	c.mu.Unlock()
+}
+
+func waitACPMuxConnClosed(ctx context.Context, c *acpMuxConnection) error {
+	if c == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c.watchDone == nil {
+		return c.Close(ctx)
+	}
+	select {
+	case <-c.watchDone:
+		return nil
+	default:
+	}
+	if err := c.Close(ctx); err != nil {
+		return err
+	}
+	select {
+	case <-c.watchDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *acpMuxPool) trackClosingConnLocked(conn *acpMuxConnection) {
+	if conn == nil {
+		return
+	}
+	if p.closingConns == nil {
+		p.closingConns = make(map[*acpMuxConnection]struct{})
+	}
+	p.closingConns[conn] = struct{}{}
+}
+
+func (p *acpMuxPool) untrackClosingConn(conn *acpMuxConnection) {
+	if p == nil || conn == nil {
+		return
+	}
+	p.mu.Lock()
+	delete(p.closingConns, conn)
+	p.mu.Unlock()
+}
+
 func (p *acpMuxPool) evictFailedProbeConn(conn *acpMuxConnection) {
 	if conn == nil {
 		return
@@ -1616,6 +1879,7 @@ func (p *acpMuxPool) evictFailedProbeConn(conn *acpMuxConnection) {
 	conn.markDraining()
 	p.detachConnLocked(conn)
 	if conn.tryClaimForEviction() {
+		p.trackClosingConnLocked(conn)
 		shouldClose = true
 	} else {
 		p.drainingConns[conn] = struct{}{}
@@ -1623,6 +1887,7 @@ func (p *acpMuxPool) evictFailedProbeConn(conn *acpMuxConnection) {
 	p.mu.Unlock()
 
 	if shouldClose {
+		defer p.untrackClosingConn(conn)
 		closeCtx, cancel := context.WithTimeout(context.Background(), defaultDrainedConnCloseTimeout)
 		defer cancel()
 		_ = conn.Close(closeCtx)
@@ -1638,12 +1903,14 @@ func (p *acpMuxPool) reapDrainedConn(conn *acpMuxConnection) {
 	if _, tracked := p.drainingConns[conn]; tracked {
 		if conn.tryClaimForEviction() {
 			delete(p.drainingConns, conn)
+			p.trackClosingConnLocked(conn)
 			shouldClose = true
 		}
 	}
 	p.mu.Unlock()
 
 	if shouldClose {
+		defer p.untrackClosingConn(conn)
 		closeCtx, cancel := context.WithTimeout(context.Background(), defaultDrainedConnCloseTimeout)
 		defer cancel()
 		_ = conn.Close(closeCtx)
@@ -1788,6 +2055,7 @@ func (p *acpMuxPool) InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs 
 		p.detachConnLocked(item.conn)
 		evicted := false
 		if item.conn.tryClaimForEviction() {
+			p.trackClosingConnLocked(item.conn)
 			toClose = append(toClose, item.conn)
 			evicted = true
 		} else if item.conn.isClosingOrClosed() {
@@ -1815,6 +2083,7 @@ func (p *acpMuxPool) InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs 
 			wg.Add(1)
 			go func(c *acpMuxConnection) {
 				defer wg.Done()
+				defer p.untrackClosingConn(c)
 				_ = c.Close(ctx)
 			}(conn)
 		}
@@ -1853,19 +2122,21 @@ func (p *acpMuxPool) ForceClosePooledProcess(ctx context.Context, processKey str
 		}
 	}
 	if target != nil {
-		target.markDraining()
+		target.markForceClosing()
 		p.detachConnLocked(target)
+		p.trackClosingConnLocked(target)
 	}
 	p.mu.Unlock()
 
 	if target == nil {
 		return false
 	}
+	defer p.untrackClosingConn(target)
 	_ = target.Close(ctx)
 	return true
 }
 
-func closeRetiredConnsAsync(conns []*acpMuxConnection) {
+func (p *acpMuxPool) closeRetiredConnsAsync(conns []*acpMuxConnection) {
 	if len(conns) == 0 {
 		return
 	}
@@ -1880,6 +2151,7 @@ func closeRetiredConnsAsync(conns []*acpMuxConnection) {
 			wg.Add(1)
 			go func(c *acpMuxConnection) {
 				defer wg.Done()
+				defer p.untrackClosingConn(c)
 				_ = c.Close(closeCtx)
 			}(conn)
 		}
@@ -1906,6 +2178,7 @@ func (p *acpMuxPool) reserveLowestLoadConnLocked(
 			conn.markDraining()
 			if conn.tryClaimForEviction() {
 				delete(p.drainingConns, conn)
+				p.trackClosingConnLocked(conn)
 				retired = append(retired, conn)
 			} else {
 				p.drainingConns[conn] = struct{}{}

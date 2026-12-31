@@ -30,11 +30,16 @@ service ProjectService {
   rpc DeleteProject(DeleteProjectRequest) returns (DeleteProjectResponse);
   rpc UnarchiveProject(UnarchiveProjectRequest) returns (UnarchiveProjectResponse);
 
-  // 动态挂载、热切 Worktree 与双向路径转义
+  // 动态挂载、热切 Worktree、临时克隆与双向路径转义
   rpc AttachProjectMount(AttachProjectMountRequest) returns (AttachProjectMountResponse);
   rpc DetachProjectMount(DetachProjectMountRequest) returns (DetachProjectMountResponse);
   rpc SwitchMountWorktree(SwitchMountWorktreeRequest) returns (SwitchMountWorktreeResponse);
   rpc TranslateProjectPaths(TranslateProjectPathsRequest) returns (TranslateProjectPathsResponse);
+  rpc AttachTempCloneMount(AttachTempCloneMountRequest) returns (AttachTempCloneMountResponse);
+  rpc InspectTempCloneMount(InspectTempCloneMountRequest) returns (InspectTempCloneMountResponse);
+  rpc PromoteTempCloneMount(PromoteTempCloneMountRequest) returns (PromoteTempCloneMountResponse);
+  rpc UpdateProjectMountOptions(UpdateProjectMountOptionsRequest) returns (UpdateProjectMountOptionsResponse);
+  rpc DiscoverProjectWorktrees(DiscoverProjectWorktreesRequest) returns (DiscoverProjectWorktreesResponse);
 }
 
 // WorkspacePreset 是已登记项目的有序选择，不关联投影或工作树。
@@ -136,6 +141,27 @@ message InspectRegisteredRepoResponse {
   repeated string project_skills = 4;
 }
 
+// 远端 Git URL 免软链实体临时克隆规格（design/0105）。
+message TempCloneSpec {
+  string remote_url = 1;  // 必选：https:// | http://（非加密提示）| ssh:// | git@host:owner/repo（禁止 file:// 与凭据段）
+  string clone_ref = 2;   // 可选：目标分支 / Tag / 40 位 Commit SHA
+  uint32 depth = 3;       // 0 表示服务端默认浅克隆(1)；full_clone=true 时忽略此值
+  bool full_clone = 4;    // true 时执行完整克隆
+  string mount_alias = 5; // 可选挂载目录名（<= 32 字符；在 ProjectMountSpec 中以外层 mount_alias 优先）
+}
+
+// 统一结构化初始挂载意图：支持主目录、已有 Worktree、新建 Worktree 与远端临时克隆（design/0105）。
+message ProjectMountSpec {
+  string repo_id = 1;
+  string mount_alias = 2;
+  string worktree_path = 3;
+  string worktree_branch = 4;
+  string create_branch = 5;
+  string base_ref = 6;
+  bool auto_attach_new_worktrees = 7;
+  TempCloneSpec temp_clone = 8;
+}
+
 message ProjectMount {
   string mount_id = 1;
   string repo_id = 2;
@@ -146,6 +172,12 @@ message ProjectMount {
   string status = 7; // "active" | "missing" | "detached"
   bool is_worktree = 8;
   int32 sort_order = 9;
+  string mount_kind = 10;             // "repo_link" | "temp_clone"
+  string remote_url = 11;             // 脱敏规范远端 URL（仅 temp_clone 非空）
+  string clone_ref = 12;              // 请求克隆的分支 / Tag / Commit
+  uint32 clone_depth = 13;            // 实际克隆深度（0=完整）
+  string parent_mount_id = 14;        // 派生 Worktree 归属的同项目主挂载 ID（可选）
+  bool auto_attach_new_worktrees = 15;
 }
 
 message ProjectSummary {
@@ -239,7 +271,8 @@ message UnregisterRepoResponse {
 
 message CreateProjectRequest {
   string display_name = 1;
-  repeated string initial_repo_ids = 2; // 可空（0 挂载直聊）
+  repeated string initial_repo_ids = 2;         // 可空（0 挂载直聊，向后兼容）
+  repeated ProjectMountSpec initial_mounts = 3; // 新增：支持直挂 Worktree 与临时克隆
 }
 
 message CreateProjectResponse {
@@ -286,8 +319,12 @@ message AttachProjectMountRequest {
   string project_id = 1;
   string repo_id = 2;          // 必命中 registered_repos
   string mount_alias = 3;      // 可选，默认从 display_name 规范化生成并自动消重（<= 32 字符）
-  string worktree_path = 4;    // 可选，直接挂载指定 Worktree
+  string worktree_path = 4;    // 可选，直接挂载指定 Worktree（与 create_branch 互斥）
   string worktree_branch = 5;
+  string create_branch = 6;    // 可选：原子新建分支 Worktree 并直接挂入（与 worktree_path 互斥）
+  string base_ref = 7;
+  bool auto_attach_new_worktrees = 8;
+  string parent_mount_id = 9;  // 可选：显式绑定归属的同项目主挂载
 }
 
 message AttachProjectMountResponse {
@@ -298,7 +335,8 @@ message AttachProjectMountResponse {
 message DetachProjectMountRequest {
   string project_id = 1;
   string mount_id = 2;
-  bool force = 3; // 覆盖活跃 Turn 写锁检查
+  bool force = 3;                      // 覆盖活跃 Turn 写锁检查（绝不豁免 temp_clone 脏改动检查）
+  bool confirm_discard_temp_clone = 4; // 卸载含未保存改动的 temp_clone 时须显式确认
 }
 
 message DetachProjectMountResponse {
@@ -352,4 +390,81 @@ message SuggestRepoDescriptionRequest {
 message SuggestRepoDescriptionResponse {
   string suggested_description = 1;
   uint64 revision = 2;
+}
+
+message AttachTempCloneMountRequest {
+  string project_id = 1;
+  TempCloneSpec spec = 2;
+  string client_operation_id = 3; // 可选：供前端关联 TempCloneProgressNotice 进度流
+}
+
+message AttachTempCloneMountResponse {
+  ProjectSummary project = 1;
+  ProjectMount mount = 2;
+  string head_commit_sha = 3;
+  string active_branch = 4;
+  bool insecure_transport = 5; // true 表示使用了明文 http:// 远端传输
+}
+
+message InspectTempCloneMountRequest {
+  string project_id = 1;
+  string mount_id = 2;
+}
+
+message InspectTempCloneMountResponse {
+  string mount_id = 1;
+  string remote_url = 2;
+  string active_branch = 3;
+  string head_commit_sha = 4;
+  uint32 dirty_file_count = 5;      // git status --porcelain=v1 -uall 计数
+  uint32 unpushed_commit_count = 6; // rev-list --all --not --remotes=origin 计数
+  uint32 stash_count = 7;           // git stash list 计数
+  bool inspect_failed = 8;          // 任一探测异常时 Fail-Closed 为 true
+  bool has_unsaved_changes = 9;     // dirty > 0 || unpushed > 0 || stash > 0 || inspect_failed
+  uint64 disk_usage_bytes = 10;
+}
+
+message PromoteTempCloneMountRequest {
+  string project_id = 1;
+  string mount_id = 2;
+  string target_root_path = 3; // 目标本机持久化路径（需不存在或为空目录）
+  string display_name = 4;     // 可选，默认取目录名或原仓库名
+  string description = 5;
+  repeated string tag_ids = 6;
+  bool force = 7;              // 覆盖活跃 Turn 写锁检查
+}
+
+message PromoteTempCloneMountResponse {
+  RegisteredRepo repo = 1;
+  ProjectSummary project = 2;
+  ProjectMount mount = 3;
+}
+
+message UpdateProjectMountOptionsRequest {
+  string project_id = 1;
+  string mount_id = 2;
+  bool auto_attach_new_worktrees = 3;
+}
+
+message UpdateProjectMountOptionsResponse {
+  ProjectSummary project = 1;
+  ProjectMount mount = 2;
+}
+
+message DiscoveredWorktreeItem {
+  string repo_id = 1;
+  string parent_mount_id = 2;
+  string repo_display_name = 3;
+  string worktree_path = 4;
+  string branch = 5;
+  string head_commit = 6;
+  bool already_mounted = 7;
+}
+
+message DiscoverProjectWorktreesRequest {
+  string project_id = 1;
+}
+
+message DiscoverProjectWorktreesResponse {
+  repeated DiscoveredWorktreeItem candidates = 1;
 }

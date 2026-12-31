@@ -561,6 +561,26 @@ func (d *StrategyDriver) ForceClosePooledProcess(ctx context.Context, processKey
 	return false
 }
 
+// ForceCloseIsolatedTempCloneBucket 实现 [contracts.TempCloneBucketCloser]，
+// 按确定性顺序向内部所有实现该接口的子策略转发独立 temp_clone 隔离桶强关请求并汇总错误（design/0105）。
+func (d *StrategyDriver) ForceCloseIsolatedTempCloneBucket(ctx context.Context, projectID string) error {
+	if d == nil || strings.TrimSpace(projectID) == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var errs []error
+	for _, key := range d.strategyKeys {
+		if closer, ok := d.strategies[key].(contracts.TempCloneBucketCloser); ok {
+			if err := closer.ForceCloseIsolatedTempCloneBucket(ctx, projectID); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // SnapshotLiveHarnessPools 实现 [contracts.HarnessRuntimeSnapshotProvider]，
 // 按确定性顺序汇总内部全部池化子策略当前存活的复用连接快照（design/0101）。
 func (d *StrategyDriver) SnapshotLiveHarnessPools() []contracts.PooledHarnessSnapshot {
@@ -590,6 +610,7 @@ var (
 	_ PoolHealthDriver                         = (*StrategyDriver)(nil)
 	_ QuotaProbeDriver                         = (*StrategyDriver)(nil)
 	_ contracts.HarnessRuntimeSnapshotProvider = (*StrategyDriver)(nil)
+	_ contracts.TempCloneBucketCloser          = (*StrategyDriver)(nil)
 )
 
 func (d *StrategyDriver) canonicalID() string {

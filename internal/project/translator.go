@@ -198,9 +198,10 @@ func (m *Manager) NewVirtualPathResolver(
 		}
 
 		var (
-			targetBase string
-			mountID    string
-			mountAlias string
+			targetBase  string
+			mountID     string
+			mountAlias  string
+			isTempClone bool
 		)
 		if atUnixMs > 0 {
 			var matchedRev *contracts.ProjectMountRevisionRecord
@@ -216,6 +217,7 @@ func (m *Manager) NewVirtualPathResolver(
 			targetBase = StripWindowsExtendedPrefix(matchedRev.TargetPath)
 			mountID = matchedRev.MountID
 			mountAlias = matchedRev.MountAlias
+			isTempClone = isTempCloneRevision(proj, matchedRev)
 		} else {
 			isWin := runtime.GOOS == "windows" || IsWindowsStyleAbsPath(inputPath) || IsWindowsStyleAbsPath(proj.ProjectionDir)
 			var matched *contracts.ProjectMountRecord
@@ -234,6 +236,17 @@ func (m *Manager) NewVirtualPathResolver(
 			targetBase = StripWindowsExtendedPrefix(matched.ActiveTargetPath)
 			mountID = matched.MountID
 			mountAlias = matched.MountAlias
+			isTempClone = matched.IsTempClone()
+		}
+
+		if isTempClone {
+			return contracts.PathTranslationResult{
+				InputPath:      inputPath,
+				TranslatedPath: formatTempCloneDisplayPath(mountAlias, relSegs),
+				MountID:        mountID,
+				MountAlias:     mountAlias,
+				Matched:        true,
+			}, nil
 		}
 
 		translated := joinRealTargetPath(targetBase, relSegs)
@@ -388,9 +401,10 @@ func (m *Manager) translateVirtualToRealWithState(
 	}
 
 	var (
-		targetBase string
-		mountID    string
-		mountAlias string
+		targetBase  string
+		mountID     string
+		mountAlias  string
+		isTempClone bool
 	)
 
 	if atUnixMs > 0 {
@@ -404,6 +418,7 @@ func (m *Manager) translateVirtualToRealWithState(
 		targetBase = StripWindowsExtendedPrefix(rev.TargetPath)
 		mountID = rev.MountID
 		mountAlias = rev.MountAlias
+		isTempClone = isTempCloneRevision(proj, rev)
 	} else {
 		isWin := runtime.GOOS == "windows" || IsWindowsStyleAbsPath(inputPath) || IsWindowsStyleAbsPath(proj.ProjectionDir)
 		var matched *contracts.ProjectMountRecord
@@ -422,6 +437,17 @@ func (m *Manager) translateVirtualToRealWithState(
 		targetBase = StripWindowsExtendedPrefix(matched.ActiveTargetPath)
 		mountID = matched.MountID
 		mountAlias = matched.MountAlias
+		isTempClone = matched.IsTempClone()
+	}
+
+	if isTempClone {
+		return contracts.PathTranslationResult{
+			InputPath:      inputPath,
+			TranslatedPath: formatTempCloneDisplayPath(mountAlias, relSegs),
+			MountID:        mountID,
+			MountAlias:     mountAlias,
+			Matched:        true,
+		}, nil
 	}
 
 	translated := joinRealTargetPath(targetBase, relSegs)
@@ -797,8 +823,32 @@ func isReservedProjectionEntry(name string) bool {
 	if lower == "" || lower == "." || lower == ".." ||
 		lower == ".agents" ||
 		lower == strings.ToLower(projectSnapshotFilename) ||
-		strings.HasPrefix(lower, ".tmp-") {
+		strings.HasPrefix(lower, ".tmp-") ||
+		strings.HasPrefix(lower, tempCloneStagingPrefix) ||
+		strings.HasPrefix(lower, promoteBackupPrefix) {
 		return true
+	}
+	return false
+}
+
+// formatTempCloneDisplayPath 将实体 temp_clone 挂载的虚拟路径格式化为干净的 <mount_alias>(/<rel>)?，
+// 避免向用户界面或工具回显泄露 ~/.verdor/daemon/p/<hash>/ 内部投影路径（design/0105 §1）。
+func formatTempCloneDisplayPath(mountAlias string, relSegs []string) string {
+	if len(relSegs) == 0 {
+		return mountAlias
+	}
+	return mountAlias + "/" + strings.Join(relSegs, "/")
+}
+
+func isTempCloneRevision(proj *contracts.ProjectRecord, rev *contracts.ProjectMountRevisionRecord) bool {
+	if rev == nil {
+		return false
+	}
+	if rev.Action == contracts.MountRevisionActionAttachTempClone {
+		return true
+	}
+	if proj != nil && strings.TrimSpace(proj.ProjectionDir) != "" && strings.TrimSpace(rev.TargetPath) != "" {
+		return isPathEqualOrInside(NormalizePathKey(rev.TargetPath), NormalizePathKey(proj.ProjectionDir))
 	}
 	return false
 }

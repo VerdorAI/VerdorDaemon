@@ -1140,14 +1140,18 @@ func buildWorkspaceMountProjection(canonicalName, argsJSON, outputJSON string) *
 		}
 	}
 	if len(names) == 0 {
-		if dn := readMapStr(out, "display_name", "mount_alias"); dn != "" {
+		if dn := readMapStr(out, "display_name", "mount_alias", "remote_url"); dn != "" {
 			names = append(names, dn)
-		} else if dn := readMapStr(args, "display_name", "mount_alias"); dn != "" {
+		} else if dn := readMapStr(args, "display_name", "mount_alias", "remote_url"); dn != "" {
 			names = append(names, dn)
 		}
 	}
 	if total == 0 && len(names) > 0 {
 		total = uint32(len(names))
+	}
+	branchSummary := readMapStr(args, "create_branch", "createBranch", "clone_ref", "cloneRef")
+	if branchSummary == "" {
+		branchSummary = readMapStr(out, "active_branch", "active_worktree_branch")
 	}
 	return nativetool.SanitizeAndBoundMeta(&corev1.ToolInvocationMeta{
 		Origin:        corev1.ToolOrigin_TOOL_ORIGIN_VERDOR_NATIVE,
@@ -1162,7 +1166,7 @@ func buildWorkspaceMountProjection(canonicalName, argsJSON, outputJSON string) *
 				WorkspaceName:    readMapStr(out, "workspace_name", "workspaceName"),
 				RepoDisplayNames: names,
 				TotalItemCount:   total,
-				BranchSummary:    readMapStr(args, "create_branch", "createBranch"),
+				BranchSummary:    branchSummary,
 			},
 		},
 	})

@@ -67,6 +67,7 @@ const (
 	ReasonArchiveForceConfirmRequired     ErrorReason = "ARCHIVE_FORCE_CONFIRM_REQUIRED"
 	ReasonArchiveAIForceForbidden         ErrorReason = "ARCHIVE_AI_FORCE_FORBIDDEN"
 	ReasonArchiveSnapshotExpired          ErrorReason = "ARCHIVE_SNAPSHOT_EXPIRED"
+	ReasonArchiveTempCloneDirty           ErrorReason = "ARCHIVE_TEMP_CLONE_DIRTY"
 )
 
 // 新增业务域细粒度错误原因码（遵循 <DOMAIN>_<SUBJECT>_<CONDITION> 命名约定）。
@@ -81,8 +82,17 @@ const (
 	ReasonProjectRepoInUse              ErrorReason = "PROJECT_REPO_IN_USE"
 	ReasonProjectNotGitRepo             ErrorReason = "PROJECT_NOT_GIT_REPO"
 	ReasonProjectDisplayNameRequired    ErrorReason = "PROJECT_DISPLAY_NAME_REQUIRED"
-	ReasonProjectRepoNotFound           ErrorReason = "PROJECT_REPO_NOT_FOUND"
-	ReasonProjectRepoAlreadyExists      ErrorReason = "PROJECT_REPO_ALREADY_EXISTS"
+	ReasonProjectRepoNotFound                 ErrorReason = "PROJECT_REPO_NOT_FOUND"
+	ReasonProjectRepoAlreadyExists            ErrorReason = "PROJECT_REPO_ALREADY_EXISTS"
+	ReasonProjectTempCloneInvalidURL          ErrorReason = "PROJECT_TEMP_CLONE_INVALID_URL"
+	ReasonProjectTempCloneFailed              ErrorReason = "PROJECT_TEMP_CLONE_FAILED"
+	ReasonProjectTempCloneDirty               ErrorReason = "PROJECT_TEMP_CLONE_DIRTY"
+	ReasonProjectTempCloneDiskLow             ErrorReason = "PROJECT_TEMP_CLONE_DISK_LOW"
+	ReasonProjectTempCloneBusy                ErrorReason = "PROJECT_TEMP_CLONE_BUSY"
+	ReasonProjectTempCloneSwitchForbidden     ErrorReason = "PROJECT_TEMP_CLONE_SWITCH_FORBIDDEN"
+	ReasonProjectTempCloneSubSessionForbidden ErrorReason = "PROJECT_TEMP_CLONE_SUBSESSION_FORBIDDEN"
+	ReasonProjectPromoteTargetInvalid         ErrorReason = "PROJECT_PROMOTE_TARGET_INVALID"
+	ReasonProjectPromoteFailed                ErrorReason = "PROJECT_PROMOTE_FAILED"
 
 	// Git 域。
 	ReasonGitBranchAlreadyExists ErrorReason = "GIT_BRANCH_ALREADY_EXISTS"
@@ -257,6 +267,7 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonArchiveForceConfirmRequired,
 	ReasonArchiveAIForceForbidden,
 	ReasonArchiveSnapshotExpired,
+	ReasonArchiveTempCloneDirty,
 	ReasonProjectPathContainsVerdorRoot,
 	ReasonProjectPathInsideVerdorRoot,
 	ReasonProjectPathNotFound,
@@ -268,6 +279,15 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonProjectDisplayNameRequired,
 	ReasonProjectRepoNotFound,
 	ReasonProjectRepoAlreadyExists,
+	ReasonProjectTempCloneInvalidURL,
+	ReasonProjectTempCloneFailed,
+	ReasonProjectTempCloneDirty,
+	ReasonProjectTempCloneDiskLow,
+	ReasonProjectTempCloneBusy,
+	ReasonProjectTempCloneSwitchForbidden,
+	ReasonProjectTempCloneSubSessionForbidden,
+	ReasonProjectPromoteTargetInvalid,
+	ReasonProjectPromoteFailed,
 	ReasonGitBranchAlreadyExists,
 	ReasonGitBranchNotFound,
 	ReasonGitBranchInvalidName,

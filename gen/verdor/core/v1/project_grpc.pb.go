@@ -19,28 +19,33 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ProjectService_RegisterRepo_FullMethodName           = "/verdor.core.v1.ProjectService/RegisterRepo"
-	ProjectService_ListRegisteredRepos_FullMethodName    = "/verdor.core.v1.ProjectService/ListRegisteredRepos"
-	ProjectService_UpdateRegisteredRepo_FullMethodName   = "/verdor.core.v1.ProjectService/UpdateRegisteredRepo"
-	ProjectService_InspectRegisteredRepo_FullMethodName  = "/verdor.core.v1.ProjectService/InspectRegisteredRepo"
-	ProjectService_SuggestRepoName_FullMethodName        = "/verdor.core.v1.ProjectService/SuggestRepoName"
-	ProjectService_SuggestRepoDescription_FullMethodName = "/verdor.core.v1.ProjectService/SuggestRepoDescription"
-	ProjectService_ApplyRepoName_FullMethodName          = "/verdor.core.v1.ProjectService/ApplyRepoName"
-	ProjectService_UnregisterRepo_FullMethodName         = "/verdor.core.v1.ProjectService/UnregisterRepo"
-	ProjectService_BatchUpdateRepoTags_FullMethodName    = "/verdor.core.v1.ProjectService/BatchUpdateRepoTags"
-	ProjectService_ListWorkspacePresets_FullMethodName   = "/verdor.core.v1.ProjectService/ListWorkspacePresets"
-	ProjectService_SaveWorkspacePreset_FullMethodName    = "/verdor.core.v1.ProjectService/SaveWorkspacePreset"
-	ProjectService_DeleteWorkspacePreset_FullMethodName  = "/verdor.core.v1.ProjectService/DeleteWorkspacePreset"
-	ProjectService_AddWorkspaceToSession_FullMethodName  = "/verdor.core.v1.ProjectService/AddWorkspaceToSession"
-	ProjectService_CreateProject_FullMethodName          = "/verdor.core.v1.ProjectService/CreateProject"
-	ProjectService_ListProjects_FullMethodName           = "/verdor.core.v1.ProjectService/ListProjects"
-	ProjectService_GetProject_FullMethodName             = "/verdor.core.v1.ProjectService/GetProject"
-	ProjectService_DeleteProject_FullMethodName          = "/verdor.core.v1.ProjectService/DeleteProject"
-	ProjectService_UnarchiveProject_FullMethodName       = "/verdor.core.v1.ProjectService/UnarchiveProject"
-	ProjectService_AttachProjectMount_FullMethodName     = "/verdor.core.v1.ProjectService/AttachProjectMount"
-	ProjectService_DetachProjectMount_FullMethodName     = "/verdor.core.v1.ProjectService/DetachProjectMount"
-	ProjectService_SwitchMountWorktree_FullMethodName    = "/verdor.core.v1.ProjectService/SwitchMountWorktree"
-	ProjectService_TranslateProjectPaths_FullMethodName  = "/verdor.core.v1.ProjectService/TranslateProjectPaths"
+	ProjectService_RegisterRepo_FullMethodName              = "/verdor.core.v1.ProjectService/RegisterRepo"
+	ProjectService_ListRegisteredRepos_FullMethodName       = "/verdor.core.v1.ProjectService/ListRegisteredRepos"
+	ProjectService_UpdateRegisteredRepo_FullMethodName      = "/verdor.core.v1.ProjectService/UpdateRegisteredRepo"
+	ProjectService_InspectRegisteredRepo_FullMethodName     = "/verdor.core.v1.ProjectService/InspectRegisteredRepo"
+	ProjectService_SuggestRepoName_FullMethodName           = "/verdor.core.v1.ProjectService/SuggestRepoName"
+	ProjectService_SuggestRepoDescription_FullMethodName    = "/verdor.core.v1.ProjectService/SuggestRepoDescription"
+	ProjectService_ApplyRepoName_FullMethodName             = "/verdor.core.v1.ProjectService/ApplyRepoName"
+	ProjectService_UnregisterRepo_FullMethodName            = "/verdor.core.v1.ProjectService/UnregisterRepo"
+	ProjectService_BatchUpdateRepoTags_FullMethodName       = "/verdor.core.v1.ProjectService/BatchUpdateRepoTags"
+	ProjectService_ListWorkspacePresets_FullMethodName      = "/verdor.core.v1.ProjectService/ListWorkspacePresets"
+	ProjectService_SaveWorkspacePreset_FullMethodName       = "/verdor.core.v1.ProjectService/SaveWorkspacePreset"
+	ProjectService_DeleteWorkspacePreset_FullMethodName     = "/verdor.core.v1.ProjectService/DeleteWorkspacePreset"
+	ProjectService_AddWorkspaceToSession_FullMethodName     = "/verdor.core.v1.ProjectService/AddWorkspaceToSession"
+	ProjectService_CreateProject_FullMethodName             = "/verdor.core.v1.ProjectService/CreateProject"
+	ProjectService_ListProjects_FullMethodName              = "/verdor.core.v1.ProjectService/ListProjects"
+	ProjectService_GetProject_FullMethodName                = "/verdor.core.v1.ProjectService/GetProject"
+	ProjectService_DeleteProject_FullMethodName             = "/verdor.core.v1.ProjectService/DeleteProject"
+	ProjectService_UnarchiveProject_FullMethodName          = "/verdor.core.v1.ProjectService/UnarchiveProject"
+	ProjectService_AttachProjectMount_FullMethodName        = "/verdor.core.v1.ProjectService/AttachProjectMount"
+	ProjectService_DetachProjectMount_FullMethodName        = "/verdor.core.v1.ProjectService/DetachProjectMount"
+	ProjectService_SwitchMountWorktree_FullMethodName       = "/verdor.core.v1.ProjectService/SwitchMountWorktree"
+	ProjectService_TranslateProjectPaths_FullMethodName     = "/verdor.core.v1.ProjectService/TranslateProjectPaths"
+	ProjectService_AttachTempCloneMount_FullMethodName      = "/verdor.core.v1.ProjectService/AttachTempCloneMount"
+	ProjectService_InspectTempCloneMount_FullMethodName     = "/verdor.core.v1.ProjectService/InspectTempCloneMount"
+	ProjectService_PromoteTempCloneMount_FullMethodName     = "/verdor.core.v1.ProjectService/PromoteTempCloneMount"
+	ProjectService_UpdateProjectMountOptions_FullMethodName = "/verdor.core.v1.ProjectService/UpdateProjectMountOptions"
+	ProjectService_DiscoverProjectWorktrees_FullMethodName  = "/verdor.core.v1.ProjectService/DiscoverProjectWorktrees"
 )
 
 // ProjectServiceClient is the client API for ProjectService service.
@@ -70,11 +75,16 @@ type ProjectServiceClient interface {
 	GetProject(ctx context.Context, in *GetProjectRequest, opts ...grpc.CallOption) (*GetProjectResponse, error)
 	DeleteProject(ctx context.Context, in *DeleteProjectRequest, opts ...grpc.CallOption) (*DeleteProjectResponse, error)
 	UnarchiveProject(ctx context.Context, in *UnarchiveProjectRequest, opts ...grpc.CallOption) (*UnarchiveProjectResponse, error)
-	// 动态挂载、热切 Worktree 与双向路径转义
+	// 动态挂载、热切 Worktree、临时克隆与双向路径转义
 	AttachProjectMount(ctx context.Context, in *AttachProjectMountRequest, opts ...grpc.CallOption) (*AttachProjectMountResponse, error)
 	DetachProjectMount(ctx context.Context, in *DetachProjectMountRequest, opts ...grpc.CallOption) (*DetachProjectMountResponse, error)
 	SwitchMountWorktree(ctx context.Context, in *SwitchMountWorktreeRequest, opts ...grpc.CallOption) (*SwitchMountWorktreeResponse, error)
 	TranslateProjectPaths(ctx context.Context, in *TranslateProjectPathsRequest, opts ...grpc.CallOption) (*TranslateProjectPathsResponse, error)
+	AttachTempCloneMount(ctx context.Context, in *AttachTempCloneMountRequest, opts ...grpc.CallOption) (*AttachTempCloneMountResponse, error)
+	InspectTempCloneMount(ctx context.Context, in *InspectTempCloneMountRequest, opts ...grpc.CallOption) (*InspectTempCloneMountResponse, error)
+	PromoteTempCloneMount(ctx context.Context, in *PromoteTempCloneMountRequest, opts ...grpc.CallOption) (*PromoteTempCloneMountResponse, error)
+	UpdateProjectMountOptions(ctx context.Context, in *UpdateProjectMountOptionsRequest, opts ...grpc.CallOption) (*UpdateProjectMountOptionsResponse, error)
+	DiscoverProjectWorktrees(ctx context.Context, in *DiscoverProjectWorktreesRequest, opts ...grpc.CallOption) (*DiscoverProjectWorktreesResponse, error)
 }
 
 type projectServiceClient struct {
@@ -305,6 +315,56 @@ func (c *projectServiceClient) TranslateProjectPaths(ctx context.Context, in *Tr
 	return out, nil
 }
 
+func (c *projectServiceClient) AttachTempCloneMount(ctx context.Context, in *AttachTempCloneMountRequest, opts ...grpc.CallOption) (*AttachTempCloneMountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AttachTempCloneMountResponse)
+	err := c.cc.Invoke(ctx, ProjectService_AttachTempCloneMount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) InspectTempCloneMount(ctx context.Context, in *InspectTempCloneMountRequest, opts ...grpc.CallOption) (*InspectTempCloneMountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InspectTempCloneMountResponse)
+	err := c.cc.Invoke(ctx, ProjectService_InspectTempCloneMount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) PromoteTempCloneMount(ctx context.Context, in *PromoteTempCloneMountRequest, opts ...grpc.CallOption) (*PromoteTempCloneMountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PromoteTempCloneMountResponse)
+	err := c.cc.Invoke(ctx, ProjectService_PromoteTempCloneMount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) UpdateProjectMountOptions(ctx context.Context, in *UpdateProjectMountOptionsRequest, opts ...grpc.CallOption) (*UpdateProjectMountOptionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateProjectMountOptionsResponse)
+	err := c.cc.Invoke(ctx, ProjectService_UpdateProjectMountOptions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) DiscoverProjectWorktrees(ctx context.Context, in *DiscoverProjectWorktreesRequest, opts ...grpc.CallOption) (*DiscoverProjectWorktreesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DiscoverProjectWorktreesResponse)
+	err := c.cc.Invoke(ctx, ProjectService_DiscoverProjectWorktrees_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ProjectServiceServer is the server API for ProjectService service.
 // All implementations must embed UnimplementedProjectServiceServer
 // for forward compatibility.
@@ -332,11 +392,16 @@ type ProjectServiceServer interface {
 	GetProject(context.Context, *GetProjectRequest) (*GetProjectResponse, error)
 	DeleteProject(context.Context, *DeleteProjectRequest) (*DeleteProjectResponse, error)
 	UnarchiveProject(context.Context, *UnarchiveProjectRequest) (*UnarchiveProjectResponse, error)
-	// 动态挂载、热切 Worktree 与双向路径转义
+	// 动态挂载、热切 Worktree、临时克隆与双向路径转义
 	AttachProjectMount(context.Context, *AttachProjectMountRequest) (*AttachProjectMountResponse, error)
 	DetachProjectMount(context.Context, *DetachProjectMountRequest) (*DetachProjectMountResponse, error)
 	SwitchMountWorktree(context.Context, *SwitchMountWorktreeRequest) (*SwitchMountWorktreeResponse, error)
 	TranslateProjectPaths(context.Context, *TranslateProjectPathsRequest) (*TranslateProjectPathsResponse, error)
+	AttachTempCloneMount(context.Context, *AttachTempCloneMountRequest) (*AttachTempCloneMountResponse, error)
+	InspectTempCloneMount(context.Context, *InspectTempCloneMountRequest) (*InspectTempCloneMountResponse, error)
+	PromoteTempCloneMount(context.Context, *PromoteTempCloneMountRequest) (*PromoteTempCloneMountResponse, error)
+	UpdateProjectMountOptions(context.Context, *UpdateProjectMountOptionsRequest) (*UpdateProjectMountOptionsResponse, error)
+	DiscoverProjectWorktrees(context.Context, *DiscoverProjectWorktreesRequest) (*DiscoverProjectWorktreesResponse, error)
 	mustEmbedUnimplementedProjectServiceServer()
 }
 
@@ -412,6 +477,21 @@ func (UnimplementedProjectServiceServer) SwitchMountWorktree(context.Context, *S
 }
 func (UnimplementedProjectServiceServer) TranslateProjectPaths(context.Context, *TranslateProjectPathsRequest) (*TranslateProjectPathsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TranslateProjectPaths not implemented")
+}
+func (UnimplementedProjectServiceServer) AttachTempCloneMount(context.Context, *AttachTempCloneMountRequest) (*AttachTempCloneMountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AttachTempCloneMount not implemented")
+}
+func (UnimplementedProjectServiceServer) InspectTempCloneMount(context.Context, *InspectTempCloneMountRequest) (*InspectTempCloneMountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InspectTempCloneMount not implemented")
+}
+func (UnimplementedProjectServiceServer) PromoteTempCloneMount(context.Context, *PromoteTempCloneMountRequest) (*PromoteTempCloneMountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PromoteTempCloneMount not implemented")
+}
+func (UnimplementedProjectServiceServer) UpdateProjectMountOptions(context.Context, *UpdateProjectMountOptionsRequest) (*UpdateProjectMountOptionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateProjectMountOptions not implemented")
+}
+func (UnimplementedProjectServiceServer) DiscoverProjectWorktrees(context.Context, *DiscoverProjectWorktreesRequest) (*DiscoverProjectWorktreesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DiscoverProjectWorktrees not implemented")
 }
 func (UnimplementedProjectServiceServer) mustEmbedUnimplementedProjectServiceServer() {}
 func (UnimplementedProjectServiceServer) testEmbeddedByValue()                        {}
@@ -830,6 +910,96 @@ func _ProjectService_TranslateProjectPaths_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ProjectService_AttachTempCloneMount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AttachTempCloneMountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).AttachTempCloneMount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_AttachTempCloneMount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).AttachTempCloneMount(ctx, req.(*AttachTempCloneMountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_InspectTempCloneMount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InspectTempCloneMountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).InspectTempCloneMount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_InspectTempCloneMount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).InspectTempCloneMount(ctx, req.(*InspectTempCloneMountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_PromoteTempCloneMount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PromoteTempCloneMountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).PromoteTempCloneMount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_PromoteTempCloneMount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).PromoteTempCloneMount(ctx, req.(*PromoteTempCloneMountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_UpdateProjectMountOptions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateProjectMountOptionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).UpdateProjectMountOptions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_UpdateProjectMountOptions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).UpdateProjectMountOptions(ctx, req.(*UpdateProjectMountOptionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_DiscoverProjectWorktrees_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DiscoverProjectWorktreesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).DiscoverProjectWorktrees(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_DiscoverProjectWorktrees_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).DiscoverProjectWorktrees(ctx, req.(*DiscoverProjectWorktreesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ProjectService_ServiceDesc is the grpc.ServiceDesc for ProjectService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -924,6 +1094,26 @@ var ProjectService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TranslateProjectPaths",
 			Handler:    _ProjectService_TranslateProjectPaths_Handler,
+		},
+		{
+			MethodName: "AttachTempCloneMount",
+			Handler:    _ProjectService_AttachTempCloneMount_Handler,
+		},
+		{
+			MethodName: "InspectTempCloneMount",
+			Handler:    _ProjectService_InspectTempCloneMount_Handler,
+		},
+		{
+			MethodName: "PromoteTempCloneMount",
+			Handler:    _ProjectService_PromoteTempCloneMount_Handler,
+		},
+		{
+			MethodName: "UpdateProjectMountOptions",
+			Handler:    _ProjectService_UpdateProjectMountOptions_Handler,
+		},
+		{
+			MethodName: "DiscoverProjectWorktrees",
+			Handler:    _ProjectService_DiscoverProjectWorktrees_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

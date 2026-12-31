@@ -711,7 +711,7 @@ func (p *DaemonCorePool) syncSessionMountedRepos(
 		if d, derr := pm.GetProject(ctx, rec.ProjectID); derr == nil && d != nil {
 			curDetails = d
 			for _, m := range d.Mounts {
-				if m == nil || m.Status == contracts.MountStatusDetached {
+				if m == nil || m.Status == contracts.MountStatusDetached || m.IsTempClone() {
 					continue
 				}
 				key := strings.TrimSpace(m.RepoID)
@@ -796,7 +796,7 @@ func (p *DaemonCorePool) syncSessionMountedRepos(
 		}
 		if curDetails != nil {
 			for _, m := range curDetails.Mounts {
-				if m == nil || m.Status == contracts.MountStatusDetached {
+				if m == nil || m.Status == contracts.MountStatusDetached || m.IsTempClone() {
 					continue
 				}
 				if m.RepoID != "" {

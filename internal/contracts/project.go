@@ -20,13 +20,21 @@ const (
 	MountStatusMissing  = "missing"  // 原始物理目录缺失（悬空告警）
 	MountStatusDetached = "detached" // 已从虚拟项目卸载（仅保留历史审计）
 
-	MountRevisionActionAttach          = "attach"           // 挂载仓库（主仓、已有 Worktree 或直接新建 Worktree）
-	MountRevisionActionBatchAttach     = "batch_attach"     // 批量挂载仓库或批量创建 Worktree 并直接挂入
-	MountRevisionActionAttachWorkspace = "attach_workspace" // 按虚拟工作区预设整组挂入（支持可选统一分支 Worktree）
-	MountRevisionActionSwitchWorktree  = "switch_worktree"  // 原子热切 Worktree 或回切主仓
-	MountRevisionActionDetach          = "detach"           // 卸载单个挂载
-	MountRevisionActionBatchDetach     = "batch_detach"     // 批量卸载指定挂载或仓库
-	MountRevisionActionDetachWorkspace = "detach_workspace" // 按虚拟工作区预设卸载成员挂载或清空当前虚拟项目全部挂载
+	MountKindRepoLink  = "repo_link"  // 已登记项目库软链/Junction 挂载
+	MountKindTempClone = "temp_clone" // 远端 Git URL 免软链实体临时克隆挂载（design/0105）
+
+	CapabilityTempCloneWorktreeV1 = "temp_clone_worktree_v1" // 握手能力位：支持临时克隆实体挂载、结构化初始挂载与服务端原子建树（design/0105）
+
+	MountRevisionActionAttach             = "attach"               // 挂载仓库（主仓、已有 Worktree 或直接新建 Worktree）
+	MountRevisionActionBatchAttach        = "batch_attach"         // 批量挂载仓库或批量创建 Worktree 并直接挂入
+	MountRevisionActionAttachWorkspace    = "attach_workspace"     // 按虚拟工作区预设整组挂入（支持可选统一分支 Worktree）
+	MountRevisionActionAttachTempClone    = "attach_temp_clone"    // 远端 Git URL 临时克隆实体挂载
+	MountRevisionActionPromoteTempClone   = "promote_temp_clone"   // 临时克隆一键转正入项目库并原位换链
+	MountRevisionActionAutoAttachWorktree = "auto_attach_worktree" // 主项目后续新建 Worktree 自动挂入
+	MountRevisionActionSwitchWorktree     = "switch_worktree"      // 原子热切 Worktree 或回切主仓
+	MountRevisionActionDetach             = "detach"               // 卸载单个挂载
+	MountRevisionActionBatchDetach        = "batch_detach"         // 批量卸载指定挂载或仓库
+	MountRevisionActionDetachWorkspace    = "detach_workspace"     // 按虚拟工作区预设卸载成员挂载或清空当前虚拟项目全部挂载
 
 	MaxMountAliasRunes = 32 // 投影子目录挂载别名最大字符数
 	ProjectHashLength  = 16 // 虚拟项目短哈希长度（对应 p/<hash>/）
@@ -188,21 +196,40 @@ func (p *ProjectRecord) ToSummary(mounts []*ProjectMountRecord) *corev1.ProjectS
 	}
 }
 
-// ProjectMountRecord 表示虚拟项目内单个子软链/Junction 挂载记录。
+// ProjectMountRecord 表示虚拟项目内单个受管挂载记录（支持 repo_link 软链/Junction 与 temp_clone 实体克隆目录）。
 type ProjectMountRecord struct {
-	MountID              string // 挂载条目唯一 ID
-	ProjectID            string // 所属虚拟项目 ID
-	RepoID               string // 来源项目库 ID（可为空以兼容旧单仓自动包装；不建强外键）
-	MountAlias           string // 投影目录内子软链/Junction 名称（<= 32 字符）
-	OriginRootPath       string // 原始物理目录绝对路径
-	ActiveTargetPath     string // 当前实际指向路径（主仓或活跃 Worktree）
-	ActiveWorktreeBranch string // 当前活跃 Worktree 分支名（主仓未切换时可为空）
-	GitCommonDir         string // 共享 .git 目录绝对路径（供 OS 沙盒授权）
-	IsWorktree           bool   // 当前指向是否为独立 Worktree（对应 SQLite INTEGER 0/1）
-	SortOrder            int32  // 挂载排序权重
-	Status               string // 挂载健康状态："active" | "missing" | "detached"
-	AttachedUnixMs       int64  // 首次挂载 Unix 毫秒时间戳
-	DetachedUnixMs       int64  // 卸载 Unix 毫秒时间戳（活跃态为 0）
+	MountID                string // 挂载条目唯一 ID
+	ProjectID              string // 所属虚拟项目 ID
+	RepoID                 string // 来源项目库 ID（repo_link 指向 registered_repos；temp_clone 为空串）
+	MountAlias             string // 投影目录内子条目名称（<= 32 字符）
+	OriginRootPath         string // 原始物理目录绝对路径（temp_clone 等于实体目录路径）
+	ActiveTargetPath       string // 当前实际指向路径（主仓、活跃 Worktree 或 temp_clone 实体目录）
+	ActiveWorktreeBranch   string // 当前活跃 Worktree 或临时克隆分支名
+	GitCommonDir           string // 共享 .git 目录绝对路径（供 OS 沙盒授权与 Worktree 监听）
+	IsWorktree             bool   // 当前指向是否为独立 Worktree（对应 SQLite INTEGER 0/1）
+	SortOrder              int32  // 挂载排序权重
+	Status                 string // 挂载健康状态："active" | "missing" | "detached"
+	AttachedUnixMs         int64  // 首次挂载 Unix 毫秒时间戳
+	DetachedUnixMs         int64  // 卸载 Unix 毫秒时间戳（活跃态为 0）
+	MountKind              string // 挂载形态："repo_link" | "temp_clone"（默认 "repo_link"）
+	RemoteURL              string // 剥离凭据的规范化远端 Git URL（仅 temp_clone 非空）
+	CloneRef               string // 请求克隆的分支 / Tag / Commit SHA
+	CloneDepth             uint32 // 实际克隆深度（0=完整克隆，>=1=浅克隆）
+	ParentMountID          string // 派生 Worktree 归属的同项目主挂载 ID（可选）
+	AutoAttachNewWorktrees bool   // 为 true 时主项目后续新建的 Worktree 自动挂入本虚拟项目
+}
+
+// IsTempClone 返回当前挂载是否为远端临时克隆实体目录挂载。
+func (m *ProjectMountRecord) IsTempClone() bool {
+	return m != nil && m.MountKind == MountKindTempClone
+}
+
+// NormalizedMountKind 返回归一化后的挂载形态（空值按 repo_link 处理以兼容存量记录）。
+func (m *ProjectMountRecord) NormalizedMountKind() string {
+	if m != nil && m.MountKind == MountKindTempClone {
+		return MountKindTempClone
+	}
+	return MountKindRepoLink
 }
 
 // ToProto 将 ProjectMountRecord 转换为线协议结构 *corev1.ProjectMount。
@@ -211,15 +238,21 @@ func (m *ProjectMountRecord) ToProto() *corev1.ProjectMount {
 		return nil
 	}
 	return &corev1.ProjectMount{
-		MountId:              m.MountID,
-		RepoId:               m.RepoID,
-		MountAlias:           m.MountAlias,
-		OriginRootPath:       m.OriginRootPath,
-		ActiveTargetPath:     m.ActiveTargetPath,
-		ActiveWorktreeBranch: m.ActiveWorktreeBranch,
-		Status:               m.Status,
-		IsWorktree:           m.IsWorktree,
-		SortOrder:            m.SortOrder,
+		MountId:                m.MountID,
+		RepoId:                 m.RepoID,
+		MountAlias:             m.MountAlias,
+		OriginRootPath:         m.OriginRootPath,
+		ActiveTargetPath:       m.ActiveTargetPath,
+		ActiveWorktreeBranch:   m.ActiveWorktreeBranch,
+		Status:                 m.Status,
+		IsWorktree:             m.IsWorktree,
+		SortOrder:              m.SortOrder,
+		MountKind:              m.NormalizedMountKind(),
+		RemoteUrl:              m.RemoteURL,
+		CloneRef:               m.CloneRef,
+		CloneDepth:             m.CloneDepth,
+		ParentMountId:          m.ParentMountID,
+		AutoAttachNewWorktrees: m.AutoAttachNewWorktrees,
 	}
 }
 
@@ -341,14 +374,148 @@ type UpdateRegisteredRepoInput struct {
 
 // AttachProjectMountInput 封装向既有虚拟项目动态挂载项目库仓库的请求参数。
 type AttachProjectMountInput struct {
-	ProjectID      string // 目标虚拟项目 ID
-	RepoID         string // 来源项目库 ID（必命中 registered_repos）
-	MountAlias     string // 可选挂载别名（<= 32 字符，为空时自动生成并消重）
-	WorktreePath   string // 可选直接挂载的已有 Git Worktree 路径（与 CreateBranch 互斥）
-	WorktreeBranch string // 可选已有 Worktree 分支名
-	CreateBranch   string // 可选：非空时先基于 BaseRef 创建受控隔离 Git Worktree 再直接作为并行挂载加入（与 WorktreePath 互斥）
-	BaseRef        string // 可选：创建新 Worktree 时的基线引用
+	ProjectID              string // 目标虚拟项目 ID
+	RepoID                 string // 来源项目库 ID（必命中 registered_repos）
+	MountAlias             string // 可选挂载别名（<= 32 字符，为空时自动生成并消重）
+	WorktreePath           string // 可选直接挂载的已有 Git Worktree 路径（与 CreateBranch 互斥）
+	WorktreeBranch         string // 可选已有 Worktree 分支名
+	CreateBranch           string // 可选：非空时先基于 BaseRef 创建受控隔离 Git Worktree 再直接作为并行挂载加入（与 WorktreePath 互斥）
+	BaseRef                string // 可选：创建新 Worktree 时的基线引用
+	AutoAttachNewWorktrees bool   // 可选：为主项目挂载开启后续新建 Worktree 自动挂入开关
+	ParentMountID          string // 可选：显式绑定归属的同项目主挂载 ID
 }
+
+// TempCloneSpec 描述远端 Git URL 实体临时克隆请求规格（design/0105）。
+type TempCloneSpec struct {
+	RemoteURL  string // 必选：合法远端 Git URL（https:// | http:// | ssh:// | git@host:path）
+	CloneRef   string // 可选：目标分支 / Tag / 40 位 Commit SHA
+	Depth      uint32 // 浅克隆深度（0 使用默认 1；FullClone=true 时忽略）
+	FullClone  bool   // 为 true 时执行完整克隆
+	MountAlias string // 可选挂载目录名（<= 32 字符）
+}
+
+// ProjectMountSpec 描述建项/建会时的统一结构化初始挂载意图（主仓、已有 Worktree、新建 Worktree 或远端临时克隆）。
+type ProjectMountSpec struct {
+	RepoID                 string         // 模式 A：已登记项目库 ID（与 TempClone 互斥）
+	MountAlias             string         // 可选挂载别名（<= 32 字符）
+	WorktreePath           string         // 可选：直挂已有 Worktree 路径（与 CreateBranch 互斥）
+	WorktreeBranch         string         // 可选：已有 Worktree 分支名
+	CreateBranch           string         // 可选：原子新建分支 Worktree（与 WorktreePath 互斥）
+	BaseRef                string         // 可选：新建 Worktree 基线引用
+	AutoAttachNewWorktrees bool           // 可选：开启该主项目后续新建 Worktree 自动挂入
+	TempClone              *TempCloneSpec // 模式 B：远端临时克隆规格（与 RepoID 互斥）
+}
+
+// TempCloneProgressEvent 描述远端临时克隆过程中的阶段性进度快照（用于流式通知或建会引导事件）。
+type TempCloneProgressEvent struct {
+	ProjectID         string // 所属虚拟项目 ID
+	ClientOperationID string // 客户端操作关联 ID
+	RemoteURL         string // 脱敏规范化远端 URL
+	MountAlias        string // 目标挂载别名
+	Stage             string // 阶段标识（"validating" | "cloning" | "verifying" | "ready" | "failed" | "canceled"）
+	Percent           uint32 // 估算进度百分比（0..100）
+	Detail            string // 脱敏单行进度详情
+	ErrorReason       string // 失败时的结构化 ErrorReason
+}
+
+// AttachTempCloneMountInput 封装向既有虚拟项目发起远端临时克隆实体挂载的参数。
+type AttachTempCloneMountInput struct {
+	ProjectID         string                        // 目标虚拟项目 ID
+	Spec              TempCloneSpec                 // 临时克隆规格
+	ClientOperationID string                        // 可选客户端进度关联 ID
+	OnProgress        func(TempCloneProgressEvent)  // 可选实时进度回调
+}
+
+// AttachTempCloneMountResult 封装远端临时克隆挂载成功后的结果快照。
+type AttachTempCloneMountResult struct {
+	Project           *ProjectDetails     // 更新后的虚拟项目详情
+	Mount             *ProjectMountRecord // 新建的 temp_clone 挂载记录
+	HeadCommitSHA     string              // 克隆后的 HEAD 提交 SHA
+	ActiveBranch      string              // 克隆后的当前分支名（detached HEAD 时可为空）
+	InsecureTransport bool                // true 表示使用了明文 http:// 远端传输
+}
+
+// TempCloneInspectResult 封装三合一 Fail-Closed 未保存改动预检结果（design/0105 §2.1）。
+type TempCloneInspectResult struct {
+	MountID             string // 挂载 ID
+	RemoteURL           string // 脱敏规范远端 URL
+	ActiveBranch        string // 当前分支名
+	HeadCommitSHA       string // 当前 HEAD SHA
+	DirtyFileCount      uint32 // git status --porcelain=v1 -uall 计数
+	UnpushedCommitCount uint32 // git rev-list --count --all --not --remotes=origin 计数
+	StashCount          uint32 // git stash list 计数
+	InspectFailed       bool   // 任一探测失败时 Fail-Closed 为 true
+	HasUnsavedChanges   bool   // dirty > 0 || unpushed > 0 || stash > 0 || inspect_failed
+	DiskUsageBytes      uint64 // 目录占用字节估算
+}
+
+// ToProto 将 TempCloneInspectResult 转换为 *corev1.InspectTempCloneMountResponse。
+func (r *TempCloneInspectResult) ToProto() *corev1.InspectTempCloneMountResponse {
+	if r == nil {
+		return nil
+	}
+	return &corev1.InspectTempCloneMountResponse{
+		MountId:             r.MountID,
+		RemoteUrl:           r.RemoteURL,
+		ActiveBranch:        r.ActiveBranch,
+		HeadCommitSha:       r.HeadCommitSHA,
+		DirtyFileCount:      r.DirtyFileCount,
+		UnpushedCommitCount: r.UnpushedCommitCount,
+		StashCount:          r.StashCount,
+		InspectFailed:       r.InspectFailed,
+		HasUnsavedChanges:   r.HasUnsavedChanges,
+		DiskUsageBytes:      r.DiskUsageBytes,
+	}
+}
+
+// PromoteTempCloneInput 封装将实体临时克隆一键转正入项目库并原位换链的请求参数。
+type PromoteTempCloneInput struct {
+	ProjectID      string   // 目标虚拟项目 ID
+	MountID        string   // 目标 temp_clone 挂载 ID
+	TargetRootPath string   // 本机目标持久化目录路径（须不存在或为空目录）
+	DisplayName    string   // 可选展示名
+	Description    string   // 可选项目简述
+	TagIDs         []string // 可选全局标签 ID 列表
+	Force          bool     // 是否覆盖活跃 Turn 写锁检查
+}
+
+// PromoteTempCloneResult 封装临时克隆转正成功后的结果与编辑差异迁移所需的旧规范路径。
+type PromoteTempCloneResult struct {
+	Repo                    *RegisteredRepoRecord // 新登记的项目库记录
+	Project                 *ProjectDetails       // 更新后的虚拟项目详情
+	Mount                   *ProjectMountRecord   // 已升格为 repo_link 的挂载记录
+	OldNormalizedTargetPath string                // 转正换链前记录的源实体目录规范路径（供 SessionEditDiff 迁移）
+}
+
+// DiscoveredWorktree 描述基于已挂载主项目探测到的候选 Worktree 条目。
+type DiscoveredWorktree struct {
+	RepoID          string // 来源主项目 repo_id
+	ParentMountID   string // 同项目主挂载 mount_id
+	RepoDisplayName string // 来源主项目展示名
+	WorktreePath    string // 候选 Worktree 规范物理路径
+	Branch          string // 候选 Worktree 当前分支名
+	HeadCommit      string // 候选 Worktree HEAD 提交 SHA
+	AlreadyMounted  bool   // 是否已挂载于当前虚拟项目
+}
+
+// ToProto 将 DiscoveredWorktree 转换为 *corev1.DiscoveredWorktreeItem。
+func (w DiscoveredWorktree) ToProto() *corev1.DiscoveredWorktreeItem {
+	return &corev1.DiscoveredWorktreeItem{
+		RepoId:          w.RepoID,
+		ParentMountId:   w.ParentMountID,
+		RepoDisplayName: w.RepoDisplayName,
+		WorktreePath:    w.WorktreePath,
+		Branch:          w.Branch,
+		HeadCommit:      w.HeadCommit,
+		AlreadyMounted:  w.AlreadyMounted,
+	}
+}
+
+// MountHandleReleaseHook 定义卸载、清理或转正实体临时克隆目录前在锁外执行的完整句柄释放屏障回调。
+type MountHandleReleaseHook func(ctx context.Context, projectID, mountID, targetPath string) error
+
+// WorktreeInFlightSuppressor 定义在 Daemon 自身创建 Worktree 期间抑制监听自触发的配对回调。
+type WorktreeInFlightSuppressor func(gitCommonDir string) (release func())
 
 // SwitchMountWorktreeInput 封装对已挂载仓库执行原子 Worktree 热切换的请求参数。
 type SwitchMountWorktreeInput struct {
@@ -540,4 +707,68 @@ type ProjectManager interface {
 
 	// SetActiveWriteChecker 注入来自 DaemonCorePool 的活跃 Turn 写锁检查回调，防止热切或卸载导致单轮写入撕裂。
 	SetActiveWriteChecker(checker ActiveWriteChecker)
+}
+
+// TempCloneProjectStore 定义临时克隆转正单事务落库与挂载选项更新的可选存储扩展契约（design/0105）。
+type TempCloneProjectStore interface {
+	// PromoteTempCloneMountTx 在单事务内登记项目库、可选绑定全局标签、将挂载由 temp_clone 升格为 repo_link 并写入 promote 修订记录。
+	PromoteTempCloneMountTx(
+		ctx context.Context,
+		repo *RegisteredRepoRecord,
+		tagIDs []string,
+		mountID string,
+		originRootPath string,
+		activeTargetPath string,
+		gitCommonDir string,
+		updatedUnixMs int64,
+		closePrevRevisionUnixMs int64,
+		promoteRev *ProjectMountRevisionRecord,
+	) error
+
+	// UpdateProjectMountOptions 更新指定挂载的自动挂入后续新建 Worktree 选项开关。
+	UpdateProjectMountOptions(ctx context.Context, projectID, mountID string, autoAttachNewWorktrees bool) error
+}
+
+// TempCloneAndWorktreeManager 定义远端临时克隆实体挂载、转正、结构化初始挂载与动态 Worktree 发现的可选项目管理器扩展契约（design/0105）。
+//
+// 采用独立扩展接口模式以保持既有 [ProjectManager] 及其测试替身在跨阶段演进期间 100% 兼容。
+type TempCloneAndWorktreeManager interface {
+	// CreateProjectWithMounts 创建虚拟项目并按结构化 initialMounts 挂入主仓、Worktree 与临时克隆（仅回滚本轮新建资源）。
+	CreateProjectWithMounts(
+		ctx context.Context,
+		displayName string,
+		initialRepoIDs []string,
+		initialMounts []ProjectMountSpec,
+		onProgress func(TempCloneProgressEvent),
+	) (*ProjectDetails, error)
+
+	// AttachTempCloneMount 在锁外安全克隆远端 Git 仓库至 p/<hash>/<alias> 实体目录并落库。
+	AttachTempCloneMount(ctx context.Context, req AttachTempCloneMountInput) (*AttachTempCloneMountResult, error)
+
+	// InspectTempCloneMount 对指定 temp_clone 挂载执行三合一 Fail-Closed 未保存改动预检。
+	InspectTempCloneMount(ctx context.Context, projectID, mountID string) (*TempCloneInspectResult, error)
+
+	// PromoteTempCloneMount 将 temp_clone 实体目录迁移入项目库并原位替换为标准软链/Junction。
+	PromoteTempCloneMount(ctx context.Context, req PromoteTempCloneInput) (*PromoteTempCloneResult, error)
+
+	// DetachProjectMountWithOptions 解耦活跃写锁覆盖（force）与临时克隆脏数据确认（confirmDiscardTempClone）后安全卸载挂载。
+	DetachProjectMountWithOptions(ctx context.Context, projectID, mountID string, force, confirmDiscardTempClone bool) (*ProjectDetails, error)
+
+	// UpdateProjectMountOptions 更新已挂载主项目的自动挂入后续新建 Worktree 开关。
+	UpdateProjectMountOptions(ctx context.Context, projectID, mountID string, autoAttachNewWorktrees bool) (*ProjectDetails, *ProjectMountRecord, error)
+
+	// DiscoverProjectWorktrees 轻量扫描虚拟项目内已挂载 Git 主项目关联的全部候选 Worktree。
+	DiscoverProjectWorktrees(ctx context.Context, projectID string) ([]DiscoveredWorktree, error)
+
+	// AutoAttachDiscoveredWorktree 在开启自动挂入开关时将新发现的 Worktree 原子挂入当前虚拟项目。
+	AutoAttachDiscoveredWorktree(ctx context.Context, projectID, parentMountID, worktreePath, branch string) (*ProjectDetails, *ProjectMountRecord, error)
+
+	// RemoveTempCloneForArchive 在会话归档或顶层会话删除流程中经句柄屏障与复检安全清理 temp_clone 目录并将挂载置为 detached。
+	RemoveTempCloneForArchive(ctx context.Context, projectID, mountID string, confirmDiscard bool) (*TempCloneInspectResult, error)
+
+	// SetMountHandleReleaseHook 注入在锁外释放目录监听、差异监听、后台任务与 Harness 句柄的屏障回调。
+	SetMountHandleReleaseHook(hook MountHandleReleaseHook)
+
+	// SetWorktreeInFlightSuppressor 注入自身创建 Worktree 期间抑制监听自触发的配对回调。
+	SetWorktreeInFlightSuppressor(suppressor WorktreeInFlightSuppressor)
 }

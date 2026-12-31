@@ -152,3 +152,54 @@ func TestProjectionRefusesRealDirectory(t *testing.T) {
 		t.Fatal("partial restore")
 	}
 }
+
+func TestProjectionArchiveRestore_WithTempCloneMount(t *testing.T) {
+	ctx := t.Context()
+	e, _ := newTempCloneTestEnv(t)
+
+	root := initTestGitRepo(t, filepath.Join(e.reposBase, "alpha"), "marker", "alpha")
+	reg, err := e.mgr.RegisterRepo(ctx, contracts.RegisterRepoInput{OriginRootPath: root, DisplayName: "alpha"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.mgr.CreateProject(ctx, "archive-with-temp-clone", []string{reg.RepoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoMount := d.Mounts[0]
+
+	tc, err := e.mgr.AttachTempCloneMount(ctx, contracts.AttachTempCloneMountInput{
+		ProjectID: d.Project.ProjectID,
+		Spec:      contracts.TempCloneSpec{RemoteURL: "https://github.com/verdor/archive-temp.git"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tempMarker := filepath.Join(tc.Mount.ActiveTargetPath, "local-note.txt")
+	if err := os.WriteFile(tempMarker, []byte("keep-on-archive\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 含 temp_clone 实目录的项目归档不得触发 os.Readlink EINVAL：摘除 repo_link 软链、原位保留 temp_clone 实目录。
+	if err := e.mgr.ArchiveProjectProjection(ctx, d.Project.ProjectID); err != nil {
+		t.Fatalf("ArchiveProjectProjection with temp_clone failed: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(d.Project.ProjectionDir, repoMount.MountAlias)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected repo_link symlink removed on archive, err=%v", err)
+	}
+	assertFileContains(t, tempMarker, "keep-on-archive")
+
+	// 禁止在 RestoreProjectProjection 中通过 targets 重定向 temp_clone。
+	if err := e.mgr.RestoreProjectProjection(ctx, d.Project.ProjectID, map[string]string{tc.Mount.MountID: root}); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed when retargeting temp_clone, got %v", err)
+	}
+
+	// 正常恢复投影：重建 repo_link 软链，同时原位保留 temp_clone 实体目录。
+	if err := e.mgr.RestoreProjectProjection(ctx, d.Project.ProjectID, nil); err != nil {
+		t.Fatalf("RestoreProjectProjection with temp_clone failed: %v", err)
+	}
+	if NormalizePathKey(filepath.Join(d.Project.ProjectionDir, repoMount.MountAlias)) != NormalizePathKey(repoMount.OriginRootPath) {
+		t.Fatal("repo_link was not rebuilt on restore")
+	}
+	assertFileContains(t, tempMarker, "keep-on-archive")
+}

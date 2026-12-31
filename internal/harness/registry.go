@@ -318,6 +318,7 @@ func (r *Registry) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Du
 var (
 	_ contracts.HarnessPoolHealthGovernor      = (*Registry)(nil)
 	_ contracts.HarnessRuntimeSnapshotProvider = (*Registry)(nil)
+	_ contracts.TempCloneBucketCloser          = (*Registry)(nil)
 )
 
 // SnapshotLiveHarnessPools 实现 [contracts.HarnessRuntimeSnapshotProvider]，
@@ -372,6 +373,27 @@ func (r *Registry) ForceClosePooledProcess(ctx context.Context, processKey strin
 		}
 	}
 	return false
+}
+
+// ForceCloseIsolatedTempCloneBucket 实现 [contracts.TempCloneBucketCloser]，
+// 锁外按确定性顺序向全部已注册且实现该接口的驱动转发独立 temp_clone 隔离桶强关请求并汇总错误（design/0105）。
+func (r *Registry) ForceCloseIsolatedTempCloneBucket(ctx context.Context, projectID string) error {
+	if r == nil || strings.TrimSpace(projectID) == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	drivers := r.snapshotDriversSorted()
+	var errs []error
+	for _, drv := range drivers {
+		if closer, ok := drv.(contracts.TempCloneBucketCloser); ok {
+			if err := closer.ForceCloseIsolatedTempCloneBucket(ctx, projectID); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // InspectProcessFDCount 返回指定外部子进程 PID 当前实际持有的打开文件描述符数量。

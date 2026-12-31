@@ -320,6 +320,10 @@ func (p *DaemonCorePool) onQuickShellExit(ctx context.Context, ev contracts.Quic
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// QuickShell 命令（如 git worktree add）结束后触发零 fork 目录快照对账（design/0105 §3.2）。
+	if projID := p.resolveProjectIDForSessionFast(ctx, ev.SessionID); projID != "" {
+		go p.ReconcileProjectWorktreesAfterTurn(context.Background(), projID)
+	}
 	exitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 

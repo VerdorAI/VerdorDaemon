@@ -197,6 +197,17 @@ func (a *ScopeArbiter) EvaluateSubSessionMount(ctx context.Context, req contract
 		return a.evaluateAttach(ctx, req)
 	case contracts.MountRevisionActionSwitchWorktree:
 		return a.evaluateSwitchWorktree(ctx, req)
+	case contracts.MountRevisionActionAttachTempClone, contracts.MountRevisionActionPromoteTempClone:
+		reason := "temp_clone mounts are private to top-level sessions and forbidden in subsessions"
+		return &contracts.ScopeDecision{
+			Kind:   contracts.ScopeDecisionDenied,
+			Reason: reason,
+		}, contracts.NewCodedError(
+			contracts.ErrPermissionDenied,
+			contracts.ReasonProjectTempCloneSubSessionForbidden,
+			reason,
+			nil,
+		)
 	default:
 		reason := fmt.Sprintf("unsupported mount action %q", req.Action)
 		return &contracts.ScopeDecision{
@@ -583,6 +594,14 @@ func (a *ScopeArbiter) SwitchSubSessionWorktree(
 		}
 		return nil, nil, err
 	}
+	if mount.IsTempClone() {
+		return nil, nil, contracts.NewCodedError(
+			contracts.ErrPermissionDenied,
+			contracts.ReasonProjectTempCloneSubSessionForbidden,
+			fmt.Sprintf("temp_clone mount %q is forbidden in subsessions", mount.MountAlias),
+			map[string]string{"mount_alias": mount.MountAlias},
+		)
+	}
 	repoKey := strings.TrimSpace(mount.RepoID)
 	if repoKey == "" && strings.TrimSpace(mount.OriginRootPath) != "" {
 		if reg, regErr := a.store.GetRegisteredRepoByNormalizedKey(ctx, NormalizePathKey(mount.OriginRootPath)); regErr == nil && reg != nil {
@@ -880,6 +899,22 @@ func (a *ScopeArbiter) evaluateDetach(ctx context.Context, req contracts.SubSess
 }
 
 func (a *ScopeArbiter) evaluateAttach(ctx context.Context, req contracts.SubSessionMountEvalRequest) (*contracts.ScopeDecision, error) {
+	if mountID := strings.TrimSpace(req.MountID); mountID != "" {
+		if mt, mErr := a.store.GetProjectMount(ctx, mountID); mErr == nil && mt != nil && mt.IsTempClone() {
+			reason := fmt.Sprintf("temp_clone mount %q cannot be inherited or attached in subsessions", mt.MountAlias)
+			return &contracts.ScopeDecision{
+				Kind:       contracts.ScopeDecisionDenied,
+				Reason:     reason,
+				MountAlias: mt.MountAlias,
+			}, contracts.NewCodedError(
+				contracts.ErrPermissionDenied,
+				contracts.ReasonProjectTempCloneSubSessionForbidden,
+				reason,
+				map[string]string{"mount_alias": mt.MountAlias},
+			)
+		}
+	}
+
 	repoID := strings.TrimSpace(req.RepoID)
 	repo, originPath, originNormKey, err := a.verifyRegisteredRepoAvailable(ctx, repoID)
 	if err != nil {
@@ -986,6 +1021,19 @@ func (a *ScopeArbiter) evaluateSwitchWorktree(ctx context.Context, req contracts
 				RepoID:     mount.RepoID,
 				MountAlias: mount.MountAlias,
 			}, fmt.Errorf("%w: %s", contracts.ErrPreconditionFailed, reason)
+		}
+		if mount.IsTempClone() {
+			reason := fmt.Sprintf("temp_clone mount %q is forbidden in subsessions", mount.MountAlias)
+			return &contracts.ScopeDecision{
+				Kind:       contracts.ScopeDecisionDenied,
+				Reason:     reason,
+				MountAlias: mount.MountAlias,
+			}, contracts.NewCodedError(
+				contracts.ErrPermissionDenied,
+				contracts.ReasonProjectTempCloneSubSessionForbidden,
+				reason,
+				map[string]string{"mount_alias": mount.MountAlias},
+			)
 		}
 		// 严防借次级字段偷换目标仓库（incidents/0002）。
 		if repoID != "" && mount.RepoID != "" && repoID != mount.RepoID {
@@ -1198,6 +1246,10 @@ func (a *ScopeArbiter) loadParentActiveScope(ctx context.Context, parentProjectI
 			if m == nil || m.Status != contracts.MountStatusActive {
 				continue
 			}
+			// temp_clone 首期严格归属顶层会话私有，绝不纳入 SubSession 可继承父范围（design/0105）。
+			if m.IsTempClone() {
+				continue
+			}
 			if id := strings.TrimSpace(m.RepoID); id != "" {
 				scope.repoIDs[id] = m
 			}
@@ -1211,10 +1263,14 @@ func (a *ScopeArbiter) loadParentActiveScope(ctx context.Context, parentProjectI
 		return scope, nil
 	}
 
-	// 存量单仓父会话兼容：ParentProjectID 为空时将 ParentWorkspaceRoot 视作父会话唯一活跃授权仓库。
+	// 存量单仓父会话兼容：ParentProjectID 为空时将 ParentWorkspaceRoot 视作父会话唯一活跃授权仓库，
+	// 但严格排除位于项目投影目录（p/<hash>/）内的实体 temp_clone 路径。
 	if parentWorkspaceRoot != "" {
 		normKey := NormalizePathKey(parentWorkspaceRoot)
 		if normKey != "" {
+			if projRootKey := NormalizePathKey(a.mgr.paths.ProjectsDir); projRootKey != "" && isPathEqualOrInside(normKey, projRootKey) {
+				return scope, nil
+			}
 			scope.normKeys[normKey] = nil
 			scope.originPaths = append(scope.originPaths, parentWorkspaceRoot)
 			if reg, err := a.store.GetRegisteredRepoByNormalizedKey(ctx, normKey); err == nil && reg != nil {
@@ -1478,7 +1534,7 @@ func filterMountsByRepo(mounts []*contracts.ProjectMountRecord, repoID, originNo
 }
 
 func mountMatchesRepo(m *contracts.ProjectMountRecord, repoID, originNormKey, originPath string) bool {
-	if m == nil {
+	if m == nil || m.IsTempClone() {
 		return false
 	}
 	if repoID != "" && strings.TrimSpace(m.RepoID) == repoID {

@@ -314,3 +314,204 @@ func TestProjectRepoCRUDCascadeAliasUniquenessAndTimeWindow(t *testing.T) {
 		t.Fatalf("expected ON DELETE CASCADE to clean mounts (%d) and revisions (%d)", mntCount, revCount)
 	}
 }
+
+func TestSQLiteMigrationV38ToV39AndTempClonePromoteTx(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v38_upgrade.sqlite3")
+	ctx := context.Background()
+
+	// 1. 构造 v38 基线库并写入存量 project_mounts 记录。
+	adapter := bamboosqlite.New(dbPath)
+	dialector, adpErr := adapter.Open()
+	if adpErr != nil {
+		t.Fatalf("open sqlite adapter: %v", adpErr)
+	}
+	gormDB, err := gorm.Open(dialector, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatalf("gorm open: %v", err)
+	}
+	rawDB, err := gormDB.DB()
+	if err != nil {
+		t.Fatalf("sql.DB: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `
+CREATE TABLE schema_migrations (
+	version         INTEGER PRIMARY KEY,
+	name            TEXT NOT NULL,
+	applied_unix_ms INTEGER NOT NULL
+);`); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+	for _, m := range schemaMigrations {
+		if m.version >= 39 {
+			continue
+		}
+		tx, beginErr := rawDB.BeginTx(ctx, nil)
+		if beginErr != nil {
+			t.Fatalf("begin v%d: %v", m.version, beginErr)
+		}
+		if m.sql != "" {
+			if _, execErr := tx.ExecContext(ctx, m.sql); execErr != nil {
+				_ = tx.Rollback()
+				t.Fatalf("sql v%d: %v", m.version, execErr)
+			}
+		}
+		if m.apply != nil {
+			if applyErr := m.apply(ctx, tx); applyErr != nil {
+				_ = tx.Rollback()
+				t.Fatalf("apply v%d: %v", m.version, applyErr)
+			}
+		}
+		if _, recErr := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, name, applied_unix_ms) VALUES (?, ?, ?)`, m.version, m.name, 1000); recErr != nil {
+			_ = tx.Rollback()
+			t.Fatalf("record v%d: %v", m.version, recErr)
+		}
+		if commitErr := tx.Commit(); commitErr != nil {
+			t.Fatalf("commit v%d: %v", m.version, commitErr)
+		}
+	}
+	if _, err := rawDB.ExecContext(ctx, `
+INSERT INTO projects (project_id, project_hash, display_name, layout_mode, projection_dir, created_unix_ms, updated_unix_ms, archived_unix_ms)
+VALUES ('proj-v38', '0123456789abcdef', 'Legacy Proj', 'single', '/tmp/p/0123456789abcdef', 1000, 1000, 0)`); err != nil {
+		t.Fatalf("insert v38 project: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `
+INSERT INTO project_mounts (mount_id, project_id, repo_id, mount_alias, origin_root_path, active_target_path, active_worktree_branch, git_common_dir, is_worktree, sort_order, status, attached_unix_ms, detached_unix_ms)
+VALUES ('mnt-v38', 'proj-v38', 'repo-legacy', 'Legacy', '/tmp/legacy', '/tmp/legacy', 'main', '/tmp/legacy/.git', 0, 0, 'active', 1000, 0)`); err != nil {
+		t.Fatalf("insert v38 mount: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close v38 db: %v", err)
+	}
+
+	// 2. 用 Open() 升级到 v39 并验证存量行默认值。
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(upgrade v38->v39): %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	var version int
+	if err := store.sqlDB.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatalf("query version: %v", err)
+	}
+	if version < 39 {
+		t.Fatalf("version = %d, want >= 39", version)
+	}
+	legacyMount, err := store.GetProjectMount(ctx, "mnt-v38")
+	if err != nil {
+		t.Fatalf("GetProjectMount(mnt-v38): %v", err)
+	}
+	if legacyMount.MountKind != contracts.MountKindRepoLink || legacyMount.AutoAttachNewWorktrees || legacyMount.ParentMountID != "" {
+		t.Fatalf("unexpected v38 upgraded mount defaults: %+v", legacyMount)
+	}
+
+	// 3. 更新主挂载的 auto_attach_new_worktrees 选项。
+	if err := store.UpdateProjectMountOptions(ctx, "proj-v38", "mnt-v38", true); err != nil {
+		t.Fatalf("UpdateProjectMountOptions: %v", err)
+	}
+	updatedLegacy, err := store.GetProjectMount(ctx, "mnt-v38")
+	if err != nil || !updatedLegacy.AutoAttachNewWorktrees {
+		t.Fatalf("expected auto_attach_new_worktrees=true, got (%+v, %v)", updatedLegacy, err)
+	}
+
+	// 4. 插入 temp_clone 挂载并执行单事务 PromoteTempCloneMountTx（含标签绑定）。
+	tagDef, err := store.UpsertTagDefinition(ctx, &contracts.TagDefinitionRecord{
+		Name:          "Go",
+		Icon:          "code",
+		ColorToken:    "bamboo",
+		CreatedUnixMs: 1100,
+		UpdatedUnixMs: 1100,
+	})
+	if err != nil {
+		t.Fatalf("UpsertTagDefinition: %v", err)
+	}
+	tcMount := &contracts.ProjectMountRecord{
+		MountID:          "mnt-tc",
+		ProjectID:        "proj-v38",
+		RepoID:           "",
+		MountAlias:       "upstream-ref",
+		OriginRootPath:   "/tmp/p/0123456789abcdef/upstream-ref",
+		ActiveTargetPath: "/tmp/p/0123456789abcdef/upstream-ref",
+		GitCommonDir:     "/tmp/p/0123456789abcdef/upstream-ref/.git",
+		Status:           contracts.MountStatusActive,
+		AttachedUnixMs:   2000,
+		MountKind:        contracts.MountKindTempClone,
+		RemoteURL:        "https://github.com/example/upstream.git",
+		CloneRef:         "main",
+		CloneDepth:       1,
+	}
+	tcRev := &contracts.ProjectMountRevisionRecord{
+		RevisionID:          "rev-tc-1",
+		ProjectID:           "proj-v38",
+		MountID:             "mnt-tc",
+		MountAlias:          "upstream-ref",
+		TargetPath:          tcMount.ActiveTargetPath,
+		Action:              contracts.MountRevisionActionAttachTempClone,
+		EffectiveFromUnixMs: 2000,
+	}
+	if err := store.CreateProjectMount(ctx, tcMount, tcRev); err != nil {
+		t.Fatalf("CreateProjectMount(temp_clone): %v", err)
+	}
+	gotTC, err := store.GetProjectMount(ctx, "mnt-tc")
+	if err != nil || !gotTC.IsTempClone() || gotTC.RemoteURL != tcMount.RemoteURL || gotTC.CloneDepth != 1 {
+		t.Fatalf("unexpected temp_clone mount: (%+v, %v)", gotTC, err)
+	}
+
+	promotedRepo := &contracts.RegisteredRepoRecord{
+		RepoID:            "repo-promoted",
+		DisplayName:       "Upstream Ref",
+		OriginRootPath:    "/Users/dev/Code/upstream-ref",
+		NormalizedPathKey: "/users/dev/code/upstream-ref",
+		Description:       "Promoted from temp clone",
+		CreatedUnixMs:     3000,
+		UpdatedUnixMs:     3000,
+	}
+	promoteRev := &contracts.ProjectMountRevisionRecord{
+		RevisionID:          "rev-tc-promote",
+		ProjectID:           "proj-v38",
+		MountID:             "mnt-tc",
+		MountAlias:          "upstream-ref",
+		TargetPath:          promotedRepo.OriginRootPath,
+		Action:              contracts.MountRevisionActionPromoteTempClone,
+		EffectiveFromUnixMs: 3000,
+	}
+	if err := store.PromoteTempCloneMountTx(
+		ctx,
+		promotedRepo,
+		[]string{tagDef.TagID},
+		"mnt-tc",
+		promotedRepo.OriginRootPath,
+		promotedRepo.OriginRootPath,
+		filepath.Join(promotedRepo.OriginRootPath, ".git"),
+		3000,
+		3000,
+		promoteRev,
+	); err != nil {
+		t.Fatalf("PromoteTempCloneMountTx: %v", err)
+	}
+	if promotedRepo.Revision != 1 || len(promotedRepo.TagRefs) != 1 || promotedRepo.TagRefs[0].TagID != tagDef.TagID {
+		t.Fatalf("unexpected promoted repo: %+v", promotedRepo)
+	}
+	afterPromote, err := store.GetProjectMount(ctx, "mnt-tc")
+	if err != nil {
+		t.Fatalf("GetProjectMount after promote: %v", err)
+	}
+	if afterPromote.MountKind != contracts.MountKindRepoLink || afterPromote.RepoID != "repo-promoted" ||
+		afterPromote.RemoteURL != "" || afterPromote.CloneRef != "" || afterPromote.CloneDepth != 0 ||
+		afterPromote.ActiveTargetPath != promotedRepo.OriginRootPath {
+		t.Fatalf("unexpected mount after promote: %+v", afterPromote)
+	}
+	// 再次对已转正挂载调用 PromoteTempCloneMountTx 必须原子回滚且返回 ErrPreconditionFailed（且不残留重复仓库）。
+	dupRepo := &contracts.RegisteredRepoRecord{
+		RepoID:            "repo-promoted-2",
+		DisplayName:       "Dup",
+		OriginRootPath:    "/Users/dev/Code/upstream-ref-2",
+		NormalizedPathKey: "/users/dev/code/upstream-ref-2",
+	}
+	if err := store.PromoteTempCloneMountTx(ctx, dupRepo, nil, "mnt-tc", dupRepo.OriginRootPath, dupRepo.OriginRootPath, "", 4000, 4000, nil); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed on second promote, got %v", err)
+	}
+	if _, err := store.GetRegisteredRepo(ctx, "repo-promoted-2"); !errors.Is(err, contracts.ErrNotFound) {
+		t.Fatalf("expected rolled-back registered_repo not found, got %v", err)
+	}
+}

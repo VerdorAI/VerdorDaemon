@@ -30,6 +30,7 @@ var DefaultDaemonCapabilities = []string{
 	contracts.CapabilityArtifactsV1,
 	contracts.CapabilitySessionPlansV1,
 	contracts.CapabilityQuickShellV1,
+	contracts.CapabilityTempCloneWorktreeV1,
 }
 
 // InstallInfo 描述当前 VerdorDaemon 宿主安装形态、路径可写性与外部监督自省结果。

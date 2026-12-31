@@ -289,6 +289,7 @@ message CreateSessionRequest {
   string workspace_id = 19;
   bool defer_harness_open = 20;
   repeated string initial_tag_ids = 21;
+  repeated ProjectMountSpec initial_mounts = 22;
 }
 
 message CreateSessionResponse {
@@ -1444,6 +1445,13 @@ enum ArchiveWorktreeAction {
   ARCHIVE_WORKTREE_ACTION_FORCE_REMOVE_WITHOUT_SNAPSHOT = 3;
 }
 
+enum ArchiveTempCloneAction {
+  ARCHIVE_TEMP_CLONE_ACTION_UNSPECIFIED = 0;
+  ARCHIVE_TEMP_CLONE_ACTION_CLEANUP_IF_CLEAN = 1;
+  ARCHIVE_TEMP_CLONE_ACTION_KEEP_DIRECTORY = 2;
+  ARCHIVE_TEMP_CLONE_ACTION_FORCE_DISCARD_AND_CLEANUP = 3;
+}
+
 enum ArchiveWorktreeState {
   ARCHIVE_WORKTREE_STATE_UNSPECIFIED = 0; // 未绑定独立隔离 Worktree（自由对话或直挂主仓）
   ARCHIVE_WORKTREE_STATE_PRESENT = 1;     // 隔离 Worktree 物理目录仍在磁盘
@@ -1547,6 +1555,36 @@ message ArchiveWorktreePreview {
   ArchiveWorktreeAction recommended_action = 21;
 }
 
+message ArchiveTempClonePreview {
+  string mount_id = 1;
+  string mount_alias = 2;
+  string remote_url = 3;
+  string clone_ref = 4;
+  uint32 clone_depth = 5;
+  string active_branch = 6;
+  string head_commit_sha = 7;
+  uint32 dirty_file_count = 8;
+  uint32 unpushed_commit_count = 9;
+  uint32 stash_count = 10;
+  bool inspect_failed = 11;
+  bool has_unsaved_changes = 12;
+  uint64 disk_usage_bytes = 13;
+  ArchiveRiskLevel risk_level = 14;
+  ArchiveTempCloneAction recommended_action = 15;
+}
+
+message ArchiveTempCloneSnapshot {
+  string mount_id = 1;
+  string mount_alias = 2;
+  string remote_url = 3;
+  string clone_ref = 4;
+  uint32 clone_depth = 5;
+  string active_branch = 6;
+  string head_commit_sha = 7;
+  bool directory_cleaned = 8;
+  string cleanup_error = 9;
+}
+
 message ArchiveSessionPreviewItem {
   string session_id = 1;
   string title = 2;
@@ -1562,6 +1600,7 @@ message ArchiveSessionPreviewItem {
   bool has_browser_session = 12;
   repeated ArchiveMainRepoNotice main_repos = 13;
   repeated ArchiveWorktreePreview worktrees = 14;
+  repeated ArchiveTempClonePreview temp_clone_mounts = 15;
 }
 
 message PreviewArchiveSessionResponse {
@@ -1584,6 +1623,7 @@ message SessionArchiveSnapshot {
   int64 snapshot_expires_unix_ms = 12;
   int64 snapshot_purged_unix_ms = 13;
   repeated ArchiveMainRepoNotice main_repo_notices = 14;
+  repeated ArchiveTempCloneSnapshot temp_clone_mounts = 15;
 }
 
 message ArchiveSessionRequest {
@@ -1594,6 +1634,8 @@ message ArchiveSessionRequest {
   bool confirm_discard_untracked_or_unsnapshotable = 5;
   map<string, ArchiveWorktreeAction> mount_worktree_actions = 6;
   bool clear_pending_deliveries = 7;
+  map<string, ArchiveTempCloneAction> mount_temp_clone_actions = 8;
+  bool confirm_discard_temp_clone = 9;
 }
 
 message ArchiveSessionResponse {
@@ -1607,6 +1649,7 @@ message UnarchiveSessionRequest {
   string session_id = 1;
   ArchiveRecoveryMode recovery_mode = 2;
   string target_branch = 3; // 可选：新建恢复 Worktree 时覆盖分支名
+  bool reclone_temp_clones = 4; // true 时按快照远端元数据重新克隆已清理的 temp_clone 挂载
 }
 
 message UnarchiveSessionResponse {

@@ -37,8 +37,10 @@ const MCPToolRequestSessionArchive = "request_session_archive"
 // SessionArchiveToolRequest 描述 AI 调用 request_session_archive 时的结构化入参（design/0042 §6.1）。
 // 入参故意不声明 session_id，目标会话严格绑定 MCP 网关鉴权上下文。
 type SessionArchiveToolRequest struct {
-	Reason         string `json:"reason"`                    // 向用户说明为何建议在本轮结束后归档当前对话（必填）
-	WorktreeAction string `json:"worktree_action,omitempty"` // 可选："snapshot_and_remove"（默认）| "keep_worktree"
+	Reason                  string `json:"reason"`                               // 向用户说明为何建议在本轮结束后归档当前对话（必填）
+	WorktreeAction          string `json:"worktree_action,omitempty"`            // 可选："snapshot_and_remove"（默认）| "keep_worktree"
+	TempCloneAction         string `json:"temp_clone_action,omitempty"`          // 安全拦截字段：严禁 AI 请求 force_discard_and_cleanup
+	ConfirmDiscardTempClone bool   `json:"confirm_discard_temp_clone,omitempty"` // 安全拦截字段：严禁 AI 伪造临时克隆强删确认
 }
 
 // BuiltinSessionArchiveToolSpec 返回内置受控工具 request_session_archive 的插件兼容规格（强制 RequiresApproval=true）。
@@ -120,6 +122,14 @@ func (p *DaemonCorePool) ExecuteSessionArchiveTool(
 	}
 	if err := json.Unmarshal([]byte(trimmedInput), &req); err != nil {
 		return "", errorWithReason(codes.InvalidArgument, string(contracts.ReasonInvalidArgument), fmt.Sprintf("invalid %s JSON: %v", MCPToolRequestSessionArchive, err))
+	}
+
+	if req.ConfirmDiscardTempClone || strings.Contains(strings.ToLower(strings.TrimSpace(req.TempCloneAction)), "force") {
+		return "", errorWithReason(
+			codes.PermissionDenied,
+			string(contracts.ReasonArchiveAIForceForbidden),
+			"AI agents cannot force-discard temporary clone directories",
+		)
 	}
 
 	action, actionStr, err := parseArchiveWorktreeActionArg(req.WorktreeAction)
@@ -290,8 +300,23 @@ type archiveApprovalPreviewDetail struct {
 	SessionBackgroundTaskCount uint32                           `json:"session_background_task_count"`
 	TotalSubsessionCount       uint32                           `json:"total_subsession_count"`
 	HasBrowserSession          bool                             `json:"has_browser_session"`
-	MainRepos                  []archiveApprovalMainRepoSummary `json:"main_repos"`
-	Worktrees                  []archiveApprovalWorktreeSummary `json:"worktrees"`
+	MainRepos                  []archiveApprovalMainRepoSummary  `json:"main_repos"`
+	Worktrees                  []archiveApprovalWorktreeSummary  `json:"worktrees"`
+	TempCloneMounts            []archiveApprovalTempCloneSummary `json:"temp_clone_mounts,omitempty"`
+}
+
+type archiveApprovalTempCloneSummary struct {
+	MountID             string `json:"mount_id"`
+	MountAlias          string `json:"mount_alias"`
+	RemoteURL           string `json:"remote_url,omitempty"`
+	ActiveBranch        string `json:"active_branch,omitempty"`
+	DirtyFileCount      uint32 `json:"dirty_file_count"`
+	UnpushedCommitCount uint32 `json:"unpushed_commit_count"`
+	StashCount          uint32 `json:"stash_count"`
+	InspectFailed       bool   `json:"inspect_failed,omitempty"`
+	HasUnsavedChanges   bool   `json:"has_unsaved_changes"`
+	RiskLevel           string `json:"risk_level"`
+	RecommendedAction   string `json:"recommended_action,omitempty"`
 }
 
 type archiveApprovalMainRepoSummary struct {
@@ -367,6 +392,17 @@ func archiveWorktreeActionToString(action corev1.ArchiveWorktreeAction) string {
 		return "force_remove_without_snapshot"
 	default:
 		return "snapshot_and_remove"
+	}
+}
+
+func archiveTempCloneActionToString(action corev1.ArchiveTempCloneAction) string {
+	switch action {
+	case corev1.ArchiveTempCloneAction_ARCHIVE_TEMP_CLONE_ACTION_KEEP_DIRECTORY:
+		return "keep_directory"
+	case corev1.ArchiveTempCloneAction_ARCHIVE_TEMP_CLONE_ACTION_FORCE_DISCARD_AND_CLEANUP:
+		return "force_discard_and_cleanup"
+	default:
+		return "cleanup_if_clean"
 	}
 }
 
@@ -559,6 +595,25 @@ func (p *DaemonCorePool) buildSessionArchiveApprovalPayload(
 				RecommendedAction:  recAction,
 			})
 		}
+		for _, tc := range item.GetTempCloneMounts() {
+			if tc == nil {
+				continue
+			}
+			alias := sanitizeArchiveApprovalText(tc.GetMountAlias(), projectionDir)
+			previewDetail.TempCloneMounts = append(previewDetail.TempCloneMounts, archiveApprovalTempCloneSummary{
+				MountID:             strings.TrimSpace(tc.GetMountId()),
+				MountAlias:          alias,
+				RemoteURL:           strings.TrimSpace(tc.GetRemoteUrl()),
+				ActiveBranch:        strings.TrimSpace(tc.GetActiveBranch()),
+				DirtyFileCount:      tc.GetDirtyFileCount(),
+				UnpushedCommitCount: tc.GetUnpushedCommitCount(),
+				StashCount:          tc.GetStashCount(),
+				InspectFailed:       tc.GetInspectFailed(),
+				HasUnsavedChanges:   tc.GetHasUnsavedChanges(),
+				RiskLevel:           archiveRiskLevelToString(tc.GetRiskLevel()),
+				RecommendedAction:   archiveTempCloneActionToString(tc.GetRecommendedAction()),
+			})
+		}
 	} else {
 		// 预检不可用（例如 Stage 2A 尚未接入或轻量存储替身）时安全降级回基础运行时信息，绝不 panic。
 		if previewErr != nil && status.Code(previewErr) != codes.Unimplemented {
@@ -667,6 +722,7 @@ func (p *DaemonCorePool) executeTurnEndArchive(
 		Force:                                   false,
 		WorktreeAction:                          action,
 		ConfirmDiscardUntrackedOrUnsnapshotable: false,
+		ConfirmDiscardTempClone:                 false,
 	}
 	archiveCtx := withArchiveReason(ctx, "ai_requested")
 	if hook := p.getTurnEndArchiveHook(); hook != nil {
