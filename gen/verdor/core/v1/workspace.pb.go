@@ -2086,6 +2086,277 @@ func (x *GetFileDiffResponse) GetTruncated() bool {
 	return false
 }
 
+type GetFileDiffContentsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceRoot string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	RelativePath  string                 `protobuf:"bytes,2,opt,name=relative_path,json=relativePath,proto3" json:"relative_path,omitempty"`
+	Staged        bool                   `protobuf:"varint,3,opt,name=staged,proto3" json:"staged,omitempty"`
+	// Non-empty reads the full file comparison between the commit and its parent.
+	CommitHash string `protobuf:"bytes,4,opt,name=commit_hash,json=commitHash,proto3" json:"commit_hash,omitempty"`
+	// Server-clamped per-side byte ceiling (<= 1.5 MiB for 2-pane, <= 768 KiB for 3-way conflict).
+	MaxSideBytes uint32 `protobuf:"varint,5,opt,name=max_side_bytes,json=maxSideBytes,proto3" json:"max_side_bytes,omitempty"`
+	// 0-based parent index for merge commits (matches GetGitCommitFileDiffRequest).
+	ParentIndex uint32 `protobuf:"varint,6,opt,name=parent_index,json=parentIndex,proto3" json:"parent_index,omitempty"`
+	// Optional old path for renames/copies (R/C); auto-resolved from GitStatus in workspace mode when empty.
+	OldRelativePath string `protobuf:"bytes,7,opt,name=old_relative_path,json=oldRelativePath,proto3" json:"old_relative_path,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *GetFileDiffContentsRequest) Reset() {
+	*x = GetFileDiffContentsRequest{}
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetFileDiffContentsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetFileDiffContentsRequest) ProtoMessage() {}
+
+func (x *GetFileDiffContentsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetFileDiffContentsRequest.ProtoReflect.Descriptor instead.
+func (*GetFileDiffContentsRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *GetFileDiffContentsRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *GetFileDiffContentsRequest) GetRelativePath() string {
+	if x != nil {
+		return x.RelativePath
+	}
+	return ""
+}
+
+func (x *GetFileDiffContentsRequest) GetStaged() bool {
+	if x != nil {
+		return x.Staged
+	}
+	return false
+}
+
+func (x *GetFileDiffContentsRequest) GetCommitHash() string {
+	if x != nil {
+		return x.CommitHash
+	}
+	return ""
+}
+
+func (x *GetFileDiffContentsRequest) GetMaxSideBytes() uint32 {
+	if x != nil {
+		return x.MaxSideBytes
+	}
+	return 0
+}
+
+func (x *GetFileDiffContentsRequest) GetParentIndex() uint32 {
+	if x != nil {
+		return x.ParentIndex
+	}
+	return 0
+}
+
+func (x *GetFileDiffContentsRequest) GetOldRelativePath() string {
+	if x != nil {
+		return x.OldRelativePath
+	}
+	return ""
+}
+
+type GetFileDiffContentsResponse struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	OldContent string                 `protobuf:"bytes,1,opt,name=old_content,json=oldContent,proto3" json:"old_content,omitempty"`
+	NewContent string                 `protobuf:"bytes,2,opt,name=new_content,json=newContent,proto3" json:"new_content,omitempty"`
+	// Populated only when is_conflict = true (:1: base / :2: ours / :3: theirs); old_content is left empty.
+	BaseContent   string `protobuf:"bytes,3,opt,name=base_content,json=baseContent,proto3" json:"base_content,omitempty"`
+	OursContent   string `protobuf:"bytes,4,opt,name=ours_content,json=oursContent,proto3" json:"ours_content,omitempty"`
+	TheirsContent string `protobuf:"bytes,5,opt,name=theirs_content,json=theirsContent,proto3" json:"theirs_content,omitempty"`
+	OldMissing    bool   `protobuf:"varint,6,opt,name=old_missing,json=oldMissing,proto3" json:"old_missing,omitempty"`
+	NewMissing    bool   `protobuf:"varint,7,opt,name=new_missing,json=newMissing,proto3" json:"new_missing,omitempty"`
+	IsBinary      bool   `protobuf:"varint,8,opt,name=is_binary,json=isBinary,proto3" json:"is_binary,omitempty"`
+	IsConflict    bool   `protobuf:"varint,9,opt,name=is_conflict,json=isConflict,proto3" json:"is_conflict,omitempty"`
+	Truncated     bool   `protobuf:"varint,10,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	// Worktree file SHA-256 for optimistic locking via WriteWorkspaceFileRequest.expected_sha256;
+	// empty when staged = true, commit_hash != "", or new_missing = true.
+	NewSha256      string `protobuf:"bytes,11,opt,name=new_sha256,json=newSha256,proto3" json:"new_sha256,omitempty"`
+	OldLabel       string `protobuf:"bytes,12,opt,name=old_label,json=oldLabel,proto3" json:"old_label,omitempty"`
+	NewLabel       string `protobuf:"bytes,13,opt,name=new_label,json=newLabel,proto3" json:"new_label,omitempty"`
+	BaseMissing    bool   `protobuf:"varint,14,opt,name=base_missing,json=baseMissing,proto3" json:"base_missing,omitempty"`
+	OursMissing    bool   `protobuf:"varint,15,opt,name=ours_missing,json=oursMissing,proto3" json:"ours_missing,omitempty"`
+	TheirsMissing  bool   `protobuf:"varint,16,opt,name=theirs_missing,json=theirsMissing,proto3" json:"theirs_missing,omitempty"`
+	ConflictStatus string `protobuf:"bytes,17,opt,name=conflict_status,json=conflictStatus,proto3" json:"conflict_status,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *GetFileDiffContentsResponse) Reset() {
+	*x = GetFileDiffContentsResponse{}
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetFileDiffContentsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetFileDiffContentsResponse) ProtoMessage() {}
+
+func (x *GetFileDiffContentsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetFileDiffContentsResponse.ProtoReflect.Descriptor instead.
+func (*GetFileDiffContentsResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *GetFileDiffContentsResponse) GetOldContent() string {
+	if x != nil {
+		return x.OldContent
+	}
+	return ""
+}
+
+func (x *GetFileDiffContentsResponse) GetNewContent() string {
+	if x != nil {
+		return x.NewContent
+	}
+	return ""
+}
+
+func (x *GetFileDiffContentsResponse) GetBaseContent() string {
+	if x != nil {
+		return x.BaseContent
+	}
+	return ""
+}
+
+func (x *GetFileDiffContentsResponse) GetOursContent() string {
+	if x != nil {
+		return x.OursContent
+	}
+	return ""
+}
+
+func (x *GetFileDiffContentsResponse) GetTheirsContent() string {
+	if x != nil {
+		return x.TheirsContent
+	}
+	return ""
+}
+
+func (x *GetFileDiffContentsResponse) GetOldMissing() bool {
+	if x != nil {
+		return x.OldMissing
+	}
+	return false
+}
+
+func (x *GetFileDiffContentsResponse) GetNewMissing() bool {
+	if x != nil {
+		return x.NewMissing
+	}
+	return false
+}
+
+func (x *GetFileDiffContentsResponse) GetIsBinary() bool {
+	if x != nil {
+		return x.IsBinary
+	}
+	return false
+}
+
+func (x *GetFileDiffContentsResponse) GetIsConflict() bool {
+	if x != nil {
+		return x.IsConflict
+	}
+	return false
+}
+
+func (x *GetFileDiffContentsResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+func (x *GetFileDiffContentsResponse) GetNewSha256() string {
+	if x != nil {
+		return x.NewSha256
+	}
+	return ""
+}
+
+func (x *GetFileDiffContentsResponse) GetOldLabel() string {
+	if x != nil {
+		return x.OldLabel
+	}
+	return ""
+}
+
+func (x *GetFileDiffContentsResponse) GetNewLabel() string {
+	if x != nil {
+		return x.NewLabel
+	}
+	return ""
+}
+
+func (x *GetFileDiffContentsResponse) GetBaseMissing() bool {
+	if x != nil {
+		return x.BaseMissing
+	}
+	return false
+}
+
+func (x *GetFileDiffContentsResponse) GetOursMissing() bool {
+	if x != nil {
+		return x.OursMissing
+	}
+	return false
+}
+
+func (x *GetFileDiffContentsResponse) GetTheirsMissing() bool {
+	if x != nil {
+		return x.TheirsMissing
+	}
+	return false
+}
+
+func (x *GetFileDiffContentsResponse) GetConflictStatus() string {
+	if x != nil {
+		return x.ConflictStatus
+	}
+	return ""
+}
+
 type StageWorkspaceFilesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceRoot string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
@@ -2097,7 +2368,7 @@ type StageWorkspaceFilesRequest struct {
 
 func (x *StageWorkspaceFilesRequest) Reset() {
 	*x = StageWorkspaceFilesRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[30]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2109,7 +2380,7 @@ func (x *StageWorkspaceFilesRequest) String() string {
 func (*StageWorkspaceFilesRequest) ProtoMessage() {}
 
 func (x *StageWorkspaceFilesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[30]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2122,7 +2393,7 @@ func (x *StageWorkspaceFilesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StageWorkspaceFilesRequest.ProtoReflect.Descriptor instead.
 func (*StageWorkspaceFilesRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{30}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *StageWorkspaceFilesRequest) GetWorkspaceRoot() string {
@@ -2155,7 +2426,7 @@ type StageWorkspaceFilesResponse struct {
 
 func (x *StageWorkspaceFilesResponse) Reset() {
 	*x = StageWorkspaceFilesResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[31]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2167,7 +2438,7 @@ func (x *StageWorkspaceFilesResponse) String() string {
 func (*StageWorkspaceFilesResponse) ProtoMessage() {}
 
 func (x *StageWorkspaceFilesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[31]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2180,7 +2451,7 @@ func (x *StageWorkspaceFilesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StageWorkspaceFilesResponse.ProtoReflect.Descriptor instead.
 func (*StageWorkspaceFilesResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{31}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *StageWorkspaceFilesResponse) GetStatus() *GetGitStatusResponse {
@@ -2200,7 +2471,7 @@ type DiscardWorkspaceFilesRequest struct {
 
 func (x *DiscardWorkspaceFilesRequest) Reset() {
 	*x = DiscardWorkspaceFilesRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[32]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2212,7 +2483,7 @@ func (x *DiscardWorkspaceFilesRequest) String() string {
 func (*DiscardWorkspaceFilesRequest) ProtoMessage() {}
 
 func (x *DiscardWorkspaceFilesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[32]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2225,7 +2496,7 @@ func (x *DiscardWorkspaceFilesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiscardWorkspaceFilesRequest.ProtoReflect.Descriptor instead.
 func (*DiscardWorkspaceFilesRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{32}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *DiscardWorkspaceFilesRequest) GetWorkspaceRoot() string {
@@ -2251,7 +2522,7 @@ type DiscardWorkspaceFilesResponse struct {
 
 func (x *DiscardWorkspaceFilesResponse) Reset() {
 	*x = DiscardWorkspaceFilesResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[33]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2263,7 +2534,7 @@ func (x *DiscardWorkspaceFilesResponse) String() string {
 func (*DiscardWorkspaceFilesResponse) ProtoMessage() {}
 
 func (x *DiscardWorkspaceFilesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[33]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2276,7 +2547,7 @@ func (x *DiscardWorkspaceFilesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiscardWorkspaceFilesResponse.ProtoReflect.Descriptor instead.
 func (*DiscardWorkspaceFilesResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{33}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *DiscardWorkspaceFilesResponse) GetStatus() *GetGitStatusResponse {
@@ -2297,7 +2568,7 @@ type CommitWorkspaceChangesRequest struct {
 
 func (x *CommitWorkspaceChangesRequest) Reset() {
 	*x = CommitWorkspaceChangesRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2309,7 +2580,7 @@ func (x *CommitWorkspaceChangesRequest) String() string {
 func (*CommitWorkspaceChangesRequest) ProtoMessage() {}
 
 func (x *CommitWorkspaceChangesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2322,7 +2593,7 @@ func (x *CommitWorkspaceChangesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitWorkspaceChangesRequest.ProtoReflect.Descriptor instead.
 func (*CommitWorkspaceChangesRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{34}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *CommitWorkspaceChangesRequest) GetWorkspaceRoot() string {
@@ -2356,7 +2627,7 @@ type CommitWorkspaceChangesResponse struct {
 
 func (x *CommitWorkspaceChangesResponse) Reset() {
 	*x = CommitWorkspaceChangesResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2368,7 +2639,7 @@ func (x *CommitWorkspaceChangesResponse) String() string {
 func (*CommitWorkspaceChangesResponse) ProtoMessage() {}
 
 func (x *CommitWorkspaceChangesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2381,7 +2652,7 @@ func (x *CommitWorkspaceChangesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitWorkspaceChangesResponse.ProtoReflect.Descriptor instead.
 func (*CommitWorkspaceChangesResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{35}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *CommitWorkspaceChangesResponse) GetCommitHash() string {
@@ -2413,7 +2684,7 @@ type DirectoryEntry struct {
 
 func (x *DirectoryEntry) Reset() {
 	*x = DirectoryEntry{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[36]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2425,7 +2696,7 @@ func (x *DirectoryEntry) String() string {
 func (*DirectoryEntry) ProtoMessage() {}
 
 func (x *DirectoryEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[36]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2438,7 +2709,7 @@ func (x *DirectoryEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DirectoryEntry.ProtoReflect.Descriptor instead.
 func (*DirectoryEntry) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{36}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *DirectoryEntry) GetName() string {
@@ -2501,7 +2772,7 @@ type ListDirectoryRequest struct {
 
 func (x *ListDirectoryRequest) Reset() {
 	*x = ListDirectoryRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[37]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2513,7 +2784,7 @@ func (x *ListDirectoryRequest) String() string {
 func (*ListDirectoryRequest) ProtoMessage() {}
 
 func (x *ListDirectoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[37]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2526,7 +2797,7 @@ func (x *ListDirectoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDirectoryRequest.ProtoReflect.Descriptor instead.
 func (*ListDirectoryRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{37}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ListDirectoryRequest) GetWorkspaceRoot() string {
@@ -2560,7 +2831,7 @@ type ListDirectoryResponse struct {
 
 func (x *ListDirectoryResponse) Reset() {
 	*x = ListDirectoryResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[38]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2572,7 +2843,7 @@ func (x *ListDirectoryResponse) String() string {
 func (*ListDirectoryResponse) ProtoMessage() {}
 
 func (x *ListDirectoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[38]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2585,7 +2856,7 @@ func (x *ListDirectoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDirectoryResponse.ProtoReflect.Descriptor instead.
 func (*ListDirectoryResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{38}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ListDirectoryResponse) GetEntries() []*DirectoryEntry {
@@ -2615,7 +2886,7 @@ type ReadWorkspaceFileRequest struct {
 
 func (x *ReadWorkspaceFileRequest) Reset() {
 	*x = ReadWorkspaceFileRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[39]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2627,7 +2898,7 @@ func (x *ReadWorkspaceFileRequest) String() string {
 func (*ReadWorkspaceFileRequest) ProtoMessage() {}
 
 func (x *ReadWorkspaceFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[39]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2640,7 +2911,7 @@ func (x *ReadWorkspaceFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadWorkspaceFileRequest.ProtoReflect.Descriptor instead.
 func (*ReadWorkspaceFileRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{39}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ReadWorkspaceFileRequest) GetWorkspaceRoot() string {
@@ -2693,7 +2964,7 @@ type ReadWorkspaceFileResponse struct {
 
 func (x *ReadWorkspaceFileResponse) Reset() {
 	*x = ReadWorkspaceFileResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[40]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2705,7 +2976,7 @@ func (x *ReadWorkspaceFileResponse) String() string {
 func (*ReadWorkspaceFileResponse) ProtoMessage() {}
 
 func (x *ReadWorkspaceFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[40]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2718,7 +2989,7 @@ func (x *ReadWorkspaceFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadWorkspaceFileResponse.ProtoReflect.Descriptor instead.
 func (*ReadWorkspaceFileResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{40}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ReadWorkspaceFileResponse) GetTextContent() string {
@@ -2788,7 +3059,7 @@ type WriteWorkspaceFileRequest struct {
 
 func (x *WriteWorkspaceFileRequest) Reset() {
 	*x = WriteWorkspaceFileRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[41]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2800,7 +3071,7 @@ func (x *WriteWorkspaceFileRequest) String() string {
 func (*WriteWorkspaceFileRequest) ProtoMessage() {}
 
 func (x *WriteWorkspaceFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[41]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2813,7 +3084,7 @@ func (x *WriteWorkspaceFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteWorkspaceFileRequest.ProtoReflect.Descriptor instead.
 func (*WriteWorkspaceFileRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{41}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *WriteWorkspaceFileRequest) GetWorkspaceRoot() string {
@@ -2873,7 +3144,7 @@ type WriteWorkspaceFileResponse struct {
 
 func (x *WriteWorkspaceFileResponse) Reset() {
 	*x = WriteWorkspaceFileResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[42]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2885,7 +3156,7 @@ func (x *WriteWorkspaceFileResponse) String() string {
 func (*WriteWorkspaceFileResponse) ProtoMessage() {}
 
 func (x *WriteWorkspaceFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[42]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2898,7 +3169,7 @@ func (x *WriteWorkspaceFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteWorkspaceFileResponse.ProtoReflect.Descriptor instead.
 func (*WriteWorkspaceFileResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{42}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *WriteWorkspaceFileResponse) GetTotalBytes() uint64 {
@@ -2955,7 +3226,7 @@ type ReadExternalFileRequest struct {
 
 func (x *ReadExternalFileRequest) Reset() {
 	*x = ReadExternalFileRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[43]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2967,7 +3238,7 @@ func (x *ReadExternalFileRequest) String() string {
 func (*ReadExternalFileRequest) ProtoMessage() {}
 
 func (x *ReadExternalFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[43]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2980,7 +3251,7 @@ func (x *ReadExternalFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadExternalFileRequest.ProtoReflect.Descriptor instead.
 func (*ReadExternalFileRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{43}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ReadExternalFileRequest) GetPath() string {
@@ -3027,7 +3298,7 @@ type ReadExternalFileResponse struct {
 
 func (x *ReadExternalFileResponse) Reset() {
 	*x = ReadExternalFileResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[44]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3039,7 +3310,7 @@ func (x *ReadExternalFileResponse) String() string {
 func (*ReadExternalFileResponse) ProtoMessage() {}
 
 func (x *ReadExternalFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[44]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3052,7 +3323,7 @@ func (x *ReadExternalFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadExternalFileResponse.ProtoReflect.Descriptor instead.
 func (*ReadExternalFileResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{44}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ReadExternalFileResponse) GetTextContent() string {
@@ -3125,7 +3396,7 @@ type WatchWorkspaceDirsRequest struct {
 
 func (x *WatchWorkspaceDirsRequest) Reset() {
 	*x = WatchWorkspaceDirsRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[45]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3137,7 +3408,7 @@ func (x *WatchWorkspaceDirsRequest) String() string {
 func (*WatchWorkspaceDirsRequest) ProtoMessage() {}
 
 func (x *WatchWorkspaceDirsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[45]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3150,7 +3421,7 @@ func (x *WatchWorkspaceDirsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchWorkspaceDirsRequest.ProtoReflect.Descriptor instead.
 func (*WatchWorkspaceDirsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{45}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *WatchWorkspaceDirsRequest) GetWorkspaceRoot() string {
@@ -3207,7 +3478,7 @@ type WatchWorkspaceDirsResponse struct {
 
 func (x *WatchWorkspaceDirsResponse) Reset() {
 	*x = WatchWorkspaceDirsResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[46]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3219,7 +3490,7 @@ func (x *WatchWorkspaceDirsResponse) String() string {
 func (*WatchWorkspaceDirsResponse) ProtoMessage() {}
 
 func (x *WatchWorkspaceDirsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[46]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3232,7 +3503,7 @@ func (x *WatchWorkspaceDirsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchWorkspaceDirsResponse.ProtoReflect.Descriptor instead.
 func (*WatchWorkspaceDirsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{46}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *WatchWorkspaceDirsResponse) GetWatchedCount() uint32 {
@@ -3269,7 +3540,7 @@ type SuggestCommitMessageRequest struct {
 
 func (x *SuggestCommitMessageRequest) Reset() {
 	*x = SuggestCommitMessageRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[47]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3281,7 +3552,7 @@ func (x *SuggestCommitMessageRequest) String() string {
 func (*SuggestCommitMessageRequest) ProtoMessage() {}
 
 func (x *SuggestCommitMessageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[47]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3294,7 +3565,7 @@ func (x *SuggestCommitMessageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SuggestCommitMessageRequest.ProtoReflect.Descriptor instead.
 func (*SuggestCommitMessageRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{47}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *SuggestCommitMessageRequest) GetWorkspaceRoot() string {
@@ -3346,7 +3617,7 @@ type SuggestCommitMessageResponse struct {
 
 func (x *SuggestCommitMessageResponse) Reset() {
 	*x = SuggestCommitMessageResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[48]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3358,7 +3629,7 @@ func (x *SuggestCommitMessageResponse) String() string {
 func (*SuggestCommitMessageResponse) ProtoMessage() {}
 
 func (x *SuggestCommitMessageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[48]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3371,7 +3642,7 @@ func (x *SuggestCommitMessageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SuggestCommitMessageResponse.ProtoReflect.Descriptor instead.
 func (*SuggestCommitMessageResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{48}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *SuggestCommitMessageResponse) GetOk() bool {
@@ -3428,7 +3699,7 @@ type GitRefDecoration struct {
 
 func (x *GitRefDecoration) Reset() {
 	*x = GitRefDecoration{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[49]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3440,7 +3711,7 @@ func (x *GitRefDecoration) String() string {
 func (*GitRefDecoration) ProtoMessage() {}
 
 func (x *GitRefDecoration) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[49]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3453,7 +3724,7 @@ func (x *GitRefDecoration) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GitRefDecoration.ProtoReflect.Descriptor instead.
 func (*GitRefDecoration) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{49}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *GitRefDecoration) GetName() string {
@@ -3501,7 +3772,7 @@ type GitCommitSummary struct {
 
 func (x *GitCommitSummary) Reset() {
 	*x = GitCommitSummary{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[50]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3513,7 +3784,7 @@ func (x *GitCommitSummary) String() string {
 func (*GitCommitSummary) ProtoMessage() {}
 
 func (x *GitCommitSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[50]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3526,7 +3797,7 @@ func (x *GitCommitSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GitCommitSummary.ProtoReflect.Descriptor instead.
 func (*GitCommitSummary) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{50}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *GitCommitSummary) GetHash() string {
@@ -3606,7 +3877,7 @@ type ListGitCommitsRequest struct {
 
 func (x *ListGitCommitsRequest) Reset() {
 	*x = ListGitCommitsRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[51]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3618,7 +3889,7 @@ func (x *ListGitCommitsRequest) String() string {
 func (*ListGitCommitsRequest) ProtoMessage() {}
 
 func (x *ListGitCommitsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[51]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3631,7 +3902,7 @@ func (x *ListGitCommitsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGitCommitsRequest.ProtoReflect.Descriptor instead.
 func (*ListGitCommitsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{51}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *ListGitCommitsRequest) GetWorkspaceRoot() string {
@@ -3692,7 +3963,7 @@ type ListGitCommitsResponse struct {
 
 func (x *ListGitCommitsResponse) Reset() {
 	*x = ListGitCommitsResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[52]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3704,7 +3975,7 @@ func (x *ListGitCommitsResponse) String() string {
 func (*ListGitCommitsResponse) ProtoMessage() {}
 
 func (x *ListGitCommitsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[52]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3717,7 +3988,7 @@ func (x *ListGitCommitsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGitCommitsResponse.ProtoReflect.Descriptor instead.
 func (*ListGitCommitsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{52}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ListGitCommitsResponse) GetIsGitRepo() bool {
@@ -3791,7 +4062,7 @@ type GitCommitFileChange struct {
 
 func (x *GitCommitFileChange) Reset() {
 	*x = GitCommitFileChange{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[53]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3803,7 +4074,7 @@ func (x *GitCommitFileChange) String() string {
 func (*GitCommitFileChange) ProtoMessage() {}
 
 func (x *GitCommitFileChange) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[53]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3816,7 +4087,7 @@ func (x *GitCommitFileChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GitCommitFileChange.ProtoReflect.Descriptor instead.
 func (*GitCommitFileChange) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{53}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *GitCommitFileChange) GetPath() string {
@@ -3879,7 +4150,7 @@ type GetGitCommitDetailRequest struct {
 
 func (x *GetGitCommitDetailRequest) Reset() {
 	*x = GetGitCommitDetailRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[54]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3891,7 +4162,7 @@ func (x *GetGitCommitDetailRequest) String() string {
 func (*GetGitCommitDetailRequest) ProtoMessage() {}
 
 func (x *GetGitCommitDetailRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[54]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3904,7 +4175,7 @@ func (x *GetGitCommitDetailRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGitCommitDetailRequest.ProtoReflect.Descriptor instead.
 func (*GetGitCommitDetailRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{54}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *GetGitCommitDetailRequest) GetWorkspaceRoot() string {
@@ -3943,7 +4214,7 @@ type GetGitCommitDetailResponse struct {
 
 func (x *GetGitCommitDetailResponse) Reset() {
 	*x = GetGitCommitDetailResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[55]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3955,7 +4226,7 @@ func (x *GetGitCommitDetailResponse) String() string {
 func (*GetGitCommitDetailResponse) ProtoMessage() {}
 
 func (x *GetGitCommitDetailResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[55]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3968,7 +4239,7 @@ func (x *GetGitCommitDetailResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGitCommitDetailResponse.ProtoReflect.Descriptor instead.
 func (*GetGitCommitDetailResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{55}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *GetGitCommitDetailResponse) GetCommit() *GitCommitSummary {
@@ -4035,7 +4306,7 @@ type GetGitCommitFileDiffRequest struct {
 
 func (x *GetGitCommitFileDiffRequest) Reset() {
 	*x = GetGitCommitFileDiffRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[56]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4047,7 +4318,7 @@ func (x *GetGitCommitFileDiffRequest) String() string {
 func (*GetGitCommitFileDiffRequest) ProtoMessage() {}
 
 func (x *GetGitCommitFileDiffRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[56]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4060,7 +4331,7 @@ func (x *GetGitCommitFileDiffRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGitCommitFileDiffRequest.ProtoReflect.Descriptor instead.
 func (*GetGitCommitFileDiffRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{56}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *GetGitCommitFileDiffRequest) GetWorkspaceRoot() string {
@@ -4286,7 +4557,41 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\n" +
 	"hunk_count\x18\x04 \x01(\rR\thunkCount\x12\x1b\n" +
 	"\tis_binary\x18\x05 \x01(\bR\bisBinary\x12\x1c\n" +
-	"\ttruncated\x18\x06 \x01(\bR\ttruncated\"s\n" +
+	"\ttruncated\x18\x06 \x01(\bR\ttruncated\"\x96\x02\n" +
+	"\x1aGetFileDiffContentsRequest\x12%\n" +
+	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12#\n" +
+	"\rrelative_path\x18\x02 \x01(\tR\frelativePath\x12\x16\n" +
+	"\x06staged\x18\x03 \x01(\bR\x06staged\x12\x1f\n" +
+	"\vcommit_hash\x18\x04 \x01(\tR\n" +
+	"commitHash\x12$\n" +
+	"\x0emax_side_bytes\x18\x05 \x01(\rR\fmaxSideBytes\x12!\n" +
+	"\fparent_index\x18\x06 \x01(\rR\vparentIndex\x12*\n" +
+	"\x11old_relative_path\x18\a \x01(\tR\x0foldRelativePath\"\xd9\x04\n" +
+	"\x1bGetFileDiffContentsResponse\x12\x1f\n" +
+	"\vold_content\x18\x01 \x01(\tR\n" +
+	"oldContent\x12\x1f\n" +
+	"\vnew_content\x18\x02 \x01(\tR\n" +
+	"newContent\x12!\n" +
+	"\fbase_content\x18\x03 \x01(\tR\vbaseContent\x12!\n" +
+	"\fours_content\x18\x04 \x01(\tR\voursContent\x12%\n" +
+	"\x0etheirs_content\x18\x05 \x01(\tR\rtheirsContent\x12\x1f\n" +
+	"\vold_missing\x18\x06 \x01(\bR\n" +
+	"oldMissing\x12\x1f\n" +
+	"\vnew_missing\x18\a \x01(\bR\n" +
+	"newMissing\x12\x1b\n" +
+	"\tis_binary\x18\b \x01(\bR\bisBinary\x12\x1f\n" +
+	"\vis_conflict\x18\t \x01(\bR\n" +
+	"isConflict\x12\x1c\n" +
+	"\ttruncated\x18\n" +
+	" \x01(\bR\ttruncated\x12\x1d\n" +
+	"\n" +
+	"new_sha256\x18\v \x01(\tR\tnewSha256\x12\x1b\n" +
+	"\told_label\x18\f \x01(\tR\boldLabel\x12\x1b\n" +
+	"\tnew_label\x18\r \x01(\tR\bnewLabel\x12!\n" +
+	"\fbase_missing\x18\x0e \x01(\bR\vbaseMissing\x12!\n" +
+	"\fours_missing\x18\x0f \x01(\bR\voursMissing\x12%\n" +
+	"\x0etheirs_missing\x18\x10 \x01(\bR\rtheirsMissing\x12'\n" +
+	"\x0fconflict_status\x18\x11 \x01(\tR\x0econflictStatus\"s\n" +
 	"\x1aStageWorkspaceFilesRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12\x14\n" +
 	"\x05paths\x18\x02 \x03(\tR\x05paths\x12\x18\n" +
@@ -4467,7 +4772,7 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\x12GitCommitSortOrder\x12%\n" +
 	"!GIT_COMMIT_SORT_ORDER_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aGIT_COMMIT_SORT_ORDER_TOPO\x10\x01\x12\x1e\n" +
-	"\x1aGIT_COMMIT_SORT_ORDER_DATE\x10\x022\x9f\x13\n" +
+	"\x1aGIT_COMMIT_SORT_ORDER_DATE\x10\x022\x8f\x14\n" +
 	"\x10WorkspaceService\x12b\n" +
 	"\x0fCompleteMention\x12&.verdor.core.v1.CompleteMentionRequest\x1a'.verdor.core.v1.CompleteMentionResponse\x12Y\n" +
 	"\fGetGitStatus\x12#.verdor.core.v1.GetGitStatusRequest\x1a$.verdor.core.v1.GetGitStatusResponse\x12\\\n" +
@@ -4482,6 +4787,7 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\vImportSkill\x12\".verdor.core.v1.ImportSkillRequest\x1a#.verdor.core.v1.ImportSkillResponse\x12Y\n" +
 	"\fListCommands\x12#.verdor.core.v1.ListCommandsRequest\x1a$.verdor.core.v1.ListCommandsResponse\x12V\n" +
 	"\vGetFileDiff\x12\".verdor.core.v1.GetFileDiffRequest\x1a#.verdor.core.v1.GetFileDiffResponse\x12n\n" +
+	"\x13GetFileDiffContents\x12*.verdor.core.v1.GetFileDiffContentsRequest\x1a+.verdor.core.v1.GetFileDiffContentsResponse\x12n\n" +
 	"\x13StageWorkspaceFiles\x12*.verdor.core.v1.StageWorkspaceFilesRequest\x1a+.verdor.core.v1.StageWorkspaceFilesResponse\x12t\n" +
 	"\x15DiscardWorkspaceFiles\x12,.verdor.core.v1.DiscardWorkspaceFilesRequest\x1a-.verdor.core.v1.DiscardWorkspaceFilesResponse\x12w\n" +
 	"\x16CommitWorkspaceChanges\x12-.verdor.core.v1.CommitWorkspaceChangesRequest\x1a..verdor.core.v1.CommitWorkspaceChangesResponse\x12q\n" +
@@ -4509,7 +4815,7 @@ func file_verdor_core_v1_workspace_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_workspace_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_verdor_core_v1_workspace_proto_msgTypes = make([]protoimpl.MessageInfo, 57)
+var file_verdor_core_v1_workspace_proto_msgTypes = make([]protoimpl.MessageInfo, 59)
 var file_verdor_core_v1_workspace_proto_goTypes = []any{
 	(GitCommitSortOrder)(0),                // 0: verdor.core.v1.GitCommitSortOrder
 	(*MentionCandidate)(nil),               // 1: verdor.core.v1.MentionCandidate
@@ -4542,34 +4848,36 @@ var file_verdor_core_v1_workspace_proto_goTypes = []any{
 	(*ListCommandsResponse)(nil),           // 28: verdor.core.v1.ListCommandsResponse
 	(*GetFileDiffRequest)(nil),             // 29: verdor.core.v1.GetFileDiffRequest
 	(*GetFileDiffResponse)(nil),            // 30: verdor.core.v1.GetFileDiffResponse
-	(*StageWorkspaceFilesRequest)(nil),     // 31: verdor.core.v1.StageWorkspaceFilesRequest
-	(*StageWorkspaceFilesResponse)(nil),    // 32: verdor.core.v1.StageWorkspaceFilesResponse
-	(*DiscardWorkspaceFilesRequest)(nil),   // 33: verdor.core.v1.DiscardWorkspaceFilesRequest
-	(*DiscardWorkspaceFilesResponse)(nil),  // 34: verdor.core.v1.DiscardWorkspaceFilesResponse
-	(*CommitWorkspaceChangesRequest)(nil),  // 35: verdor.core.v1.CommitWorkspaceChangesRequest
-	(*CommitWorkspaceChangesResponse)(nil), // 36: verdor.core.v1.CommitWorkspaceChangesResponse
-	(*DirectoryEntry)(nil),                 // 37: verdor.core.v1.DirectoryEntry
-	(*ListDirectoryRequest)(nil),           // 38: verdor.core.v1.ListDirectoryRequest
-	(*ListDirectoryResponse)(nil),          // 39: verdor.core.v1.ListDirectoryResponse
-	(*ReadWorkspaceFileRequest)(nil),       // 40: verdor.core.v1.ReadWorkspaceFileRequest
-	(*ReadWorkspaceFileResponse)(nil),      // 41: verdor.core.v1.ReadWorkspaceFileResponse
-	(*WriteWorkspaceFileRequest)(nil),      // 42: verdor.core.v1.WriteWorkspaceFileRequest
-	(*WriteWorkspaceFileResponse)(nil),     // 43: verdor.core.v1.WriteWorkspaceFileResponse
-	(*ReadExternalFileRequest)(nil),        // 44: verdor.core.v1.ReadExternalFileRequest
-	(*ReadExternalFileResponse)(nil),       // 45: verdor.core.v1.ReadExternalFileResponse
-	(*WatchWorkspaceDirsRequest)(nil),      // 46: verdor.core.v1.WatchWorkspaceDirsRequest
-	(*WatchWorkspaceDirsResponse)(nil),     // 47: verdor.core.v1.WatchWorkspaceDirsResponse
-	(*SuggestCommitMessageRequest)(nil),    // 48: verdor.core.v1.SuggestCommitMessageRequest
-	(*SuggestCommitMessageResponse)(nil),   // 49: verdor.core.v1.SuggestCommitMessageResponse
-	(*GitRefDecoration)(nil),               // 50: verdor.core.v1.GitRefDecoration
-	(*GitCommitSummary)(nil),               // 51: verdor.core.v1.GitCommitSummary
-	(*ListGitCommitsRequest)(nil),          // 52: verdor.core.v1.ListGitCommitsRequest
-	(*ListGitCommitsResponse)(nil),         // 53: verdor.core.v1.ListGitCommitsResponse
-	(*GitCommitFileChange)(nil),            // 54: verdor.core.v1.GitCommitFileChange
-	(*GetGitCommitDetailRequest)(nil),      // 55: verdor.core.v1.GetGitCommitDetailRequest
-	(*GetGitCommitDetailResponse)(nil),     // 56: verdor.core.v1.GetGitCommitDetailResponse
-	(*GetGitCommitFileDiffRequest)(nil),    // 57: verdor.core.v1.GetGitCommitFileDiffRequest
-	(*SlashCommandInfo)(nil),               // 58: verdor.core.v1.SlashCommandInfo
+	(*GetFileDiffContentsRequest)(nil),     // 31: verdor.core.v1.GetFileDiffContentsRequest
+	(*GetFileDiffContentsResponse)(nil),    // 32: verdor.core.v1.GetFileDiffContentsResponse
+	(*StageWorkspaceFilesRequest)(nil),     // 33: verdor.core.v1.StageWorkspaceFilesRequest
+	(*StageWorkspaceFilesResponse)(nil),    // 34: verdor.core.v1.StageWorkspaceFilesResponse
+	(*DiscardWorkspaceFilesRequest)(nil),   // 35: verdor.core.v1.DiscardWorkspaceFilesRequest
+	(*DiscardWorkspaceFilesResponse)(nil),  // 36: verdor.core.v1.DiscardWorkspaceFilesResponse
+	(*CommitWorkspaceChangesRequest)(nil),  // 37: verdor.core.v1.CommitWorkspaceChangesRequest
+	(*CommitWorkspaceChangesResponse)(nil), // 38: verdor.core.v1.CommitWorkspaceChangesResponse
+	(*DirectoryEntry)(nil),                 // 39: verdor.core.v1.DirectoryEntry
+	(*ListDirectoryRequest)(nil),           // 40: verdor.core.v1.ListDirectoryRequest
+	(*ListDirectoryResponse)(nil),          // 41: verdor.core.v1.ListDirectoryResponse
+	(*ReadWorkspaceFileRequest)(nil),       // 42: verdor.core.v1.ReadWorkspaceFileRequest
+	(*ReadWorkspaceFileResponse)(nil),      // 43: verdor.core.v1.ReadWorkspaceFileResponse
+	(*WriteWorkspaceFileRequest)(nil),      // 44: verdor.core.v1.WriteWorkspaceFileRequest
+	(*WriteWorkspaceFileResponse)(nil),     // 45: verdor.core.v1.WriteWorkspaceFileResponse
+	(*ReadExternalFileRequest)(nil),        // 46: verdor.core.v1.ReadExternalFileRequest
+	(*ReadExternalFileResponse)(nil),       // 47: verdor.core.v1.ReadExternalFileResponse
+	(*WatchWorkspaceDirsRequest)(nil),      // 48: verdor.core.v1.WatchWorkspaceDirsRequest
+	(*WatchWorkspaceDirsResponse)(nil),     // 49: verdor.core.v1.WatchWorkspaceDirsResponse
+	(*SuggestCommitMessageRequest)(nil),    // 50: verdor.core.v1.SuggestCommitMessageRequest
+	(*SuggestCommitMessageResponse)(nil),   // 51: verdor.core.v1.SuggestCommitMessageResponse
+	(*GitRefDecoration)(nil),               // 52: verdor.core.v1.GitRefDecoration
+	(*GitCommitSummary)(nil),               // 53: verdor.core.v1.GitCommitSummary
+	(*ListGitCommitsRequest)(nil),          // 54: verdor.core.v1.ListGitCommitsRequest
+	(*ListGitCommitsResponse)(nil),         // 55: verdor.core.v1.ListGitCommitsResponse
+	(*GitCommitFileChange)(nil),            // 56: verdor.core.v1.GitCommitFileChange
+	(*GetGitCommitDetailRequest)(nil),      // 57: verdor.core.v1.GetGitCommitDetailRequest
+	(*GetGitCommitDetailResponse)(nil),     // 58: verdor.core.v1.GetGitCommitDetailResponse
+	(*GetGitCommitFileDiffRequest)(nil),    // 59: verdor.core.v1.GetGitCommitFileDiffRequest
+	(*SlashCommandInfo)(nil),               // 60: verdor.core.v1.SlashCommandInfo
 }
 var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	1,  // 0: verdor.core.v1.CompleteMentionResponse.candidates:type_name -> verdor.core.v1.MentionCandidate
@@ -4581,17 +4889,17 @@ var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	15, // 6: verdor.core.v1.UpdateSessionSkillsResponse.active_skills:type_name -> verdor.core.v1.SkillInfo
 	23, // 7: verdor.core.v1.ScanLocalSkillsResponse.candidates:type_name -> verdor.core.v1.LocalSkillCandidate
 	15, // 8: verdor.core.v1.ImportSkillResponse.skill:type_name -> verdor.core.v1.SkillInfo
-	58, // 9: verdor.core.v1.ListCommandsResponse.commands:type_name -> verdor.core.v1.SlashCommandInfo
+	60, // 9: verdor.core.v1.ListCommandsResponse.commands:type_name -> verdor.core.v1.SlashCommandInfo
 	7,  // 10: verdor.core.v1.StageWorkspaceFilesResponse.status:type_name -> verdor.core.v1.GetGitStatusResponse
 	7,  // 11: verdor.core.v1.DiscardWorkspaceFilesResponse.status:type_name -> verdor.core.v1.GetGitStatusResponse
 	7,  // 12: verdor.core.v1.CommitWorkspaceChangesResponse.status:type_name -> verdor.core.v1.GetGitStatusResponse
-	37, // 13: verdor.core.v1.ListDirectoryResponse.entries:type_name -> verdor.core.v1.DirectoryEntry
-	50, // 14: verdor.core.v1.GitCommitSummary.refs:type_name -> verdor.core.v1.GitRefDecoration
+	39, // 13: verdor.core.v1.ListDirectoryResponse.entries:type_name -> verdor.core.v1.DirectoryEntry
+	52, // 14: verdor.core.v1.GitCommitSummary.refs:type_name -> verdor.core.v1.GitRefDecoration
 	0,  // 15: verdor.core.v1.ListGitCommitsRequest.sort_order:type_name -> verdor.core.v1.GitCommitSortOrder
-	51, // 16: verdor.core.v1.ListGitCommitsResponse.commits:type_name -> verdor.core.v1.GitCommitSummary
-	50, // 17: verdor.core.v1.ListGitCommitsResponse.available_refs:type_name -> verdor.core.v1.GitRefDecoration
-	51, // 18: verdor.core.v1.GetGitCommitDetailResponse.commit:type_name -> verdor.core.v1.GitCommitSummary
-	54, // 19: verdor.core.v1.GetGitCommitDetailResponse.files:type_name -> verdor.core.v1.GitCommitFileChange
+	53, // 16: verdor.core.v1.ListGitCommitsResponse.commits:type_name -> verdor.core.v1.GitCommitSummary
+	52, // 17: verdor.core.v1.ListGitCommitsResponse.available_refs:type_name -> verdor.core.v1.GitRefDecoration
+	53, // 18: verdor.core.v1.GetGitCommitDetailResponse.commit:type_name -> verdor.core.v1.GitCommitSummary
+	56, // 19: verdor.core.v1.GetGitCommitDetailResponse.files:type_name -> verdor.core.v1.GitCommitFileChange
 	2,  // 20: verdor.core.v1.WorkspaceService.CompleteMention:input_type -> verdor.core.v1.CompleteMentionRequest
 	5,  // 21: verdor.core.v1.WorkspaceService.GetGitStatus:input_type -> verdor.core.v1.GetGitStatusRequest
 	9,  // 22: verdor.core.v1.WorkspaceService.ListWorktrees:input_type -> verdor.core.v1.ListWorktreesRequest
@@ -4604,44 +4912,46 @@ var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	25, // 29: verdor.core.v1.WorkspaceService.ImportSkill:input_type -> verdor.core.v1.ImportSkillRequest
 	27, // 30: verdor.core.v1.WorkspaceService.ListCommands:input_type -> verdor.core.v1.ListCommandsRequest
 	29, // 31: verdor.core.v1.WorkspaceService.GetFileDiff:input_type -> verdor.core.v1.GetFileDiffRequest
-	31, // 32: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:input_type -> verdor.core.v1.StageWorkspaceFilesRequest
-	33, // 33: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:input_type -> verdor.core.v1.DiscardWorkspaceFilesRequest
-	35, // 34: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:input_type -> verdor.core.v1.CommitWorkspaceChangesRequest
-	48, // 35: verdor.core.v1.WorkspaceService.SuggestCommitMessage:input_type -> verdor.core.v1.SuggestCommitMessageRequest
-	38, // 36: verdor.core.v1.WorkspaceService.ListDirectory:input_type -> verdor.core.v1.ListDirectoryRequest
-	40, // 37: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:input_type -> verdor.core.v1.ReadWorkspaceFileRequest
-	42, // 38: verdor.core.v1.WorkspaceService.WriteWorkspaceFile:input_type -> verdor.core.v1.WriteWorkspaceFileRequest
-	44, // 39: verdor.core.v1.WorkspaceService.ReadExternalFile:input_type -> verdor.core.v1.ReadExternalFileRequest
-	46, // 40: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:input_type -> verdor.core.v1.WatchWorkspaceDirsRequest
-	52, // 41: verdor.core.v1.WorkspaceService.ListGitCommits:input_type -> verdor.core.v1.ListGitCommitsRequest
-	55, // 42: verdor.core.v1.WorkspaceService.GetGitCommitDetail:input_type -> verdor.core.v1.GetGitCommitDetailRequest
-	57, // 43: verdor.core.v1.WorkspaceService.GetGitCommitFileDiff:input_type -> verdor.core.v1.GetGitCommitFileDiffRequest
-	3,  // 44: verdor.core.v1.WorkspaceService.CompleteMention:output_type -> verdor.core.v1.CompleteMentionResponse
-	7,  // 45: verdor.core.v1.WorkspaceService.GetGitStatus:output_type -> verdor.core.v1.GetGitStatusResponse
-	10, // 46: verdor.core.v1.WorkspaceService.ListWorktrees:output_type -> verdor.core.v1.ListWorktreesResponse
-	12, // 47: verdor.core.v1.WorkspaceService.CreateWorktree:output_type -> verdor.core.v1.CreateWorktreeResponse
-	14, // 48: verdor.core.v1.WorkspaceService.RemoveWorktree:output_type -> verdor.core.v1.RemoveWorktreeResponse
-	17, // 49: verdor.core.v1.WorkspaceService.ListSkills:output_type -> verdor.core.v1.ListSkillsResponse
-	19, // 50: verdor.core.v1.WorkspaceService.UpdateSessionSkills:output_type -> verdor.core.v1.UpdateSessionSkillsResponse
-	21, // 51: verdor.core.v1.WorkspaceService.ReadSkillContent:output_type -> verdor.core.v1.ReadSkillContentResponse
-	24, // 52: verdor.core.v1.WorkspaceService.ScanLocalSkills:output_type -> verdor.core.v1.ScanLocalSkillsResponse
-	26, // 53: verdor.core.v1.WorkspaceService.ImportSkill:output_type -> verdor.core.v1.ImportSkillResponse
-	28, // 54: verdor.core.v1.WorkspaceService.ListCommands:output_type -> verdor.core.v1.ListCommandsResponse
-	30, // 55: verdor.core.v1.WorkspaceService.GetFileDiff:output_type -> verdor.core.v1.GetFileDiffResponse
-	32, // 56: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:output_type -> verdor.core.v1.StageWorkspaceFilesResponse
-	34, // 57: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:output_type -> verdor.core.v1.DiscardWorkspaceFilesResponse
-	36, // 58: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:output_type -> verdor.core.v1.CommitWorkspaceChangesResponse
-	49, // 59: verdor.core.v1.WorkspaceService.SuggestCommitMessage:output_type -> verdor.core.v1.SuggestCommitMessageResponse
-	39, // 60: verdor.core.v1.WorkspaceService.ListDirectory:output_type -> verdor.core.v1.ListDirectoryResponse
-	41, // 61: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:output_type -> verdor.core.v1.ReadWorkspaceFileResponse
-	43, // 62: verdor.core.v1.WorkspaceService.WriteWorkspaceFile:output_type -> verdor.core.v1.WriteWorkspaceFileResponse
-	45, // 63: verdor.core.v1.WorkspaceService.ReadExternalFile:output_type -> verdor.core.v1.ReadExternalFileResponse
-	47, // 64: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:output_type -> verdor.core.v1.WatchWorkspaceDirsResponse
-	53, // 65: verdor.core.v1.WorkspaceService.ListGitCommits:output_type -> verdor.core.v1.ListGitCommitsResponse
-	56, // 66: verdor.core.v1.WorkspaceService.GetGitCommitDetail:output_type -> verdor.core.v1.GetGitCommitDetailResponse
-	30, // 67: verdor.core.v1.WorkspaceService.GetGitCommitFileDiff:output_type -> verdor.core.v1.GetFileDiffResponse
-	44, // [44:68] is the sub-list for method output_type
-	20, // [20:44] is the sub-list for method input_type
+	31, // 32: verdor.core.v1.WorkspaceService.GetFileDiffContents:input_type -> verdor.core.v1.GetFileDiffContentsRequest
+	33, // 33: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:input_type -> verdor.core.v1.StageWorkspaceFilesRequest
+	35, // 34: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:input_type -> verdor.core.v1.DiscardWorkspaceFilesRequest
+	37, // 35: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:input_type -> verdor.core.v1.CommitWorkspaceChangesRequest
+	50, // 36: verdor.core.v1.WorkspaceService.SuggestCommitMessage:input_type -> verdor.core.v1.SuggestCommitMessageRequest
+	40, // 37: verdor.core.v1.WorkspaceService.ListDirectory:input_type -> verdor.core.v1.ListDirectoryRequest
+	42, // 38: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:input_type -> verdor.core.v1.ReadWorkspaceFileRequest
+	44, // 39: verdor.core.v1.WorkspaceService.WriteWorkspaceFile:input_type -> verdor.core.v1.WriteWorkspaceFileRequest
+	46, // 40: verdor.core.v1.WorkspaceService.ReadExternalFile:input_type -> verdor.core.v1.ReadExternalFileRequest
+	48, // 41: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:input_type -> verdor.core.v1.WatchWorkspaceDirsRequest
+	54, // 42: verdor.core.v1.WorkspaceService.ListGitCommits:input_type -> verdor.core.v1.ListGitCommitsRequest
+	57, // 43: verdor.core.v1.WorkspaceService.GetGitCommitDetail:input_type -> verdor.core.v1.GetGitCommitDetailRequest
+	59, // 44: verdor.core.v1.WorkspaceService.GetGitCommitFileDiff:input_type -> verdor.core.v1.GetGitCommitFileDiffRequest
+	3,  // 45: verdor.core.v1.WorkspaceService.CompleteMention:output_type -> verdor.core.v1.CompleteMentionResponse
+	7,  // 46: verdor.core.v1.WorkspaceService.GetGitStatus:output_type -> verdor.core.v1.GetGitStatusResponse
+	10, // 47: verdor.core.v1.WorkspaceService.ListWorktrees:output_type -> verdor.core.v1.ListWorktreesResponse
+	12, // 48: verdor.core.v1.WorkspaceService.CreateWorktree:output_type -> verdor.core.v1.CreateWorktreeResponse
+	14, // 49: verdor.core.v1.WorkspaceService.RemoveWorktree:output_type -> verdor.core.v1.RemoveWorktreeResponse
+	17, // 50: verdor.core.v1.WorkspaceService.ListSkills:output_type -> verdor.core.v1.ListSkillsResponse
+	19, // 51: verdor.core.v1.WorkspaceService.UpdateSessionSkills:output_type -> verdor.core.v1.UpdateSessionSkillsResponse
+	21, // 52: verdor.core.v1.WorkspaceService.ReadSkillContent:output_type -> verdor.core.v1.ReadSkillContentResponse
+	24, // 53: verdor.core.v1.WorkspaceService.ScanLocalSkills:output_type -> verdor.core.v1.ScanLocalSkillsResponse
+	26, // 54: verdor.core.v1.WorkspaceService.ImportSkill:output_type -> verdor.core.v1.ImportSkillResponse
+	28, // 55: verdor.core.v1.WorkspaceService.ListCommands:output_type -> verdor.core.v1.ListCommandsResponse
+	30, // 56: verdor.core.v1.WorkspaceService.GetFileDiff:output_type -> verdor.core.v1.GetFileDiffResponse
+	32, // 57: verdor.core.v1.WorkspaceService.GetFileDiffContents:output_type -> verdor.core.v1.GetFileDiffContentsResponse
+	34, // 58: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:output_type -> verdor.core.v1.StageWorkspaceFilesResponse
+	36, // 59: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:output_type -> verdor.core.v1.DiscardWorkspaceFilesResponse
+	38, // 60: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:output_type -> verdor.core.v1.CommitWorkspaceChangesResponse
+	51, // 61: verdor.core.v1.WorkspaceService.SuggestCommitMessage:output_type -> verdor.core.v1.SuggestCommitMessageResponse
+	41, // 62: verdor.core.v1.WorkspaceService.ListDirectory:output_type -> verdor.core.v1.ListDirectoryResponse
+	43, // 63: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:output_type -> verdor.core.v1.ReadWorkspaceFileResponse
+	45, // 64: verdor.core.v1.WorkspaceService.WriteWorkspaceFile:output_type -> verdor.core.v1.WriteWorkspaceFileResponse
+	47, // 65: verdor.core.v1.WorkspaceService.ReadExternalFile:output_type -> verdor.core.v1.ReadExternalFileResponse
+	49, // 66: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:output_type -> verdor.core.v1.WatchWorkspaceDirsResponse
+	55, // 67: verdor.core.v1.WorkspaceService.ListGitCommits:output_type -> verdor.core.v1.ListGitCommitsResponse
+	58, // 68: verdor.core.v1.WorkspaceService.GetGitCommitDetail:output_type -> verdor.core.v1.GetGitCommitDetailResponse
+	30, // 69: verdor.core.v1.WorkspaceService.GetGitCommitFileDiff:output_type -> verdor.core.v1.GetFileDiffResponse
+	45, // [45:70] is the sub-list for method output_type
+	20, // [20:45] is the sub-list for method input_type
 	20, // [20:20] is the sub-list for extension type_name
 	20, // [20:20] is the sub-list for extension extendee
 	0,  // [0:20] is the sub-list for field type_name
@@ -4659,7 +4969,7 @@ func file_verdor_core_v1_workspace_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_workspace_proto_rawDesc), len(file_verdor_core_v1_workspace_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   57,
+			NumMessages:   59,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

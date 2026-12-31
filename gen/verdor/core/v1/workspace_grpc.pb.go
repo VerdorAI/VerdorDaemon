@@ -31,6 +31,7 @@ const (
 	WorkspaceService_ImportSkill_FullMethodName            = "/verdor.core.v1.WorkspaceService/ImportSkill"
 	WorkspaceService_ListCommands_FullMethodName           = "/verdor.core.v1.WorkspaceService/ListCommands"
 	WorkspaceService_GetFileDiff_FullMethodName            = "/verdor.core.v1.WorkspaceService/GetFileDiff"
+	WorkspaceService_GetFileDiffContents_FullMethodName    = "/verdor.core.v1.WorkspaceService/GetFileDiffContents"
 	WorkspaceService_StageWorkspaceFiles_FullMethodName    = "/verdor.core.v1.WorkspaceService/StageWorkspaceFiles"
 	WorkspaceService_DiscardWorkspaceFiles_FullMethodName  = "/verdor.core.v1.WorkspaceService/DiscardWorkspaceFiles"
 	WorkspaceService_CommitWorkspaceChanges_FullMethodName = "/verdor.core.v1.WorkspaceService/CommitWorkspaceChanges"
@@ -63,6 +64,7 @@ type WorkspaceServiceClient interface {
 	ImportSkill(ctx context.Context, in *ImportSkillRequest, opts ...grpc.CallOption) (*ImportSkillResponse, error)
 	ListCommands(ctx context.Context, in *ListCommandsRequest, opts ...grpc.CallOption) (*ListCommandsResponse, error)
 	GetFileDiff(ctx context.Context, in *GetFileDiffRequest, opts ...grpc.CallOption) (*GetFileDiffResponse, error)
+	GetFileDiffContents(ctx context.Context, in *GetFileDiffContentsRequest, opts ...grpc.CallOption) (*GetFileDiffContentsResponse, error)
 	StageWorkspaceFiles(ctx context.Context, in *StageWorkspaceFilesRequest, opts ...grpc.CallOption) (*StageWorkspaceFilesResponse, error)
 	DiscardWorkspaceFiles(ctx context.Context, in *DiscardWorkspaceFilesRequest, opts ...grpc.CallOption) (*DiscardWorkspaceFilesResponse, error)
 	CommitWorkspaceChanges(ctx context.Context, in *CommitWorkspaceChangesRequest, opts ...grpc.CallOption) (*CommitWorkspaceChangesResponse, error)
@@ -199,6 +201,16 @@ func (c *workspaceServiceClient) GetFileDiff(ctx context.Context, in *GetFileDif
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetFileDiffResponse)
 	err := c.cc.Invoke(ctx, WorkspaceService_GetFileDiff_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workspaceServiceClient) GetFileDiffContents(ctx context.Context, in *GetFileDiffContentsRequest, opts ...grpc.CallOption) (*GetFileDiffContentsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetFileDiffContentsResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_GetFileDiffContents_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -343,6 +355,7 @@ type WorkspaceServiceServer interface {
 	ImportSkill(context.Context, *ImportSkillRequest) (*ImportSkillResponse, error)
 	ListCommands(context.Context, *ListCommandsRequest) (*ListCommandsResponse, error)
 	GetFileDiff(context.Context, *GetFileDiffRequest) (*GetFileDiffResponse, error)
+	GetFileDiffContents(context.Context, *GetFileDiffContentsRequest) (*GetFileDiffContentsResponse, error)
 	StageWorkspaceFiles(context.Context, *StageWorkspaceFilesRequest) (*StageWorkspaceFilesResponse, error)
 	DiscardWorkspaceFiles(context.Context, *DiscardWorkspaceFilesRequest) (*DiscardWorkspaceFilesResponse, error)
 	CommitWorkspaceChanges(context.Context, *CommitWorkspaceChangesRequest) (*CommitWorkspaceChangesResponse, error)
@@ -400,6 +413,9 @@ func (UnimplementedWorkspaceServiceServer) ListCommands(context.Context, *ListCo
 }
 func (UnimplementedWorkspaceServiceServer) GetFileDiff(context.Context, *GetFileDiffRequest) (*GetFileDiffResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetFileDiff not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) GetFileDiffContents(context.Context, *GetFileDiffContentsRequest) (*GetFileDiffContentsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetFileDiffContents not implemented")
 }
 func (UnimplementedWorkspaceServiceServer) StageWorkspaceFiles(context.Context, *StageWorkspaceFilesRequest) (*StageWorkspaceFilesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method StageWorkspaceFiles not implemented")
@@ -674,6 +690,24 @@ func _WorkspaceService_GetFileDiff_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkspaceService_GetFileDiffContents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetFileDiffContentsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).GetFileDiffContents(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_GetFileDiffContents_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).GetFileDiffContents(ctx, req.(*GetFileDiffContentsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _WorkspaceService_StageWorkspaceFiles_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StageWorkspaceFilesRequest)
 	if err := dec(in); err != nil {
@@ -944,6 +978,10 @@ var WorkspaceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetFileDiff",
 			Handler:    _WorkspaceService_GetFileDiff_Handler,
+		},
+		{
+			MethodName: "GetFileDiffContents",
+			Handler:    _WorkspaceService_GetFileDiffContents_Handler,
 		},
 		{
 			MethodName: "StageWorkspaceFiles",

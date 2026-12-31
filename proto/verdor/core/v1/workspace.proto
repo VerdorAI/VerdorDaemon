@@ -20,6 +20,7 @@ service WorkspaceService {
   rpc ImportSkill(ImportSkillRequest) returns (ImportSkillResponse);
   rpc ListCommands(ListCommandsRequest) returns (ListCommandsResponse);
   rpc GetFileDiff(GetFileDiffRequest) returns (GetFileDiffResponse);
+  rpc GetFileDiffContents(GetFileDiffContentsRequest) returns (GetFileDiffContentsResponse);
   rpc StageWorkspaceFiles(StageWorkspaceFilesRequest) returns (StageWorkspaceFilesResponse);
   rpc DiscardWorkspaceFiles(DiscardWorkspaceFilesRequest) returns (DiscardWorkspaceFilesResponse);
   rpc CommitWorkspaceChanges(CommitWorkspaceChangesRequest) returns (CommitWorkspaceChangesResponse);
@@ -243,6 +244,43 @@ message GetFileDiffResponse {
   uint32 hunk_count = 4;
   bool is_binary = 5;
   bool truncated = 6;
+}
+
+message GetFileDiffContentsRequest {
+  string workspace_root = 1;
+  string relative_path = 2;
+  bool staged = 3;
+  // Non-empty reads the full file comparison between the commit and its parent.
+  string commit_hash = 4;
+  // Server-clamped per-side byte ceiling (<= 1.5 MiB for 2-pane, <= 768 KiB for 3-way conflict).
+  uint32 max_side_bytes = 5;
+  // 0-based parent index for merge commits (matches GetGitCommitFileDiffRequest).
+  uint32 parent_index = 6;
+  // Optional old path for renames/copies (R/C); auto-resolved from GitStatus in workspace mode when empty.
+  string old_relative_path = 7;
+}
+
+message GetFileDiffContentsResponse {
+  string old_content = 1;
+  string new_content = 2;
+  // Populated only when is_conflict = true (:1: base / :2: ours / :3: theirs); old_content is left empty.
+  string base_content = 3;
+  string ours_content = 4;
+  string theirs_content = 5;
+  bool old_missing = 6;
+  bool new_missing = 7;
+  bool is_binary = 8;
+  bool is_conflict = 9;
+  bool truncated = 10;
+  // Worktree file SHA-256 for optimistic locking via WriteWorkspaceFileRequest.expected_sha256;
+  // empty when staged = true, commit_hash != "", or new_missing = true.
+  string new_sha256 = 11;
+  string old_label = 12;
+  string new_label = 13;
+  bool base_missing = 14;
+  bool ours_missing = 15;
+  bool theirs_missing = 16;
+  string conflict_status = 17;
 }
 
 message StageWorkspaceFilesRequest {

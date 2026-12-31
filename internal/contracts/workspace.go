@@ -26,6 +26,9 @@ type WorkspaceManager interface {
 	// GetFileDiff 返回指定文件的统一补丁、统计信息与截断标记。
 	GetFileDiff(ctx context.Context, workspaceRoot, relativePath string, staged bool, contextLines, maxBytes uint32) (*corev1.GetFileDiffResponse, error)
 
+	// GetFileDiffContents 返回指定文件双侧（或未合并冲突三阶段）的完整 UTF-8 原文、缺失标记与工作树 SHA-256。
+	GetFileDiffContents(ctx context.Context, req *corev1.GetFileDiffContentsRequest) (*corev1.GetFileDiffContentsResponse, error)
+
 	// ListGitCommits 分页列出指定 Git 仓库的提交历史、拓扑父关系、引用装饰及可选分支引用清单。
 	ListGitCommits(ctx context.Context, req *corev1.ListGitCommitsRequest) (*corev1.ListGitCommitsResponse, error)
 

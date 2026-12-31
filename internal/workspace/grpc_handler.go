@@ -307,6 +307,15 @@ func (h *WorkspaceServiceHandler) GetFileDiff(ctx context.Context, req *corev1.G
 	return result, mapWorkspaceError(ctx, err)
 }
 
+// GetFileDiffContents 读取单文件双侧（或未合并冲突三阶段）完整 UTF-8 原文与元信息。
+func (h *WorkspaceServiceHandler) GetFileDiffContents(ctx context.Context, req *corev1.GetFileDiffContentsRequest) (*corev1.GetFileDiffContentsResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	result, err := h.manager.GetFileDiffContents(ctx, req)
+	return result, mapWorkspaceError(ctx, err)
+}
+
 // ListGitCommits 分页查询指定工作区 Git 仓库的提交历史与引用装饰信息。
 func (h *WorkspaceServiceHandler) ListGitCommits(ctx context.Context, req *corev1.ListGitCommitsRequest) (*corev1.ListGitCommitsResponse, error) {
 	if h.manager == nil {
