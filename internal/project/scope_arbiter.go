@@ -236,6 +236,8 @@ func (a *ScopeArbiter) ExecuteSyncExpand(ctx context.Context, req contracts.Sync
 	subProjectID := strings.TrimSpace(req.SubProjectID)
 	repoID := strings.TrimSpace(req.RepoID)
 	mountAlias := strings.TrimSpace(req.MountAlias)
+	worktreePath := strings.TrimSpace(req.WorktreePath)
+	worktreeBranch := strings.TrimSpace(req.WorktreeBranch)
 	createBranch := strings.TrimSpace(req.CreateBranch)
 	baseRef := strings.TrimSpace(req.BaseRef)
 
@@ -244,6 +246,9 @@ func (a *ScopeArbiter) ExecuteSyncExpand(ctx context.Context, req contracts.Sync
 	}
 	if parentProjectID != "" && parentProjectID == subProjectID {
 		return nil, fmt.Errorf("%w: parent_project_id and sub_project_id must differ", contracts.ErrInvalidArgument)
+	}
+	if worktreePath != "" && createBranch != "" {
+		return nil, fmt.Errorf("%w: worktree_path and create_branch are mutually exclusive", contracts.ErrInvalidArgument)
 	}
 	if createBranch != "" {
 		if err := validateSubWorktreeBranch(createBranch); err != nil {
@@ -381,12 +386,14 @@ func (a *ScopeArbiter) ExecuteSyncExpand(ctx context.Context, req contracts.Sync
 		}
 	} else {
 		attachIn := contracts.AttachProjectMountInput{
-			ProjectID:  subProjectID,
-			RepoID:     repo.RepoID,
-			MountAlias: mountAlias,
+			ProjectID:      subProjectID,
+			RepoID:         repo.RepoID,
+			MountAlias:     mountAlias,
+			WorktreePath:   worktreePath,
+			WorktreeBranch: worktreeBranch,
 		}
-		// 若父项目当前指向该仓某个 Worktree 且调用方未要求为子会话新建独立分支，则默认继承父活跃目标路径。
-		if createBranch == "" && parentMount != nil && parentMount.IsWorktree && strings.TrimSpace(parentMount.ActiveTargetPath) != "" {
+		// 若调用方未显式指定 Worktree 且未要求为子会话新建独立分支，但父项目当前指向该仓某个 Worktree，则默认继承父活跃目标路径。
+		if createBranch == "" && attachIn.WorktreePath == "" && parentMount != nil && parentMount.IsWorktree && strings.TrimSpace(parentMount.ActiveTargetPath) != "" {
 			attachIn.WorktreePath = parentMount.ActiveTargetPath
 			attachIn.WorktreeBranch = parentMount.ActiveWorktreeBranch
 		}

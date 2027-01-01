@@ -446,8 +446,8 @@ func (p *DaemonCorePool) ArchiveSession(ctx context.Context, req *corev1.Archive
 		}
 	}
 
-	// 执行顶层会话 temp_clone 挂载处置策略（清理或保留原位）并构造持久化快照条目（design/0105 §2.6）。
-	tempCloneSnaps, err := p.executeArchiveTempCloneActions(
+	// 在提交归档快照前，对计划清理的顶层 temp_clone 仅执行无损预检、句柄释放与目录指纹采集（绝不提前删盘，design/0105 §2.6）。
+	tempCloneSnaps, pendingTempCloneCleanups, err := p.prepareArchiveTempCloneActions(
 		ctx,
 		rec,
 		batch,
@@ -491,6 +491,10 @@ func (p *DaemonCorePool) ArchiveSession(ctx context.Context, req *corev1.Archive
 		return nil, mapDomainError(err)
 	}
 	committed = true
+
+	// SQLite 归档快照提交成功后，以有界 WithoutCancel 上下文执行已预检 temp_clone 的物理清理与快照回写（失败不回滚已提交归档）。
+	p.applyPostArchiveTempCloneActions(ctx, store, rec, snapshots[0], pendingTempCloneCleanups)
+
 	p.invalidateUnarchivedTopLevelCount()
 	p.notifyPurgeWorker()
 	for _, r := range batch {
@@ -616,8 +620,18 @@ func (p *DaemonCorePool) projectSharedOutsideArchiveBatch(
 	return false
 }
 
-// executeArchiveTempCloneActions 按收敛后的策略执行 temp_clone 清理或保目录并生成归档快照记录。
-func (p *DaemonCorePool) executeArchiveTempCloneActions(
+type pendingArchiveTempCloneCleanup struct {
+	mountID        string
+	activeTarget   string
+	originRoot     string
+	fingerprint    string
+	confirmDiscard bool
+	snapEntry      *corev1.ArchiveTempCloneSnapshot
+}
+
+// prepareArchiveTempCloneActions 在归档提交前对计划清理的 temp_clone 执行无损预检与指纹采集，
+// 构造初始 DirectoryCleaned=false 的归档快照条目及待提交后执行的清理清单（design/0105 §2.6）。
+func (p *DaemonCorePool) prepareArchiveTempCloneActions(
 	ctx context.Context,
 	rec *contracts.SessionRecord,
 	batch []*contracts.SessionRecord,
@@ -625,13 +639,14 @@ func (p *DaemonCorePool) executeArchiveTempCloneActions(
 	actions map[string]corev1.ArchiveTempCloneAction,
 	inspectByMount map[string]*contracts.TempCloneInspectResult,
 	safeDowngradeOnDirty bool,
-) ([]*corev1.ArchiveTempCloneSnapshot, error) {
+) ([]*corev1.ArchiveTempCloneSnapshot, []pendingArchiveTempCloneCleanup, error) {
 	if len(tempClones) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	tcm, hasTCM := p.projectManager().(contracts.TempCloneAndWorktreeManager)
 	sharedProject := p.projectSharedOutsideArchiveBatch(ctx, rec.ProjectID, batch)
 	snaps := make([]*corev1.ArchiveTempCloneSnapshot, 0, len(tempClones))
+	pending := make([]pendingArchiveTempCloneCleanup, 0, len(tempClones))
 
 	for _, m := range tempClones {
 		if m == nil {
@@ -652,30 +667,29 @@ func (p *DaemonCorePool) executeArchiveTempCloneActions(
 		}
 
 		snapEntry := &corev1.ArchiveTempCloneSnapshot{
-			MountId:       m.MountID,
-			MountAlias:    archiveMountLabel(m),
-			RemoteUrl:     remoteURL,
-			CloneRef:      m.CloneRef,
-			CloneDepth:    m.CloneDepth,
-			ActiveBranch:  activeBranch,
-			HeadCommitSha: headSHA,
+			MountId:          m.MountID,
+			MountAlias:       archiveMountLabel(m),
+			RemoteUrl:        remoteURL,
+			CloneRef:         m.CloneRef,
+			CloneDepth:       m.CloneDepth,
+			ActiveBranch:     activeBranch,
+			HeadCommitSha:    headSHA,
+			DirectoryCleaned: false,
 		}
 
 		act := actions[m.MountID]
 		if sharedProject || act == corev1.ArchiveTempCloneAction_ARCHIVE_TEMP_CLONE_ACTION_KEEP_DIRECTORY {
-			snapEntry.DirectoryCleaned = false
 			snaps = append(snaps, snapEntry)
 			continue
 		}
 		if !hasTCM || rec.ProjectID == "" {
-			snapEntry.DirectoryCleaned = false
 			snapEntry.CleanupError = "temp clone manager unavailable"
 			snaps = append(snaps, snapEntry)
 			continue
 		}
 
 		confirmDiscard := act == corev1.ArchiveTempCloneAction_ARCHIVE_TEMP_CLONE_ACTION_FORCE_DISCARD_AND_CLEANUP
-		latestInspect, rmErr := tcm.RemoveTempCloneForArchive(ctx, rec.ProjectID, m.MountID, confirmDiscard)
+		latestInspect, fingerprint, prepErr := tcm.PrepareTempCloneRemovalForArchive(ctx, rec.ProjectID, m.MountID, confirmDiscard)
 		if latestInspect != nil {
 			if strings.TrimSpace(latestInspect.ActiveBranch) != "" {
 				snapEntry.ActiveBranch = strings.TrimSpace(latestInspect.ActiveBranch)
@@ -683,36 +697,109 @@ func (p *DaemonCorePool) executeArchiveTempCloneActions(
 			if strings.TrimSpace(latestInspect.HeadCommitSHA) != "" {
 				snapEntry.HeadCommitSha = strings.TrimSpace(latestInspect.HeadCommitSHA)
 			}
+			if strings.TrimSpace(latestInspect.RemoteURL) != "" {
+				snapEntry.RemoteUrl = strings.TrimSpace(latestInspect.RemoteURL)
+			}
 		}
-		if rmErr != nil {
+		if prepErr != nil {
 			if safeDowngradeOnDirty {
-				slog.Warn("archive temp_clone cleanup downgraded to keep directory",
+				slog.Warn("archive temp_clone prepare downgraded to keep directory",
 					"session_id", rec.SessionID,
 					"mount_id", m.MountID,
-					"error", rmErr,
+					"error", prepErr,
 				)
 				snapEntry.DirectoryCleaned = false
-				snapEntry.CleanupError = rmErr.Error()
+				snapEntry.CleanupError = prepErr.Error()
 				snaps = append(snaps, snapEntry)
 				continue
 			}
 			var ce *contracts.CodedError
-			if errors.As(rmErr, &ce) && ce.Reason == contracts.ReasonProjectTempCloneDirty {
-				return nil, errorWithReason(
+			if errors.As(prepErr, &ce) && ce.Reason == contracts.ReasonProjectTempCloneDirty {
+				return nil, nil, errorWithReason(
 					codes.FailedPrecondition,
 					string(contracts.ReasonArchiveTempCloneDirty),
 					ce.Error(),
 					map[string]string{"mount_id": m.MountID, "mount_alias": archiveMountLabel(m)},
 				)
 			}
-			return nil, mapDomainError(rmErr)
+			return nil, nil, mapDomainError(prepErr)
 		}
 
-		snapEntry.DirectoryCleaned = true
-		p.settleArchivedRemovedWorktreeEditDiff(ctx, rec.SessionID, m.ActiveTargetPath, m.OriginRootPath)
 		snaps = append(snaps, snapEntry)
+		pending = append(pending, pendingArchiveTempCloneCleanup{
+			mountID:        m.MountID,
+			activeTarget:   m.ActiveTargetPath,
+			originRoot:     m.OriginRootPath,
+			fingerprint:    fingerprint,
+			confirmDiscard: confirmDiscard,
+			snapEntry:      snapEntry,
+		})
 	}
-	return snaps, nil
+	return snaps, pending, nil
+}
+
+// applyPostArchiveTempCloneActions 在 SQLite 归档提交后，对已预检的 temp_clone 执行最终物理清理与快照回写。
+func (p *DaemonCorePool) applyPostArchiveTempCloneActions(
+	ctx context.Context,
+	store contracts.SessionArchiveStore,
+	rec *contracts.SessionRecord,
+	snap *corev1.SessionArchiveSnapshot,
+	pending []pendingArchiveTempCloneCleanup,
+) {
+	if len(pending) == 0 || rec == nil || rec.ProjectID == "" {
+		return
+	}
+	tcm, ok := p.projectManager().(contracts.TempCloneAndWorktreeManager)
+	if !ok {
+		return
+	}
+
+	postCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+
+	for _, item := range pending {
+		if item.snapEntry == nil {
+			continue
+		}
+		latestInspect, rmErr := tcm.FinalizeTempCloneRemovalForArchive(
+			postCtx,
+			rec.ProjectID,
+			item.mountID,
+			item.fingerprint,
+			item.confirmDiscard,
+		)
+		if latestInspect != nil {
+			if strings.TrimSpace(latestInspect.ActiveBranch) != "" {
+				item.snapEntry.ActiveBranch = strings.TrimSpace(latestInspect.ActiveBranch)
+			}
+			if strings.TrimSpace(latestInspect.HeadCommitSHA) != "" {
+				item.snapEntry.HeadCommitSha = strings.TrimSpace(latestInspect.HeadCommitSHA)
+			}
+		}
+		if rmErr != nil {
+			slog.Warn("post-archive temp_clone cleanup failed",
+				"session_id", rec.SessionID,
+				"project_id", rec.ProjectID,
+				"mount_id", item.mountID,
+				"error", rmErr,
+			)
+			item.snapEntry.DirectoryCleaned = false
+			item.snapEntry.CleanupError = rmErr.Error()
+		} else {
+			item.snapEntry.DirectoryCleaned = true
+			item.snapEntry.CleanupError = ""
+			p.settleArchivedRemovedWorktreeEditDiff(postCtx, rec.SessionID, item.activeTarget, item.originRoot)
+		}
+		if store != nil && snap != nil {
+			if uErr := store.UpdateSessionArchiveSnapshot(postCtx, snap); uErr != nil {
+				slog.Warn("post-archive temp_clone snapshot update failed",
+					"session_id", rec.SessionID,
+					"mount_id", item.mountID,
+					"error", uErr,
+				)
+			}
+		}
+	}
 }
 
 func (p *DaemonCorePool) validateArchiveForceRemoveTargets(

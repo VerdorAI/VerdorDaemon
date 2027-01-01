@@ -318,3 +318,97 @@ func TestCreateSessionStream_InitialTempClone_PoolTags_And_DeleteSession(t *test
 		t.Fatalf("expected clean temp_clone dir removed on DeleteSession, statErr=%v", statErr)
 	}
 }
+
+// TestProjectServer_SubSessionAttachRejectsUnsupportedFieldsAndDeleteProjectGate 验证 Q-05b 与 Q-02b：
+// 1. SubSession 调用 AttachProjectMount 传入 create_branch / base_ref / auto_attach_new_worktrees / parent_mount_id
+//    必须显式返回 FailedPrecondition，绝不静默丢弃并退化挂入主仓；
+// 2. DeleteProject(archive_only=false) 须获取绑定会话的 archiveGate 独占门禁。
+func TestProjectServer_SubSessionAttachRejectsUnsupportedFieldsAndDeleteProjectGate(t *testing.T) {
+	ctx := t.Context()
+	env := newTempCloneIntegrationEnv(t)
+
+	repoDir := initBridgeTestRepo(t, filepath.Join(env.userDir, "sub-reject-repo"))
+	repo, err := env.pm.RegisterRepo(ctx, contracts.RegisterRepoInput{OriginRootPath: repoDir, DisplayName: "sub-reject"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentResp, err := env.sessSrv.CreateSession(ctx, &corev1.CreateSessionRequest{
+		RepoIds:     []string{repo.RepoID},
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		Title:       "ParentSess",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentSID := parentResp.GetSession().GetSessionId()
+	parentProjID := parentResp.GetSession().GetProjectId()
+
+	subProj, err := env.pm.CreateProject(ctx, "SubProject", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.CreateSession(ctx, &contracts.SessionRecord{
+		SessionID:       "sub-attach-reject-1",
+		ParentSessionID: parentSID,
+		SubSessionDepth: 1,
+		ProjectID:       subProj.Project.ProjectID,
+		Title:           "SubSess",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		req  *corev1.AttachProjectMountRequest
+	}{
+		{
+			name: "create_branch",
+			req:  &corev1.AttachProjectMountRequest{ProjectId: subProj.Project.ProjectID, RepoId: repo.RepoID, CreateBranch: "feat/no-silent"},
+		},
+		{
+			name: "base_ref",
+			req:  &corev1.AttachProjectMountRequest{ProjectId: subProj.Project.ProjectID, RepoId: repo.RepoID, BaseRef: "main"},
+		},
+		{
+			name: "auto_attach_new_worktrees",
+			req:  &corev1.AttachProjectMountRequest{ProjectId: subProj.Project.ProjectID, RepoId: repo.RepoID, AutoAttachNewWorktrees: true},
+		},
+		{
+			name: "parent_mount_id",
+			req:  &corev1.AttachProjectMountRequest{ProjectId: subProj.Project.ProjectID, RepoId: repo.RepoID, ParentMountId: "mt-parent"},
+		},
+	}
+	for _, tc := range cases {
+		if _, err := env.projSrv.AttachProjectMount(ctx, tc.req); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("%s: expected codes.FailedPrecondition, got %v", tc.name, err)
+		}
+	}
+	afterSub, err := env.pm.GetProject(ctx, subProj.Project.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterSub.Mounts) != 0 {
+		t.Fatalf("expected 0 mounts on subsession project after rejected requests, got %+v", afterSub.Mounts)
+	}
+
+	// 验证 DeleteProject(archive_only=false) 获取会话 archiveGate 独占门禁。
+	leave, gateErr := env.pool.archiveGate.enter(parentSID, true)
+	if gateErr != nil {
+		t.Fatalf("archiveGate.enter: %v", gateErr)
+	}
+	if _, delErr := env.projSrv.DeleteProject(ctx, &corev1.DeleteProjectRequest{
+		ProjectId:   parentProjID,
+		ArchiveOnly: false,
+	}); delErr == nil {
+		leave()
+		t.Fatal("expected DeleteProject(archive_only=false) to be blocked while session archiveGate is held")
+	}
+	leave()
+
+	if delResp, delErr := env.projSrv.DeleteProject(ctx, &corev1.DeleteProjectRequest{
+		ProjectId:   parentProjID,
+		ArchiveOnly: false,
+	}); delErr != nil || !delResp.GetDeleted() {
+		t.Fatalf("DeleteProject after gate release = (%+v, %v)", delResp, delErr)
+	}
+}

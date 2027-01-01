@@ -468,9 +468,12 @@ func (d *CodexDriver) Open(
 		}
 	}
 
+	// 共享 codex app-server 进程使用独立洁净临时工作目录（WorkDir 留空由 startAndInitializeCodexMuxConn 分配），
+	// 避免常驻进程 CWD 锁死虚拟项目 p/<hash> 或实体 temp_clone 目录导致 Windows 下无法删除或转正；
+	// 各线程真实工作目录仍通过下方 thread/start 与 thread/resume 的 CWD 字段下发（design/0105）。
 	conn, err := d.muxPool().acquireConn(initCtx, codexLaunchSpec{
 		BinaryPath: binaryPath,
-		WorkDir:    effectiveCWD,
+		WorkDir:    "",
 		Args:       args,
 		Env:        env,
 		SessionID:  opts.SessionID,

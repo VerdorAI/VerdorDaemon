@@ -176,6 +176,7 @@ func (w *WorktreeDiscoveryWatcher) SyncWatchedRepos(repos map[string]string) err
 		}
 		existing.cancelPending()
 		delete(w.repos, repoKey)
+		delete(w.dirSnapshots, repoKey)
 	}
 
 	// 2. 新增或更新保留仓库的监控点。
@@ -223,15 +224,16 @@ func (w *WorktreeDiscoveryWatcher) SyncWatchedRepos(repos map[string]string) err
 
 // SuppressGitCommonDir 以引用计数方式抑制指定 gitCommonDir 在 Daemon 自身创建 Worktree 期间的事件自触发。
 //
-// 返回的 release 函数幂等；当该仓库最后一个抑制引用释放时，会自动以零 fork 方式刷新已知工作树与目录基线，
-// 防止延迟投递的 fsnotify 事件误触发 onDiscovered。
-func (w *WorktreeDiscoveryWatcher) SuppressGitCommonDir(gitCommonDir string) (release func()) {
+// 返回的 release 函数幂等，接收本次由 Daemon 自身实际新建的 Worktree 绝对路径（未创建或失败时传空串）：
+// 仅将该单条规范化路径记入 knownWorktrees（绝不全量扫盘吞掉并发外部建树）；当该仓库最后一个抑制引用释放后，
+// 自动异步触发一次增量扫描，立即派发窗口期内外部并发新建的其他 Worktree。
+func (w *WorktreeDiscoveryWatcher) SuppressGitCommonDir(gitCommonDir string) (release func(createdWorktreePath string)) {
 	if w == nil {
-		return func() {}
+		return func(string) {}
 	}
 	normCommon, ok := normalizeDiscoveryPath(gitCommonDir)
 	if !ok {
-		return func() {}
+		return func(string) {}
 	}
 	repoKey := canonicalPathCompareKey(normCommon)
 
@@ -240,34 +242,96 @@ func (w *WorktreeDiscoveryWatcher) SuppressGitCommonDir(gitCommonDir string) (re
 	w.mu.Unlock()
 
 	var once sync.Once
-	return func() {
+	return func(createdWorktreePath string) {
 		once.Do(func() {
-			worktreesDir := filepath.Join(normCommon, "worktrees")
-			freshEntries := readWorktreesDirEntryNames(worktreesDir)
-			freshKnown := readLinkedWorktreePathsNoFork(worktreesDir)
+			normCreated, hasCreated := normalizeDiscoveryPath(createdWorktreePath)
+			freshEntries := readWorktreesDirEntryNames(filepath.Join(normCommon, "worktrees"))
+
+			var (
+				shouldScan bool
+				scanRepo   *watchedWorktreeRepo
+			)
 
 			w.mu.Lock()
-			if cur := w.suppressed[repoKey]; cur <= 1 {
-				delete(w.suppressed, repoKey)
-				if repo, ok := w.repos[repoKey]; ok {
-					for p := range freshKnown {
-						repo.knownWorktrees[p] = struct{}{}
-					}
-					if !repo.watchingWorktreesDir && !w.closed {
+			if cur := w.suppressed[repoKey]; cur > 0 {
+				cur--
+				if cur == 0 {
+					delete(w.suppressed, repoKey)
+				} else {
+					w.suppressed[repoKey] = cur
+				}
+			}
+			repo, watched := w.repos[repoKey]
+			if watched && repo != nil && !w.closed {
+				if hasCreated {
+					repo.knownWorktrees[canonicalPathCompareKey(normCreated)] = struct{}{}
+				}
+				if w.suppressed[repoKey] == 0 {
+					if !repo.watchingWorktreesDir {
 						_ = w.tryUpgradeWatchLocked(repoKey, repo)
 					}
+					w.dirSnapshots[repoKey] = freshEntries
+					shouldScan = true
+					scanRepo = repo
+					w.wg.Add(1)
 				}
-				w.dirSnapshots[repoKey] = freshEntries
-			} else {
-				w.suppressed[repoKey] = cur - 1
 			}
 			w.mu.Unlock()
+
+			if shouldScan {
+				go func() {
+					defer w.wg.Done()
+					w.scanRepoAndNotify(repoKey, scanRepo, true)
+				}()
+			}
 		})
 	}
 }
 
+// ReconcileIfDirChanged 在低频兜底对账时以零 fork 目录快照检查 `<gitCommonDir>/worktrees`：
+// 仅当目录项集合发生变更、当前未受抑制且仓库仍在监听集合内时，触发增量扫描与 Locked 退避派发，
+// 复用已有 knownWorktrees 基线，绝不误把历史或刚手动卸载的 Worktree 当作新增。
+func (w *WorktreeDiscoveryWatcher) ReconcileIfDirChanged(gitCommonDir string) {
+	if w == nil {
+		return
+	}
+	normCommon, ok := normalizeDiscoveryPath(gitCommonDir)
+	if !ok {
+		return
+	}
+	repoKey := canonicalPathCompareKey(normCommon)
+
+	w.mu.Lock()
+	if w.closed || w.suppressed[repoKey] > 0 {
+		w.mu.Unlock()
+		return
+	}
+	repo, watched := w.repos[repoKey]
+	if !watched || repo == nil {
+		w.mu.Unlock()
+		return
+	}
+	w.mu.Unlock()
+
+	if !w.CheckDirEntriesChanged(normCommon) {
+		return
+	}
+
+	w.mu.Lock()
+	if w.closed || w.suppressed[repoKey] > 0 || w.repos[repoKey] != repo {
+		w.mu.Unlock()
+		return
+	}
+	if !repo.watchingWorktreesDir {
+		_ = w.tryUpgradeWatchLocked(repoKey, repo)
+	}
+	w.mu.Unlock()
+
+	w.scanRepoAndNotify(repoKey, repo, true)
+}
+
 // CheckDirEntriesChanged 以零 fork 的 `os.ReadDir(<gitCommonDir>/worktrees)` 对比上次目录项名快照，
-// 仅在目录项集合新增或发生变更时返回 true，并更新内部快照。
+// 仅在仓库处于监听中且目录项集合新增或发生变更时返回 true，并更新内部快照。
 func (w *WorktreeDiscoveryWatcher) CheckDirEntriesChanged(gitCommonDir string) bool {
 	if w == nil {
 		return false
@@ -281,6 +345,13 @@ func (w *WorktreeDiscoveryWatcher) CheckDirEntriesChanged(gitCommonDir string) b
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+
+	if w.closed {
+		return false
+	}
+	if _, watched := w.repos[repoKey]; !watched {
+		return false
+	}
 
 	prev, existed := w.dirSnapshots[repoKey]
 	w.dirSnapshots[repoKey] = current
@@ -303,6 +374,7 @@ func (w *WorktreeDiscoveryWatcher) Close() error {
 		}
 		clear(w.repos)
 		clear(w.watchToRepo)
+		clear(w.dirSnapshots)
 		w.mu.Unlock()
 
 		close(w.stopCh)

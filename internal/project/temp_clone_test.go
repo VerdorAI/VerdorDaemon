@@ -288,11 +288,14 @@ func TestTempClone_PromoteSameCrossRollbackAndRecovery(t *testing.T) {
 	}
 	emptyDest := filepath.Join(env.reposBase, "promoted-same")
 	_ = os.MkdirAll(emptyDest, 0o700)
-	oldNorm := NormalizePathKey(tc1.Mount.ActiveTargetPath)
+	expectedOld := filepath.Clean(tc1.Mount.ActiveTargetPath)
+	if realOld, rErr := filepath.EvalSymlinks(expectedOld); rErr == nil && realOld != "" {
+		expectedOld = filepath.Clean(realOld)
+	}
 	p1, err := env.mgr.PromoteTempCloneMount(ctx, contracts.PromoteTempCloneInput{
 		ProjectID: proj.Project.ProjectID, MountID: tc1.Mount.MountID, TargetRootPath: emptyDest, DisplayName: "SameDev", TagIDs: []string{tagDef.TagID},
 	})
-	if err != nil || p1.OldNormalizedTargetPath != oldNorm || p1.Mount.IsTempClone() || len(p1.Repo.TagRefs) != 1 || releaseCalls != 1 || len(libEvents) != 1 {
+	if err != nil || p1.OldNormalizedTargetPath != expectedOld || p1.Mount.IsTempClone() || len(p1.Repo.TagRefs) != 1 || releaseCalls != 1 || len(libEvents) != 1 {
 		t.Fatalf("same-device promote mismatch: res=%+v err=%v calls=%d events=%v", p1, err, releaseCalls, libEvents)
 	}
 	if isLink, _ := isMountLink(filepath.Join(proj.Project.ProjectionDir, tc1.Mount.MountAlias)); !isLink {
@@ -408,5 +411,252 @@ func TestTempClone_TranslatorHealthAndSubSessionArbiter(t *testing.T) {
 	_ = os.Symlink(repoDir, tcH.Mount.ActiveTargetPath)
 	if issues, err := env.mgr.CheckMountsHealth(ctx, parent.Project.ProjectID); err != nil || len(issues) != 1 || issues[0].MountID != tcH.Mount.MountID || issues[0].Status != contracts.MountStatusMissing {
 		t.Fatalf("expected symlinked temp_clone missing, got (%+v, %v)", issues, err)
+	}
+}
+
+type postPromoteFailStore struct {
+	contracts.Store
+	committed atomic.Bool
+}
+
+func (s *postPromoteFailStore) PromoteTempCloneMountTx(
+	ctx context.Context,
+	repo *contracts.RegisteredRepoRecord,
+	tagIDs []string,
+	mountID, originRootPath, activeTargetPath, gitCommonDir string,
+	updatedUnixMs, closePrevRevisionUnixMs int64,
+	promoteRev *contracts.ProjectMountRevisionRecord,
+) error {
+	err := s.Store.(contracts.TempCloneProjectStore).PromoteTempCloneMountTx(
+		ctx, repo, tagIDs, mountID, originRootPath, activeTargetPath, gitCommonDir,
+		updatedUnixMs, closePrevRevisionUnixMs, promoteRev,
+	)
+	if err == nil {
+		s.committed.Store(true)
+	}
+	return err
+}
+
+func (s *postPromoteFailStore) UpdateProjectMountOptions(ctx context.Context, pid, mid string, v bool) error {
+	return s.Store.(contracts.TempCloneProjectStore).UpdateProjectMountOptions(ctx, pid, mid, v)
+}
+
+func (s *postPromoteFailStore) GetProjectMount(ctx context.Context, mountID string) (*contracts.ProjectMountRecord, error) {
+	if s.committed.Load() {
+		return nil, errors.New("post-tx get mount failed")
+	}
+	return s.Store.GetProjectMount(ctx, mountID)
+}
+
+func (s *postPromoteFailStore) ListProjectMounts(ctx context.Context, projectID string, includeDetached bool) ([]*contracts.ProjectMountRecord, error) {
+	if s.committed.Load() {
+		return nil, errors.New("post-tx list mounts failed")
+	}
+	return s.Store.ListProjectMounts(ctx, projectID, includeDetached)
+}
+
+func (s *postPromoteFailStore) UpdateProject(ctx context.Context, rec *contracts.ProjectRecord) error {
+	if s.committed.Load() {
+		return errors.New("post-tx update project failed")
+	}
+	return s.Store.UpdateProject(ctx, rec)
+}
+
+type failingDetachStore struct {
+	contracts.Store
+	detachErr error
+}
+
+func (s *failingDetachStore) DetachProjectMount(context.Context, string, int64, *contracts.ProjectMountRevisionRecord) error {
+	return s.detachErr
+}
+
+// TestTempClone_RegressionHardening 回归验证跨盘同长度修改拦截、转正提交后收尾降级、
+// Archive Finalize DB 失败无损回滚、别名分配非 ENOENT 有界退出、原始大小写路径保留及 DeleteProject 指纹阻断。
+func TestTempClone_RegressionHardening(t *testing.T) {
+	ctx := context.Background()
+	env, _ := newTempCloneTestEnv(t)
+	proj, err := env.mgr.CreateProject(ctx, "Hardening", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := proj.Project.ProjectID
+
+	// 1. Q-01a：跨盘转正复制期间发生同长度文件内容修改，fingerprintDirNoFollow 必须阻断且源目录完好无损。
+	tcFP := mustAttachTempClone(t, env, pid, "https://github.com/verdor/cross-fp.git")
+	docFile := filepath.Join(tcFP.Mount.ActiveTargetPath, "doc.txt")
+	if err := os.WriteFile(docFile, []byte("aaaa\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env.mgr.simulateCrossDevicePromote = true
+	env.mgr.onAfterCrossDeviceCopy = func(srcPath string) {
+		p := filepath.Join(srcPath, "doc.txt")
+		_ = os.WriteFile(p, []byte("bbbb\n"), 0o600)
+		future := time.Now().Add(3 * time.Second)
+		_ = os.Chtimes(p, future, future)
+	}
+	crossDestFP := filepath.Join(env.reposBase, "cross-fp-dest")
+	_, fpPromoteErr := env.mgr.PromoteTempCloneMount(ctx, contracts.PromoteTempCloneInput{
+		ProjectID: pid, MountID: tcFP.Mount.MountID, TargetRootPath: crossDestFP,
+	})
+	env.mgr.onAfterCrossDeviceCopy = nil
+	env.mgr.simulateCrossDevicePromote = false
+	assertCodedReason(t, fpPromoteErr, contracts.ReasonProjectPromoteFailed)
+	assertFileContains(t, docFile, "bbbb")
+	if _, err := os.Lstat(crossDestFP); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected destination %q not created on fingerprint mismatch: %v", crossDestFP, err)
+	}
+	entries, _ := os.ReadDir(env.reposBase)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), promoteStagingPrefix) {
+			t.Fatalf("leftover staging dir %q not cleaned up", e.Name())
+		}
+	}
+
+	// 2. Q-06a & NEW-03：转正事务已提交但后续读回/快照失败不误报失败，必删 bakPath、必广播且保留原始大小写路径。
+	tcCase, err := env.mgr.AttachTempCloneMount(ctx, attachTempCloneInputForTest(pid, "MixedCaseRepo", "https://github.com/verdor/mixed-case.git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	postFailStore := &postPromoteFailStore{Store: env.store}
+	postFailMgr := NewManager(postFailStore, env.paths, env.ws, WithNow(func() time.Time { return env.clock }))
+	postFailMgr.simulateCrossDevicePromote = true
+	var promotedEvents []string
+	postFailMgr.SetRepoLibraryNotifier(ctx, func(repoID, action string) {
+		promotedEvents = append(promotedEvents, action+":"+repoID)
+	})
+	mixedDest := filepath.Join(env.reposBase, "PromotedMixedCase")
+	promotedRes, postErr := postFailMgr.PromoteTempCloneMount(ctx, contracts.PromoteTempCloneInput{
+		ProjectID: pid, MountID: tcCase.Mount.MountID, TargetRootPath: mixedDest, DisplayName: "MixedCaseRepo",
+	})
+	if postErr != nil {
+		t.Fatalf("post-tx read/snapshot failure must not fail committed promote: %v", postErr)
+	}
+	if promotedRes.Mount.IsTempClone() || len(promotedEvents) != 1 {
+		t.Fatalf("unexpected promotedRes=%+v events=%v", promotedRes.Mount, promotedEvents)
+	}
+	if !strings.HasSuffix(promotedRes.OldNormalizedTargetPath, "MixedCaseRepo") {
+		t.Fatalf("OldNormalizedTargetPath did not preserve original case: %q", promotedRes.OldNormalizedTargetPath)
+	}
+	bakPath := filepath.Join(proj.Project.ProjectionDir, promoteBackupPrefix+tcCase.Mount.MountAlias)
+	if _, err := os.Lstat(bakPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("backup %q should be deleted after committed promote: %v", bakPath, err)
+	}
+
+	// 3. Q-04 / Q-03 / Q-10a：FinalizeTempCloneRemovalForArchive DB 失败时 .clone-tmp-trash-* 无损改回原位；指纹变更拦截；成功时删盘。
+	tcArch := mustAttachTempClone(t, env, pid, "https://github.com/verdor/archive-atomic.git")
+	keepFile := filepath.Join(tcArch.Mount.ActiveTargetPath, "keep.txt")
+	if err := os.WriteFile(keepFile, []byte("keep-safe\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, fp, err := env.mgr.PrepareTempCloneRemovalForArchive(ctx, pid, tcArch.Mount.MountID, false)
+	if err != nil || fp == "" {
+		t.Fatalf("PrepareTempCloneRemovalForArchive = (%q, %v)", fp, err)
+	}
+	assertFileContains(t, keepFile, "keep-safe")
+
+	brokenDetachMgr := NewManager(&failingDetachStore{Store: env.store, detachErr: errors.New("sqlite busy")}, env.paths, env.ws)
+	if _, err := brokenDetachMgr.FinalizeTempCloneRemovalForArchive(ctx, pid, tcArch.Mount.MountID, fp, false); err == nil {
+		t.Fatal("expected FinalizeTempCloneRemovalForArchive DB error")
+	}
+	assertFileContains(t, keepFile, "keep-safe")
+	projEntries, _ := os.ReadDir(proj.Project.ProjectionDir)
+	for _, e := range projEntries {
+		if strings.HasPrefix(e.Name(), tempCloneStagingPrefix+"trash-") {
+			t.Fatalf("trash dir %q was not rolled back on DB failure", e.Name())
+		}
+	}
+
+	// 准备与最终提交间发生同长度修改必须返回 ReasonProjectTempCloneDirty 且不删盘。
+	_ = os.WriteFile(keepFile, []byte("keep-diff\n"), 0o600)
+	future := time.Now().Add(4 * time.Second)
+	_ = os.Chtimes(keepFile, future, future)
+	_, staleErr := env.mgr.FinalizeTempCloneRemovalForArchive(ctx, pid, tcArch.Mount.MountID, fp, false)
+	assertCodedReason(t, staleErr, contracts.ReasonProjectTempCloneDirty)
+	assertFileContains(t, keepFile, "keep-diff")
+
+	// 重新准备并最终提交应成功置 detached 并删除磁盘目录。
+	_, fp2, err := env.mgr.PrepareTempCloneRemovalForArchive(ctx, pid, tcArch.Mount.MountID, false)
+	if err != nil {
+		t.Fatalf("second PrepareTempCloneRemovalForArchive: %v", err)
+	}
+	if _, err := env.mgr.FinalizeTempCloneRemovalForArchive(ctx, pid, tcArch.Mount.MountID, fp2, false); err != nil {
+		t.Fatalf("FinalizeTempCloneRemovalForArchive: %v", err)
+	}
+	if _, err := os.Lstat(tcArch.Mount.ActiveTargetPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected temp_clone dir removed after finalize: %v", err)
+	}
+
+	// 4. Q-09：AttachTempCloneMount 别名分配循环遇非 ENOENT 错误有界立即退出并清理 tmpDir。
+	env.mgr.lstatFn = func(string) (os.FileInfo, error) { return nil, os.ErrPermission }
+	_, aliasErr := env.mgr.AttachTempCloneMount(ctx, contracts.AttachTempCloneMountInput{
+		ProjectID: pid, Spec: contracts.TempCloneSpec{RemoteURL: "https://github.com/verdor/perm-fail.git"},
+	})
+	env.mgr.lstatFn = nil
+	assertCodedReason(t, aliasErr, contracts.ReasonProjectTempCloneFailed)
+	projEntries, _ = os.ReadDir(proj.Project.ProjectionDir)
+	for _, e := range projEntries {
+		if strings.HasPrefix(e.Name(), tempCloneStagingPrefix) {
+			t.Fatalf("temp staging dir %q leaked after non-ENOENT alias error", e.Name())
+		}
+	}
+
+	// 5. Q-02a：DeleteProject 多临时克隆指纹变化阻断删除且所有克隆完好；活跃写锁也阻断删除。
+	delProj, err := env.mgr.CreateProject(ctx, "DeleteFP", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dpid := delProj.Project.ProjectID
+	tc1 := mustAttachTempClone(t, env, dpid, "https://github.com/verdor/del-one.git").Mount
+	tc2 := mustAttachTempClone(t, env, dpid, "https://github.com/verdor/del-two.git").Mount
+	f1 := filepath.Join(tc1.ActiveTargetPath, "note.txt")
+	_ = os.WriteFile(f1, []byte("1111\n"), 0o600)
+
+	var hookStep atomic.Int32
+	env.mgr.SetMountHandleReleaseHook(func(_ context.Context, _ string, mountID string, _ string) error {
+		if hookStep.Add(1) == 2 {
+			// 在第二个克隆的锁外准备阶段篡改第一个已完成指纹采集的克隆（同长度 + mtime）。
+			_ = os.WriteFile(f1, []byte("2222\n"), 0o600)
+			tFuture := time.Now().Add(5 * time.Second)
+			_ = os.Chtimes(f1, tFuture, tFuture)
+		}
+		return nil
+	})
+	_, delFPErr := env.mgr.DeleteProject(ctx, dpid, false)
+	env.mgr.SetMountHandleReleaseHook(nil)
+	assertCodedReason(t, delFPErr, contracts.ReasonProjectTempCloneDirty)
+	if _, err := env.store.GetProject(ctx, dpid); err != nil {
+		t.Fatalf("project should survive fingerprint mismatch delete: %v", err)
+	}
+	assertFileContains(t, f1, "2222")
+	if _, err := os.Stat(tc2.ActiveTargetPath); err != nil {
+		t.Fatalf("second temp_clone should survive delete block: %v", err)
+	}
+
+	// 活跃写锁阻断 DeleteProject(archiveOnly=false)。
+	env.mgr.SetActiveWriteChecker(func(context.Context, string, string) (bool, string, error) {
+		return true, "turn-active", nil
+	})
+	if _, err := env.mgr.DeleteProject(ctx, dpid, false); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed under active write, got %v", err)
+	}
+	env.mgr.SetActiveWriteChecker(nil)
+
+	// 干净状态下 DeleteProject 成功删库并锁外清理投影目录与 .trash-*。
+	if ok, err := env.mgr.DeleteProject(ctx, dpid, false); err != nil || !ok {
+		t.Fatalf("DeleteProject clean = (%v, %v)", ok, err)
+	}
+	if _, err := os.Lstat(delProj.Project.ProjectionDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("projection dir should be removed after DeleteProject: %v", err)
+	}
+}
+
+func attachTempCloneInputForTest(projectID, alias, remoteURL string) contracts.AttachTempCloneMountInput {
+	return contracts.AttachTempCloneMountInput{
+		ProjectID: projectID,
+		Spec: contracts.TempCloneSpec{
+			RemoteURL:  remoteURL,
+			MountAlias: alias,
+		},
 	}
 }

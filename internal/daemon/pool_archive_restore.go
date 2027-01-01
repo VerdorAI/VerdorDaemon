@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -224,11 +226,15 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 
 	// 当调用方勾选 reclone_temp_clones 且归档快照中存在已清理的 temp_clone 挂载时，
 	// 按快照元数据重建实体临时克隆（先尝试精确 HeadCommitSha，不可达时降级 CloneRef / ActiveBranch / 默认分支，design/0105 §2.6）。
-	reclonedCount := 0
-	if req.GetRecloneTempClones() && rec.ProjectID != "" && parentSnap != nil {
-		var recloneErr error
-		reclonedCount, recloneErr = p.recloneArchivedTempClones(ctx, rec.ProjectID, parentSnap.GetTempCloneMounts())
-		if recloneErr != nil {
+	var (
+		recloneOutcomes []reclonedTempCloneOutcome
+		rollbackReclone func()
+	)
+	rollbackUnarchiveSideEffects := func() {
+		if rollbackReclone != nil {
+			rollbackReclone()
+		}
+		if len(restoredProjects) > 0 {
 			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 			if projMgr, ok := p.projectManager().(contracts.ProjectProjectionManager); ok {
@@ -236,28 +242,53 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 					_ = projMgr.ArchiveProjectProjection(rollbackCtx, pid)
 				}
 			}
+		}
+	}
+
+	if req.GetRecloneTempClones() && rec.ProjectID != "" && parentSnap != nil {
+		var recloneErr error
+		recloneOutcomes, rollbackReclone, recloneErr = p.recloneArchivedTempClones(ctx, rec.ProjectID, parentSnap.GetTempCloneMounts())
+		if recloneErr != nil {
+			rollbackUnarchiveSideEffects()
 			return nil, recloneErr
 		}
 	}
 
-	if len(recovered) > 0 || reclonedCount > 0 {
-		label := "已恢复归档工作区"
-		if len(recovered) == 0 && reclonedCount > 0 {
-			label = "已重新克隆归档时清理的临时远端仓库"
-		}
-		if len(resp.ConflictFiles) > 0 {
-			label += "，请处理合并冲突：" + strings.Join(resp.ConflictFiles, ", ")
-		}
+	if len(recovered) > 0 || len(recloneOutcomes) > 0 {
+		label := formatUnarchiveContextDeltaLabel(len(recovered) > 0, recloneOutcomes, resp.ConflictFiles)
 		if err := p.store.RecordContextDelta(ctx, &contracts.ContextDeltaRecord{DeltaID: uuid.NewString(), SessionID: id, Category: "project", Op: "add", TargetKey: "archive:" + id, DisplayLabel: label, CreatedUnixMs: time.Now().UnixMilli()}); err != nil {
+			rollbackUnarchiveSideEffects()
 			return nil, mapDomainError(err)
 		}
 	}
 	if err := store.UnarchiveSession(ctx, id); err != nil {
+		rollbackUnarchiveSideEffects()
 		return nil, mapDomainError(err)
 	}
 	p.invalidateUnarchivedTopLevelCount()
-	for projectID := range projects {
-		p.noticeBus.PublishProjectTopologyChanged(projectID, "unarchived", "", "", "", "", "")
+	if p.noticeBus != nil {
+		for projectID := range projects {
+			p.noticeBus.PublishProjectTopologyChanged(projectID, "unarchived", "", "", "", "", "")
+		}
+		if rec.ProjectID != "" {
+			for _, oc := range recloneOutcomes {
+				if oc.Reused || oc.Mount == nil {
+					continue
+				}
+				p.noticeBus.PublishProjectTopologyChangedWithMeta(
+					rec.ProjectID,
+					contracts.MountRevisionActionAttachTempClone,
+					oc.Mount.MountID,
+					oc.Mount.MountAlias,
+					oc.Mount.ActiveTargetPath,
+					oc.Mount.ActiveWorktreeBranch,
+					oc.LayoutMode,
+					false,
+					contracts.MountKindTempClone,
+					oc.Mount.RemoteURL,
+				)
+			}
+		}
 	}
 	for _, r := range batch {
 		p.archiveNotice(r, "unarchived")
@@ -272,13 +303,55 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 	return resp, nil
 }
 
+type reclonedTempCloneOutcome struct {
+	Mount        *contracts.ProjectMountRecord
+	LayoutMode   string
+	MountAlias   string
+	RequestedSHA string
+	ActualSHA    string
+	AppliedRef   string
+	FellBack     bool
+	Reused       bool
+}
+
+func formatUnarchiveContextDeltaLabel(hasRecoveredWorktree bool, outcomes []reclonedTempCloneOutcome, conflictFiles []string) string {
+	label := "已恢复归档工作区"
+	if !hasRecoveredWorktree && len(outcomes) > 0 {
+		label = "已重新克隆归档时清理的临时远端仓库"
+	}
+	var fallbackAliases []string
+	for _, oc := range outcomes {
+		if !oc.FellBack {
+			continue
+		}
+		alias := strings.TrimSpace(oc.MountAlias)
+		if alias == "" && oc.Mount != nil {
+			alias = strings.TrimSpace(oc.Mount.MountAlias)
+		}
+		if alias == "" {
+			alias = "临时仓库"
+		}
+		fallbackAliases = append(fallbackAliases, alias)
+	}
+	if len(fallbackAliases) > 0 {
+		formatted := "「" + strings.Join(fallbackAliases, "」、「") + "」"
+		label += fmt.Sprintf("（其中%s归档时的原提交已不在远端，已恢复至最新可用版本）", formatted)
+	}
+	if len(conflictFiles) > 0 {
+		label += "，请处理合并冲突：" + strings.Join(conflictFiles, ", ")
+	}
+	return label
+}
+
 // recloneArchivedTempClones 在解档会话时按归档快照元数据重克已清理的 temp_clone 挂载；
-// 优先尝试精确 HeadCommitSha，远端不可达时依次降级 CloneRef、ActiveBranch 与远端默认分支，中途失败则逆序回滚本轮新建项。
+// 入口先检查同别名同远端活跃挂载实现幂等复用，优先尝试精确 HeadCommitSha，远端不可达时依次降级
+// CloneRef、ActiveBranch 与远端默认分支；不在内部提前广播拓扑，由调用方在 UnarchiveSession 提交后统一广播，
+// 并在后续落库失败时经返回的 rollbackFn 逆序回滚本轮新建项。
 func (p *DaemonCorePool) recloneArchivedTempClones(
 	ctx context.Context,
 	projectID string,
 	snaps []*corev1.ArchiveTempCloneSnapshot,
-) (int, error) {
+) ([]reclonedTempCloneOutcome, func(), error) {
 	var targets []*corev1.ArchiveTempCloneSnapshot
 	for _, tc := range snaps {
 		if tc == nil || !tc.GetDirectoryCleaned() || strings.TrimSpace(tc.GetRemoteUrl()) == "" {
@@ -287,44 +360,92 @@ func (p *DaemonCorePool) recloneArchivedTempClones(
 		targets = append(targets, tc)
 	}
 	if len(targets) == 0 {
-		return 0, nil
+		return nil, nil, nil
 	}
 	tcm, ok := p.projectManager().(contracts.TempCloneAndWorktreeManager)
 	if !ok {
-		return 0, status.Error(codes.Unimplemented, "temp clone reclone unavailable")
+		return nil, nil, status.Error(codes.Unimplemented, "temp clone reclone unavailable")
 	}
 
-	var createdMountIDs []string
-	rollbackCreated := func() {
-		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		for i := len(createdMountIDs) - 1; i >= 0; i-- {
-			_, _ = tcm.DetachProjectMountWithOptions(cleanCtx, projectID, createdMountIDs[i], true, true)
+	var (
+		existingMounts []*contracts.ProjectMountRecord
+		existingLayout string
+	)
+	if pm := p.projectManager(); pm != nil {
+		if projDetails, gErr := pm.GetProject(ctx, projectID); gErr == nil && projDetails != nil {
+			existingMounts = projDetails.Mounts
+			if projDetails.Project != nil {
+				existingLayout = projDetails.Project.LayoutMode
+			}
 		}
 	}
 
+	var (
+		createdMountIDs []string
+		outcomes        = make([]reclonedTempCloneOutcome, 0, len(targets))
+		rollbackOnce    sync.Once
+	)
+	rollbackCreated := func() {
+		rollbackOnce.Do(func() {
+			if len(createdMountIDs) == 0 {
+				return
+			}
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			for i := len(createdMountIDs) - 1; i >= 0; i-- {
+				_, _ = tcm.DetachProjectMountWithOptions(cleanCtx, projectID, createdMountIDs[i], true, true)
+			}
+		})
+	}
+
 	for _, tc := range targets {
+		wantAlias := strings.TrimSpace(tc.GetMountAlias())
+		wantRemote := strings.TrimSpace(tc.GetRemoteUrl())
+
+		var reused *contracts.ProjectMountRecord
+		for _, em := range existingMounts {
+			if em == nil || em.Status == contracts.MountStatusDetached || !em.IsTempClone() {
+				continue
+			}
+			if wantAlias != "" && strings.TrimSpace(em.MountAlias) == wantAlias && strings.TrimSpace(em.RemoteURL) == wantRemote {
+				cp := *em
+				reused = &cp
+				break
+			}
+		}
+		if reused != nil {
+			outcomes = append(outcomes, reclonedTempCloneOutcome{
+				Mount:        reused,
+				LayoutMode:   existingLayout,
+				MountAlias:   reused.MountAlias,
+				RequestedSHA: strings.TrimSpace(tc.GetHeadCommitSha()),
+				Reused:       true,
+			})
+			continue
+		}
+
 		fullClone := tc.GetCloneDepth() == 0
 		depth := tc.GetCloneDepth()
 
 		candidateRefs := buildTempCloneRecloneCandidateRefs(tc)
 		var (
 			attachedRes *contracts.AttachTempCloneMountResult
+			appliedRef  string
 			lastErr     error
 		)
 		for idx, ref := range candidateRefs {
 			if ctx != nil && ctx.Err() != nil {
 				rollbackCreated()
-				return 0, rpcerr.ToStatus(ctx, ctx.Err())
+				return nil, nil, rpcerr.ToStatus(ctx, ctx.Err())
 			}
 			res, err := tcm.AttachTempCloneMount(ctx, contracts.AttachTempCloneMountInput{
 				ProjectID: projectID,
 				Spec: contracts.TempCloneSpec{
-					RemoteURL:  strings.TrimSpace(tc.GetRemoteUrl()),
+					RemoteURL:  wantRemote,
 					CloneRef:   ref,
 					Depth:      depth,
 					FullClone:  fullClone,
-					MountAlias: strings.TrimSpace(tc.GetMountAlias()),
+					MountAlias: wantAlias,
 				},
 				OnProgress: func(ev contracts.TempCloneProgressEvent) {
 					if p.noticeBus != nil {
@@ -334,6 +455,7 @@ func (p *DaemonCorePool) recloneArchivedTempClones(
 			})
 			if err == nil && res != nil {
 				attachedRes = res
+				appliedRef = ref
 				if idx > 0 {
 					slog.Info("unarchive temp_clone reclone succeeded with fallback ref",
 						"project_id", projectID,
@@ -348,31 +470,31 @@ func (p *DaemonCorePool) recloneArchivedTempClones(
 		}
 		if attachedRes == nil {
 			rollbackCreated()
-			return 0, rpcerr.ToStatus(ctx, lastErr)
+			return nil, nil, rpcerr.ToStatus(ctx, lastErr)
+		}
+
+		requestedSHA := strings.TrimSpace(tc.GetHeadCommitSha())
+		actualSHA := strings.TrimSpace(attachedRes.HeadCommitSHA)
+		fellBack := requestedSHA != "" && !strings.EqualFold(actualSHA, requestedSHA)
+		layoutMode := ""
+		if attachedRes.Project != nil && attachedRes.Project.Project != nil {
+			layoutMode = attachedRes.Project.Project.LayoutMode
 		}
 		if attachedRes.Mount != nil {
 			createdMountIDs = append(createdMountIDs, attachedRes.Mount.MountID)
-			layoutMode := ""
-			if attachedRes.Project != nil && attachedRes.Project.Project != nil {
-				layoutMode = attachedRes.Project.Project.LayoutMode
-			}
-			if p.noticeBus != nil {
-				p.noticeBus.PublishProjectTopologyChangedWithMeta(
-					projectID,
-					contracts.MountRevisionActionAttachTempClone,
-					attachedRes.Mount.MountID,
-					attachedRes.Mount.MountAlias,
-					attachedRes.Mount.ActiveTargetPath,
-					attachedRes.Mount.ActiveWorktreeBranch,
-					layoutMode,
-					false,
-					contracts.MountKindTempClone,
-					attachedRes.Mount.RemoteURL,
-				)
-			}
 		}
+		outcomes = append(outcomes, reclonedTempCloneOutcome{
+			Mount:        attachedRes.Mount,
+			LayoutMode:   layoutMode,
+			MountAlias:   wantAlias,
+			RequestedSHA: requestedSHA,
+			ActualSHA:    actualSHA,
+			AppliedRef:   appliedRef,
+			FellBack:     fellBack,
+			Reused:       false,
+		})
 	}
-	return len(createdMountIDs), nil
+	return outcomes, rollbackCreated, nil
 }
 
 func buildTempCloneRecloneCandidateRefs(tc *corev1.ArchiveTempCloneSnapshot) []string {

@@ -249,6 +249,20 @@ func (d *ACPProfileDriver) ForceClosePooledProcess(ctx context.Context, processK
 	return d.muxPool().ForceClosePooledProcess(ctx, processKey)
 }
 
+// ForceCloseIsolatedTempCloneBucket 实现 [contracts.TempCloneBucketCloser]，
+// 精确关闭指定 projectID 对应的独立 temp_clone 隔离桶并等待其底层 OS 进程退出，
+// 绝不触碰任何普通共享桶或其他项目的进程（design/0105）。
+func (d *ACPProfileDriver) ForceCloseIsolatedTempCloneBucket(ctx context.Context, projectID string) error {
+	if d == nil {
+		return nil
+	}
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return nil
+	}
+	return d.muxPool().ForceCloseWorkspaceScope(ctx, isolatedTempCloneScopePrefix+pid)
+}
+
 // SnapshotLiveHarnessPools 实现 [contracts.HarnessRuntimeSnapshotProvider]，
 // 锁外导出当前精选或自定义 ACP 驱动共享连接池中的全部存活连接只读快照（design/0101）。
 func (d *ACPProfileDriver) SnapshotLiveHarnessPools() []contracts.PooledHarnessSnapshot {
@@ -511,6 +525,7 @@ var (
 	_ harness.PoolStatsDriver                  = (*ACPProfileDriver)(nil)
 	_ contracts.HarnessStoragePurger           = (*ACPProfileDriver)(nil)
 	_ contracts.HarnessRuntimeSnapshotProvider = (*ACPProfileDriver)(nil)
+	_ contracts.TempCloneBucketCloser          = (*ACPProfileDriver)(nil)
 )
 
 type resolvedACPLaunchTarget struct {
@@ -860,6 +875,10 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 	pooledCfg := baseCfg
 	pooledCfg.Args = stripSessionSpecificArgs(target.Args)
 
+	workspaceScope := ""
+	if opts.HasTempCloneMount {
+		workspaceScope = resolveAntigravityWorkspaceScope(opts.ProjectID, opts.WorkspaceRoot, opts.EffectiveCWD, true)
+	}
 	key := buildACPBucketKey(acpBucketKeyInput{
 		Kind:               corev1.HarnessKind_HARNESS_KIND_ACP,
 		ProviderID:         d.profile.ProviderID,
@@ -871,6 +890,7 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 		Agent:              agent,
 		EnableElicitation:  poolCfg.EnableACPElicitation,
 		EnableTerminalHost: enableTerminalHost,
+		WorkspaceScope:     workspaceScope,
 		Args:               pooledCfg.Args,
 		Env:                env,
 	})

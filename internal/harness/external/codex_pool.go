@@ -576,6 +576,7 @@ type codexMuxConn struct {
 	threads            map[string]*codexSession
 	childThreads       map[string]*codexSession
 	cachedModels       []codexModelItem
+	poolWorkDir        string // 共享池进程专属洁净空临时工作目录（退出或关闭时清理）
 
 	procDone  chan struct{}
 	closeOnce sync.Once
@@ -596,14 +597,40 @@ func startAndInitializeCodexMuxConn(
 		}
 	}
 
+	// 当未显式指定进程 WorkDir（如共享复用池连接）时，为常驻 codex app-server 分配独立洁净空临时目录，
+	// 防止进程 CWD 锁死会话虚拟项目 p/<hash> 实体临时克隆目录，同时避免暴露系统临时根目录（design/0105）。
+	var poolWorkDir string
+	procDir := strings.TrimSpace(spec.WorkDir)
+	if procDir == "" {
+		var mkErr error
+		poolWorkDir, mkErr = os.MkdirTemp("", "verdor-codex-pool-*")
+		if mkErr != nil || strings.TrimSpace(poolWorkDir) == "" {
+			if mkErr == nil {
+				mkErr = fmt.Errorf("empty isolated codex pool workdir")
+			}
+			return nil, fmt.Errorf("codex create isolated pool workdir: %w", mkErr)
+		}
+		procDir = poolWorkDir
+		if abs, absErr := filepath.Abs(procDir); absErr == nil {
+			procDir = abs
+		}
+	}
+	cleanupPoolWorkDir := func() {
+		if poolWorkDir != "" {
+			_ = os.RemoveAll(poolWorkDir)
+		}
+	}
+
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
+		cleanupPoolWorkDir()
 		return nil, fmt.Errorf("codex create stdin pipe: %w", err)
 	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdinR.Close()
 		_ = stdinW.Close()
+		cleanupPoolWorkDir()
 		return nil, fmt.Errorf("codex create stdout pipe: %w", err)
 	}
 	stderrR, stderrW, err := os.Pipe()
@@ -612,6 +639,7 @@ func startAndInitializeCodexMuxConn(
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
+		cleanupPoolWorkDir()
 		return nil, fmt.Errorf("codex create stderr pipe: %w", err)
 	}
 
@@ -623,7 +651,7 @@ func startAndInitializeCodexMuxConn(
 	mp, err := sup.StartCommand(nil, supervisor.ProcessSpec{
 		Name:      cmdPath,
 		Args:      wrappedArgs,
-		Dir:       spec.WorkDir,
+		Dir:       procDir,
 		Env:       launchEnv,
 		Stdin:     stdinR,
 		Stdout:    stdoutW,
@@ -640,6 +668,7 @@ func startAndInitializeCodexMuxConn(
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
 		_ = stderrR.Close()
+		cleanupPoolWorkDir()
 		return nil, fmt.Errorf("codex start app-server: %w", err)
 	}
 
@@ -665,6 +694,7 @@ func startAndInitializeCodexMuxConn(
 		idleSince:     now,
 		threads:       make(map[string]*codexSession),
 		childThreads:  make(map[string]*codexSession),
+		poolWorkDir:   poolWorkDir,
 		procDone:      make(chan struct{}),
 	}
 
@@ -1121,6 +1151,9 @@ func (c *codexMuxConn) runIOLoops() {
 	}
 	c.rpcMu.Unlock()
 
+	if c.poolWorkDir != "" {
+		_ = os.RemoveAll(c.poolWorkDir)
+	}
 	if c.onExit != nil {
 		c.onExit(c)
 	}
@@ -1251,6 +1284,9 @@ func (c *codexMuxConn) close(ctx context.Context) error {
 		}
 		_ = c.stdout.Close()
 		_ = c.stderr.Close()
+		if c.poolWorkDir != "" {
+			_ = os.RemoveAll(c.poolWorkDir)
+		}
 	})
 	return nil
 }

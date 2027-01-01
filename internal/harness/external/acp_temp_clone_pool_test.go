@@ -534,4 +534,143 @@ func TestCodexWritableRootsDynamicRefreshForTempCloneAndWorktree(t *testing.T) {
 	if !slices.Contains(roots3, promotedDir) || slices.Contains(roots3, tempCloneDir) {
 		t.Fatalf("turn 3 writableRoots expected promotedDir and no stale tempCloneDir: %v", roots3)
 	}
+
+	// 验证共享 codexMuxConn 使用独立中性临时目录作为进程 CWD，绝不锁死会话虚拟项目目录 projCWD（Daemon NEW-02b）。
+	drv.muxPool().mu.Lock()
+	var checkedConn int
+	for _, conn := range drv.muxPool().buckets {
+		if conn != nil {
+			checkedConn++
+			if strings.TrimSpace(conn.poolWorkDir) == "" || conn.poolWorkDir == projCWD {
+				drv.muxPool().mu.Unlock()
+				t.Fatalf("expected neutral codex poolWorkDir != projCWD (%q), got %q", projCWD, conn.poolWorkDir)
+			}
+		}
+	}
+	drv.muxPool().mu.Unlock()
+	if checkedConn == 0 {
+		t.Fatal("expected at least 1 active pooled codex connection")
+	}
+}
+
+// ==============================
+// 4. ACPProfileDriver / ACPDriver 隔离桶路由与精准关闭验证（Daemon NEW-02b）
+// ==============================
+
+func TestTempCloneACPProfileAndACPDriverIsolatedBucketAndForceClose(t *testing.T) {
+	ctx := context.Background()
+	mockBin := writeTempCloneHelperWrapper(t, "agy")
+	ws := t.TempDir()
+	deps, paths := newTempCloneTestDeps(t)
+	cfg := &contracts.HarnessConfigEntry{Enabled: true, BinaryPath: mockBin}
+
+	// 1. ACPProfileDriver：HasTempCloneMount=true 路由 isolated_temp_clone:<projectID> 并响应精准关闭。
+	profDrv := NewACPProfileDriver(ACPProviderProfile{
+		ProviderID:         "mock-featured-acp",
+		DisplayName:        "Mock Featured ACP",
+		MultiplexingPolicy: ACPMultiplexAutoByCapability,
+	}, paths.DaemonDir)
+	t.Cleanup(func() { _ = profDrv.ClosePool(context.Background()) })
+	var _ contracts.TempCloneBucketCloser = profDrv
+
+	profIsoPlan, err := profDrv.prepareLaunchPlan(ctx, contracts.OpenSessionOptions{
+		SessionID: "prof-iso", ProjectID: "proj-prof-a", WorkspaceRoot: ws, EffectiveCWD: ws,
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP, HasTempCloneMount: true,
+	}, cfg, deps)
+	if err != nil {
+		t.Fatalf("ACPProfileDriver prepareLaunchPlan(iso): %v", err)
+	}
+	profNormPlan, err := profDrv.prepareLaunchPlan(ctx, contracts.OpenSessionOptions{
+		SessionID: "prof-norm", ProjectID: "proj-prof-b", WorkspaceRoot: ws, EffectiveCWD: ws,
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP, HasTempCloneMount: false,
+	}, cfg, deps)
+	if err != nil {
+		t.Fatalf("ACPProfileDriver prepareLaunchPlan(norm): %v", err)
+	}
+	if profIsoPlan.acquireReq.Key.WorkspaceScope != "isolated_temp_clone:proj-prof-a" || profNormPlan.acquireReq.Key.WorkspaceScope != "" {
+		t.Fatalf("unexpected ACPProfileDriver scopes: iso=%q norm=%q", profIsoPlan.acquireReq.Key.WorkspaceScope, profNormPlan.acquireReq.Key.WorkspaceScope)
+	}
+
+	psIso, err := profDrv.Open(ctx, contracts.OpenSessionOptions{
+		SessionID: "prof-iso", ProjectID: "proj-prof-a", WorkspaceRoot: ws, EffectiveCWD: ws,
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP, HasTempCloneMount: true,
+	}, cfg, deps)
+	if err != nil {
+		t.Fatalf("ACPProfileDriver Open(iso): %v", err)
+	}
+	defer func() { _ = psIso.Close(context.Background()) }()
+	psNorm, err := profDrv.Open(ctx, contracts.OpenSessionOptions{
+		SessionID: "prof-norm", ProjectID: "proj-prof-b", WorkspaceRoot: ws, EffectiveCWD: ws,
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP, HasTempCloneMount: false,
+	}, cfg, deps)
+	if err != nil {
+		t.Fatalf("ACPProfileDriver Open(norm): %v", err)
+	}
+	defer func() { _ = psNorm.Close(context.Background()) }()
+	if profDrv.LivePooledProcessCount() != 2 {
+		t.Fatalf("ACPProfileDriver LivePooledProcessCount = %d, want 2", profDrv.LivePooledProcessCount())
+	}
+	metaProfNorm := psNorm.(contracts.PoolMetadataSession).PoolMetadata()
+	if err := profDrv.ForceCloseIsolatedTempCloneBucket(ctx, "proj-prof-a"); err != nil {
+		t.Fatalf("ACPProfileDriver ForceCloseIsolatedTempCloneBucket: %v", err)
+	}
+	if profDrv.LivePooledProcessCount() != 1 {
+		t.Fatalf("ACPProfileDriver surviving processes = %d, want 1", profDrv.LivePooledProcessCount())
+	}
+	if got := collectTempCloneTurnText(t, psNorm, "t-prof-norm", "ping"); got != fmt.Sprintf("pid=%d", metaProfNorm.OSPID) {
+		t.Fatalf("ACPProfileDriver normal bucket impacted: got %q want pid=%d", got, metaProfNorm.OSPID)
+	}
+
+	// 2. 通用 ACPDriver：HasTempCloneMount=true 路由 isolated_temp_clone:<projectID> 并响应精准关闭。
+	acpDrv := NewACPDriver()
+	t.Cleanup(func() { _ = acpDrv.ClosePool(context.Background()) })
+	var _ contracts.TempCloneBucketCloser = acpDrv
+
+	acpIsoPlan, err := prepareACPLaunchPlanWithProxy(ctx, contracts.OpenSessionOptions{
+		SessionID: "acp-iso", ProjectID: "proj-acp-a", WorkspaceRoot: ws, EffectiveCWD: ws,
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP, HasTempCloneMount: true,
+	}, cfg, deps, nil)
+	if err != nil {
+		t.Fatalf("ACPDriver prepareACPLaunchPlan(iso): %v", err)
+	}
+	acpNormPlan, err := prepareACPLaunchPlanWithProxy(ctx, contracts.OpenSessionOptions{
+		SessionID: "acp-norm", ProjectID: "proj-acp-b", WorkspaceRoot: ws, EffectiveCWD: ws,
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP, HasTempCloneMount: false,
+	}, cfg, deps, nil)
+	if err != nil {
+		t.Fatalf("ACPDriver prepareACPLaunchPlan(norm): %v", err)
+	}
+	if acpIsoPlan.acquireReq.Key.WorkspaceScope != "isolated_temp_clone:proj-acp-a" || acpNormPlan.acquireReq.Key.WorkspaceScope != "" {
+		t.Fatalf("unexpected ACPDriver scopes: iso=%q norm=%q", acpIsoPlan.acquireReq.Key.WorkspaceScope, acpNormPlan.acquireReq.Key.WorkspaceScope)
+	}
+
+	asIso, err := acpDrv.Open(ctx, contracts.OpenSessionOptions{
+		SessionID: "acp-iso", ProjectID: "proj-acp-a", WorkspaceRoot: ws, EffectiveCWD: ws,
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP, HasTempCloneMount: true,
+	}, cfg, deps)
+	if err != nil {
+		t.Fatalf("ACPDriver Open(iso): %v", err)
+	}
+	defer func() { _ = asIso.Close(context.Background()) }()
+	asNorm, err := acpDrv.Open(ctx, contracts.OpenSessionOptions{
+		SessionID: "acp-norm", ProjectID: "proj-acp-b", WorkspaceRoot: ws, EffectiveCWD: ws,
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP, HasTempCloneMount: false,
+	}, cfg, deps)
+	if err != nil {
+		t.Fatalf("ACPDriver Open(norm): %v", err)
+	}
+	defer func() { _ = asNorm.Close(context.Background()) }()
+	if acpDrv.LivePooledProcessCount() != 2 {
+		t.Fatalf("ACPDriver LivePooledProcessCount = %d, want 2", acpDrv.LivePooledProcessCount())
+	}
+	metaACPNorm := asNorm.(contracts.PoolMetadataSession).PoolMetadata()
+	if err := acpDrv.ForceCloseIsolatedTempCloneBucket(ctx, "proj-acp-a"); err != nil {
+		t.Fatalf("ACPDriver ForceCloseIsolatedTempCloneBucket: %v", err)
+	}
+	if acpDrv.LivePooledProcessCount() != 1 {
+		t.Fatalf("ACPDriver surviving processes = %d, want 1", acpDrv.LivePooledProcessCount())
+	}
+	if got := collectTempCloneTurnText(t, asNorm, "t-acp-norm", "ping"); got != fmt.Sprintf("pid=%d", metaACPNorm.OSPID) {
+		t.Fatalf("ACPDriver normal bucket impacted: got %q want pid=%d", got, metaACPNorm.OSPID)
+	}
 }

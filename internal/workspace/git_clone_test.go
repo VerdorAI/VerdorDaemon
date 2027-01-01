@@ -488,6 +488,66 @@ func TestCloneRemoteRepoEscapingSymlinkBlockedAndSafeSymlinkAllowed(t *testing.T
 	}
 }
 
+func TestCloneRemoteRepoChainedAndDanglingEscapingSymlinksBlocked(t *testing.T) {
+	ctx := context.Background()
+	fix := startTestGitHTTPServer(t, nil)
+	mgr := NewManager()
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	// 1. 链式 Git Index 120000 逃逸（sub/up -> .. + sub/escape -> up/../../outside）必须拦截并删除目标目录。
+	chainWork := t.TempDir()
+	runCloneTestGit(t, chainWork, "init", "-b", "main")
+	runCloneTestGit(t, chainWork, "config", "user.email", "test@verdor.dev")
+	runCloneTestGit(t, chainWork, "config", "user.name", "Verdor Test")
+	writeFixture(t, chainWork, "README.md", []byte("chained\n"))
+	runCloneTestGit(t, chainWork, "add", "README.md")
+	addGitSymlinkIndexEntry(t, chainWork, "sub/up", "..")
+	addGitSymlinkIndexEntry(t, chainWork, "sub/escape", "up/../../outside")
+	runCloneTestGit(t, chainWork, "commit", "-m", "add chained escaping symlinks")
+	publishBareRepo(t, chainWork, filepath.Join(fix.bareRoot, "chained-escape.git"))
+
+	chainDir := filepath.Join(t.TempDir(), "chained-escape")
+	_, chainErr := mgr.CloneRemoteRepo(ctx, contracts.CloneRemoteRepoInput{
+		RemoteURL: fix.serverURL + "/chained-escape.git",
+		TargetDir: chainDir,
+	})
+	assertCodedReason(t, chainErr, contracts.ErrPreconditionFailed, contracts.ReasonProjectTempCloneFailed)
+	if _, statErr := os.Lstat(chainDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected chained escaping clone dir %s to be deleted, statErr=%v", chainDir, statErr)
+	}
+
+	// 2. 循环 Git Index 120000 软链（a -> b, b -> a）触发跳数上限必须拒绝。
+	if isGitSymlinkChainWithinRoot("a", map[string]string{"a": "b", "b": "a"}, maxGitSymlinkHops) {
+		t.Fatalf("expected cyclic symlink chain to be rejected")
+	}
+	if isGitSymlinkChainWithinRoot("sub/escape", map[string]string{"sub/up": "..", "sub/escape": "up/../../outside"}, maxGitSymlinkHops) {
+		t.Fatalf("expected chained parent traversal to be rejected")
+	}
+
+	// 3. 磁盘悬空越界软链（EvalSymlinks 返回 ENOENT，经链式展开落于克隆根外尚不存在路径）必须 Fail-Closed 拦截；
+	//    同时验证仓内悬空软链（指向克隆根内缺失文件）正常放行。
+	diskRepo := initTempGitRepo(t)
+	subDir := filepath.Join(diskRepo, "sub")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("..", filepath.Join(subDir, "up")); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	if err := os.Symlink("../missing-inside.txt", filepath.Join(subDir, "dangling-inside")); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyNoEscapingSymlinksInClone(ctx, diskRepo); err != nil {
+		t.Fatalf("expected internal dangling symlink to be allowed, got %v", err)
+	}
+
+	if err := os.Symlink("up/../../nonexistent-outside-secret", filepath.Join(subDir, "dangling-escape")); err != nil {
+		t.Fatal(err)
+	}
+	danglingErr := verifyNoEscapingSymlinksInClone(ctx, diskRepo)
+	assertCodedReason(t, danglingErr, contracts.ErrPreconditionFailed, contracts.ReasonProjectTempCloneFailed)
+}
+
 func TestCloneRemoteRepoCancelCleansUpTargetDir(t *testing.T) {
 	reqArrived := make(chan struct{})
 	var once sync.Once

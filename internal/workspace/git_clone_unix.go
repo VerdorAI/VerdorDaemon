@@ -6,12 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
 	"syscall"
 )
 
 // ==============================
-// 私有 Unix 磁盘可用空间与进程组强杀原语
+// 私有 Unix 磁盘可用空间、进程组强杀与临时目录清理原语
 // ==============================
 
 // availableDiskBytes 通过 syscall.Statfs 返回 dir 所在文件系统的非特权可用字节数（design/0105）。
@@ -50,4 +51,9 @@ func configureTempCloneCmd(cmd *exec.Cmd) {
 		return nil
 	}
 	cmd.WaitDelay = tempCloneCmdWaitDelay
+}
+
+// removeCloneTempDir 清理失败或已取消的临时克隆目录（Unix 下 os.RemoveAll 不追随软链）。
+func removeCloneTempDir(targetDir string) error {
+	return os.RemoveAll(targetDir)
 }

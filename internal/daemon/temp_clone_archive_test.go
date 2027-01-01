@@ -1,13 +1,21 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/project"
 	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
+	"github.com/VerdorAI/VerdorDaemon/internal/storage"
+	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -244,5 +252,280 @@ func TestArchiveTempClone_AutoArchiveDowngradesDirtyToKeepDirectory(t *testing.T
 	}
 	if data, rErr := os.ReadFile(filepath.Join(cloneDir, "unsaved.txt")); rErr != nil || string(data) != "keep me\n" {
 		t.Fatalf("dirty temp_clone file lost after auto-archive: data=%q err=%v", string(data), rErr)
+	}
+}
+
+type interceptArchiveStore struct {
+	*storage.SQLiteStore
+	failArchiveOnce   atomic.Bool
+	failUnarchiveOnce atomic.Bool
+	onArchive         func(snaps []*corev1.SessionArchiveSnapshot)
+}
+
+func (s *interceptArchiveStore) ArchiveSessions(ctx context.Context, snaps []*corev1.SessionArchiveSnapshot) error {
+	if s.onArchive != nil {
+		s.onArchive(snaps)
+	}
+	if s.failArchiveOnce.Swap(false) {
+		return errors.New("injected ArchiveSessions failure")
+	}
+	return s.SQLiteStore.ArchiveSessions(ctx, snaps)
+}
+
+func (s *interceptArchiveStore) UnarchiveSession(ctx context.Context, sessionID string) error {
+	if s.failUnarchiveOnce.Swap(false) {
+		return errors.New("injected UnarchiveSession failure")
+	}
+	return s.SQLiteStore.UnarchiveSession(ctx, sessionID)
+}
+
+func newTempCloneEnvWithArchiveInterceptor(t *testing.T) (*tempCloneIntegrationEnv, *interceptArchiveStore) {
+	t.Helper()
+	root := t.TempDir()
+	rawStore, err := storage.Open(filepath.Join(root, "it-intercept.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := &interceptArchiveStore{SQLiteStore: rawStore}
+	cfg := &archiveTestConfig{dir: root}
+	ws := workspace.NewManager(workspace.WithDaemonDir(root))
+	pm := project.NewManager(wrapped, cfg.Paths(), ws)
+	bus := NewNoticeBus("epoch-tc-int", time.Hour)
+	harnesses := &trackingBucketHarnessProvider{}
+
+	env := &tempCloneIntegrationEnv{
+		root:      root,
+		userDir:   t.TempDir(),
+		store:     rawStore,
+		ws:        ws,
+		pm:        pm,
+		bus:       bus,
+		harnesses: harnesses,
+	}
+	bus.SetPublishHook(func(frame *corev1.NoticeFrame) {
+		env.mu.Lock()
+		env.notices = append(env.notices, frame)
+		env.mu.Unlock()
+	})
+	pool := NewDaemonCorePool(CorePoolConfig{
+		Store:     wrapped,
+		Config:    cfg,
+		Projects:  pm,
+		Workspace: ws,
+		Harnesses: harnesses,
+		NoticeBus: bus,
+	})
+	pm.SetMountHandleReleaseHook(pool.ReleaseProjectMountHandles)
+	env.pool = pool
+	env.projSrv = NewProjectServer(pm, bus, pool)
+	env.sessSrv = NewSessionServer(pool)
+	env.remoteURL, env.remoteSHA, env.remoteDir = startLocalGitHTTPRemote(t, filepath.Join(root, "git-http-bare"), "sample.git")
+	t.Cleanup(func() {
+		_ = pool.Close(context.Background())
+		bus.Close()
+		_ = rawStore.Close()
+	})
+	return env, wrapped
+}
+
+// TestArchiveTempClone_PostCommitCleanupAndNoPrematureDelete 验证 Q-03：
+// ArchiveSessions 失败时绝不提前删除 temp_clone 目录；提交时先落盘 DirectoryCleaned=false，
+// 提交成功后再执行物理清理并回写持久化快照 DirectoryCleaned=true。
+func TestArchiveTempClone_PostCommitCleanupAndNoPrematureDelete(t *testing.T) {
+	ctx := t.Context()
+	env, interceptor := newTempCloneEnvWithArchiveInterceptor(t)
+
+	sessResp, err := env.sessSrv.CreateSession(ctx, &corev1.CreateSessionRequest{
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		Title:       "PostCommitTempClone",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessID := sessResp.GetSession().GetSessionId()
+	projectID := sessResp.GetSession().GetProjectId()
+
+	attachResp, err := env.projSrv.AttachTempCloneMount(ctx, &corev1.AttachTempCloneMountRequest{
+		ProjectId: projectID,
+		Spec: &corev1.TempCloneSpec{
+			RemoteUrl:  env.remoteURL,
+			MountAlias: "post-commit-repo",
+			Depth:      1,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloneDir := attachResp.GetMount().GetActiveTargetPath()
+
+	// 1. 注入 ArchiveSessions 写库失败：temp_clone 目录与挂载必须完好无损。
+	interceptor.failArchiveOnce.Store(true)
+	if _, err := env.sessSrv.ArchiveSession(ctx, &corev1.ArchiveSessionRequest{SessionId: sessID}); err == nil {
+		t.Fatal("expected ArchiveSession to fail when store.ArchiveSessions fails")
+	}
+	if _, statErr := os.Stat(cloneDir); statErr != nil {
+		t.Fatalf("temp_clone directory was prematurely deleted before archive commit: %v", statErr)
+	}
+	if proj, gErr := env.pm.GetProject(ctx, projectID); gErr != nil || len(proj.Mounts) != 1 {
+		t.Fatalf("expected temp_clone mount preserved after failed archive commit, got (%+v, %v)", proj, gErr)
+	}
+
+	// 2. 正常归档：验证 ArchiveSessions 提交瞬间 DirectoryCleaned=false 且目录仍在盘上，返回后已清理并回写 true。
+	var sawPreCommitFalse, sawDirPresentAtCommit bool
+	interceptor.onArchive = func(snaps []*corev1.SessionArchiveSnapshot) {
+		if len(snaps) > 0 && len(snaps[0].GetTempCloneMounts()) == 1 {
+			sawPreCommitFalse = !snaps[0].GetTempCloneMounts()[0].GetDirectoryCleaned()
+		}
+		if _, sErr := os.Stat(cloneDir); sErr == nil {
+			sawDirPresentAtCommit = true
+		}
+	}
+	resp, err := env.sessSrv.ArchiveSession(ctx, &corev1.ArchiveSessionRequest{SessionId: sessID})
+	if err != nil {
+		t.Fatalf("ArchiveSession: %v", err)
+	}
+	if !sawPreCommitFalse || !sawDirPresentAtCommit {
+		t.Fatalf("expected DirectoryCleaned=false & dir present during ArchiveSessions commit, got preCommitFalse=%v dirPresent=%v",
+			sawPreCommitFalse, sawDirPresentAtCommit)
+	}
+	if !resp.GetSnapshot().GetTempCloneMounts()[0].GetDirectoryCleaned() {
+		t.Fatalf("expected response snapshot DirectoryCleaned=true after post-commit finalize, got %+v", resp.GetSnapshot().GetTempCloneMounts())
+	}
+	persisted, err := env.store.GetSessionArchiveSnapshot(ctx, sessID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.GetTempCloneMounts()) != 1 || !persisted.GetTempCloneMounts()[0].GetDirectoryCleaned() || persisted.GetTempCloneMounts()[0].GetCleanupError() != "" {
+		t.Fatalf("expected persisted archive snapshot updated to DirectoryCleaned=true, got %+v", persisted.GetTempCloneMounts())
+	}
+	if _, statErr := os.Lstat(cloneDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected temp_clone dir cleaned on disk after commit, statErr=%v", statErr)
+	}
+}
+
+// TestUnarchiveTempClone_RollbackIdempotentRetryAndSHAFallbackLabel 验证 Q-07 与 Q-13：
+// 1. UnarchiveSession 写库失败时回滚新重克挂载与项目投影，且不提前广播 attach_temp_clone 拓扑通知；
+// 2. 重试解档时若同别名同远端活跃 temp_clone 已存在则幂等复用，不重复克隆出 repo-2；
+// 3. 原归档提交 SHA 不在远端而发生降级时，ContextDelta 写入清晰用户可读提示。
+func TestUnarchiveTempClone_RollbackIdempotentRetryAndSHAFallbackLabel(t *testing.T) {
+	ctx := t.Context()
+	env, interceptor := newTempCloneEnvWithArchiveInterceptor(t)
+
+	sessResp, err := env.sessSrv.CreateSession(ctx, &corev1.CreateSessionRequest{
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		Title:       "UnarchiveRollbackAndFallback",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessID := sessResp.GetSession().GetSessionId()
+	projectID := sessResp.GetSession().GetProjectId()
+
+	if _, err := env.projSrv.AttachTempCloneMount(ctx, &corev1.AttachTempCloneMountRequest{
+		ProjectId: projectID,
+		Spec: &corev1.TempCloneSpec{
+			RemoteUrl:  env.remoteURL,
+			MountAlias: "reclone-idem",
+			Depth:      1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.sessSrv.ArchiveSession(ctx, &corev1.ArchiveSessionRequest{SessionId: sessID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 清空历史通知便于精准断言提交前不提前广播。
+	env.mu.Lock()
+	env.notices = nil
+	env.mu.Unlock()
+
+	// 1. 注入 store.UnarchiveSession 失败：必须回滚新重克的 temp_clone 且不广播 attach_temp_clone。
+	interceptor.failUnarchiveOnce.Store(true)
+	if _, err := env.sessSrv.UnarchiveSession(ctx, &corev1.UnarchiveSessionRequest{
+		SessionId:         sessID,
+		RecloneTempClones: true,
+	}); err == nil {
+		t.Fatal("expected UnarchiveSession to fail when store.UnarchiveSession fails")
+	}
+	projAfterFail, err := env.pm.GetProject(ctx, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projAfterFail.Mounts) != 0 {
+		t.Fatalf("expected newly recloned temp_clone rolled back on UnarchiveSession failure, got %+v", projAfterFail.Mounts)
+	}
+	if projAfterFail.Project.ArchivedUnixMs == 0 {
+		t.Fatal("expected project projection rolled back to archived state")
+	}
+	env.mu.Lock()
+	for _, f := range env.notices {
+		if n := f.GetProjectTopologyChanged(); n != nil && n.GetAction() == contracts.MountRevisionActionAttachTempClone {
+			env.mu.Unlock()
+			t.Fatalf("must not broadcast attach_temp_clone before UnarchiveSession commits: %+v", n)
+		}
+	}
+	env.mu.Unlock()
+
+	// 2. 预置同别名同远端活跃 temp_clone 后再次 UnarchiveSession：必须幂等复用而不生成 reclone-idem-2。
+	if err := env.pm.RestoreProjectProjection(ctx, projectID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.projSrv.AttachTempCloneMount(ctx, &corev1.AttachTempCloneMountRequest{
+		ProjectId: projectID,
+		Spec: &corev1.TempCloneSpec{
+			RemoteUrl:  env.remoteURL,
+			MountAlias: "reclone-idem",
+			Depth:      1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.sessSrv.UnarchiveSession(ctx, &corev1.UnarchiveSessionRequest{
+		SessionId:         sessID,
+		RecloneTempClones: true,
+	}); err != nil {
+		t.Fatalf("idempotent UnarchiveSession failed: %v", err)
+	}
+	projIdem, err := env.pm.GetProject(ctx, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projIdem.Mounts) != 1 || projIdem.Mounts[0].MountAlias != "reclone-idem" {
+		t.Fatalf("expected idempotent reuse with single mount reclone-idem (no -2), got %+v", projIdem.Mounts)
+	}
+
+	// 3. Q-13：模拟归档时记录的 HeadCommitSha 已不在远端，验证降级重克写入清晰可读的 ContextDelta 说明。
+	if _, err := env.sessSrv.ArchiveSession(ctx, &corev1.ArchiveSessionRequest{SessionId: sessID}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := env.store.GetSessionArchiveSnapshot(ctx, sessID)
+	if err != nil || len(snap.GetTempCloneMounts()) != 1 {
+		t.Fatalf("GetSessionArchiveSnapshot = (%+v, %v)", snap, err)
+	}
+	snap.TempCloneMounts[0].HeadCommitSha = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	if err := env.store.UpdateSessionArchiveSnapshot(ctx, snap); err != nil {
+		t.Fatalf("UpdateSessionArchiveSnapshot: %v", err)
+	}
+	if _, err := env.sessSrv.UnarchiveSession(ctx, &corev1.UnarchiveSessionRequest{
+		SessionId:         sessID,
+		RecloneTempClones: true,
+	}); err != nil {
+		t.Fatalf("UnarchiveSession with SHA fallback: %v", err)
+	}
+	deltas, err := env.store.ListPendingContextDeltas(ctx, sessID)
+	if err != nil {
+		t.Fatalf("ListPendingContextDeltas: %v", err)
+	}
+	wantSubstr := "「reclone-idem」归档时的原提交已不在远端，已恢复至最新可用版本"
+	foundFallbackDelta := false
+	for _, d := range deltas {
+		if d != nil && strings.Contains(d.DisplayLabel, wantSubstr) {
+			foundFallbackDelta = true
+			break
+		}
+	}
+	if !foundFallbackDelta {
+		t.Fatalf("expected ContextDelta containing %q, got %+v", wantSubstr, deltas)
 	}
 }

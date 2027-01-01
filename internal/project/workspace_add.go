@@ -33,6 +33,9 @@ func (m *Manager) AddWorkspaceToSession(ctx context.Context, in contracts.AddWor
 	}
 	m.topoMu.Lock()
 	defer m.topoMu.Unlock()
+	if err := m.checkProjectNotDeleting(in.ExpectedProjectID); err != nil {
+		return nil, err
+	}
 	var result *contracts.AddWorkspaceResult
 	err := guard.WithStableSessionBindings(func() error {
 		rec, err := m.store.GetSession(ctx, in.SessionID)

@@ -2,14 +2,18 @@ package project
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -251,21 +255,25 @@ func (m *Manager) CreateProjectWithMounts(
 		wtBranch := strings.TrimSpace(item.spec.WorktreeBranch)
 		createBranch := strings.TrimSpace(item.spec.CreateBranch)
 
-		var releaseSuppress func()
+		var (
+			releaseSuppress func(string)
+			createdWTPath   string
+		)
 		if createBranch != "" {
 			releaseSuppress = m.suppressWorktreeDiscovery(detectGitCommonDir(ctx, item.originPath))
 			wtInfo, wtErr := m.ws.CreateWorktree(ctx, item.originPath, createBranch, strings.TrimSpace(item.spec.BaseRef), "")
 			if wtErr != nil {
-				releaseSuppress()
+				releaseSuppress("")
 				rollbackAll()
 				return nil, wtErr
 			}
 			if wtInfo == nil || strings.TrimSpace(wtInfo.GetPath()) == "" {
-				releaseSuppress()
+				releaseSuppress("")
 				rollbackAll()
 				return nil, fmt.Errorf("%w: created worktree returned empty path", contracts.ErrPreconditionFailed)
 			}
 			wtPath = strings.TrimSpace(wtInfo.GetPath())
+			createdWTPath = wtPath
 			wtBranch = strings.TrimSpace(wtInfo.GetBranch())
 			if wtBranch == "" {
 				wtBranch = createBranch
@@ -296,12 +304,15 @@ func (m *Manager) CreateProjectWithMounts(
 			},
 		)
 		m.topoMu.Unlock()
-		if releaseSuppress != nil {
-			releaseSuppress()
-		}
 		if attachErr != nil {
 			rollbackAll()
+			if releaseSuppress != nil {
+				releaseSuppress("")
+			}
 			return nil, attachErr
+		}
+		if releaseSuppress != nil {
+			releaseSuppress(createdWTPath)
 		}
 		createdMounts = append(createdMounts, mount)
 		if !mount.IsWorktree && mount.RepoID != "" {
@@ -388,8 +399,12 @@ func (m *Manager) AttachTempCloneMount(ctx context.Context, req contracts.Attach
 	}
 	emitProgress("validating", 0, "validating remote repository", "", aliasHint)
 
-	// Phase 1：短持 topoMu 校验项目未归档并登记在途暂存克隆目录。
+	// Phase 1：短持 topoMu 校验项目未删除/未归档并登记在途暂存克隆目录。
 	m.topoMu.Lock()
+	if err := m.checkProjectNotDeleting(projectID); err != nil {
+		m.topoMu.Unlock()
+		return nil, err
+	}
 	proj, err := m.store.GetProject(ctx, projectID)
 	if err != nil {
 		m.topoMu.Unlock()
@@ -446,8 +461,12 @@ func (m *Manager) AttachTempCloneMount(ctx context.Context, req contracts.Attach
 		}
 	}
 
-	// Phase 3：短持 topoMu 复核项目未归档、分配最终别名、上架目录并写入数据库与诊断快照。
+	// Phase 3：短持 topoMu 复核项目未删除/未归档、分配最终别名、上架目录并写入数据库与诊断快照。
 	m.topoMu.Lock()
+	if err := m.checkProjectNotDeleting(projectID); err != nil {
+		m.topoMu.Unlock()
+		return nil, err
+	}
 	proj, err = m.store.GetProject(ctx, projectID)
 	if err != nil {
 		m.topoMu.Unlock()
@@ -474,15 +493,46 @@ func (m *Manager) AttachTempCloneMount(ctx context.Context, req contracts.Attach
 		}
 	}
 
-	alias := normalizeMountAlias(req.Spec.MountAlias, fallbackAlias, usedAliases)
-	finalDir := filepath.Join(proj.ProjectionDir, alias)
-	for {
-		if _, statErr := os.Lstat(finalDir); errors.Is(statErr, os.ErrNotExist) {
+	const maxAliasAttempts = 256
+	var (
+		alias     string
+		finalDir  string
+		allocated bool
+	)
+	for attempt := 0; attempt < maxAliasAttempts; attempt++ {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			m.topoMu.Unlock()
+			return nil, ctxErr
+		}
+		candidate := normalizeMountAlias(req.Spec.MountAlias, fallbackAlias, usedAliases)
+		candidateDir := filepath.Join(proj.ProjectionDir, candidate)
+		_, statErr := m.lstatPath(candidateDir)
+		if errors.Is(statErr, os.ErrNotExist) {
+			alias = candidate
+			finalDir = candidateDir
+			allocated = true
 			break
 		}
-		usedAliases[strings.ToLower(alias)] = struct{}{}
-		alias = normalizeMountAlias(req.Spec.MountAlias, fallbackAlias, usedAliases)
-		finalDir = filepath.Join(proj.ProjectionDir, alias)
+		if statErr != nil {
+			m.topoMu.Unlock()
+			return nil, contracts.WrapCodedError(
+				contracts.ErrPreconditionFailed,
+				contracts.ReasonProjectTempCloneFailed,
+				statErr,
+				fmt.Sprintf("inspect candidate temp_clone directory %q failed", candidate),
+				nil,
+			)
+		}
+		usedAliases[strings.ToLower(candidate)] = struct{}{}
+	}
+	if !allocated {
+		m.topoMu.Unlock()
+		return nil, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonProjectTempCloneFailed,
+			fmt.Sprintf("unable to allocate unique mount alias for %q after %d attempts", fallbackAlias, maxAliasAttempts),
+			nil,
+		)
 	}
 
 	if err := os.Rename(tmpDir, finalDir); err != nil {
@@ -689,13 +739,16 @@ func (m *Manager) PromoteTempCloneMount(ctx context.Context, req contracts.Promo
 	}
 
 	// 锁外写锁检查（与 Detach/Switch 一致）。
+	if err := m.checkProjectNotDeleting(projectID); err != nil {
+		return nil, err
+	}
 	if !req.Force {
 		if err := m.enforceNoActiveWrite(ctx, projectID, mountID); err != nil {
 			return nil, err
 		}
 	}
 
-	// 短持 topoMu 预检源挂载状态并记录 oldNorm。
+	// 短持 topoMu 预检源挂载状态并记录保留原始大小写的真实物理路径 oldTarget（供 Windows MigrateSessionRepoRoot）。
 	m.topoMu.Lock()
 	proj, mount, srcPath, err := m.validateActiveTempCloneLocked(ctx, projectID, mountID)
 	if err != nil {
@@ -712,7 +765,10 @@ func (m *Manager) PromoteTempCloneMount(ctx context.Context, req contracts.Promo
 			nil,
 		)
 	}
-	oldNorm := NormalizePathKey(mount.ActiveTargetPath)
+	oldTarget := filepath.Clean(mount.ActiveTargetPath)
+	if realOld, rErr := filepath.EvalSymlinks(oldTarget); rErr == nil && realOld != "" {
+		oldTarget = filepath.Clean(realOld)
+	}
 	mountAlias := mount.MountAlias
 	m.topoMu.Unlock()
 
@@ -776,7 +832,7 @@ func (m *Manager) PromoteTempCloneMount(ctx context.Context, req contracts.Promo
 				strings.TrimSpace(req.Description),
 				tagIDs,
 				tagNames,
-				oldNorm,
+				oldTarget,
 				"",
 				existedEmptyDir,
 			)
@@ -802,7 +858,17 @@ func (m *Manager) PromoteTempCloneMount(ctx context.Context, req contracts.Promo
 		crossDevice = true
 	}
 
-	// Step 2（锁外跨盘搬迁预备）：复制到目标父目录暂存目录并校验文件数与总字节数一致。
+	// Step 2（锁外跨盘搬迁预备）：复制前采集源目录指纹 preFP，再复制到目标父目录暂存目录并校验文件数与总字节数一致。
+	preFP, _, preFPErr := fingerprintDirNoFollow(srcPath)
+	if preFPErr != nil {
+		return nil, contracts.WrapCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonProjectPromoteFailed,
+			preFPErr,
+			fmt.Sprintf("fingerprint source %q before cross-device copy failed", mountAlias),
+			nil,
+		)
+	}
 	stagingDir := filepath.Join(filepath.Dir(destPath), promoteStagingPrefix+m.newID())
 	srcStats, copyErr := copyDirNoFollowSymlinks(srcPath, stagingDir)
 	if copyErr != nil {
@@ -826,9 +892,12 @@ func (m *Manager) PromoteTempCloneMount(ctx context.Context, req contracts.Promo
 			nil,
 		)
 	}
+	if m.onAfterCrossDeviceCopy != nil {
+		m.onAfterCrossDeviceCopy(srcPath)
+	}
 
-	// Step 3（短持 topoMu 原位换链 + 单事务提交）：
-	// 暂存目录原子上架 destPath -> 源目录改名 .promote-bak-<alias> 腾空原别名 -> 原位建软链 -> 单事务落库。
+	// Step 3（短持 topoMu 复核源目录指纹 + 原位换链 + 单事务提交）：
+	// 复核 postFP == preFP -> 暂存目录原子上架 destPath -> 源目录改名 .promote-bak-<alias> 腾空原别名 -> 原位建软链 -> 单事务落库。
 	m.topoMu.Lock()
 	proj, mount, srcPath, err = m.validateActiveTempCloneLocked(ctx, projectID, mountID)
 	if err != nil {
@@ -848,6 +917,20 @@ func (m *Manager) PromoteTempCloneMount(ctx context.Context, req contracts.Promo
 		)
 	}
 	unregisterBak := m.registerInFlightTempDir(bakPath)
+
+	postFP, _, postFPErr := fingerprintDirNoFollow(srcPath)
+	if postFPErr != nil || postFP != preFP {
+		unregisterBak()
+		m.topoMu.Unlock()
+		_ = removeTempCloneDirPlatform(stagingDir)
+		return nil, contracts.WrapCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonProjectPromoteFailed,
+			postFPErr,
+			fmt.Sprintf("source directory %q changed during cross-device promote copy", mountAlias),
+			nil,
+		)
+	}
 
 	if err := preparePromoteDestLocked(destPath, existedEmptyDir); err != nil {
 		unregisterBak()
@@ -895,7 +978,7 @@ func (m *Manager) PromoteTempCloneMount(ctx context.Context, req contracts.Promo
 		strings.TrimSpace(req.Description),
 		tagIDs,
 		tagNames,
-		oldNorm,
+		oldTarget,
 		bakPath,
 		existedEmptyDir,
 	)
@@ -961,14 +1044,20 @@ func (m *Manager) DetachProjectMountWithOptions(
 			return nil, fmt.Errorf("%w: restore the archived project before detaching mounts", contracts.ErrPreconditionFailed)
 		}
 
-		if _, err := m.prepareTempCloneRemovalLockFree(ctx, projectID, mountProbe, confirmDiscardTempClone); err != nil {
-			return nil, err
+		_, expectedFP, prepErr := m.prepareTempCloneRemovalWithFingerprintLockFree(ctx, projectID, mountProbe, confirmDiscardTempClone)
+		if prepErr != nil {
+			return nil, prepErr
 		}
+		details, _, finErr := m.finalizeTempCloneDetach(ctx, projectID, mountID, expectedFP, confirmDiscardTempClone, true)
+		return details, finErr
 	}
 
 	m.topoMu.Lock()
 	defer m.topoMu.Unlock()
 
+	if err := m.checkProjectNotDeleting(projectID); err != nil {
+		return nil, err
+	}
 	proj, err := m.store.GetProject(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -986,16 +1075,13 @@ func (m *Manager) DetachProjectMountWithOptions(
 	if mount.Status == contracts.MountStatusDetached {
 		return nil, fmt.Errorf("%w: mount %q is already detached", contracts.ErrPreconditionFailed, mountID)
 	}
-
 	if mount.IsTempClone() {
-		if err := removeTempCloneDirSafe(m.paths.ProjectsDir, proj, mount); err != nil {
-			return nil, err
-		}
-	} else {
-		linkPath := filepath.Join(proj.ProjectionDir, mount.MountAlias)
-		if err := removeMountLinkSafe(linkPath); err != nil {
-			return nil, err
-		}
+		return nil, newTempCloneDirtyErr(mount.MountAlias, nil)
+	}
+
+	linkPath := filepath.Join(proj.ProjectionDir, mount.MountAlias)
+	if err := removeMountLinkSafe(linkPath); err != nil {
+		return nil, err
 	}
 
 	nowMs := m.now().UnixMilli()
@@ -1028,12 +1114,54 @@ func (m *Manager) DetachProjectMountWithOptions(
 	}, nil
 }
 
-// RemoveTempCloneForArchive 在会话归档或顶层会话删除流程中复用统一的句柄释放屏障、
-// 二次复检（防 TOCTOU）、五重守卫删除、置 detached 与快照刷新逻辑（design/0105 §2.1 & §4）。
-func (m *Manager) RemoveTempCloneForArchive(
+// PrepareTempCloneRemovalForArchive 在会话归档或删会事务提交前，于 topoMu 锁外无损执行句柄释放屏障、
+// 二次脏检（防 TOCTOU）与目录树指纹采集，绝不提前删除磁盘目录。
+func (m *Manager) PrepareTempCloneRemovalForArchive(
 	ctx context.Context,
 	projectID string,
 	mountID string,
+	confirmDiscard bool,
+) (*contracts.TempCloneInspectResult, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	projectID = strings.TrimSpace(projectID)
+	mountID = strings.TrimSpace(mountID)
+	if projectID == "" || mountID == "" {
+		return nil, "", fmt.Errorf("%w: project_id and mount_id are required", contracts.ErrInvalidArgument)
+	}
+	if err := m.checkProjectNotDeleting(projectID); err != nil {
+		return nil, "", err
+	}
+
+	if _, err := m.store.GetProject(ctx, projectID); err != nil {
+		return nil, "", err
+	}
+	mountProbe, err := m.store.GetProjectMount(ctx, mountID)
+	if err != nil {
+		return nil, "", err
+	}
+	if mountProbe.ProjectID != projectID {
+		return nil, "", fmt.Errorf("%w: mount %q does not belong to project %q", contracts.ErrNotFound, mountID, projectID)
+	}
+	if mountProbe.Status == contracts.MountStatusDetached {
+		return nil, "", fmt.Errorf("%w: mount %q is already detached", contracts.ErrPreconditionFailed, mountID)
+	}
+	if !mountProbe.IsTempClone() {
+		return nil, "", fmt.Errorf("%w: mount %q is not a temp_clone mount", contracts.ErrPreconditionFailed, mountID)
+	}
+
+	return m.prepareTempCloneRemovalWithFingerprintLockFree(ctx, projectID, mountProbe, confirmDiscard)
+}
+
+// FinalizeTempCloneRemovalForArchive 在归档或删会事务提交成功后，短持 topoMu 复核挂载与目录指纹、
+// 同目录 O(1) 原子改名隔离 .clone-tmp-trash-*、以 5s WithoutCancel 执行 DB DetachProjectMount（失败无损改回原位），
+// 提交后释放 topoMu 并在锁外递归删除磁盘目录。
+func (m *Manager) FinalizeTempCloneRemovalForArchive(
+	ctx context.Context,
+	projectID string,
+	mountID string,
+	expectedFingerprint string,
 	confirmDiscard bool,
 ) (*contracts.TempCloneInspectResult, error) {
 	if ctx == nil {
@@ -1044,78 +1172,24 @@ func (m *Manager) RemoveTempCloneForArchive(
 	if projectID == "" || mountID == "" {
 		return nil, fmt.Errorf("%w: project_id and mount_id are required", contracts.ErrInvalidArgument)
 	}
+	_, meta, err := m.finalizeTempCloneDetach(ctx, projectID, mountID, strings.TrimSpace(expectedFingerprint), confirmDiscard, false)
+	return meta, err
+}
 
-	if _, err := m.store.GetProject(ctx, projectID); err != nil {
-		return nil, err
-	}
-	mountProbe, err := m.store.GetProjectMount(ctx, mountID)
-	if err != nil {
-		return nil, err
-	}
-	if mountProbe.ProjectID != projectID {
-		return nil, fmt.Errorf("%w: mount %q does not belong to project %q", contracts.ErrNotFound, mountID, projectID)
-	}
-	if mountProbe.Status == contracts.MountStatusDetached {
-		return nil, fmt.Errorf("%w: mount %q is already detached", contracts.ErrPreconditionFailed, mountID)
-	}
-	if !mountProbe.IsTempClone() {
-		return nil, fmt.Errorf("%w: mount %q is not a temp_clone mount", contracts.ErrPreconditionFailed, mountID)
-	}
-
-	inspected, err := m.prepareTempCloneRemovalLockFree(ctx, projectID, mountProbe, confirmDiscard)
+// RemoveTempCloneForArchive 在会话归档或顶层会话删除流程中复用「准备指纹 → 原子改名隔离 → DB 提交（失败原位回滚）→ 锁外递归删盘」统一流水线。
+func (m *Manager) RemoveTempCloneForArchive(
+	ctx context.Context,
+	projectID string,
+	mountID string,
+	confirmDiscard bool,
+) (*contracts.TempCloneInspectResult, error) {
+	inspected, fp, err := m.PrepareTempCloneRemovalForArchive(ctx, projectID, mountID, confirmDiscard)
 	if err != nil {
 		return inspected, err
 	}
-
-	m.topoMu.Lock()
-	defer m.topoMu.Unlock()
-
-	proj, err := m.store.GetProject(ctx, projectID)
-	if err != nil {
+	if _, err := m.FinalizeTempCloneRemovalForArchive(ctx, projectID, mountID, fp, confirmDiscard); err != nil {
 		return inspected, err
 	}
-	mount, err := m.store.GetProjectMount(ctx, mountID)
-	if err != nil {
-		return inspected, err
-	}
-	if mount.ProjectID != proj.ProjectID {
-		return inspected, fmt.Errorf("%w: mount %q does not belong to project %q", contracts.ErrNotFound, mountID, projectID)
-	}
-	if mount.Status == contracts.MountStatusDetached {
-		return inspected, fmt.Errorf("%w: mount %q is already detached", contracts.ErrPreconditionFailed, mountID)
-	}
-	if !mount.IsTempClone() {
-		return inspected, fmt.Errorf("%w: mount %q is not a temp_clone mount", contracts.ErrPreconditionFailed, mountID)
-	}
-
-	if err := removeTempCloneDirSafe(m.paths.ProjectsDir, proj, mount); err != nil {
-		return inspected, err
-	}
-
-	nowMs := m.now().UnixMilli()
-	detachRev := &contracts.ProjectMountRevisionRecord{
-		RevisionID:          m.newID(),
-		ProjectID:           proj.ProjectID,
-		MountID:             mount.MountID,
-		MountAlias:          mount.MountAlias,
-		TargetPath:          mount.ActiveTargetPath,
-		WorktreeBranch:      mount.ActiveWorktreeBranch,
-		Action:              contracts.MountRevisionActionDetach,
-		EffectiveFromUnixMs: nowMs,
-		EffectiveToUnixMs:   nowMs,
-	}
-	if err := m.store.DetachProjectMount(ctx, mount.MountID, nowMs, detachRev); err != nil {
-		return inspected, err
-	}
-
-	mounts, err := m.store.ListProjectMounts(ctx, proj.ProjectID, false)
-	if err != nil {
-		return inspected, err
-	}
-	if err := m.syncProjectLayoutAndSnapshotLocked(ctx, proj, mounts); err != nil {
-		return inspected, err
-	}
-
 	return inspected, nil
 }
 
@@ -1148,6 +1222,9 @@ func (m *Manager) UpdateProjectMountOptions(
 	m.topoMu.Lock()
 	defer m.topoMu.Unlock()
 
+	if err := m.checkProjectNotDeleting(projectID); err != nil {
+		return nil, nil, err
+	}
 	proj, err := m.store.GetProject(ctx, projectID)
 	if err != nil {
 		return nil, nil, err
@@ -1197,7 +1274,7 @@ func (m *Manager) UpdateProjectMountOptions(
 }
 
 // DiscoverProjectWorktrees 轻量扫描指定虚拟项目内已挂载 Git 主项目关联的全部候选 Worktree，
-// 自动跳过 bare 与 prunable 条目以及位于 ~/.verdor/ 内的非法自环路径，并比对当前已挂载路径标注 AlreadyMounted（design/0105 §3.2）。
+// 自动跳过 bare、prunable 与 locked 条目以及位于 ~/.verdor/ 内的非法自环路径，并比对当前已挂载路径标注 AlreadyMounted（design/0105 §3.2）。
 func (m *Manager) DiscoverProjectWorktrees(ctx context.Context, projectID string) ([]contracts.DiscoveredWorktree, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1286,7 +1363,7 @@ func (m *Manager) DiscoverProjectWorktrees(ctx context.Context, projectID string
 		}
 
 		for _, entry := range entries {
-			if entry.Bare || entry.Prunable {
+			if entry.Bare || entry.Prunable || entry.Locked {
 				continue
 			}
 			rawPath := strings.TrimSpace(entry.Path)
@@ -1371,6 +1448,9 @@ func (m *Manager) AutoAttachDiscoveredWorktree(
 	m.topoMu.Lock()
 	defer m.topoMu.Unlock()
 
+	if err := m.checkProjectNotDeleting(projectID); err != nil {
+		return nil, nil, err
+	}
 	proj, err := m.store.GetProject(ctx, projectID)
 	if err != nil {
 		return nil, nil, err
@@ -1486,6 +1566,72 @@ func (m *Manager) AutoAttachDiscoveredWorktree(
 // 私有实体临时克隆五重安全删除守卫、转正换链与幂等自愈辅助
 // ==============================
 
+// validateTempCloneRemovalGuards 执行实体临时克隆五重删除守卫的前 3 步静态与文件系统安全核验：
+//  1. mountRec 必须为 temp_clone 且 RepoID 为空、别名合法非保留；
+//  2. proj.ProjectHash 与 computeProjectHash(ProjectID) 一致，投影目录非软链/重解析点，挂载路径严格落于 projectsRoot 子树并等于 ActiveTargetPath；
+//  3. os.Lstat 与平台 Reparse Point 校验确认目标为真实目录而非软链；若目标目录已不存在则返回 (mountPath, false, nil)。
+func validateTempCloneRemovalGuards(projectsRoot string, proj *contracts.ProjectRecord, mountRec *contracts.ProjectMountRecord) (mountPath string, exists bool, err error) {
+	// 守卫 1：校验挂载形态为纯 temp_clone 且不含项目库 RepoID。
+	if mountRec == nil || !mountRec.IsTempClone() || strings.TrimSpace(mountRec.RepoID) != "" {
+		return "", false, fmt.Errorf("%w: refusal to remove non-temp_clone mount via removeTempCloneDirSafe", contracts.ErrPreconditionFailed)
+	}
+	alias := mountRec.MountAlias
+	if alias == "" || !filepath.IsLocal(alias) || filepath.Base(alias) != alias || alias == "." || isReservedProjectionEntry(alias) {
+		return "", false, fmt.Errorf("%w: invalid temp_clone mount alias %q", contracts.ErrPreconditionFailed, alias)
+	}
+
+	// 守卫 2：校验项目短哈希、投影目录边界及 ActiveTargetPath 严格一致。
+	if proj == nil || strings.TrimSpace(proj.ProjectID) == "" || proj.ProjectHash != computeProjectHash(proj.ProjectID) {
+		return "", false, fmt.Errorf("%w: invalid project metadata for temp_clone removal", contracts.ErrPreconditionFailed)
+	}
+	rootTrimmed := strings.TrimSpace(projectsRoot)
+	if rootTrimmed == "" || !filepath.IsAbs(StripWindowsExtendedPrefix(rootTrimmed)) {
+		return "", false, fmt.Errorf("%w: invalid projectsRoot for temp_clone removal", contracts.ErrPreconditionFailed)
+	}
+	expectedProjDir := filepath.Join(rootTrimmed, proj.ProjectHash)
+	if NormalizePathKey(proj.ProjectionDir) != NormalizePathKey(expectedProjDir) {
+		return "", false, fmt.Errorf("%w: projection dir mismatch for temp_clone removal", contracts.ErrPreconditionFailed)
+	}
+
+	// 确认投影父目录本身也是真实目录而非软链/重解析点。
+	if projReparse, rpErr := isReparsePoint(proj.ProjectionDir); rpErr != nil || projReparse {
+		return "", false, fmt.Errorf("%w: projection dir %q is a symlink or reparse point", contracts.ErrPreconditionFailed, proj.ProjectionDir)
+	}
+
+	mountPath = filepath.Join(proj.ProjectionDir, alias)
+	rootKey := NormalizePathKey(rootTrimmed)
+	mountKey := NormalizePathKey(mountPath)
+	if !isPathEqualOrInside(mountKey, rootKey) || mountKey == rootKey {
+		return "", false, fmt.Errorf("%w: temp_clone path %q escapes projectsRoot", contracts.ErrPreconditionFailed, mountPath)
+	}
+	if strings.TrimSpace(mountRec.ActiveTargetPath) == "" || NormalizePathKey(mountRec.ActiveTargetPath) != mountKey {
+		return "", false, fmt.Errorf("%w: temp_clone active_target_path mismatch", contracts.ErrPreconditionFailed)
+	}
+
+	// 守卫 3：os.Lstat 与平台 Reparse Point 校验确认目标为真实目录而非软链。
+	reparse, rpErr := isReparsePoint(mountPath)
+	if rpErr != nil {
+		return "", false, fmt.Errorf("inspect reparse point %q before temp_clone removal: %w", mountPath, rpErr)
+	}
+	if reparse {
+		return "", false, fmt.Errorf("%w: refusal to remove symlink/reparse point %q as temp_clone", contracts.ErrPreconditionFailed, mountPath)
+	}
+	info, statErr := os.Lstat(mountPath)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return mountPath, false, nil
+		}
+		return "", false, fmt.Errorf("lstat temp_clone dir %q: %w", mountPath, statErr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", false, fmt.Errorf("%w: refusal to remove symlink %q as temp_clone", contracts.ErrPreconditionFailed, mountPath)
+	}
+	if !info.IsDir() {
+		return "", false, fmt.Errorf("%w: refusal to remove non-directory %q as temp_clone", contracts.ErrPreconditionFailed, mountPath)
+	}
+	return mountPath, true, nil
+}
+
 // removeTempCloneDirSafe 在严格通过全部五重守卫校验后才删除实体临时克隆目录：
 //  1. mountRec 必须为 temp_clone 且 RepoID 为空、别名合法非保留；
 //  2. proj.ProjectHash 与 computeProjectHash(ProjectID) 一致，且挂载路径严格落于 projectsRoot 子树并等于 ActiveTargetPath；
@@ -1493,65 +1639,13 @@ func (m *Manager) AutoAttachDiscoveredWorktree(
 //  4. 使用平台安全无追随递归删除（绝不追随内部软链，Windows 清只读位并指数退避）；
 //  5. 与普通软链原语 removeMountLinkSafe 彻底物理隔离。
 func removeTempCloneDirSafe(projectsRoot string, proj *contracts.ProjectRecord, mountRec *contracts.ProjectMountRecord) error {
-	// 守卫 1：校验挂载形态为纯 temp_clone 且不含项目库 RepoID。
-	if mountRec == nil || !mountRec.IsTempClone() || strings.TrimSpace(mountRec.RepoID) != "" {
-		return fmt.Errorf("%w: refusal to remove non-temp_clone mount via removeTempCloneDirSafe", contracts.ErrPreconditionFailed)
-	}
-	alias := mountRec.MountAlias
-	if alias == "" || !filepath.IsLocal(alias) || filepath.Base(alias) != alias || alias == "." || isReservedProjectionEntry(alias) {
-		return fmt.Errorf("%w: invalid temp_clone mount alias %q", contracts.ErrPreconditionFailed, alias)
-	}
-
-	// 守卫 2：校验项目短哈希、投影目录边界及 ActiveTargetPath 严格一致。
-	if proj == nil || strings.TrimSpace(proj.ProjectID) == "" || proj.ProjectHash != computeProjectHash(proj.ProjectID) {
-		return fmt.Errorf("%w: invalid project metadata for temp_clone removal", contracts.ErrPreconditionFailed)
-	}
-	rootTrimmed := strings.TrimSpace(projectsRoot)
-	if rootTrimmed == "" || !filepath.IsAbs(StripWindowsExtendedPrefix(rootTrimmed)) {
-		return fmt.Errorf("%w: invalid projectsRoot for temp_clone removal", contracts.ErrPreconditionFailed)
-	}
-	expectedProjDir := filepath.Join(rootTrimmed, proj.ProjectHash)
-	if NormalizePathKey(proj.ProjectionDir) != NormalizePathKey(expectedProjDir) {
-		return fmt.Errorf("%w: projection dir mismatch for temp_clone removal", contracts.ErrPreconditionFailed)
-	}
-
-	// 确认投影父目录本身也是真实目录而非软链/重解析点。
-	if projReparse, rpErr := isReparsePoint(proj.ProjectionDir); rpErr != nil || projReparse {
-		return fmt.Errorf("%w: projection dir %q is a symlink or reparse point", contracts.ErrPreconditionFailed, proj.ProjectionDir)
-	}
-
-	mountPath := filepath.Join(proj.ProjectionDir, alias)
-	rootKey := NormalizePathKey(rootTrimmed)
-	mountKey := NormalizePathKey(mountPath)
-	if !isPathEqualOrInside(mountKey, rootKey) || mountKey == rootKey {
-		return fmt.Errorf("%w: temp_clone path %q escapes projectsRoot", contracts.ErrPreconditionFailed, mountPath)
-	}
-	if strings.TrimSpace(mountRec.ActiveTargetPath) == "" || NormalizePathKey(mountRec.ActiveTargetPath) != mountKey {
-		return fmt.Errorf("%w: temp_clone active_target_path mismatch", contracts.ErrPreconditionFailed)
-	}
-
-	// 守卫 3：os.Lstat 与平台 Reparse Point 校验确认目标为真实目录而非软链。
-	reparse, rpErr := isReparsePoint(mountPath)
-	if rpErr != nil {
-		return fmt.Errorf("inspect reparse point %q before temp_clone removal: %w", mountPath, rpErr)
-	}
-	if reparse {
-		return fmt.Errorf("%w: refusal to remove symlink/reparse point %q as temp_clone", contracts.ErrPreconditionFailed, mountPath)
-	}
-	info, err := os.Lstat(mountPath)
+	mountPath, exists, err := validateTempCloneRemovalGuards(projectsRoot, proj, mountRec)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("lstat temp_clone dir %q: %w", mountPath, err)
+		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%w: refusal to remove symlink %q as temp_clone", contracts.ErrPreconditionFailed, mountPath)
+	if !exists {
+		return nil
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%w: refusal to remove non-directory %q as temp_clone", contracts.ErrPreconditionFailed, mountPath)
-	}
-
 	// 守卫 4：调用跨平台无追随安全递归删除。
 	return removeTempCloneDirPlatform(mountPath)
 }
@@ -1634,6 +1728,9 @@ func (m *Manager) validateActiveTempCloneLocked(
 	projectID string,
 	mountID string,
 ) (*contracts.ProjectRecord, *contracts.ProjectMountRecord, string, error) {
+	if err := m.checkProjectNotDeleting(projectID); err != nil {
+		return nil, nil, "", err
+	}
 	proj, err := m.store.GetProject(ctx, projectID)
 	if err != nil {
 		return nil, nil, "", err
@@ -1768,16 +1865,39 @@ func (m *Manager) finishPromoteLocked(
 		)
 	}
 
-	updatedMount, err := m.store.GetProjectMount(ctx, mount.MountID)
-	if err != nil {
-		return nil, err
+	// PromoteTempCloneMountTx 返回 nil 即为不可回退提交点：后续读回与快照写入使用有界非取消上下文，
+	// 任一收尾步骤失败仅记告警而不向调用方误报失败，确保外层必删 bakPath、必广播、必迁 editDiff。
+	postCtx, cancelPost := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelPost()
+
+	fallbackMount := *mount
+	fallbackMount.RepoID = repoRec.RepoID
+	fallbackMount.MountKind = contracts.MountKindRepoLink
+	fallbackMount.OriginRootPath = destPath
+	fallbackMount.ActiveTargetPath = destPath
+	fallbackMount.ActiveWorktreeBranch = ""
+	fallbackMount.GitCommonDir = gitCommonDir
+	fallbackMount.IsWorktree = false
+	fallbackMount.Status = contracts.MountStatusActive
+	fallbackMount.RemoteURL = ""
+	fallbackMount.CloneRef = ""
+	fallbackMount.CloneDepth = 0
+
+	updatedMount, getErr := m.store.GetProjectMount(postCtx, mount.MountID)
+	if getErr != nil {
+		slog.Warn("get promoted mount after tx commit failed; using in-memory copy",
+			"project_id", proj.ProjectID, "mount_id", mount.MountID, "error", getErr)
+		updatedMount = &fallbackMount
 	}
-	mounts, err := m.store.ListProjectMounts(ctx, proj.ProjectID, false)
-	if err != nil {
-		return nil, err
-	}
-	if err := m.syncProjectLayoutAndSnapshotLocked(ctx, proj, mounts); err != nil {
-		return nil, err
+
+	mounts, listErr := m.store.ListProjectMounts(postCtx, proj.ProjectID, false)
+	if listErr != nil {
+		slog.Warn("list project mounts after promote tx commit failed",
+			"project_id", proj.ProjectID, "mount_id", mount.MountID, "error", listErr)
+		mounts = []*contracts.ProjectMountRecord{updatedMount}
+	} else if syncErr := m.syncProjectLayoutAndSnapshotLocked(postCtx, proj, mounts); syncErr != nil {
+		slog.Warn("sync project layout/snapshot after promote tx commit failed",
+			"project_id", proj.ProjectID, "mount_id", mount.MountID, "error", syncErr)
 	}
 
 	return &contracts.PromoteTempCloneResult{
@@ -1841,6 +1961,159 @@ func restoreEmptyDestIfNeeded(destPath string, existedEmptyDir bool) {
 	if _, err := os.Lstat(destPath); errors.Is(err, os.ErrNotExist) {
 		_ = os.Mkdir(destPath, 0o700)
 	}
+}
+
+// prepareTempCloneRemovalWithFingerprintLockFree 在 topoMu 锁外执行句柄释放与二次复检后，
+// 采得不追随软链的目录指纹；仅在 confirmDiscard=true 且目录已缺失/不可读时允许空指纹放行。
+func (m *Manager) prepareTempCloneRemovalWithFingerprintLockFree(
+	ctx context.Context,
+	projectID string,
+	mount *contracts.ProjectMountRecord,
+	confirmDiscard bool,
+) (*contracts.TempCloneInspectResult, string, error) {
+	inspected, err := m.prepareTempCloneRemovalLockFree(ctx, projectID, mount, confirmDiscard)
+	if err != nil {
+		return inspected, "", err
+	}
+	fp, _, fpErr := fingerprintDirNoFollow(mount.ActiveTargetPath)
+	if fpErr != nil {
+		if !confirmDiscard {
+			return inspected, "", newTempCloneDirtyErr(mount.MountAlias, fpErr)
+		}
+		return inspected, "", nil
+	}
+	return inspected, fp, nil
+}
+
+// finalizeTempCloneDetach 执行 temp_clone 卸载/归档收尾统一流水线：
+// 持 topoMu 复核挂载与目录指纹 -> 同目录 O(1) 原子改名隔离 .clone-tmp-trash-* ->
+// 5s WithoutCancel 执行 DB DetachProjectMount（失败无损改回原位）-> 刷快照降级告警 -> 解锁后物理递归删盘。
+func (m *Manager) finalizeTempCloneDetach(
+	ctx context.Context,
+	projectID string,
+	mountID string,
+	expectedFingerprint string,
+	confirmDiscard bool,
+	requireUnarchived bool,
+) (*contracts.ProjectDetails, *contracts.TempCloneInspectResult, error) {
+	m.topoMu.Lock()
+	topoLocked := true
+	defer func() {
+		if topoLocked {
+			m.topoMu.Unlock()
+		}
+	}()
+
+	if err := m.checkProjectNotDeleting(projectID); err != nil {
+		return nil, nil, err
+	}
+	proj, err := m.store.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if requireUnarchived && proj.ArchivedUnixMs != 0 {
+		return nil, nil, fmt.Errorf("%w: restore the archived project before detaching mounts", contracts.ErrPreconditionFailed)
+	}
+	mount, err := m.store.GetProjectMount(ctx, mountID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if mount.ProjectID != proj.ProjectID {
+		return nil, nil, fmt.Errorf("%w: mount %q does not belong to project %q", contracts.ErrNotFound, mountID, projectID)
+	}
+	if mount.Status == contracts.MountStatusDetached {
+		return nil, nil, fmt.Errorf("%w: mount %q is already detached", contracts.ErrPreconditionFailed, mountID)
+	}
+	if !mount.IsTempClone() {
+		return nil, nil, fmt.Errorf("%w: mount %q is not a temp_clone mount", contracts.ErrPreconditionFailed, mountID)
+	}
+
+	mountPath, exists, guardErr := validateTempCloneRemovalGuards(m.paths.ProjectsDir, proj, mount)
+	if guardErr != nil {
+		return nil, nil, guardErr
+	}
+
+	if expectedFingerprint != "" && !confirmDiscard {
+		if !exists {
+			return nil, nil, newTempCloneDirtyErr(mount.MountAlias, os.ErrNotExist)
+		}
+		curFP, _, fpErr := fingerprintDirNoFollow(mountPath)
+		if fpErr != nil || curFP != expectedFingerprint {
+			return nil, nil, newTempCloneDirtyErr(mount.MountAlias, fpErr)
+		}
+	}
+
+	var (
+		trashPath       string
+		unregisterTrash func()
+	)
+	if exists {
+		trashPath = filepath.Join(proj.ProjectionDir, tempCloneStagingPrefix+"trash-"+m.newID())
+		unregisterTrash = m.registerInFlightTempDir(trashPath)
+		if renErr := os.Rename(mountPath, trashPath); renErr != nil {
+			unregisterTrash()
+			return nil, nil, contracts.WrapCodedError(
+				contracts.ErrPreconditionFailed,
+				contracts.ReasonProjectTempCloneBusy,
+				renErr,
+				fmt.Sprintf("isolate temp_clone directory %q before detach failed", mount.MountAlias),
+				map[string]string{"mount_alias": mount.MountAlias},
+			)
+		}
+	}
+
+	dbCtx, cancelDB := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelDB()
+
+	nowMs := m.now().UnixMilli()
+	detachRev := &contracts.ProjectMountRevisionRecord{
+		RevisionID:          m.newID(),
+		ProjectID:           proj.ProjectID,
+		MountID:             mount.MountID,
+		MountAlias:          mount.MountAlias,
+		TargetPath:          mount.ActiveTargetPath,
+		WorktreeBranch:      mount.ActiveWorktreeBranch,
+		Action:              contracts.MountRevisionActionDetach,
+		EffectiveFromUnixMs: nowMs,
+		EffectiveToUnixMs:   nowMs,
+	}
+	if err := m.store.DetachProjectMount(dbCtx, mount.MountID, nowMs, detachRev); err != nil {
+		if trashPath != "" {
+			_ = os.Rename(trashPath, mountPath)
+			unregisterTrash()
+		}
+		return nil, nil, err
+	}
+
+	mounts, listErr := m.store.ListProjectMounts(dbCtx, proj.ProjectID, false)
+	if listErr != nil {
+		slog.Warn("list project mounts after temp_clone detach failed",
+			"project_id", proj.ProjectID, "mount_id", mount.MountID, "error", listErr)
+	} else if syncErr := m.syncProjectLayoutAndSnapshotLocked(dbCtx, proj, mounts); syncErr != nil {
+		slog.Warn("sync project layout/snapshot after temp_clone detach failed",
+			"project_id", proj.ProjectID, "mount_id", mount.MountID, "error", syncErr)
+	}
+
+	m.topoMu.Unlock()
+	topoLocked = false
+
+	if trashPath != "" {
+		if rmErr := removeTempCloneDirPlatform(trashPath); rmErr != nil {
+			slog.Warn("remove trashed temp_clone directory outside lock failed",
+				"project_id", proj.ProjectID, "mount_id", mount.MountID, "trash_path", trashPath, "error", rmErr)
+		}
+		unregisterTrash()
+	}
+
+	meta := &contracts.TempCloneInspectResult{
+		MountID:      mount.MountID,
+		RemoteURL:    mount.RemoteURL,
+		ActiveBranch: mount.ActiveWorktreeBranch,
+	}
+	return &contracts.ProjectDetails{
+		Project: proj,
+		Mounts:  mounts,
+	}, meta, nil
 }
 
 // prepareTempCloneRemovalLockFree 在 topoMu 锁外执行「一次预检 -> 句柄释放屏障 -> 二次复检（防 TOCTOU）」标准流程。
@@ -2111,6 +2384,155 @@ func measureDirNoFollow(root string) (dirCopyStats, error) {
 	return stats, nil
 }
 
+type dirFingerprintEntry struct {
+	relPath       string
+	mode          os.FileMode
+	size          int64
+	modTimeNano   int64
+	symlinkTarget string
+}
+
+// fingerprintDirNoFollow 以只读且绝不追随符号链接的方式遍历 root，
+// 按相对路径字典序将全部条目的 relPath、mode、size、ModTime().UnixNano() 与 symlinkTarget 喂入 sha256，
+// 返回十六进制目录指纹与统计信息，用于跨盘转正与删除/归档期间检测源目录并发改动（含同长度覆写）。
+func fingerprintDirNoFollow(root string) (string, dirCopyStats, error) {
+	var stats dirCopyStats
+	if reparse, rpErr := isReparsePoint(root); rpErr != nil {
+		return "", stats, rpErr
+	} else if reparse {
+		return "", stats, fmt.Errorf("%w: fingerprint root %q is a symlink or reparse point", contracts.ErrPreconditionFailed, root)
+	}
+	rootInfo, err := os.Lstat(root)
+	if err != nil {
+		return "", stats, err
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return "", stats, fmt.Errorf("%w: fingerprint root %q must be a real directory", contracts.ErrPreconditionFailed, root)
+	}
+
+	var entries []dirFingerprintEntry
+	var walk func(cur, relPrefix string) error
+	walk = func(cur, relPrefix string) error {
+		dirEntries, readErr := os.ReadDir(cur)
+		if readErr != nil {
+			return readErr
+		}
+		for _, de := range dirEntries {
+			name := de.Name()
+			child := filepath.Join(cur, name)
+			rel := name
+			if relPrefix != "" {
+				rel = relPrefix + "/" + name
+			}
+
+			reparse, rpErr := isReparsePoint(child)
+			if rpErr != nil {
+				return rpErr
+			}
+			linfo, lErr := os.Lstat(child)
+			if lErr != nil {
+				return lErr
+			}
+			if reparse || linfo.Mode()&os.ModeSymlink != 0 {
+				target, rErr := os.Readlink(child)
+				if rErr != nil {
+					return rErr
+				}
+				entries = append(entries, dirFingerprintEntry{
+					relPath:       rel,
+					mode:          linfo.Mode(),
+					size:          0,
+					modTimeNano:   linfo.ModTime().UnixNano(),
+					symlinkTarget: target,
+				})
+				stats.symlinks++
+				continue
+			}
+			if linfo.IsDir() {
+				entries = append(entries, dirFingerprintEntry{
+					relPath:     rel,
+					mode:        linfo.Mode(),
+					size:        0,
+					modTimeNano: linfo.ModTime().UnixNano(),
+				})
+				if err := walk(child, rel); err != nil {
+					return err
+				}
+				continue
+			}
+			sz := linfo.Size()
+			entries = append(entries, dirFingerprintEntry{
+				relPath:     rel,
+				mode:        linfo.Mode(),
+				size:        sz,
+				modTimeNano: linfo.ModTime().UnixNano(),
+			})
+			if linfo.Mode().IsRegular() {
+				stats.files++
+				stats.bytes += sz
+			}
+		}
+		return nil
+	}
+
+	if err := walk(root, ""); err != nil {
+		return "", stats, err
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].relPath < entries[j].relPath
+	})
+
+	h := sha256.New()
+	for _, e := range entries {
+		_, _ = fmt.Fprintf(h, "%s\x00%d\x00%d\x00%d\x00%s\n",
+			e.relPath, uint32(e.mode), e.size, e.modTimeNano, e.symlinkTarget)
+	}
+	return hex.EncodeToString(h.Sum(nil)), stats, nil
+}
+
+func (m *Manager) lstatPath(p string) (os.FileInfo, error) {
+	if m.lstatFn != nil {
+		return m.lstatFn(p)
+	}
+	return os.Lstat(p)
+}
+
+func (m *Manager) beginDeletingProject(projectID string) (func(), error) {
+	m.inFlightTempMu.Lock()
+	if m.deletingProjects == nil {
+		m.deletingProjects = make(map[string]struct{})
+	}
+	if _, exists := m.deletingProjects[projectID]; exists {
+		m.inFlightTempMu.Unlock()
+		return nil, fmt.Errorf("%w: project %q is already being deleted", contracts.ErrPreconditionFailed, projectID)
+	}
+	m.deletingProjects[projectID] = struct{}{}
+	m.inFlightTempMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.inFlightTempMu.Lock()
+			delete(m.deletingProjects, projectID)
+			m.inFlightTempMu.Unlock()
+		})
+	}, nil
+}
+
+func (m *Manager) checkProjectNotDeleting(projectID string) error {
+	if projectID == "" {
+		return nil
+	}
+	m.inFlightTempMu.Lock()
+	_, deleting := m.deletingProjects[projectID]
+	m.inFlightTempMu.Unlock()
+	if deleting {
+		return fmt.Errorf("%w: project %q is being deleted", contracts.ErrPreconditionFailed, projectID)
+	}
+	return nil
+}
+
 func (m *Manager) registerInFlightTempDir(dir string) func() {
 	key := NormalizePathKey(dir)
 	m.inFlightTempMu.Lock()
@@ -2150,20 +2572,20 @@ func (m *Manager) invokeHandleReleaseHook(ctx context.Context, projectID, mountI
 	return nil
 }
 
-func (m *Manager) suppressWorktreeDiscovery(gitCommonDir string) func() {
+func (m *Manager) suppressWorktreeDiscovery(gitCommonDir string) func(createdWorktreePath string) {
 	dir := strings.TrimSpace(gitCommonDir)
 	if dir == "" {
-		return func() {}
+		return func(string) {}
 	}
 	m.tempCloneHookMu.RLock()
 	suppressor := m.worktreeSuppressor
 	m.tempCloneHookMu.RUnlock()
 	if suppressor == nil {
-		return func() {}
+		return func(string) {}
 	}
 	release := suppressor(dir)
 	if release == nil {
-		return func() {}
+		return func(string) {}
 	}
 	return release
 }

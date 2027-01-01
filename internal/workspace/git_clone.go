@@ -216,7 +216,7 @@ func (m *Manager) CloneRemoteRepo(ctx context.Context, req contracts.CloneRemote
 	succeeded := false
 	defer func() {
 		if !succeeded {
-			_ = os.RemoveAll(targetDir)
+			_ = removeCloneTempDir(targetDir)
 		}
 	}()
 
@@ -1180,11 +1180,15 @@ func runInspectGit(ctx context.Context, repoDir string, args ...string) (string,
 	return runSafeLocalCloneGit(ctx, repoDir, args...)
 }
 
+const maxGitSymlinkHops = 16
+
 // verifyNoEscapingSymlinksInClone 执行克隆后双重软链逃逸核验（design/0105 §2.1）：
-//  1. 扫描 Git Index 中全部 mode 120000 符号链接条目并读取其 blob 目标，拒绝任何绝对路径或越出克隆根的相对路径；
-//  2. 遍历工作树磁盘条目（跳过 .git）执行 os.Lstat，拒绝任何指向克隆根之外的符号链接或重解析点。
+//  1. 读取 Git Index 中全部 mode 120000 符号链接条目构建映射表，对每条链接执行有界逐段链式解析（最多 16 跳），
+//     拒绝任何绝对目标、中间跳出克隆根或循环软链；
+//  2. 遍历工作树磁盘条目（跳过 .git）执行 os.Lstat，对所有软链/重解析点解析真实路径（含悬空软链回溯存在祖先并拼回缺失尾段），
+//     任何解析失败或越出克隆根一律 Fail-Closed 拒绝。
 func verifyNoEscapingSymlinksInClone(ctx context.Context, targetDir string) error {
-	// 1. Git Index 120000 条目校验（即便 core.symlinks=false 将软链落盘为普通文本文件，仍可提前阻断恶意逃逸软链）。
+	// 1. Git Index 120000 条目链式校验（即便 core.symlinks=false 将软链落盘为普通文本文件，仍可提前阻断链式逃逸软链）。
 	lsOut, stderr, err := runSafeLocalCloneGit(ctx, targetDir, "--no-optional-locks", "ls-files", "-s", "-z")
 	if err != nil {
 		return contracts.WrapCodedError(
@@ -1195,6 +1199,8 @@ func verifyNoEscapingSymlinksInClone(ctx context.Context, targetDir string) erro
 			nil,
 		)
 	}
+	symlinks := make(map[string]string)
+	var symlinkEntries []string
 	for _, rec := range strings.Split(lsOut, "\x00") {
 		if rec == "" {
 			continue
@@ -1218,7 +1224,22 @@ func verifyNoEscapingSymlinksInClone(ctx context.Context, targetDir string) erro
 				nil,
 			)
 		}
-		if !isGitSymlinkTargetWithinRoot(entryPath, targetRaw) {
+		normEntry, entryOK := normalizeGitIndexRelPath(entryPath)
+		if !entryOK {
+			return contracts.NewCodedError(
+				contracts.ErrPreconditionFailed,
+				contracts.ReasonProjectTempCloneFailed,
+				fmt.Sprintf("repository contains invalid git symlink path %q", entryPath),
+				nil,
+			)
+		}
+		if _, dup := symlinks[normEntry]; !dup {
+			symlinkEntries = append(symlinkEntries, normEntry)
+		}
+		symlinks[normEntry] = targetRaw
+	}
+	for _, entryPath := range symlinkEntries {
+		if !isGitSymlinkChainWithinRoot(entryPath, symlinks, maxGitSymlinkHops) {
 			return contracts.NewCodedError(
 				contracts.ErrPreconditionFailed,
 				contracts.ReasonProjectTempCloneFailed,
@@ -1229,10 +1250,17 @@ func verifyNoEscapingSymlinksInClone(ctx context.Context, targetDir string) erro
 	}
 
 	// 2. 磁盘遍历 Lstat 校验（跳过 .git）。
-	canonicalTarget := filepath.Clean(targetDir)
-	if resolved, rErr := filepath.EvalSymlinks(canonicalTarget); rErr == nil {
-		canonicalTarget = resolved
+	canonicalTarget, canonErr := filepath.EvalSymlinks(filepath.Clean(targetDir))
+	if canonErr != nil {
+		return contracts.WrapCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonProjectTempCloneFailed,
+			canonErr,
+			fmt.Sprintf("resolve cloned worktree root: %v", canonErr),
+			nil,
+		)
 	}
+	canonicalTarget = filepath.Clean(canonicalTarget)
 
 	walkErr := filepath.WalkDir(targetDir, func(p string, d fs.DirEntry, wErr error) error {
 		if ctx.Err() != nil {
@@ -1273,15 +1301,23 @@ func verifyNoEscapingSymlinksInClone(ctx context.Context, targetDir string) erro
 				nil,
 			)
 		}
-		if resolved, evalErr := filepath.EvalSymlinks(p); evalErr == nil {
-			if !utility.IsPathWithinBase(resolved, canonicalTarget) {
-				return contracts.NewCodedError(
-					contracts.ErrPreconditionFailed,
-					contracts.ReasonProjectTempCloneFailed,
-					fmt.Sprintf("repository symlink %q resolves outside clone root", filepath.ToSlash(rel)),
-					nil,
-				)
-			}
+		resolved, evalErr := resolveDiskSymlinkPreserveMissingTail(p, canonicalTarget, maxGitSymlinkHops)
+		if evalErr != nil {
+			return contracts.WrapCodedError(
+				contracts.ErrPreconditionFailed,
+				contracts.ReasonProjectTempCloneFailed,
+				evalErr,
+				fmt.Sprintf("repository symlink %q failed safe resolution", filepath.ToSlash(rel)),
+				nil,
+			)
+		}
+		if !utility.IsPathWithinBase(resolved, canonicalTarget) {
+			return contracts.NewCodedError(
+				contracts.ErrPreconditionFailed,
+				contracts.ReasonProjectTempCloneFailed,
+				fmt.Sprintf("repository symlink %q resolves outside clone root", filepath.ToSlash(rel)),
+				nil,
+			)
 		}
 		return nil
 	})
@@ -1301,16 +1337,198 @@ func verifyNoEscapingSymlinksInClone(ctx context.Context, targetDir string) erro
 	return nil
 }
 
-// isGitSymlinkTargetWithinRoot 校验位于 entrySlashPath 的符号链接目标 linkTarget 在任何中间跳转步骤中均不越出仓库根目录。
-func isGitSymlinkTargetWithinRoot(entrySlashPath, linkTarget string) bool {
+func normalizeGitIndexRelPath(raw string) (string, bool) {
+	if raw == "" || strings.ContainsRune(raw, 0) {
+		return "", false
+	}
+	slash := strings.ReplaceAll(raw, `\`, "/")
+	cleaned := strings.TrimPrefix(path.Clean("/"+slash), "/")
+	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func isForbiddenSymlinkTarget(linkTarget string) bool {
 	if linkTarget == "" || strings.ContainsRune(linkTarget, 0) {
-		return false
+		return true
 	}
 	if filepath.IsAbs(linkTarget) ||
 		strings.HasPrefix(linkTarget, "/") ||
 		strings.HasPrefix(linkTarget, `\`) ||
 		utility.IsWindowsDrivePath(linkTarget) ||
 		utility.IsWindowsUNCPath(linkTarget) {
+		return true
+	}
+	return false
+}
+
+func splitSymlinkTargetSegments(target string) []string {
+	norm := strings.ReplaceAll(target, `\`, "/")
+	raw := strings.Split(norm, "/")
+	out := make([]string, 0, len(raw))
+	for _, seg := range raw {
+		if seg == "" || seg == "." {
+			continue
+		}
+		out = append(out, seg)
+	}
+	return out
+}
+
+// isGitSymlinkChainWithinRoot 对 Git Index 120000 映射表执行有界逐段链式解析（最多 maxHops 跳），
+// 任意一步出现绝对路径、深度 < 0（跳出克隆根）或超跳数循环一律返回 false。
+func isGitSymlinkChainWithinRoot(entryPath string, symlinks map[string]string, maxHops int) bool {
+	initialTarget, ok := symlinks[entryPath]
+	if !ok || isForbiddenSymlinkTarget(initialTarget) {
+		return false
+	}
+	if maxHops <= 0 {
+		maxHops = maxGitSymlinkHops
+	}
+
+	var curParts []string
+	if entryDir := path.Dir(entryPath); entryDir != "." && entryDir != "" {
+		for _, seg := range strings.Split(entryDir, "/") {
+			if seg != "" && seg != "." {
+				curParts = append(curParts, seg)
+			}
+		}
+	}
+
+	pending := splitSymlinkTargetSegments(initialTarget)
+	hops := 0
+	const maxPendingSegments = 4096
+
+	for len(pending) > 0 {
+		seg := pending[0]
+		pending = pending[1:]
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(curParts) == 0 {
+				return false
+			}
+			curParts = curParts[:len(curParts)-1]
+		default:
+			curParts = append(curParts, seg)
+			cand := strings.Join(curParts, "/")
+			if nextTarget, isLink := symlinks[cand]; isLink {
+				if isForbiddenSymlinkTarget(nextTarget) {
+					return false
+				}
+				hops++
+				if hops > maxHops {
+					return false
+				}
+				curParts = curParts[:len(curParts)-1]
+				nextSegs := splitSymlinkTargetSegments(nextTarget)
+				if len(nextSegs)+len(pending) > maxPendingSegments {
+					return false
+				}
+				expanded := make([]string, 0, len(nextSegs)+len(pending))
+				expanded = append(expanded, nextSegs...)
+				expanded = append(expanded, pending...)
+				pending = expanded
+			}
+		}
+	}
+	return true
+}
+
+// resolveDiskSymlinkPreserveMissingTail 解析磁盘上的符号链接/重解析点：
+// 若目标存在则直接经 EvalSymlinks 核验；若为悬空软链（os.ErrNotExist），则从真实父目录出发逐段展开链式软链并保留缺失尾段，
+// 任何非 ENOENT 错误、绝对目标、跳出 canonicalBase 或超跳数均 Fail-Closed 返回错误。
+func resolveDiskSymlinkPreserveMissingTail(linkPath, canonicalBase string, maxHops int) (string, error) {
+	if resolved, evalErr := filepath.EvalSymlinks(linkPath); evalErr == nil {
+		return filepath.Clean(resolved), nil
+	} else if !errors.Is(evalErr, os.ErrNotExist) {
+		return "", evalErr
+	}
+
+	if maxHops <= 0 {
+		maxHops = maxGitSymlinkHops
+	}
+
+	parentReal, err := filepath.EvalSymlinks(filepath.Dir(linkPath))
+	if err != nil {
+		return "", err
+	}
+	cur := filepath.Clean(parentReal)
+	if !utility.IsPathWithinBase(cur, canonicalBase) {
+		return "", fmt.Errorf("symlink parent %q outside clone root", cur)
+	}
+
+	initialTarget, err := os.Readlink(linkPath)
+	if err != nil {
+		return "", err
+	}
+	if isForbiddenSymlinkTarget(initialTarget) {
+		return "", fmt.Errorf("forbidden symlink target %q", initialTarget)
+	}
+
+	pending := splitSymlinkTargetSegments(initialTarget)
+	hops := 1
+	const maxPendingSegments = 4096
+
+	for len(pending) > 0 {
+		seg := pending[0]
+		pending = pending[1:]
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			parent := filepath.Dir(cur)
+			if parent == cur || !utility.IsPathWithinBase(parent, canonicalBase) {
+				return "", fmt.Errorf("symlink escapes clone root via parent traversal")
+			}
+			cur = parent
+		default:
+			next := filepath.Join(cur, seg)
+			st, lErr := os.Lstat(next)
+			if lErr != nil {
+				if errors.Is(lErr, os.ErrNotExist) {
+					cur = next
+					continue
+				}
+				return "", lErr
+			}
+			if isSymlinkOrReparsePoint(next, st) {
+				nextTarget, rErr := os.Readlink(next)
+				if rErr != nil {
+					return "", rErr
+				}
+				if isForbiddenSymlinkTarget(nextTarget) {
+					return "", fmt.Errorf("forbidden chained symlink target %q", nextTarget)
+				}
+				hops++
+				if hops > maxHops {
+					return "", fmt.Errorf("symlink hop limit exceeded")
+				}
+				nextSegs := splitSymlinkTargetSegments(nextTarget)
+				if len(nextSegs)+len(pending) > maxPendingSegments {
+					return "", fmt.Errorf("symlink expansion limit exceeded")
+				}
+				expanded := make([]string, 0, len(nextSegs)+len(pending))
+				expanded = append(expanded, nextSegs...)
+				expanded = append(expanded, pending...)
+				pending = expanded
+				continue
+			}
+			cur = next
+		}
+	}
+
+	if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+		cur = filepath.Clean(resolved)
+	}
+	return filepath.Clean(cur), nil
+}
+
+// isGitSymlinkTargetWithinRoot 校验位于 entrySlashPath 的符号链接目标 linkTarget 在任何中间跳转步骤中均不越出仓库根目录。
+func isGitSymlinkTargetWithinRoot(entrySlashPath, linkTarget string) bool {
+	if isForbiddenSymlinkTarget(linkTarget) {
 		return false
 	}
 

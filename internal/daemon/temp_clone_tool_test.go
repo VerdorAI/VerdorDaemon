@@ -355,9 +355,27 @@ func TestRequestProjectMountTool_TempClone_ParentMount_And_DirtyDetachGuard(t *t
 		t.Fatal(err)
 	}
 	tempMountID, _ := outMap["mount_id"].(string)
-	tempTarget, _ := outMap["active_target_path"].(string)
 	if tempMountID == "" || outMap["mount_kind"] != contracts.MountKindTempClone {
 		t.Fatalf("unexpected attach_temp_clone output: %v", outMap)
+	}
+	if outMap["origin_root_path"] != "ai-cloned" || outMap["active_target_path"] != "ai-cloned" {
+		t.Fatalf("expected attach_temp_clone output paths redacted to mount_alias, got origin=%q active=%q",
+			outMap["origin_root_path"], outMap["active_target_path"])
+	}
+	if strings.Contains(res.Output, env.root) {
+		t.Fatalf("attach_temp_clone tool output leaked daemon internal path: %s", res.Output)
+	}
+	var tempTarget string
+	if projNow, gErr := env.pm.GetProject(ctx, projID); gErr == nil && projNow != nil {
+		for _, m := range projNow.Mounts {
+			if m != nil && m.MountID == tempMountID {
+				tempTarget = m.ActiveTargetPath
+				break
+			}
+		}
+	}
+	if tempTarget == "" {
+		t.Fatalf("could not locate physical temp_clone target for mount %q", tempMountID)
 	}
 
 	// 2. 子会话禁止 attach_temp_clone。
@@ -415,5 +433,120 @@ func TestRequestProjectMountTool_TempClone_ParentMount_And_DirtyDetachGuard(t *t
 	dirtyReason, _ := rpcerr.ExtractErrorReason(dirtyDetachErr)
 	if dirtyReason != contracts.ReasonProjectTempCloneDirty {
 		t.Fatalf("AI detach dirty temp_clone got (%v, reason=%q), want %s", dirtyDetachErr, dirtyReason, contracts.ReasonProjectTempCloneDirty)
+	}
+}
+
+// TestRequestProjectMountTool_TempCloneDetachRedactsInternalPaths 验证 Daemon NEW-05：
+// request_project_mount(detach / batch_detach) 对 temp_clone 的审批摘要、审批载荷与工具返回输出
+// 均彻底脱敏，绝不泄露 ~/.verdor/daemon/p/<hash>/ 实体路径。
+func TestRequestProjectMountTool_TempCloneDetachRedactsInternalPaths(t *testing.T) {
+	ctx := t.Context()
+	env := newTempCloneIntegrationEnv(t)
+
+	sessResp, err := env.sessSrv.CreateSession(ctx, &corev1.CreateSessionRequest{
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		Title:       "RedactTempCloneTool",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessID := sessResp.GetSession().GetSessionId()
+	projID := sessResp.GetSession().GetProjectId()
+	projDetails, err := env.pm.GetProject(ctx, projID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projHash := projDetails.Project.ProjectHash
+
+	// 1. 单项 detach：校验审批摘要显示 RemoteURL，审批载荷与返回输出零 p/<hash> 泄露。
+	attached, err := env.projSrv.AttachTempCloneMount(ctx, &corev1.AttachTempCloneMountRequest{
+		ProjectId: projID,
+		Spec: &corev1.TempCloneSpec{
+			RemoteUrl:  env.remoteURL,
+			MountAlias: "clean-detach",
+			Depth:      1,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mountID := attached.GetMount().GetMountId()
+
+	rec, resCh, err := env.pool.SubmitProjectMountApproval(ctx, sessID, "tc-clean-detach", `{
+		"action": "detach",
+		"mount_id": "`+mountID+`",
+		"reason": "Done reading upstream"
+	}`)
+	if err != nil {
+		t.Fatalf("SubmitProjectMountApproval(detach clean temp_clone): %v", err)
+	}
+	if !strings.Contains(rec.Reason, env.remoteURL) || strings.Contains(rec.Reason, env.root) || strings.Contains(rec.Reason, projHash) {
+		t.Fatalf("detach approval summary leaked internal path or missing remoteURL: %q", rec.Reason)
+	}
+	if strings.Contains(rec.InputJSON, env.root) || strings.Contains(rec.InputJSON, projHash) {
+		t.Fatalf("detach approval InputJSON leaked internal path: %s", rec.InputJSON)
+	}
+	var approvalPayload map[string]any
+	if err := json.Unmarshal([]byte(rec.InputJSON), &approvalPayload); err != nil {
+		t.Fatal(err)
+	}
+	if approvalPayload["origin_root_path"] != "clean-detach" || approvalPayload["active_target_path"] != "clean-detach" {
+		t.Fatalf("unexpected redacted approval paths: %+v", approvalPayload)
+	}
+
+	if _, err := env.pool.resolveExternalToolApproval(ctx, rec.ApprovalID, contracts.ApprovalDecision{
+		Kind: corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW,
+	}); err != nil {
+		t.Fatalf("approve detach: %v", err)
+	}
+	res := <-resCh
+	if !res.Approved || res.Err != nil {
+		t.Fatalf("detach result: %+v", res)
+	}
+	if strings.Contains(res.Output, env.root) || strings.Contains(res.Output, projHash) {
+		t.Fatalf("detach tool output leaked internal path: %s", res.Output)
+	}
+	var outMap map[string]any
+	if err := json.Unmarshal([]byte(res.Output), &outMap); err != nil {
+		t.Fatal(err)
+	}
+	if outMap["origin_root_path"] != "clean-detach" || outMap["active_target_path"] != "" {
+		t.Fatalf("unexpected detach output paths: origin=%q active=%q", outMap["origin_root_path"], outMap["active_target_path"])
+	}
+
+	// 2. batch_detach：同样零 p/<hash> 泄露。
+	attached2, err := env.projSrv.AttachTempCloneMount(ctx, &corev1.AttachTempCloneMountRequest{
+		ProjectId: projID,
+		Spec: &corev1.TempCloneSpec{
+			RemoteUrl:  env.remoteURL,
+			MountAlias: "batch-detach-tc",
+			Depth:      1,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec2, resCh2, err := env.pool.SubmitProjectMountApproval(ctx, sessID, "tc-batch-detach", `{
+		"action": "batch_detach",
+		"mount_ids": ["`+attached2.GetMount().GetMountId()+`"],
+		"reason": "Batch cleanup"
+	}`)
+	if err != nil {
+		t.Fatalf("SubmitProjectMountApproval(batch_detach temp_clone): %v", err)
+	}
+	if strings.Contains(rec2.InputJSON, env.root) || strings.Contains(rec2.InputJSON, projHash) {
+		t.Fatalf("batch_detach approval InputJSON leaked internal path: %s", rec2.InputJSON)
+	}
+	if _, err := env.pool.resolveExternalToolApproval(ctx, rec2.ApprovalID, contracts.ApprovalDecision{
+		Kind: corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW,
+	}); err != nil {
+		t.Fatalf("approve batch_detach: %v", err)
+	}
+	res2 := <-resCh2
+	if !res2.Approved || res2.Err != nil {
+		t.Fatalf("batch_detach result: %+v", res2)
+	}
+	if strings.Contains(res2.Output, env.root) || strings.Contains(res2.Output, projHash) {
+		t.Fatalf("batch_detach tool output leaked internal path: %s", res2.Output)
 	}
 }

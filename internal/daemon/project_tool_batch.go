@@ -913,8 +913,9 @@ func buildMountApprovalDisplayJSONWithPlan(
 		if mount.RemoteURL != "" {
 			payload["remote_url"] = mount.RemoteURL
 		}
-		payload["origin_root_path"] = mount.OriginRootPath
-		payload["active_target_path"] = mount.ActiveTargetPath
+		originPath, activePath := redactMountPathsForTool(mount, false)
+		payload["origin_root_path"] = originPath
+		payload["active_target_path"] = activePath
 		if mount.ActiveWorktreeBranch != "" {
 			payload["active_worktree_branch"] = mount.ActiveWorktreeBranch
 		}
@@ -982,14 +983,15 @@ func buildMountApprovalDisplayJSONWithPlan(
 		} else if len(plan.DetachMounts) > 0 {
 			items := make([]map[string]any, 0, len(plan.DetachMounts))
 			for _, m := range plan.DetachMounts {
+				originPath, activePath := redactMountPathsForTool(m, false)
 				entry := map[string]any{
 					"mount_id":           m.MountID,
 					"repo_id":            m.RepoID,
 					"display_name":       m.MountAlias,
 					"mount_alias":        m.MountAlias,
 					"mount_kind":         m.NormalizedMountKind(),
-					"origin_root_path":   m.OriginRootPath,
-					"active_target_path": m.ActiveTargetPath,
+					"origin_root_path":   originPath,
+					"active_target_path": activePath,
 					"is_worktree":        m.IsWorktree,
 				}
 				if m.RemoteURL != "" {
@@ -1075,7 +1077,15 @@ func buildMountApprovalSummaryWithPlan(
 		}
 	case contracts.MountRevisionActionDetach:
 		if mount != nil {
-			base = fmt.Sprintf("Detach repository %q (%s)", mount.MountAlias, mount.OriginRootPath)
+			if mount.IsTempClone() {
+				if remote := strings.TrimSpace(mount.RemoteURL); remote != "" {
+					base = fmt.Sprintf("Detach repository %q (%s)", mount.MountAlias, remote)
+				} else {
+					base = fmt.Sprintf("Detach repository %q", mount.MountAlias)
+				}
+			} else {
+				base = fmt.Sprintf("Detach repository %q (%s)", mount.MountAlias, mount.OriginRootPath)
+			}
 		} else {
 			base = fmt.Sprintf("Detach mount %q", req.MountID)
 		}
@@ -1127,25 +1137,51 @@ type mountedEntryOutcome struct {
 	OriginRootPath    string
 }
 
+// redactMountPathsForTool 在目标挂载为 temp_clone 时，将面向审批载荷与 AI 工具输出的路径统一脱敏为 mount_alias，
+// 绝不泄露 ~/.verdor/daemon/p/<hash>/ 内部实体目录路径（design/0105 §2.1）。
+func redactMountPathsForTool(m *contracts.ProjectMountRecord, detached bool) (originPath, activePath string) {
+	if m == nil {
+		return "", ""
+	}
+	if m.IsTempClone() {
+		originPath = m.MountAlias
+		if !detached {
+			activePath = m.MountAlias
+		}
+		return originPath, activePath
+	}
+	originPath = m.OriginRootPath
+	if !detached {
+		activePath = m.ActiveTargetPath
+	}
+	return originPath, activePath
+}
+
 func mountRecordToToolPayload(m *contracts.ProjectMountRecord, detached bool) map[string]any {
 	if m == nil {
 		return map[string]any{}
 	}
-	activePath := m.ActiveTargetPath
+	originPath, activePath := redactMountPathsForTool(m, detached)
 	activeBranch := m.ActiveWorktreeBranch
 	if detached {
-		activePath = ""
 		activeBranch = ""
 	}
-	return map[string]any{
+	payload := map[string]any{
 		"mount_id":               m.MountID,
 		"repo_id":                m.RepoID,
 		"mount_alias":            m.MountAlias,
-		"origin_root_path":       m.OriginRootPath,
+		"origin_root_path":       originPath,
 		"active_target_path":     activePath,
 		"active_worktree_branch": activeBranch,
 		"is_worktree":            m.IsWorktree,
 	}
+	if kind := m.NormalizedMountKind(); kind != "" {
+		payload["mount_kind"] = kind
+	}
+	if m.IsTempClone() && strings.TrimSpace(m.RemoteURL) != "" {
+		payload["remote_url"] = m.RemoteURL
+	}
+	return payload
 }
 
 // executeApprovedBatchOrWorkspacePlan 执行已批准的 batch_attach / attach_workspace / batch_detach / detach_workspace 计划，

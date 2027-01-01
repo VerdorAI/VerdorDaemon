@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
 // ==============================
@@ -26,6 +27,7 @@ type fakeTempCloneWorkspace struct {
 	cloneFn        func(ctx context.Context, req contracts.CloneRemoteRepoInput) (*contracts.CloneRemoteRepoResult, error)
 	inspectFn      func(ctx context.Context, cloneDir string) (*contracts.TempCloneInspectResult, error)
 	listLightFn    func(ctx context.Context, workspaceRoot string) ([]contracts.LightWorktreeEntry, error)
+	createWTFn     func(ctx context.Context, workspaceRoot, branch, baseRef, targetDir string) (*corev1.WorktreeInfo, error)
 	unwatchedPaths []string
 	removedWTs     []string
 }
@@ -131,6 +133,16 @@ func (w *fakeTempCloneWorkspace) ListWorktreesPorcelainLight(ctx context.Context
 	return nil, nil
 }
 
+func (w *fakeTempCloneWorkspace) CreateWorktree(ctx context.Context, workspaceRoot, branch, baseRef, targetDir string) (*corev1.WorktreeInfo, error) {
+	w.mu.Lock()
+	fn := w.createWTFn
+	w.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, workspaceRoot, branch, baseRef, targetDir)
+	}
+	return w.testGitWorkspace.CreateWorktree(ctx, workspaceRoot, branch, baseRef, targetDir)
+}
+
 func (w *fakeTempCloneWorkspace) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePath string, force bool) error {
 	w.mu.Lock()
 	w.removedWTs = append(w.removedWTs, worktreePath)
@@ -175,11 +187,17 @@ func TestCreateProjectWithMounts_MixedAndRollbackPreservesExistingWT(t *testing.
 
 	var supMu sync.Mutex
 	var suppressed, released int
-	env.mgr.SetWorktreeInFlightSuppressor(func(string) func() {
+	var releasedPaths []string
+	env.mgr.SetWorktreeInFlightSuppressor(func(string) func(string) {
 		supMu.Lock()
 		suppressed++
 		supMu.Unlock()
-		return func() { supMu.Lock(); released++; supMu.Unlock() }
+		return func(createdPath string) {
+			supMu.Lock()
+			released++
+			releasedPaths = append(releasedPaths, createdPath)
+			supMu.Unlock()
+		}
 	})
 
 	// 1. 成功路径：去重 initialRepoIDs + 主仓 + 已有 WT + 新建 WT + TempClone。
@@ -193,8 +211,8 @@ func TestCreateProjectWithMounts_MixedAndRollbackPreservesExistingWT(t *testing.
 		t.Fatalf("CreateProjectWithMounts = (%+v, %v)", details, err)
 	}
 	supMu.Lock()
-	if suppressed != 1 || released != 1 {
-		t.Fatalf("worktreeSuppressor mismatch: suppressed=%d released=%d", suppressed, released)
+	if suppressed != 1 || released != 1 || len(releasedPaths) != 1 || strings.TrimSpace(releasedPaths[0]) == "" {
+		t.Fatalf("worktreeSuppressor mismatch: suppressed=%d released=%d paths=%v", suppressed, released, releasedPaths)
 	}
 	supMu.Unlock()
 
@@ -283,6 +301,7 @@ func TestDiscoverUpdateAndAutoAttachDiscoveredWorktree(t *testing.T) {
 			{Path: repoA, Branch: "refs/heads/main", HeadCommit: "111"},
 			{Path: wt1.GetPath(), Branch: "refs/heads/feat/wt-already", HeadCommit: "222"},
 			{Path: wt2.GetPath(), Branch: "refs/heads/feat/wt-new", HeadCommit: "333"},
+			{Path: filepath.Join(env.root, "wt-locked"), Branch: "refs/heads/feat/wt-locked", Locked: true},
 			{Path: filepath.Join(env.root, "bare.git"), Bare: true},
 			{Path: filepath.Join(env.root, "pruned"), Prunable: true},
 			{Path: filepath.Join(env.paths.ProjectsDir, "self-loop"), Branch: "refs/heads/evil"},
@@ -338,5 +357,139 @@ func TestDiscoverUpdateAndAutoAttachDiscoveredWorktree(t *testing.T) {
 	_ = os.MkdirAll(subDir, 0o700)
 	if _, _, err := env.mgr.AutoAttachDiscoveredWorktree(ctx, proj.Project.ProjectID, mainMount.MountID, subDir, "feat/wt-new"); err == nil {
 		t.Fatal("expected non-toplevel subdir rejected")
+	}
+}
+
+// TestWorktreeCreateLockFreeAndSyncExpandForwarding 验证 AttachProjectMount / SwitchMountWorktree 在 topoMu 锁外执行 CreateWorktree、
+// 传递真实新建路径给 Suppressor release，以及 ScopeArbiter.ExecuteSyncExpand 透传 WorktreePath/WorktreeBranch。
+func TestWorktreeCreateLockFreeAndSyncExpandForwarding(t *testing.T) {
+	ctx := context.Background()
+	env, fakeWS := newTempCloneTestEnv(t)
+
+	repoDir := initTestGitRepo(t, filepath.Join(env.reposBase, "LockFreeWT"), "a.txt", "main\n")
+	reg, err := env.mgr.RegisterRepo(ctx, contracts.RegisterRepoInput{OriginRootPath: repoDir, DisplayName: "LockFreeWT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := env.mgr.CreateProject(ctx, "LockFreeProj", []string{reg.RepoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := proj.Project.ProjectID
+	mainMount := proj.Mounts[0]
+
+	var (
+		supMu         sync.Mutex
+		releasedPaths []string
+	)
+	env.mgr.SetWorktreeInFlightSuppressor(func(string) func(string) {
+		return func(createdPath string) {
+			supMu.Lock()
+			releasedPaths = append(releasedPaths, createdPath)
+			supMu.Unlock()
+		}
+	})
+
+	// 1. AttachProjectMount(CreateBranch != "") 阻塞在 CreateWorktree 时，RenameProject 不应阻塞在 topoMu。
+	enteredAttach, unblockAttach := make(chan struct{}), make(chan struct{})
+	fakeWS.createWTFn = func(c context.Context, wsRoot, branch, baseRef, targetDir string) (*corev1.WorktreeInfo, error) {
+		close(enteredAttach)
+		<-unblockAttach
+		return fakeWS.testGitWorkspace.CreateWorktree(c, wsRoot, branch, baseRef, targetDir)
+	}
+	attachDone := make(chan *contracts.ProjectMountRecord, 1)
+	attachErrCh := make(chan error, 1)
+	go func() {
+		_, mt, aErr := env.mgr.AttachProjectMount(ctx, contracts.AttachProjectMountInput{
+			ProjectID: pid, RepoID: reg.RepoID, CreateBranch: "feat/attach-lockfree",
+		})
+		attachErrCh <- aErr
+		attachDone <- mt
+	}()
+	<-enteredAttach
+	renameErr := make(chan error, 1)
+	go func() { _, e := env.mgr.RenameProject(ctx, pid, "RenamedDuringAttachWT"); renameErr <- e }()
+	select {
+	case e := <-renameErr:
+		if e != nil {
+			t.Fatalf("RenameProject during AttachProjectMount CreateWorktree: %v", e)
+		}
+	case <-time.After(2 * time.Second):
+		close(unblockAttach)
+		t.Fatal("RenameProject deadlocked on topoMu during AttachProjectMount CreateWorktree")
+	}
+	close(unblockAttach)
+	if aErr := <-attachErrCh; aErr != nil {
+		t.Fatalf("AttachProjectMount: %v", aErr)
+	}
+	attMount := <-attachDone
+
+	// 2. SwitchMountWorktree(CreateBranch != "") 阻塞在 CreateWorktree 时，RenameProject 不应阻塞在 topoMu。
+	enteredSwitch, unblockSwitch := make(chan struct{}), make(chan struct{})
+	fakeWS.createWTFn = func(c context.Context, wsRoot, branch, baseRef, targetDir string) (*corev1.WorktreeInfo, error) {
+		close(enteredSwitch)
+		<-unblockSwitch
+		return fakeWS.testGitWorkspace.CreateWorktree(c, wsRoot, branch, baseRef, targetDir)
+	}
+	switchDone := make(chan *contracts.ProjectMountRecord, 1)
+	switchErrCh := make(chan error, 1)
+	go func() {
+		_, mt, sErr := env.mgr.SwitchMountWorktree(ctx, contracts.SwitchMountWorktreeInput{
+			ProjectID: pid, MountID: mainMount.MountID, CreateBranch: "feat/switch-lockfree",
+		})
+		switchErrCh <- sErr
+		switchDone <- mt
+	}()
+	<-enteredSwitch
+	renameErr2 := make(chan error, 1)
+	go func() { _, e := env.mgr.RenameProject(ctx, pid, "RenamedDuringSwitchWT"); renameErr2 <- e }()
+	select {
+	case e := <-renameErr2:
+		if e != nil {
+			t.Fatalf("RenameProject during SwitchMountWorktree CreateWorktree: %v", e)
+		}
+	case <-time.After(2 * time.Second):
+		close(unblockSwitch)
+		t.Fatal("RenameProject deadlocked on topoMu during SwitchMountWorktree CreateWorktree")
+	}
+	close(unblockSwitch)
+	if sErr := <-switchErrCh; sErr != nil {
+		t.Fatalf("SwitchMountWorktree: %v", sErr)
+	}
+	swMount := <-switchDone
+	fakeWS.createWTFn = nil
+
+	supMu.Lock()
+	if len(releasedPaths) != 2 || NormalizePathKey(releasedPaths[0]) != NormalizePathKey(attMount.ActiveTargetPath) || NormalizePathKey(releasedPaths[1]) != NormalizePathKey(swMount.ActiveTargetPath) {
+		t.Fatalf("expected released paths [%q, %q], got %v", attMount.ActiveTargetPath, swMount.ActiveTargetPath, releasedPaths)
+	}
+	supMu.Unlock()
+
+	// 3. Q-05a：ScopeArbiter.ExecuteSyncExpand 透传 WorktreePath 与 WorktreeBranch 到子项目挂载。
+	parentProj, err := env.mgr.CreateProject(ctx, "SyncParent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subProj, err := env.mgr.CreateProject(ctx, "SyncSub", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicitWT, err := fakeWS.testGitWorkspace.CreateWorktree(ctx, repoDir, "feat/sync-explicit-wt", "", filepath.Join(env.root, "sync-explicit-wt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	arb := NewScopeArbiter(env.mgr, env.store)
+	expandRes, err := arb.ExecuteSyncExpand(ctx, contracts.SyncExpandRequest{
+		ParentProjectID: parentProj.Project.ProjectID,
+		SubProjectID:    subProj.Project.ProjectID,
+		RepoID:          reg.RepoID,
+		WorktreePath:    explicitWT.GetPath(),
+		WorktreeBranch:  "feat/sync-explicit-wt",
+	})
+	if err != nil {
+		t.Fatalf("ExecuteSyncExpand: %v", err)
+	}
+	if expandRes.SubMount == nil || !expandRes.SubMount.IsWorktree || NormalizePathKey(expandRes.SubMount.ActiveTargetPath) != NormalizePathKey(explicitWT.GetPath()) || expandRes.SubMount.ActiveWorktreeBranch != "feat/sync-explicit-wt" {
+		t.Fatalf("ExecuteSyncExpand did not forward WorktreePath/WorktreeBranch: %+v", expandRes.SubMount)
 	}
 }

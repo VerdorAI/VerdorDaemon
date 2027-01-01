@@ -58,6 +58,9 @@ func (m *Manager) updateProjection(ctx context.Context, id string, action projec
 	}
 	m.topoMu.Lock()
 	defer m.topoMu.Unlock()
+	if err := m.checkProjectNotDeleting(id); err != nil {
+		return err
+	}
 	p, err := m.store.GetProject(ctx, id)
 	if err != nil {
 		return err

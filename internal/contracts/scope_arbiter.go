@@ -82,6 +82,8 @@ type SyncExpandRequest struct {
 	SubProjectID    string // 子会话绑定的虚拟项目 ID
 	RepoID          string // 目标已登记项目库 ID
 	MountAlias      string // 可选挂载别名
+	WorktreePath    string // 可选子会话显式指定的既有 Worktree 物理路径
+	WorktreeBranch  string // 可选既有 Worktree 分支名
 	CreateBranch    string // 可选为子会话新建的隔离 Worktree 分支名
 	BaseRef         string // 可选创建 Worktree 时的基线引用
 }

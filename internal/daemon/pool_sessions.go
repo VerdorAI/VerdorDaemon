@@ -1678,16 +1678,29 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		worktreeRemoved = true
 	}
 
-	// 3.5 顶层独占会话删除时安全清理其项目内全部活跃 temp_clone 挂载（含句柄屏障与五重守卫），杜绝磁盘孤儿（design/0105 §2.1）。
+	// 3.5 顶层独占会话删除前仅执行无损预检与句柄屏障（遇脏且未确认立即阻断删会，绝不提前删盘，design/0105 §2.1）。
+	type pendingDeleteTempClone struct {
+		projectID    string
+		mountID      string
+		activeTarget string
+		fingerprint  string
+	}
+	var pendingDeleteTempClones []pendingDeleteTempClone
+	var deleteTCM contracts.TempCloneAndWorktreeManager
 	if projID, tempClones := p.exclusiveTopLevelTempCloneMounts(ctx, sessionID, rec); len(tempClones) > 0 {
 		if tcm, ok := p.projectManager().(contracts.TempCloneAndWorktreeManager); ok {
+			deleteTCM = tcm
 			for _, mt := range tempClones {
-				if _, tcErr := tcm.RemoveTempCloneForArchive(ctx, projID, mt.MountID, forceDirtyWorktree); tcErr != nil {
+				_, fp, tcErr := tcm.PrepareTempCloneRemovalForArchive(ctx, projID, mt.MountID, forceDirtyWorktree)
+				if tcErr != nil {
 					return killedTasks, worktreeRemoved, rpcerr.ToStatus(ctx, tcErr)
 				}
-				if p.editDiff != nil && strings.TrimSpace(mt.ActiveTargetPath) != "" {
-					_ = p.editDiff.SettleSessionRepo(ctx, sessionID, mt.ActiveTargetPath)
-				}
+				pendingDeleteTempClones = append(pendingDeleteTempClones, pendingDeleteTempClone{
+					projectID:    projID,
+					mountID:      mt.MountID,
+					activeTarget: mt.ActiveTargetPath,
+					fingerprint:  fp,
+				})
 			}
 		}
 	}
@@ -1736,6 +1749,26 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		if len(purges) != 0 {
 			p.finishSessionPurges(ctx, fast, live, purges, result)
 		}
+	}
+
+	// 4.2 会话删库提交成功后，再以有界 WithoutCancel 上下文清理已预检的 temp_clone 磁盘目录与挂载状态，杜绝提前删盘与磁盘孤儿（design/0105 §2.1）。
+	if deleteTCM != nil && len(pendingDeleteTempClones) > 0 {
+		postCtx, postCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		for _, item := range pendingDeleteTempClones {
+			if _, tcErr := deleteTCM.FinalizeTempCloneRemovalForArchive(postCtx, item.projectID, item.mountID, item.fingerprint, forceDirtyWorktree); tcErr != nil {
+				slog.Warn("delete session: finalize temp_clone removal failed",
+					"session_id", sessionID,
+					"project_id", item.projectID,
+					"mount_id", item.mountID,
+					"error", tcErr,
+				)
+				continue
+			}
+			if p.editDiff != nil && strings.TrimSpace(item.activeTarget) != "" {
+				_ = p.editDiff.SettleSessionRepo(postCtx, sessionID, item.activeTarget)
+			}
+		}
+		postCancel()
 	}
 
 	// 4.5 删除子会话后，若其拥有独立的专属子虚拟项目且无其他会话引用，安全单层摘除投影目录（绝不删源仓或父 Worktree）。

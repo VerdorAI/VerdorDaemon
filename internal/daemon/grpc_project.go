@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -351,6 +353,26 @@ func (s *ProjectServer) DeleteProject(ctx context.Context, req *corev1.DeletePro
 			WithViolations(contracts.NewFieldViolation("project_id", contracts.ReasonInvalidArgument, nil)))
 	}
 	projectID := strings.TrimSpace(req.GetProjectId())
+	// 非仅归档删除须对全部绑定会话持有 archiveGate 独占门禁，防止与归档/解档或转正并发竞态。
+	if !req.GetArchiveOnly() && s.pool != nil {
+		boundSessionIDs := s.pool.listSessionIDsForProject(ctx, projectID)
+		releaseGates := make([]func(), 0, len(boundSessionIDs))
+		for _, sid := range boundSessionIDs {
+			leave, gateErr := s.pool.archiveGate.enter(sid, true)
+			if gateErr != nil {
+				for i := len(releaseGates) - 1; i >= 0; i-- {
+					releaseGates[i]()
+				}
+				return nil, gateErr
+			}
+			releaseGates = append(releaseGates, leave)
+		}
+		defer func() {
+			for i := len(releaseGates) - 1; i >= 0; i-- {
+				releaseGates[i]()
+			}
+		}()
+	}
 	// 若存在归属该父项目的顶层父会话名下的活跃子会话，严禁直接删除或归档父项目，防止留下孤儿授权。
 	if s.pool != nil {
 		if hasActive, childSID := s.pool.hasActiveSubSessionsForProject(ctx, projectID); hasActive {
@@ -430,6 +452,12 @@ func (s *ProjectServer) AttachProjectMount(ctx context.Context, req *corev1.Atta
 	// 严守 ActiveRepos(Sub) ⊆ ActiveRepos(Parent) 不变式。
 	if s.pool != nil {
 		if subRec := s.pool.findSubSessionForProject(ctx, projectID); subRec != nil {
+			if createBranch != "" || baseRef != "" || autoAttach || parentMountID != "" {
+				return nil, status.Error(
+					codes.FailedPrecondition,
+					"subsession AttachProjectMount does not support create_branch, base_ref, auto_attach_new_worktrees, or parent_mount_id",
+				)
+			}
 			return s.attachSubSessionProjectMount(ctx, subRec, projectID, repoID, mountAlias, wtPath, wtBranch)
 		}
 	}
@@ -556,6 +584,8 @@ func (s *ProjectServer) attachSubSessionProjectMount(
 		SubProjectID:    subProjectID,
 		RepoID:          repoID,
 		MountAlias:      mountAlias,
+		WorktreePath:    wtPath,
+		WorktreeBranch:  wtBranch,
 	})
 	if syncErr != nil {
 		return nil, rpcerr.ToStatus(ctx, syncErr)
@@ -805,13 +835,21 @@ func (s *ProjectServer) PromoteTempCloneMount(ctx context.Context, req *corev1.P
 		return nil, rpcerr.ToStatus(ctx, err)
 	}
 
-	// 须在 NotifyProjectTopologyChanged 之前完成 SessionEditDiff 根路径迁移，
-	// 避免 reconcileEditDiffOnProjectTopologyChanged 将旧实体路径误判为已卸载并收口清空（design/0105 §2.1）。
+	// 须在 NotifyProjectTopologyChanged 之前以有界 WithoutCancel 上下文完成 SessionEditDiff 根路径迁移与监听刷新，
+	// 避免客户端断连导致差异根漏迁或 reconcileEditDiffOnProjectTopologyChanged 误判旧实体路径已卸载（design/0105 §2.1）。
+	postCtx, postCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer postCancel()
 	if s.pool != nil && s.pool.editDiff != nil &&
 		strings.TrimSpace(res.OldNormalizedTargetPath) != "" &&
 		res.Repo != nil && strings.TrimSpace(res.Repo.OriginRootPath) != "" {
 		for _, sid := range boundSessionIDs {
-			_ = s.pool.editDiff.MigrateSessionRepoRoot(ctx, sid, res.OldNormalizedTargetPath, res.Repo.OriginRootPath)
+			if mErr := s.pool.editDiff.MigrateSessionRepoRoot(postCtx, sid, res.OldNormalizedTargetPath, res.Repo.OriginRootPath); mErr != nil {
+				slog.Warn("promote temp_clone: migrate session edit diff repo root failed",
+					"project_id", projectID,
+					"session_id", sid,
+					"error", mErr,
+				)
+			}
 		}
 	}
 

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -55,7 +56,7 @@ func (p *DaemonCorePool) ReleaseProjectMountHandles(ctx context.Context, project
 		p.editDiff.UnwatchRepo(targetPath)
 	}
 
-	// 3. 停止工作目录命中 targetPath 的会话级后台任务 / QuickShell 任务。
+	// 3. 停止工作目录命中 targetPath 且支持直停的会话级后台任务 / QuickShell 任务。
 	sessionIDs := p.listSessionIDsForProject(ctx, projectID)
 	if targetPath != "" && p.background != nil && len(sessionIDs) > 0 {
 		targetKey := project.NormalizePathKey(targetPath)
@@ -64,7 +65,11 @@ func (p *DaemonCorePool) ReleaseProjectMountHandles(ctx context.Context, project
 				SessionId: sid,
 				Scope:     corev1.TaskScope_TASK_SCOPE_SESSION,
 			})
-			if lErr != nil || resp == nil {
+			if lErr != nil {
+				errs = append(errs, fmt.Errorf("list background tasks for session %s: %w", sid, lErr))
+				continue
+			}
+			if resp == nil {
 				continue
 			}
 			for _, tk := range resp.GetTasks() {
@@ -72,6 +77,9 @@ func (p *DaemonCorePool) ReleaseProjectMountHandles(ctx context.Context, project
 					continue
 				}
 				if !taskWorkingDirHitsPath(tk.GetWorkingDir(), tk.GetWorkspaceRoot(), targetPath, targetKey) {
+					continue
+				}
+				if !tk.GetCapabilities().GetCanStopDirectly() {
 					continue
 				}
 				if _, kErr := p.background.ControlBackground(ctx, &corev1.ControlBackgroundRequest{
@@ -86,15 +94,17 @@ func (p *DaemonCorePool) ReleaseProjectMountHandles(ctx context.Context, project
 						"task_id", tk.GetTaskId(),
 						"error", kErr,
 					)
+					errs = append(errs, fmt.Errorf("stop background task %s: %w", tk.GetTaskId(), kErr))
 				}
 			}
 		}
 	}
 
 	// 4. 通知绑定该 projectID 的活跃 SessionActor 优雅关闭当前底层 HarnessSession（保留会话本身）。
+	var actors []*SessionActor
 	if projectID != "" {
 		p.mu.RLock()
-		actors := make([]*SessionActor, 0)
+		actors = make([]*SessionActor, 0)
 		for _, a := range p.actors {
 			if a != nil && a.ProjectID() == projectID {
 				actors = append(actors, a)
@@ -109,8 +119,59 @@ func (p *DaemonCorePool) ReleaseProjectMountHandles(ctx context.Context, project
 		}
 	}
 
-	// 5. 精确关闭该项目的独立 temp_clone 隔离桶进程（绝不触碰公共共享桶）。
-	if projectID != "" && p.harnesses != nil {
+	// 4.5 Step 4 后复查两点：
+	//  1) 再次核查后台任务列表：只要仍存在工作目录命中 targetPath 的活跃任务，即追加清晰错误阻断卸载/转正；
+	//  2) 核查项目下全部 SessionActor 是否仍持有活跃底层 Harness（如 AI 在活跃 Turn 内经 request_project_mount(detach)
+	//     卸载干净临时克隆时，CloseHarnessForMountRelease 会跳过进行中回合）：仅当全部无活跃句柄时才关闭隔离桶，
+	//     彻底避免强杀正在等待 MCP 工具返回的自身 ACP 进程。
+	if targetPath != "" && p.background != nil && len(sessionIDs) > 0 {
+		targetKey := project.NormalizePathKey(targetPath)
+		for _, sid := range sessionIDs {
+			resp, lErr := p.background.ListBackgroundTasks(ctx, &corev1.ListBackgroundTasksRequest{
+				SessionId: sid,
+				Scope:     corev1.TaskScope_TASK_SCOPE_SESSION,
+			})
+			if lErr != nil {
+				errs = append(errs, fmt.Errorf("recheck background tasks for session %s: %w", sid, lErr))
+				continue
+			}
+			if resp == nil {
+				continue
+			}
+			for _, tk := range resp.GetTasks() {
+				if tk == nil || !background.IsTaskStatusActive(tk.GetStatus()) {
+					continue
+				}
+				if !taskWorkingDirHitsPath(tk.GetWorkingDir(), tk.GetWorkspaceRoot(), targetPath, targetKey) {
+					continue
+				}
+				errs = append(errs, fmt.Errorf("%w: active background task %q still holds target mount directory", contracts.ErrPreconditionFailed, tk.GetTaskId()))
+			}
+		}
+	}
+
+	hasLiveHarness := false
+	if projectID != "" {
+		for _, a := range actors {
+			if a != nil && a.HasLiveHarness() {
+				hasLiveHarness = true
+				break
+			}
+		}
+		if !hasLiveHarness {
+			p.mu.RLock()
+			for _, a := range p.actors {
+				if a != nil && a.ProjectID() == projectID && a.HasLiveHarness() {
+					hasLiveHarness = true
+					break
+				}
+			}
+			p.mu.RUnlock()
+		}
+	}
+
+	// 5. 仅当所有 Actor 均已无活跃底层句柄时，精确关闭该项目的独立 temp_clone 隔离桶进程（绝不触碰公共共享桶）。
+	if !hasLiveHarness && projectID != "" && p.harnesses != nil {
 		if closer, ok := p.harnesses.(contracts.TempCloneBucketCloser); ok && closer != nil {
 			if err := closer.ForceCloseIsolatedTempCloneBucket(ctx, projectID); err != nil {
 				errs = append(errs, err)
@@ -250,16 +311,16 @@ func (b *WorktreeDiscoveryBridge) Sync(ctx context.Context) error {
 
 // SuppressGitCommonDir 以引用计数方式抑制指定 gitCommonDir 在 Daemon 自身创建 Worktree 期间的监听自触发，
 // 供注册至 [contracts.TempCloneAndWorktreeManager.SetWorktreeInFlightSuppressor]。
-func (b *WorktreeDiscoveryBridge) SuppressGitCommonDir(gitCommonDir string) (release func()) {
+func (b *WorktreeDiscoveryBridge) SuppressGitCommonDir(gitCommonDir string) (release func(createdWorktreePath string)) {
 	if b == nil || b.watcher == nil {
-		return func() {}
+		return func(string) {}
 	}
 	return b.watcher.SuppressGitCommonDir(gitCommonDir)
 }
 
-// ReconcileProjectAfterTurn 在会话回合结算或快捷终端结束后，先以零 fork `CheckDirEntriesChanged`
-// 核查该项目主仓 `<git_common_dir>/worktrees` 目录项是否发生增减；仅在发生变化时执行轻量
-// `DiscoverProjectWorktrees` 对账并按双态策略派发自动挂入或发现通知（design/0105 §3.2）。
+// ReconcileProjectAfterTurn 在会话回合结算或快捷终端结束后，遍历该项目可监听 Git 主挂载，
+// 委托底层 [workspace.WorktreeDiscoveryWatcher.ReconcileIfDirChanged] 执行零 fork 目录快照增量对账，
+// 仅在目录项确有变更时经统一发现回调按双态策略派发自动挂入或发现通知（design/0105 §3.2）。
 func (b *WorktreeDiscoveryBridge) ReconcileProjectAfterTurn(ctx context.Context, projectID string) {
 	if b == nil || b.watcher == nil || b.pool == nil {
 		return
@@ -282,8 +343,7 @@ func (b *WorktreeDiscoveryBridge) ReconcileProjectAfterTurn(ctx context.Context,
 	defer cancel()
 
 	pm := b.pool.projectManager()
-	tcm, ok := pm.(contracts.TempCloneAndWorktreeManager)
-	if !ok || pm == nil {
+	if pm == nil {
 		return
 	}
 	details, err := pm.GetProject(callCtx, projectID)
@@ -292,7 +352,6 @@ func (b *WorktreeDiscoveryBridge) ReconcileProjectAfterTurn(ctx context.Context,
 	}
 
 	seenCommon := make(map[string]struct{})
-	changed := false
 	for _, m := range details.Mounts {
 		if !isWatchableMainGitMount(m) {
 			continue
@@ -305,48 +364,8 @@ func (b *WorktreeDiscoveryBridge) ReconcileProjectAfterTurn(ctx context.Context,
 			continue
 		}
 		seenCommon[commonKey] = struct{}{}
-		if b.watcher.CheckDirEntriesChanged(m.GitCommonDir) {
-			changed = true
-		}
+		b.watcher.ReconcileIfDirChanged(m.GitCommonDir)
 	}
-	if !changed {
-		return
-	}
-
-	candidates, err := tcm.DiscoverProjectWorktrees(callCtx, projectID)
-	if err != nil {
-		return
-	}
-
-	mountByID := make(map[string]*contracts.ProjectMountRecord, len(details.Mounts))
-	for _, m := range details.Mounts {
-		if m != nil && m.Status != contracts.MountStatusDetached {
-			mountByID[m.MountID] = m
-		}
-	}
-
-	activeCandKeys := make(map[string]struct{}, len(candidates))
-	for _, cand := range candidates {
-		normWT := project.NormalizePathKey(cand.WorktreePath)
-		if normWT == "" {
-			continue
-		}
-		dedupKey := projectID + "\x00" + normWT
-		if !cand.AlreadyMounted {
-			activeCandKeys[dedupKey] = struct{}{}
-		}
-		if cand.AlreadyMounted {
-			continue
-		}
-		parentMount := mountByID[cand.ParentMountID]
-		if parentMount == nil || !isWatchableMainGitMount(parentMount) {
-			continue
-		}
-		b.dispatchDiscoveredCandidate(callCtx, details, parentMount, cand, dedupKey)
-	}
-
-	// 清理已消失或已挂入的旧通知去重键，确保后续同路径重建 Worktree 仍可再次感知。
-	b.pruneProjectNotifiedKeys(projectID, activeCandKeys)
 }
 
 // Close 幂等关闭底层监听并等待全部异步派发协程收口退出。
@@ -575,20 +594,6 @@ func (b *WorktreeDiscoveryBridge) markNotifiedIfAbsent(key string) bool {
 	}
 	b.notified[key] = struct{}{}
 	return true
-}
-
-func (b *WorktreeDiscoveryBridge) pruneProjectNotifiedKeys(projectID string, keep map[string]struct{}) {
-	prefix := projectID + "\x00"
-	b.mu.Lock()
-	for k := range b.notified {
-		if !strings.HasPrefix(k, prefix) {
-			continue
-		}
-		if _, ok := keep[k]; !ok {
-			delete(b.notified, k)
-		}
-	}
-	b.mu.Unlock()
 }
 
 func isWatchableMainGitMount(m *contracts.ProjectMountRecord) bool {

@@ -2,12 +2,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/project"
 	"github.com/VerdorAI/VerdorDaemon/internal/storage"
@@ -246,13 +248,13 @@ func TestWorktreeDiscoveryBridge_ReconcileAfterTurnAndSuppress(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. 抑制期间新建 Worktree：fsnotify 与快照刷新均正确抑制自触发，不产生误报通知。
+	// 1. 抑制期间新建 Worktree：传入新建路径 release(suppressedWT)，fsnotify 与快照刷新均正确抑制自触发，不产生误报通知。
 	release := bridge.SuppressGitCommonDir(proj.Mounts[0].GitCommonDir)
 	suppressedWT := filepath.Join(userDir, "ext-reconcile", "feat-suppressed")
 	runBridgeTestGit(t, repoDir, "worktree", "add", "-b", "feat/suppressed", suppressedWT, "main")
 	time.Sleep(200 * time.Millisecond)
-	release()
-	time.Sleep(100 * time.Millisecond)
+	release(suppressedWT)
+	time.Sleep(150 * time.Millisecond)
 
 	mu.Lock()
 	suppressedCount := len(discovered)
@@ -261,27 +263,38 @@ func TestWorktreeDiscoveryBridge_ReconcileAfterTurnAndSuppress(t *testing.T) {
 		t.Fatalf("expected SuppressGitCommonDir to suppress self-trigger notices, got %d", suppressedCount)
 	}
 
-	// 2. 新建一个未抑制的外部 Worktree 并立即触发 Turn 结束零 fork 对账（无需等待 fsnotify 退避即可通过目录项快照感知）。
+	// 2. 新建一个未抑制的外部 Worktree 并立即触发 Turn 结束零 fork 增量对账。
 	extWT := filepath.Join(userDir, "ext-reconcile", "feat-turn")
 	runBridgeTestGit(t, repoDir, "worktree", "add", "-b", "feat/turn", extWT, "main")
 
 	bridge.ReconcileProjectAfterTurn(ctx, proj.Project.ProjectID)
 
-	mu.Lock()
-	var foundTurnWT bool
-	count := len(discovered)
-	for _, n := range discovered {
-		if n.GetItem().GetBranch() == "feat/turn" && !n.GetAutoAttached() {
-			foundTurnWT = true
+	var (
+		foundTurnWT bool
+		count       int
+	)
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		count = len(discovered)
+		for _, n := range discovered {
+			if n.GetItem().GetBranch() == "feat/turn" && !n.GetAutoAttached() {
+				foundTurnWT = true
+			}
 		}
+		mu.Unlock()
+		if foundTurnWT {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
 	}
-	mu.Unlock()
 	if count == 0 || !foundTurnWT {
 		t.Fatalf("expected ReconcileProjectAfterTurn to publish WorktreeDiscoveredNotice for feat/turn, got count=%d", count)
 	}
 
 	// 3. 目录项未再变化时二次对账应零 fork 短路且不重复推送通知。
 	bridge.ReconcileProjectAfterTurn(ctx, proj.Project.ProjectID)
+	time.Sleep(120 * time.Millisecond)
 	mu.Lock()
 	afterSecond := len(discovered)
 	mu.Unlock()
@@ -367,5 +380,203 @@ func TestReleaseProjectMountHandles_FiveStepBarrier(t *testing.T) {
 	buckets := harnesses.recordedClosedBuckets()
 	if len(buckets) != 1 || buckets[0] != proj.Project.ProjectID {
 		t.Fatalf("ForceCloseIsolatedTempCloneBucket calls = %v, want [%s]", buckets, proj.Project.ProjectID)
+	}
+}
+
+// TestReleaseProjectMountHandles_BackgroundStopFailureAndActiveTurnProtection 验证 Q-01b 与 Daemon NEW-02a：
+// 1. 存在命中 targetPath 且无法在 Step 4 后收口的活跃后台任务时，ReleaseProjectMountHandles 返回错误阻断转正/卸载；
+// 2. 当项目下仍有正在执行回合且 HasLiveHarness()==true 的 SessionActor 时，不调用 ForceCloseIsolatedTempCloneBucket 避免自杀。
+func TestReleaseProjectMountHandles_BackgroundStopFailureAndActiveTurnProtection(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	st, err := storage.Open(filepath.Join(root, "barrier-guard.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cfg := &archiveTestConfig{dir: root}
+	ws := workspace.NewManager(workspace.WithDaemonDir(root))
+	pm := project.NewManager(st, cfg.Paths(), ws)
+	harnesses := &trackingBucketHarnessProvider{}
+
+	logStore, err := background.NewTaskLogStore(background.TaskLogStoreOptions{BaseDir: filepath.Join(root, "bg-logs")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bgMgr := background.NewBackgroundManager(background.ManagerConfig{DaemonEpoch: "ep-barrier"})
+	bgMgr.SetRuntimeDeps(background.RuntimeDeps{
+		Repo:        st,
+		LogStore:    logStore,
+		DaemonEpoch: "ep-barrier",
+	})
+	defer bgMgr.KillAll()
+
+	pool := NewDaemonCorePool(CorePoolConfig{
+		Store:      st,
+		Config:     cfg,
+		Projects:   pm,
+		Workspace:  ws,
+		Background: bgMgr,
+		Harnesses:  harnesses,
+	})
+	defer pool.Close(context.Background())
+
+	proj, err := pm.CreateProject(ctx, "BarrierGuardProj", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetDir := initBridgeTestRepo(t, filepath.Join(proj.Project.ProjectionDir, "tmp-guard"))
+
+	resp, err := pool.CreateSession(ctx, &corev1.CreateSessionRequest{
+		ProjectId:   proj.Project.ProjectID,
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		Title:       "BarrierGuardSession",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sessID := resp.GetSession().GetSessionId()
+
+	// 1. 登记一条支持直停（Claude Code 原生 stop_task）但停止失败的活跃后台任务：
+	//    Step 3 调用 KillTask 失败须记入 errs，阻断转正/卸载（Q-01b）。
+	nowMs := time.Now().UnixMilli()
+	if _, err := bgMgr.RecordObservedTask(ctx, &corev1.BackgroundTaskSummary{
+		TaskId:         "obs-stop-fail-1",
+		SessionId:      sessID,
+		Scope:          corev1.TaskScope_TASK_SCOPE_SESSION,
+		Category:       corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
+		Status:         corev1.TaskStatus_TASK_STATUS_RUNNING,
+		Title:          "claude external bg task",
+		SourceEngine:   "claude_code",
+		ExternalTaskId: "ext-bg-fail-1",
+		WorkingDir:     targetDir,
+		WorkspaceRoot:  targetDir,
+		Command:        "sleep 999",
+		CreatedUnixMs:  nowMs,
+	}); err != nil {
+		t.Fatalf("RecordObservedTask claude running: %v", err)
+	}
+	if err := pool.ReleaseProjectMountHandles(ctx, proj.Project.ProjectID, "mt-guard", targetDir); err == nil {
+		t.Fatal("expected error when KillTask fails on directly-stoppable background task")
+	}
+	if _, err := bgMgr.RecordObservedTask(ctx, &corev1.BackgroundTaskSummary{
+		TaskId:         "obs-stop-fail-1",
+		SessionId:      sessID,
+		Scope:          corev1.TaskScope_TASK_SCOPE_SESSION,
+		Category:       corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
+		Status:         corev1.TaskStatus_TASK_STATUS_EXITED,
+		Title:          "claude external bg task",
+		SourceEngine:   "claude_code",
+		ExternalTaskId: "ext-bg-fail-1",
+		WorkingDir:     targetDir,
+		WorkspaceRoot:  targetDir,
+		Command:        "sleep 999",
+		CreatedUnixMs:  nowMs,
+		FinishedUnixMs: nowMs + 10,
+	}); err != nil {
+		t.Fatalf("RecordObservedTask claude exited: %v", err)
+	}
+
+	// 2. 开启一次进行中回合（HasLiveHarness()==true），并登记不可直停活跃任务：
+	//    - Step 4 跳过在途回合，Step 4.5 复查须发现残留活跃任务并返回 ErrPreconditionFailed；
+	//    - 同时因 actor.HasLiveHarness()==true，绝不调用 ForceCloseIsolatedTempCloneBucket 避免自杀。
+	harnesses.mu.Lock()
+	harnesses.closedBuckets = nil
+	harnesses.mu.Unlock()
+
+	if _, err := pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   sessID,
+		ClientCmdId: "cmd-in-flight",
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "detach clean temp clone mid-turn"},
+		},
+	}); err != nil {
+		t.Fatalf("SendSessionCommand SubmitTurn: %v", err)
+	}
+	actor := pool.liveActor(sessID)
+	if actor == nil {
+		t.Fatal("expected live actor for session")
+	}
+	turnDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(turnDeadline) && (actor.ActiveTurnID() == "" || !actor.HasLiveHarness()) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	activeTurnID := actor.ActiveTurnID()
+	if activeTurnID == "" || !actor.HasLiveHarness() {
+		t.Fatalf("expected active turn & live harness, turn=%q live=%v", activeTurnID, actor.HasLiveHarness())
+	}
+
+	if _, err := bgMgr.RecordObservedTask(ctx, &corev1.BackgroundTaskSummary{
+		TaskId:        "obs-nonstop-1",
+		SessionId:     sessID,
+		Scope:         corev1.TaskScope_TASK_SCOPE_SESSION,
+		Category:      corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
+		Status:        corev1.TaskStatus_TASK_STATUS_RUNNING,
+		Title:         "codex non-directly-stoppable bg task",
+		SourceEngine:  "codex",
+		WorkingDir:    targetDir,
+		WorkspaceRoot: targetDir,
+		Command:       "sleep 999",
+		CreatedUnixMs: nowMs,
+	}); err != nil {
+		t.Fatalf("RecordObservedTask codex running: %v", err)
+	}
+	if err := pool.ReleaseProjectMountHandles(ctx, proj.Project.ProjectID, "mt-guard", targetDir); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed when active non-stoppable background task survives Step 4, got %v", err)
+	}
+	if buckets := harnesses.recordedClosedBuckets(); len(buckets) != 0 {
+		t.Fatalf("must NOT force-close isolated bucket while actor has live harness, got %v", buckets)
+	}
+
+	// 将不可直停任务置为已退出，验证在途回合无活跃后台任务时 ReleaseProjectMountHandles 返回 nil 且仍不强杀自身隔离桶。
+	if _, err := bgMgr.RecordObservedTask(ctx, &corev1.BackgroundTaskSummary{
+		TaskId:         "obs-nonstop-1",
+		SessionId:      sessID,
+		Scope:          corev1.TaskScope_TASK_SCOPE_SESSION,
+		Category:       corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
+		Status:         corev1.TaskStatus_TASK_STATUS_EXITED,
+		Title:          "codex non-directly-stoppable bg task",
+		SourceEngine:   "codex",
+		WorkingDir:     targetDir,
+		WorkspaceRoot:  targetDir,
+		Command:        "sleep 999",
+		CreatedUnixMs:  nowMs,
+		FinishedUnixMs: nowMs + 20,
+	}); err != nil {
+		t.Fatalf("RecordObservedTask codex exited: %v", err)
+	}
+
+	if err := pool.ReleaseProjectMountHandles(ctx, proj.Project.ProjectID, "mt-guard", targetDir); err != nil {
+		t.Fatalf("ReleaseProjectMountHandles during active turn: %v", err)
+	}
+	if !actor.HasLiveHarness() {
+		t.Fatal("expected active turn harness to remain live during mid-turn mount release")
+	}
+	if buckets := harnesses.recordedClosedBuckets(); len(buckets) != 0 {
+		t.Fatalf("must NOT force-close isolated temp_clone bucket while actor has live harness, got %v", buckets)
+	}
+
+	// 回合结束后再次调用 ReleaseProjectMountHandles，应顺利关闭底层句柄并精确收口隔离桶。
+	harnesses.mu.Lock()
+	h := harnesses.lastOpenedHandle
+	harnesses.mu.Unlock()
+	h.events <- contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventTurnSettled,
+		TurnID:     activeTurnID,
+		TurnStatus: corev1.TurnStatus_TURN_STATUS_COMPLETED,
+	}
+	settleDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(settleDeadline) && actor.ActiveTurnID() != "" {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err := pool.ReleaseProjectMountHandles(ctx, proj.Project.ProjectID, "mt-guard", targetDir); err != nil {
+		t.Fatalf("ReleaseProjectMountHandles after turn settled: %v", err)
+	}
+	if actor.HasLiveHarness() {
+		t.Fatal("expected idle harness closed after mount handle release")
+	}
+	if buckets := harnesses.recordedClosedBuckets(); len(buckets) != 1 || buckets[0] != proj.Project.ProjectID {
+		t.Fatalf("expected isolated temp_clone bucket closed once idle, got %v", buckets)
 	}
 }

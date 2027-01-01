@@ -959,19 +959,21 @@ func (p *DaemonCorePool) executeSubSessionAutoAllowMount(
 	}
 	mountID := parsed.MountID
 	mountAlias := ""
-	originRootPath := ""
 	activeTargetPath := ""
 	activeWorktreeBranch := ""
+	resOriginRootPath := ""
+	resActiveTargetPath := ""
 	if mount != nil {
 		if mount.MountID != "" {
 			mountID = mount.MountID
 		}
 		mountAlias = mount.MountAlias
-		originRootPath = mount.OriginRootPath
-		if parsed.Action != contracts.MountRevisionActionDetach {
+		detached := parsed.Action == contracts.MountRevisionActionDetach
+		if !detached {
 			activeTargetPath = mount.ActiveTargetPath
 			activeWorktreeBranch = mount.ActiveWorktreeBranch
 		}
+		resOriginRootPath, resActiveTargetPath = redactMountPathsForTool(mount, detached)
 	}
 
 	if p.noticeBus != nil {
@@ -998,8 +1000,8 @@ func (p *DaemonCorePool) executeSubSessionAutoAllowMount(
 		"layout_mode":            layoutMode,
 		"mount_id":               mountID,
 		"mount_alias":            mountAlias,
-		"origin_root_path":       originRootPath,
-		"active_target_path":     activeTargetPath,
+		"origin_root_path":       resOriginRootPath,
+		"active_target_path":     resActiveTargetPath,
 		"active_worktree_branch": activeWorktreeBranch,
 	}
 	outBytes, _ := json.Marshal(resPayload)
@@ -1472,9 +1474,10 @@ func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 	mountAlias := ""
 	mountKind := ""
 	remoteURL := ""
-	originRootPath := ""
 	activeTargetPath := ""
 	activeWorktreeBranch := ""
+	resOriginRootPath := ""
+	resActiveTargetPath := ""
 	if mount != nil {
 		if mount.MountID != "" {
 			mountID = mount.MountID
@@ -1482,11 +1485,12 @@ func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 		mountAlias = mount.MountAlias
 		mountKind = mount.NormalizedMountKind()
 		remoteURL = mount.RemoteURL
-		originRootPath = mount.OriginRootPath
-		if pending.req.Action != contracts.MountRevisionActionDetach {
+		detached := pending.req.Action == contracts.MountRevisionActionDetach
+		if !detached {
 			activeTargetPath = mount.ActiveTargetPath
 			activeWorktreeBranch = mount.ActiveWorktreeBranch
 		}
+		resOriginRootPath, resActiveTargetPath = redactMountPathsForTool(mount, detached)
 	}
 
 	if !alreadyBroadcast {
@@ -1518,8 +1522,8 @@ func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 		"layout_mode":            layoutMode,
 		"mount_id":               mountID,
 		"mount_alias":            mountAlias,
-		"origin_root_path":       originRootPath,
-		"active_target_path":     activeTargetPath,
+		"origin_root_path":       resOriginRootPath,
+		"active_target_path":     resActiveTargetPath,
 		"active_worktree_branch": activeWorktreeBranch,
 	}
 	if mountKind != "" {

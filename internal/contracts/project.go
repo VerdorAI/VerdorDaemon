@@ -515,7 +515,9 @@ func (w DiscoveredWorktree) ToProto() *corev1.DiscoveredWorktreeItem {
 type MountHandleReleaseHook func(ctx context.Context, projectID, mountID, targetPath string) error
 
 // WorktreeInFlightSuppressor 定义在 Daemon 自身创建 Worktree 期间抑制监听自触发的配对回调。
-type WorktreeInFlightSuppressor func(gitCommonDir string) (release func())
+// release 参数传入本次实际新建的 Worktree 绝对路径（未创建或失败时传空串），
+// 仅将该路径计入已知集合而不吞掉同仓窗口期内外部并发新建的其他 Worktree。
+type WorktreeInFlightSuppressor func(gitCommonDir string) (release func(createdWorktreePath string))
 
 // SwitchMountWorktreeInput 封装对已挂载仓库执行原子 Worktree 热切换的请求参数。
 type SwitchMountWorktreeInput struct {
@@ -765,6 +767,12 @@ type TempCloneAndWorktreeManager interface {
 
 	// RemoveTempCloneForArchive 在会话归档或顶层会话删除流程中经句柄屏障与复检安全清理 temp_clone 目录并将挂载置为 detached。
 	RemoveTempCloneForArchive(ctx context.Context, projectID, mountID string, confirmDiscard bool) (*TempCloneInspectResult, error)
+
+	// PrepareTempCloneRemovalForArchive 在归档或删会事务提交前无损执行句柄释放、脏检与目录树指纹采集（绝不提前删盘）。
+	PrepareTempCloneRemovalForArchive(ctx context.Context, projectID, mountID string, confirmDiscard bool) (inspected *TempCloneInspectResult, fingerprint string, err error)
+
+	// FinalizeTempCloneRemovalForArchive 在归档或删会事务提交成功后，核验目录指纹、原子改名隔离并执行 DB detached（失败原位回滚）再于锁外物理删除。
+	FinalizeTempCloneRemovalForArchive(ctx context.Context, projectID, mountID, expectedFingerprint string, confirmDiscard bool) (*TempCloneInspectResult, error)
 
 	// SetMountHandleReleaseHook 注入在锁外释放目录监听、差异监听、后台任务与 Harness 句柄的屏障回调。
 	SetMountHandleReleaseHook(hook MountHandleReleaseHook)

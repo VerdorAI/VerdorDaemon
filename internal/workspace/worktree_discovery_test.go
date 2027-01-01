@@ -247,8 +247,8 @@ func TestWorktreeDiscoveryWatcherSuppressAndCheckDirEntriesChanged(t *testing.T)
 	release := watcher.SuppressGitCommonDir(commonDir)
 	wtSuppressed := filepath.Join(t.TempDir(), "wt-suppressed")
 	runCloneTestGit(t, repo, "worktree", "add", "-b", "feat/self-created", wtSuppressed)
-	release()
-	release() // 幂等二次释放不得下溢
+	release(wtSuppressed)
+	release(wtSuppressed) // 幂等二次释放不得下溢
 
 	select {
 	case ev := <-discovered:
@@ -285,17 +285,165 @@ func TestWorktreeDiscoveryWatcherSuppressAndCheckDirEntriesChanged(t *testing.T)
 	}
 	mu.Unlock()
 
-	// 移除监听后应清空监控点且可幂等关闭。
+	// 移除监听后应清空监控点与 dirSnapshots 缓存，且对未监听仓调用 CheckDirEntriesChanged 不写回缓存。
 	if err := watcher.SyncWatchedRepos(nil); err != nil {
 		t.Fatalf("SyncWatchedRepos(nil): %v", err)
 	}
 	if count := len(watcher.watcher.WatchList()); count != 0 {
 		t.Fatalf("expected 0 watch points after unsync, got %d", count)
 	}
+	watcher.mu.Lock()
+	snapCountAfterUnsync := len(watcher.dirSnapshots)
+	watcher.mu.Unlock()
+	if snapCountAfterUnsync != 0 {
+		t.Fatalf("expected dirSnapshots cleared after SyncWatchedRepos(nil), got %d", snapCountAfterUnsync)
+	}
+	if watcher.CheckDirEntriesChanged(commonDir) {
+		t.Fatalf("expected CheckDirEntriesChanged=false for unwatched repo")
+	}
+	watcher.mu.Lock()
+	snapCountAfterUnwatchedCheck := len(watcher.dirSnapshots)
+	watcher.mu.Unlock()
+	if snapCountAfterUnwatchedCheck != 0 {
+		t.Fatalf("expected CheckDirEntriesChanged on unwatched repo not to pollute dirSnapshots, got %d", snapCountAfterUnwatchedCheck)
+	}
 	if err := watcher.Close(); err != nil {
 		t.Fatalf("first Close: %v", err)
 	}
 	if err := watcher.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func TestWorktreeDiscoveryWatcherSuppressPreservesConcurrentExternalWorktree(t *testing.T) {
+	repo := initTempGitRepo(t)
+	commonDir := filepath.Join(repo, ".git")
+
+	var (
+		mu       sync.Mutex
+		branches []string
+	)
+	discovered := make(chan contracts.LightWorktreeEntry, 8)
+	watcher, err := NewWorktreeDiscoveryWatcher(nil, func(_ string, entry contracts.LightWorktreeEntry) {
+		mu.Lock()
+		branches = append(branches, entry.Branch)
+		mu.Unlock()
+		discovered <- entry
+	})
+	if err != nil {
+		t.Fatalf("NewWorktreeDiscoveryWatcher: %v", err)
+	}
+	t.Cleanup(func() { _ = watcher.Close() })
+
+	if err := watcher.SyncWatchedRepos(map[string]string{commonDir: repo}); err != nil {
+		t.Fatalf("SyncWatchedRepos: %v", err)
+	}
+
+	// 抑制窗口期内同时发生：自身创建 wtSelf + 外部并发创建 wtConcurrent。
+	release := watcher.SuppressGitCommonDir(commonDir)
+	wtSelf := filepath.Join(t.TempDir(), "wt-self")
+	runCloneTestGit(t, repo, "worktree", "add", "-b", "feat/self-window", wtSelf)
+	wtConcurrent := filepath.Join(t.TempDir(), "wt-concurrent-ext")
+	runCloneTestGit(t, repo, "worktree", "add", "-b", "feat/external-window", wtConcurrent)
+
+	// 解除抑制仅记入 wtSelf，不得吞掉窗口期内外部并发新建的 wtConcurrent。
+	release(wtSelf)
+
+	select {
+	case ev := <-discovered:
+		if ev.Branch != "feat/external-window" {
+			t.Fatalf("discovered branch = %q, want feat/external-window", ev.Branch)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for concurrent external worktree after suppress release")
+	}
+
+	select {
+	case extra := <-discovered:
+		t.Fatalf("unexpected extra discovery event (self worktree leaked?): %+v", extra)
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, b := range branches {
+		if b == "feat/self-window" {
+			t.Fatalf("self-created worktree leaked into discovered branches: %v", branches)
+		}
+	}
+}
+
+func TestWorktreeDiscoveryWatcherReconcileIfDirChangedDoesNotReplayHistorical(t *testing.T) {
+	repo := initTempGitRepo(t)
+	commonDir := filepath.Join(repo, ".git")
+
+	// 预先存在一条历史工作树 wtHist 与另一条可删除的历史工作树 wtRemove。
+	wtHist := filepath.Join(t.TempDir(), "wt-hist")
+	runCloneTestGit(t, repo, "worktree", "add", "-b", "feat/historical", wtHist)
+	wtRemove := filepath.Join(t.TempDir(), "wt-remove")
+	runCloneTestGit(t, repo, "worktree", "add", "-b", "feat/to-remove", wtRemove)
+
+	var (
+		scanCalls atomic.Int32
+		mu        sync.Mutex
+		emitted   []string
+	)
+	listFn := func(ctx context.Context, originRoot string) ([]contracts.LightWorktreeEntry, error) {
+		scanCalls.Add(1)
+		return ListWorktreesPorcelainLight(ctx, originRoot)
+	}
+	watcher, err := NewWorktreeDiscoveryWatcher(listFn, func(_ string, entry contracts.LightWorktreeEntry) {
+		mu.Lock()
+		emitted = append(emitted, entry.Branch)
+		mu.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("NewWorktreeDiscoveryWatcher: %v", err)
+	}
+	t.Cleanup(func() { _ = watcher.Close() })
+
+	if err := watcher.SyncWatchedRepos(map[string]string{commonDir: repo}); err != nil {
+		t.Fatalf("SyncWatchedRepos: %v", err)
+	}
+
+	// 未变化时调用 ReconcileIfDirChanged：零 fork，不调用 listFn。
+	watcher.ReconcileIfDirChanged(commonDir)
+	if got := scanCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 listFn calls when unchanged, got %d", got)
+	}
+
+	// 移除旧工作树令 .git/worktrees 目录项集合变化：ReconcileIfDirChanged 绝不可误派发历史 wtHist。
+	runCloneTestGit(t, repo, "worktree", "remove", "--force", wtRemove)
+	watcher.ReconcileIfDirChanged(commonDir)
+
+	mu.Lock()
+	if len(emitted) != 0 {
+		mu.Unlock()
+		t.Fatalf("expected no historical worktree re-emitted on removal, got %v", emitted)
+	}
+	mu.Unlock()
+
+	// 外部新增工作树，即使先主动触发 ReconcileIfDirChanged 也应仅派发新增条目一次。
+	wtFresh := filepath.Join(t.TempDir(), "wt-reconcile-fresh")
+	runCloneTestGit(t, repo, "worktree", "add", "-b", "feat/reconcile-fresh", wtFresh)
+	watcher.ReconcileIfDirChanged(commonDir)
+	watcher.ReconcileIfDirChanged(commonDir)
+
+	mu.Lock()
+	gotEmitted := append([]string(nil), emitted...)
+	mu.Unlock()
+	if len(gotEmitted) != 1 || gotEmitted[0] != "feat/reconcile-fresh" {
+		t.Fatalf("emitted after reconcile = %v, want [feat/reconcile-fresh]", gotEmitted)
+	}
+
+	// Close 必须清空 dirSnapshots。
+	if err := watcher.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	watcher.mu.Lock()
+	remainingSnaps := len(watcher.dirSnapshots)
+	watcher.mu.Unlock()
+	if remainingSnaps != 0 {
+		t.Fatalf("expected 0 dirSnapshots after Close, got %d", remainingSnaps)
 	}
 }
