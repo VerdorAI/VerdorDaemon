@@ -238,5 +238,8 @@ func TestAccountProfileSlice_ProfileQuotaHeaderFallbackAndCooldownVisibility(t *
 		if !strings.Contains(accBtn.GetPropsJson(), `"refreshActionId":"refresh"`) {
 			t.Fatalf("expected refreshActionId=refresh inside gh-account-btn props, got %s", accBtn.GetPropsJson())
 		}
+		if strings.Contains(accBtn.GetPropsJson(), `"disconnectActionId"`) {
+			t.Fatalf("expected toolbar account popover to omit disconnectActionId footer, got %s", accBtn.GetPropsJson())
+		}
 	})
 }

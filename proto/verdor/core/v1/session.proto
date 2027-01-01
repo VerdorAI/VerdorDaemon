@@ -47,6 +47,7 @@ service SessionService {
   rpc RollbackSession(RollbackSessionRequest) returns (RollbackSessionResponse);
   rpc RedoSession(RedoSessionRequest) returns (RedoSessionResponse);
   rpc ListTurnCheckpoints(ListTurnCheckpointsRequest) returns (ListTurnCheckpointsResponse);
+  rpc GetTurnCheckpointDetail(GetTurnCheckpointDetailRequest) returns (GetTurnCheckpointDetailResponse);
   rpc GetTurnCheckpointDiff(GetTurnCheckpointDiffRequest) returns (GetTurnCheckpointDiffResponse);
   rpc PrepareContinuation(PrepareContinuationRequest) returns (PrepareContinuationResponse);
   rpc ReadContinuationPreview(ReadContinuationPreviewRequest) returns (ReadContinuationPreviewResponse);
@@ -1371,15 +1372,35 @@ message TurnCheckpointSummary {
   uint32 cumulative_deletions = 8;
   repeated CheckpointFileChange files = 9;
   repeated string skipped_large_files = 10;
+  // 是否已计算相对当前实时工作区的累计变更统计与文件明细（summary_only=true 轻量列表时为 false）。
+  bool stats_computed = 11;
+  // 该轮结束结算时持久化于 SQLite 的本轮文件变更概览（零 git 进程开销，供轻量列表直接展示）。
+  uint32 turn_files_changed = 12;
+  uint32 turn_additions = 13;
+  uint32 turn_deletions = 14;
 }
 
 message ListTurnCheckpointsRequest {
   string session_id = 1;
   bool include_file_list = 2;
+  // 仅返回纯 SQLite 毫秒级轮次概览（跳过全量工作区 Git diff 统计与外部漂移扫描）；
+  // 点选具体轮次后再通过 GetTurnCheckpointDetail 按需拉取详细文件变更清单。
+  bool summary_only = 3;
 }
 
 message ListTurnCheckpointsResponse {
   repeated TurnCheckpointSummary checkpoints = 1;
+  bool has_external_uncommitted_drift = 2;
+  repeated string external_drift_files = 3;
+}
+
+message GetTurnCheckpointDetailRequest {
+  string session_id = 1;
+  string turn_id = 2;
+}
+
+message GetTurnCheckpointDetailResponse {
+  TurnCheckpointSummary checkpoint = 1;
   bool has_external_uncommitted_drift = 2;
   repeated string external_drift_files = 3;
 }

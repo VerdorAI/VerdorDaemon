@@ -390,6 +390,12 @@ type WorkspaceCheckpointer interface {
 	PruneSessionRefs(ctx context.Context, sessionID string, snaps []*WorkspaceTurnSnapshot, deleteAll bool) error
 }
 
+// ListCheckpointsOptions 控制 ListCheckpointsWithOptions 的返回粒度（design/0043）。
+type ListCheckpointsOptions struct {
+	IncludeFileList bool // 是否包含每轮累计受影响的文件明细清单
+	SummaryOnly     bool // 为 true 时仅读 SQLite 返回轮次概览与持久化本轮统计，跳过全量工作区 Git diff 与外部漂移扫描
+}
+
 // SessionRollbackCoordinator 定义由 `internal/harness` 实现、经 `internal/app` 注入给
 // `internal/daemon.SessionActor` 的回退薄封装协调器最小接口，保持 `daemon` 与 `harness` 零直接包耦合。
 type SessionRollbackCoordinator interface {
@@ -419,6 +425,10 @@ type SessionRollbackCoordinator interface {
 	Redo(ctx context.Context, steps uint32) (*RedoOutcome, error)
 	// ListCheckpoints 列出当前会话可用的历史回退检查点列表及可选变更文件清单。
 	ListCheckpoints(ctx context.Context, includeFileList bool) (*corev1.ListTurnCheckpointsResponse, error)
+	// ListCheckpointsWithOptions 按指定粒度列出当前会话可用的历史回退检查点（支持 SummaryOnly 零 git 子进程轻量列表）。
+	ListCheckpointsWithOptions(ctx context.Context, opts ListCheckpointsOptions) (*corev1.ListTurnCheckpointsResponse, error)
+	// GetCheckpointDetail 按需计算单个指定轮次检查点的累计变更统计、文件明细清单与外部手改漂移状态。
+	GetCheckpointDetail(ctx context.Context, req *corev1.GetTurnCheckpointDetailRequest) (*corev1.GetTurnCheckpointDetailResponse, error)
 	// GetCheckpointDiff 计算指定检查点相对当前磁盘工作区的差异统计与 Unified Diff。
 	GetCheckpointDiff(ctx context.Context, req *corev1.GetTurnCheckpointDiffRequest) (*corev1.GetTurnCheckpointDiffResponse, error)
 }

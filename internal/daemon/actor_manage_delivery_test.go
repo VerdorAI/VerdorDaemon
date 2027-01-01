@@ -336,6 +336,12 @@ func (stubDeliveryRollbackCoordinator) FinalizeTurn(context.Context, string) err
 func (stubDeliveryRollbackCoordinator) ListCheckpoints(context.Context, bool) (*corev1.ListTurnCheckpointsResponse, error) {
 	return &corev1.ListTurnCheckpointsResponse{}, nil
 }
+func (stubDeliveryRollbackCoordinator) ListCheckpointsWithOptions(context.Context, contracts.ListCheckpointsOptions) (*corev1.ListTurnCheckpointsResponse, error) {
+	return &corev1.ListTurnCheckpointsResponse{}, nil
+}
+func (stubDeliveryRollbackCoordinator) GetCheckpointDetail(context.Context, *corev1.GetTurnCheckpointDetailRequest) (*corev1.GetTurnCheckpointDetailResponse, error) {
+	return &corev1.GetTurnCheckpointDetailResponse{}, nil
+}
 func (stubDeliveryRollbackCoordinator) GetCheckpointDiff(context.Context, *corev1.GetTurnCheckpointDiffRequest) (*corev1.GetTurnCheckpointDiffResponse, error) {
 	return &corev1.GetTurnCheckpointDiffResponse{}, nil
 }

@@ -35,7 +35,10 @@ func (s *headerOnlyRollbackStore) ListTurnCheckpoints(_ context.Context, _, _ st
 
 type countingDiffCheckpointer struct {
 	contracts.WorkspaceCheckpointer
-	diffCalls atomic.Int32
+	diffCalls      atomic.Int32
+	driftCalls     atomic.Int32
+	lastDiffOpts   contracts.CheckpointDiffOptions
+	driftFiles     []string
 }
 
 func (c *countingDiffCheckpointer) SupportsWorkspace(_ context.Context, _ contracts.WorkspaceScope) bool {
@@ -46,9 +49,10 @@ func (c *countingDiffCheckpointer) DiffToCurrent(
 	_ context.Context,
 	_ contracts.WorkspaceScope,
 	_ *contracts.WorkspaceTurnSnapshot,
-	_ contracts.CheckpointDiffOptions,
+	opts contracts.CheckpointDiffOptions,
 ) (*contracts.CheckpointDiffResult, error) {
 	c.diffCalls.Add(1)
+	c.lastDiffOpts = opts
 	return &contracts.CheckpointDiffResult{
 		FilesChanged: 1,
 		Additions:    3,
@@ -60,7 +64,8 @@ func (c *countingDiffCheckpointer) DiffToCurrent(
 }
 
 func (c *countingDiffCheckpointer) DetectExternalDrift(_ context.Context, _ contracts.WorkspaceScope, _ *contracts.WorkspaceTurnSnapshot) ([]string, error) {
-	return nil, nil
+	c.driftCalls.Add(1)
+	return append([]string(nil), c.driftFiles...), nil
 }
 
 func TestBug0199_ListCheckpointsUsesHeaderListerAndDiffMemoDeepClone(t *testing.T) {
@@ -155,5 +160,103 @@ func TestBug0199_ListCheckpointsUsesHeaderListerAndDiffMemoDeepClone(t *testing.
 	}
 	if wsCP.diffCalls.Load() != 2 {
 		t.Fatalf("expected 2 DiffToCurrent calls (1 shared + 1 distinct tree), got %d", wsCP.diffCalls.Load())
+	}
+}
+
+func TestSummaryOnlyListSkipsGitAndDetailFetchesSingleTurnOnDemand(t *testing.T) {
+	marshalSnap := func(treeSHA string, filesChanged, add, del uint32) string {
+		t.Helper()
+		raw, err := json.Marshal(&contracts.WorkspaceTurnSnapshot{
+			Version: 1,
+			Mounts: []contracts.MountTreeSnapshot{
+				{
+					MountKey:         "primary",
+					MountAlias:       "repo-a",
+					Kind:             contracts.MountCheckpointGitCommon,
+					TargetPath:       "/tmp/ws/repo-a",
+					GitCommonDir:     "/tmp/ws/repo-a/.git",
+					WorktreeTreeSHA:  treeSHA,
+					TurnFilesChanged: filesChanged,
+					TurnAdditions:    add,
+					TurnDeletions:    del,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal snapshot: %v", err)
+		}
+		return string(raw)
+	}
+
+	store := &headerOnlyRollbackStore{
+		headers: []contracts.ActiveUserTurnHeader{
+			{TurnID: "turn-1", FirstSeq: 1},
+			{TurnID: "turn-2", FirstSeq: 5},
+		},
+		anchors: []contracts.TurnRollbackAnchor{
+			{SessionID: "sess-summary", TurnID: "turn-1", TurnSeq: 1, WorkspaceSnapshotJSON: marshalSnap("tree-1", 0, 0, 0), Status: contracts.TurnCheckpointStatusActive},
+			{SessionID: "sess-summary", TurnID: "turn-2", TurnSeq: 5, WorkspaceSnapshotJSON: marshalSnap("tree-2", 2, 18, 4), Status: contracts.TurnCheckpointStatusActive},
+		},
+	}
+
+	coord := harness.NewRollbackCoordinator("sess-summary", corev1.HarnessKind_HARNESS_KIND_BAMBOO, nil, store, 10, nil)
+	wsCP := &countingDiffCheckpointer{driftFiles: []string{"dirty.go"}}
+	coord.SetWorkspace(contracts.WorkspaceScope{SessionID: "sess-summary", WorkspaceRoot: "/tmp/ws"}, wsCP)
+
+	// 1. SummaryOnly 列表：零 DiffToCurrent / 零 DetectExternalDrift，但透传 SQLite 持久化本轮概览统计。
+	listResp, err := coord.ListCheckpointsWithOptions(context.Background(), contracts.ListCheckpointsOptions{
+		SummaryOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("ListCheckpointsWithOptions(SummaryOnly): %v", err)
+	}
+	if wsCP.diffCalls.Load() != 0 {
+		t.Fatalf("expected 0 DiffToCurrent calls in SummaryOnly mode, got %d", wsCP.diffCalls.Load())
+	}
+	if wsCP.driftCalls.Load() != 0 {
+		t.Fatalf("expected 0 DetectExternalDrift calls in SummaryOnly mode, got %d", wsCP.driftCalls.Load())
+	}
+	if len(listResp.Checkpoints) != 2 {
+		t.Fatalf("expected 2 checkpoints, got %d", len(listResp.Checkpoints))
+	}
+	cp2 := listResp.Checkpoints[1]
+	if cp2.GetStatsComputed() {
+		t.Fatalf("expected StatsComputed=false in SummaryOnly mode")
+	}
+	if len(cp2.GetFiles()) != 0 {
+		t.Fatalf("expected empty Files in SummaryOnly mode, got %d", len(cp2.GetFiles()))
+	}
+	if cp2.GetTurnFilesChanged() != 2 || cp2.GetTurnAdditions() != 18 || cp2.GetTurnDeletions() != 4 {
+		t.Fatalf("expected SQLite persisted turn overview (2/+18/-4), got (%d/+%d/-%d)",
+			cp2.GetTurnFilesChanged(), cp2.GetTurnAdditions(), cp2.GetTurnDeletions())
+	}
+
+	// 2. GetCheckpointDetail：按需仅计算目标单轮的文件明细与外部漂移状态。
+	detailResp, err := coord.GetCheckpointDetail(context.Background(), &corev1.GetTurnCheckpointDetailRequest{
+		SessionId: "sess-summary",
+		TurnId:    "turn-2",
+	})
+	if err != nil {
+		t.Fatalf("GetCheckpointDetail: %v", err)
+	}
+	if wsCP.diffCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 DiffToCurrent call for single turn detail, got %d", wsCP.diffCalls.Load())
+	}
+	if !wsCP.lastDiffOpts.IncludeFileList || wsCP.lastDiffOpts.IncludePatch {
+		t.Fatalf("expected IncludeFileList=true IncludePatch=false, got %+v", wsCP.lastDiffOpts)
+	}
+	if !detailResp.GetCheckpoint().GetStatsComputed() || len(detailResp.GetCheckpoint().GetFiles()) != 1 {
+		t.Fatalf("expected StatsComputed=true with 1 file, got %+v", detailResp.GetCheckpoint())
+	}
+	if !detailResp.GetHasExternalUncommittedDrift() || len(detailResp.GetExternalDriftFiles()) != 1 {
+		t.Fatalf("expected external drift reported in detail response, got %+v", detailResp)
+	}
+
+	// 3. 不存在的轮次返回 NotFound。
+	if _, err := coord.GetCheckpointDetail(context.Background(), &corev1.GetTurnCheckpointDetailRequest{
+		SessionId: "sess-summary",
+		TurnId:    "turn-missing",
+	}); err == nil {
+		t.Fatal("expected error for missing turn_id")
 	}
 }

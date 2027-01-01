@@ -133,8 +133,60 @@ func (a *SessionActor) RedoSession(ctx context.Context, req *corev1.RedoSessionR
 	return nil, status.Error(codes.FailedPrecondition, "harness session is dormant")
 }
 
+func (a *SessionActor) patchDormantConversationRollback(
+	ctx context.Context,
+	checkpoints []*corev1.TurnCheckpointSummary,
+	firstTurnID string,
+) {
+	if a.currentHarness() != nil || len(checkpoints) == 0 {
+		return
+	}
+	caps := a.capabilities()
+	if !caps.GetSupportsConversationRollback() {
+		return
+	}
+	hk := a.HarnessKind()
+	requiresPreCapture := hk != corev1.HarnessKind_HARNESS_KIND_BAMBOO &&
+		hk != corev1.HarnessKind_HARNESS_KIND_PI &&
+		hk != corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE &&
+		hk != corev1.HarnessKind_HARNESS_KIND_CODEX
+	convAllowed := !requiresPreCapture || (a.resolveEffectiveMaxCheckpoints() > 0 && a.resolveEffectiveHeavyPreForkMaxCheckpoints() > 0)
+	if !convAllowed {
+		return
+	}
+	var anchorHasConv map[string]bool
+	if requiresPreCapture && a.store != nil {
+		if anchors, aErr := a.store.ListTurnCheckpoints(ctx, a.sessionID, contracts.TurnCheckpointStatusActive); aErr == nil {
+			anchorHasConv = make(map[string]bool, len(anchors))
+			for _, anc := range anchors {
+				if strings.TrimSpace(anc.PreTurnExternalID) != "" || strings.TrimSpace(anc.PreTurnExternalPath) != "" {
+					anchorHasConv[anc.TurnID] = true
+				}
+			}
+		}
+	}
+	for _, cp := range checkpoints {
+		if cp == nil || cp.GetCanRollbackConversation() {
+			continue
+		}
+		if !requiresPreCapture || (firstTurnID != "" && cp.GetTurnId() == firstTurnID) || anchorHasConv[cp.GetTurnId()] {
+			cp.CanRollbackConversation = true
+		}
+	}
+}
+
 // ListTurnCheckpoints 查询当前会话活跃时间轴上的检查点列表、累计变更文件统计与外部手改漂移状态（零外部进程唤醒）。
 func (a *SessionActor) ListTurnCheckpoints(ctx context.Context, includeFileList bool) (*corev1.ListTurnCheckpointsResponse, error) {
+	return a.ListTurnCheckpointsWithOptions(ctx, contracts.ListCheckpointsOptions{
+		IncludeFileList: includeFileList,
+	})
+}
+
+// ListTurnCheckpointsWithOptions 按指定粒度查询当前会话活跃时间轴上的检查点列表（支持 SummaryOnly 纯 SQLite 概览，零外部进程唤醒）。
+func (a *SessionActor) ListTurnCheckpointsWithOptions(
+	ctx context.Context,
+	opts contracts.ListCheckpointsOptions,
+) (*corev1.ListTurnCheckpointsResponse, error) {
 	if a == nil || a.rollback == nil {
 		return &corev1.ListTurnCheckpointsResponse{}, nil
 	}
@@ -143,43 +195,47 @@ func (a *SessionActor) ListTurnCheckpoints(ctx context.Context, includeFileList 
 	}
 	a.refreshRollbackWorkspaceBinding()
 	a.applyEffectiveRollbackLimits()
-	resp, err := a.rollback.ListCheckpoints(ctx, includeFileList)
+	resp, err := a.rollback.ListCheckpointsWithOptions(ctx, opts)
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
 	// 若底层引擎当前处于休眠态，使用持久化的 capsMirror、生效窗口配额与已存锚点修正对话可回退标记，
 	// 严格遵守 max_checkpoints=0 时诚实关闭对话回退的契约（BUG 0197 P1-5）。
-	if a.currentHarness() == nil && resp != nil {
-		caps := a.capabilities()
-		if caps.GetSupportsConversationRollback() {
-			hk := a.HarnessKind()
-			requiresPreCapture := hk != corev1.HarnessKind_HARNESS_KIND_BAMBOO &&
-				hk != corev1.HarnessKind_HARNESS_KIND_PI &&
-				hk != corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE &&
-				hk != corev1.HarnessKind_HARNESS_KIND_CODEX
-			convAllowed := !requiresPreCapture || (a.resolveEffectiveMaxCheckpoints() > 0 && a.resolveEffectiveHeavyPreForkMaxCheckpoints() > 0)
-			if convAllowed {
-				var anchorHasConv map[string]bool
-				if requiresPreCapture && a.store != nil {
-					if anchors, aErr := a.store.ListTurnCheckpoints(ctx, a.sessionID, contracts.TurnCheckpointStatusActive); aErr == nil {
-						anchorHasConv = make(map[string]bool, len(anchors))
-						for _, anc := range anchors {
-							if strings.TrimSpace(anc.PreTurnExternalID) != "" || strings.TrimSpace(anc.PreTurnExternalPath) != "" {
-								anchorHasConv[anc.TurnID] = true
-							}
-						}
-					}
-				}
-				for idx, cp := range resp.GetCheckpoints() {
-					if cp == nil || cp.GetCanRollbackConversation() {
-						continue
-					}
-					if !requiresPreCapture || idx == 0 || anchorHasConv[cp.GetTurnId()] {
-						cp.CanRollbackConversation = true
-					}
-				}
+	if resp != nil && len(resp.GetCheckpoints()) > 0 {
+		firstTurnID := ""
+		if first := resp.GetCheckpoints()[0]; first != nil {
+			firstTurnID = first.GetTurnId()
+		}
+		a.patchDormantConversationRollback(ctx, resp.GetCheckpoints(), firstTurnID)
+	}
+	return resp, nil
+}
+
+// GetTurnCheckpointDetail 按需查询单个指定轮次检查点的累计变更统计、文件明细清单与外部手改漂移状态（零外部进程唤醒）。
+func (a *SessionActor) GetTurnCheckpointDetail(
+	ctx context.Context,
+	req *corev1.GetTurnCheckpointDetailRequest,
+) (*corev1.GetTurnCheckpointDetailResponse, error) {
+	if a == nil || a.rollback == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace checkpoints are not available")
+	}
+	if a.evictingFlag.Load() {
+		return nil, errActorEvicting
+	}
+	a.refreshRollbackWorkspaceBinding()
+	a.applyEffectiveRollbackLimits()
+	resp, err := a.rollback.GetCheckpointDetail(ctx, req)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	if resp != nil && resp.GetCheckpoint() != nil && a.currentHarness() == nil && !resp.GetCheckpoint().GetCanRollbackConversation() {
+		firstTurnID := ""
+		if headerLister, ok := a.store.(contracts.ActiveUserTurnHeaderLister); ok {
+			if headers, hErr := headerLister.ListActiveUserTurnHeaders(ctx, a.sessionID); hErr == nil && len(headers) > 0 {
+				firstTurnID = headers[0].TurnID
 			}
 		}
+		a.patchDormantConversationRollback(ctx, []*corev1.TurnCheckpointSummary{resp.GetCheckpoint()}, firstTurnID)
 	}
 	return resp, nil
 }

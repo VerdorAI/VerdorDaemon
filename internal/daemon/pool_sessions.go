@@ -2092,12 +2092,42 @@ func (p *DaemonCorePool) ListTurnCheckpoints(ctx context.Context, req *corev1.Li
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
 	sessionID := strings.TrimSpace(req.GetSessionId())
+	opts := contracts.ListCheckpointsOptions{
+		IncludeFileList: req.GetIncludeFileList(),
+		SummaryOnly:     req.GetSummaryOnly(),
+	}
 	for attempt := 0; attempt < 5; attempt++ {
 		actor, err := p.getOrRestoreActorWithMode(ctx, sessionID, restoreDormant)
 		if err != nil {
 			return nil, err
 		}
-		resp, err := actor.ListTurnCheckpoints(ctx, req.GetIncludeFileList())
+		resp, err := actor.ListTurnCheckpointsWithOptions(ctx, opts)
+		if errors.Is(err, errActorEvicting) {
+			if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
+				return nil, waitErr
+			}
+			continue
+		}
+		return resp, err
+	}
+	return nil, status.Error(codes.Unavailable, "session actor busy; please retry")
+}
+
+// GetTurnCheckpointDetail 按需查询目标会话单个指定检查点的累计变更统计、文件明细清单与外部手改漂移状态（休眠态零外部进程唤醒）。
+func (p *DaemonCorePool) GetTurnCheckpointDetail(ctx context.Context, req *corev1.GetTurnCheckpointDetailRequest) (*corev1.GetTurnCheckpointDetailResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	if strings.TrimSpace(req.GetTurnId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "turn_id is required")
+	}
+	sessionID := strings.TrimSpace(req.GetSessionId())
+	for attempt := 0; attempt < 5; attempt++ {
+		actor, err := p.getOrRestoreActorWithMode(ctx, sessionID, restoreDormant)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := actor.GetTurnCheckpointDetail(ctx, req)
 		if errors.Is(err, errActorEvicting) {
 			if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
 				return nil, waitErr

@@ -1139,8 +1139,53 @@ func (c *RollbackCoordinator) Redo(ctx context.Context, steps uint32) (*RedoOutc
 	return outcome, nil
 }
 
+func sumTurnSnapshotStats(wsSnap *contracts.WorkspaceTurnSnapshot) (filesChanged, additions, deletions uint32) {
+	if wsSnap == nil {
+		return 0, 0, 0
+	}
+	for _, ms := range wsSnap.Mounts {
+		filesChanged += ms.TurnFilesChanged
+		additions += ms.TurnAdditions
+		deletions += ms.TurnDeletions
+	}
+	return filesChanged, additions, deletions
+}
+
+func (c *RollbackCoordinator) listActiveUserTurns(ctx context.Context) ([]activeUserTurn, error) {
+	if headerLister, ok := c.store.(contracts.ActiveUserTurnHeaderLister); ok {
+		headers, hErr := headerLister.ListActiveUserTurnHeaders(ctx, c.sessionID)
+		if hErr != nil {
+			return nil, hErr
+		}
+		turns := make([]activeUserTurn, 0, len(headers))
+		for _, h := range headers {
+			turns = append(turns, activeUserTurn{
+				TurnID:   h.TurnID,
+				FirstSeq: h.FirstSeq,
+			})
+		}
+		return turns, nil
+	}
+	activeMsgs, err := c.store.ListAllActiveMessages(ctx, c.sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return groupActiveUserTurns(activeMsgs), nil
+}
+
 // ListCheckpoints 返回当前会话活跃时间轴上各轮检查点的可回退状态、累计变更文件统计及外部手改漂移提示（design/0043）。
 func (c *RollbackCoordinator) ListCheckpoints(ctx context.Context, includeFileList bool) (*corev1.ListTurnCheckpointsResponse, error) {
+	return c.ListCheckpointsWithOptions(ctx, contracts.ListCheckpointsOptions{
+		IncludeFileList: includeFileList,
+	})
+}
+
+// ListCheckpointsWithOptions 按指定粒度返回当前会话活跃时间轴上的检查点列表；
+// 当 opts.SummaryOnly 为 true 时仅执行纯 SQLite 查询（零 git 子进程开销），具体文件变更清单交由 GetCheckpointDetail 按需获取。
+func (c *RollbackCoordinator) ListCheckpointsWithOptions(
+	ctx context.Context,
+	opts contracts.ListCheckpointsOptions,
+) (*corev1.ListTurnCheckpointsResponse, error) {
 	if c == nil || c.store == nil {
 		return &corev1.ListTurnCheckpointsResponse{}, nil
 	}
@@ -1150,25 +1195,9 @@ func (c *RollbackCoordinator) ListCheckpoints(ctx context.Context, includeFileLi
 	wsScope := c.wsScope
 	c.mu.RUnlock()
 
-	var turns []activeUserTurn
-	if headerLister, ok := c.store.(contracts.ActiveUserTurnHeaderLister); ok {
-		headers, hErr := headerLister.ListActiveUserTurnHeaders(ctx, c.sessionID)
-		if hErr != nil {
-			return nil, hErr
-		}
-		turns = make([]activeUserTurn, 0, len(headers))
-		for _, h := range headers {
-			turns = append(turns, activeUserTurn{
-				TurnID:   h.TurnID,
-				FirstSeq: h.FirstSeq,
-			})
-		}
-	} else {
-		activeMsgs, err := c.store.ListAllActiveMessages(ctx, c.sessionID)
-		if err != nil {
-			return nil, err
-		}
-		turns = groupActiveUserTurns(activeMsgs)
+	turns, err := c.listActiveUserTurns(ctx)
+	if err != nil {
+		return nil, err
 	}
 	anchors, err := c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusActive)
 	if err != nil {
@@ -1184,7 +1213,10 @@ func (c *RollbackCoordinator) ListCheckpoints(ctx context.Context, includeFileLi
 	}
 	// BUG 0199: 同一请求内多个轮次共享等价挂载工作树快照（忽略每轮唯一的 pinned_ref / captured_at_ms 等非差异字段）
 	// 时复用单次 DiffToCurrent 结果，减少重复 git fork；复用 Files 时深拷贝 Protobuf 元素杜绝跨轮共享指针。
-	diffMemo := make(map[string]*contracts.CheckpointDiffResult, len(turns))
+	var diffMemo map[string]*contracts.CheckpointDiffResult
+	if !opts.SummaryOnly {
+		diffMemo = make(map[string]*contracts.CheckpointDiffResult, len(turns))
+	}
 
 	for idx, t := range turns {
 		anchor, ok := anchorByTurn[t.TurnID]
@@ -1194,6 +1226,7 @@ func (c *RollbackCoordinator) ListCheckpoints(ctx context.Context, includeFileLi
 		}
 		wsSnap := decodeWorkspaceSnapshot(anchor.WorkspaceSnapshotJSON)
 		canFiles := caps.SupportsFiles && wsSnap != nil && len(wsSnap.Mounts) > 0
+		turnFiles, turnAdd, turnDel := sumTurnSnapshotStats(wsSnap)
 
 		summary := &corev1.TurnCheckpointSummary{
 			TurnId:                  t.TurnID,
@@ -1202,14 +1235,18 @@ func (c *RollbackCoordinator) ListCheckpoints(ctx context.Context, includeFileLi
 			CanRollbackConversation: canConv,
 			CanRollbackFiles:        canFiles,
 			SkippedLargeFiles:       collectSkippedLargeFiles(wsSnap),
+			StatsComputed:           !opts.SummaryOnly || !canFiles,
+			TurnFilesChanged:        turnFiles,
+			TurnAdditions:           turnAdd,
+			TurnDeletions:           turnDel,
 		}
-		if canFiles && ws != nil {
-			memoKey := checkpointDiffMemoKey(wsSnap, includeFileList)
+		if !opts.SummaryOnly && canFiles && ws != nil {
+			memoKey := checkpointDiffMemoKey(wsSnap, opts.IncludeFileList)
 			if memoKey != "" {
 				diffRes, cached := diffMemo[memoKey]
 				if !cached {
 					if computed, dErr := ws.DiffToCurrent(ctx, wsScope, wsSnap, contracts.CheckpointDiffOptions{
-						IncludeFileList: includeFileList,
+						IncludeFileList: opts.IncludeFileList,
 						IncludePatch:    false,
 					}); dErr == nil {
 						diffRes = computed
@@ -1227,6 +1264,99 @@ func (c *RollbackCoordinator) ListCheckpoints(ctx context.Context, includeFileLi
 		resp.Checkpoints = append(resp.Checkpoints, summary)
 	}
 
+	if !opts.SummaryOnly && ws != nil && len(turns) > 0 {
+		latestAnchor := anchorByTurn[turns[len(turns)-1].TurnID]
+		if latestSnap := decodeWorkspaceSnapshot(latestAnchor.WorkspaceSnapshotJSON); latestSnap != nil {
+			if drifted, dErr := ws.DetectExternalDrift(ctx, wsScope, latestSnap); dErr == nil && len(drifted) > 0 {
+				resp.HasExternalUncommittedDrift = true
+				resp.ExternalDriftFiles = drifted
+			}
+		}
+	}
+	return resp, nil
+}
+
+// GetCheckpointDetail 按需计算单个指定轮次检查点相对当前实时工作区的累计变更统计、文件明细清单与外部手改漂移状态（design/0043）。
+func (c *RollbackCoordinator) GetCheckpointDetail(
+	ctx context.Context,
+	req *corev1.GetTurnCheckpointDetailRequest,
+) (*corev1.GetTurnCheckpointDetailResponse, error) {
+	if c == nil || c.store == nil || req == nil {
+		return nil, fmt.Errorf("%w: request is required", contracts.ErrInvalidArgument)
+	}
+	turnID := strings.TrimSpace(req.GetTurnId())
+	if turnID == "" {
+		return nil, fmt.Errorf("%w: turn_id is required", contracts.ErrInvalidArgument)
+	}
+
+	caps := c.Capabilities()
+	c.mu.RLock()
+	ws := c.wsCheckpointer
+	wsScope := c.wsScope
+	c.mu.RUnlock()
+
+	turns, err := c.listActiveUserTurns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	targetIdx := -1
+	var targetTurn activeUserTurn
+	for idx, t := range turns {
+		if t.TurnID == turnID {
+			targetIdx = idx
+			targetTurn = t
+			break
+		}
+	}
+	if targetIdx < 0 {
+		return nil, fmt.Errorf("%w: turn checkpoint %q not found", contracts.ErrNotFound, turnID)
+	}
+
+	anchors, err := c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusActive)
+	if err != nil {
+		return nil, err
+	}
+	anchorByTurn := make(map[string]contracts.TurnRollbackAnchor, len(anchors))
+	for _, a := range anchors {
+		anchorByTurn[a.TurnID] = a
+	}
+
+	anchor, ok := anchorByTurn[targetTurn.TurnID]
+	canConv := caps.SupportsConversation
+	if canConv && caps.RequiresPreTurnCapture && targetIdx > 0 {
+		canConv = ok && (strings.TrimSpace(anchor.PreTurnExternalID) != "" || strings.TrimSpace(anchor.PreTurnExternalPath) != "")
+	}
+	wsSnap := decodeWorkspaceSnapshot(anchor.WorkspaceSnapshotJSON)
+	canFiles := caps.SupportsFiles && wsSnap != nil && len(wsSnap.Mounts) > 0
+	turnFiles, turnAdd, turnDel := sumTurnSnapshotStats(wsSnap)
+
+	summary := &corev1.TurnCheckpointSummary{
+		TurnId:                  targetTurn.TurnID,
+		TurnSeq:                 targetTurn.FirstSeq,
+		CreatedUnixMs:           anchor.CreatedUnixMs,
+		CanRollbackConversation: canConv,
+		CanRollbackFiles:        canFiles,
+		SkippedLargeFiles:       collectSkippedLargeFiles(wsSnap),
+		StatsComputed:           true,
+		TurnFilesChanged:        turnFiles,
+		TurnAdditions:           turnAdd,
+		TurnDeletions:           turnDel,
+	}
+	if canFiles && ws != nil {
+		if diffRes, dErr := ws.DiffToCurrent(ctx, wsScope, wsSnap, contracts.CheckpointDiffOptions{
+			IncludeFileList: true,
+			IncludePatch:    false,
+		}); dErr == nil && diffRes != nil {
+			summary.CumulativeFilesChanged = diffRes.FilesChanged
+			summary.CumulativeAdditions = diffRes.Additions
+			summary.CumulativeDeletions = diffRes.Deletions
+			summary.Files = cloneCheckpointFileChanges(diffRes.Files)
+		}
+	}
+
+	resp := &corev1.GetTurnCheckpointDetailResponse{
+		Checkpoint: summary,
+	}
 	if ws != nil && len(turns) > 0 {
 		latestAnchor := anchorByTurn[turns[len(turns)-1].TurnID]
 		if latestSnap := decodeWorkspaceSnapshot(latestAnchor.WorkspaceSnapshotJSON); latestSnap != nil {

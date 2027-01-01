@@ -610,8 +610,6 @@ func buildToolbarAccountButton(loc string, configured bool, accountMeta *pluginv
 			"authMethodLabel":      formatAuthMethodLabel(loc, authMethod),
 			"refreshActionId":      "refresh",
 			"refreshLabel":         t(loc, "view.refresh_btn", nil),
-			"disconnectActionId":   "disconnect_auth",
-			"disconnectLabel":      t(loc, "auth.disconnect_btn", nil),
 		}
 		if accountLogin != "" {
 			props["profileWebUrl"] = fmt.Sprintf("https://%s/%s", ghHost, url.PathEscape(accountLogin))

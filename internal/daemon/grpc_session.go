@@ -231,6 +231,14 @@ func (s *SessionServer) ListTurnCheckpoints(ctx context.Context, req *corev1.Lis
 	return s.pool.ListTurnCheckpoints(ctx, req)
 }
 
+// GetTurnCheckpointDetail 按需查询目标会话单个指定检查点的累计变更统计与文件明细清单，委托给 [DaemonCorePool.GetTurnCheckpointDetail]。
+func (s *SessionServer) GetTurnCheckpointDetail(ctx context.Context, req *corev1.GetTurnCheckpointDetailRequest) (*corev1.GetTurnCheckpointDetailResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.GetTurnCheckpointDetail(ctx, req)
+}
+
 // GetTurnCheckpointDiff 查询指定回合检查点相对当前实时工作区的 Unified Diff，委托给 [DaemonCorePool.GetTurnCheckpointDiff]。
 func (s *SessionServer) GetTurnCheckpointDiff(ctx context.Context, req *corev1.GetTurnCheckpointDiffRequest) (*corev1.GetTurnCheckpointDiffResponse, error) {
 	if s.pool == nil {

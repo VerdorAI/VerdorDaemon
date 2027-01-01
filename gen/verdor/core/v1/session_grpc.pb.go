@@ -49,6 +49,7 @@ const (
 	SessionService_RollbackSession_FullMethodName             = "/verdor.core.v1.SessionService/RollbackSession"
 	SessionService_RedoSession_FullMethodName                 = "/verdor.core.v1.SessionService/RedoSession"
 	SessionService_ListTurnCheckpoints_FullMethodName         = "/verdor.core.v1.SessionService/ListTurnCheckpoints"
+	SessionService_GetTurnCheckpointDetail_FullMethodName     = "/verdor.core.v1.SessionService/GetTurnCheckpointDetail"
 	SessionService_GetTurnCheckpointDiff_FullMethodName       = "/verdor.core.v1.SessionService/GetTurnCheckpointDiff"
 	SessionService_PrepareContinuation_FullMethodName         = "/verdor.core.v1.SessionService/PrepareContinuation"
 	SessionService_ReadContinuationPreview_FullMethodName     = "/verdor.core.v1.SessionService/ReadContinuationPreview"
@@ -105,6 +106,7 @@ type SessionServiceClient interface {
 	RollbackSession(ctx context.Context, in *RollbackSessionRequest, opts ...grpc.CallOption) (*RollbackSessionResponse, error)
 	RedoSession(ctx context.Context, in *RedoSessionRequest, opts ...grpc.CallOption) (*RedoSessionResponse, error)
 	ListTurnCheckpoints(ctx context.Context, in *ListTurnCheckpointsRequest, opts ...grpc.CallOption) (*ListTurnCheckpointsResponse, error)
+	GetTurnCheckpointDetail(ctx context.Context, in *GetTurnCheckpointDetailRequest, opts ...grpc.CallOption) (*GetTurnCheckpointDetailResponse, error)
 	GetTurnCheckpointDiff(ctx context.Context, in *GetTurnCheckpointDiffRequest, opts ...grpc.CallOption) (*GetTurnCheckpointDiffResponse, error)
 	PrepareContinuation(ctx context.Context, in *PrepareContinuationRequest, opts ...grpc.CallOption) (*PrepareContinuationResponse, error)
 	ReadContinuationPreview(ctx context.Context, in *ReadContinuationPreviewRequest, opts ...grpc.CallOption) (*ReadContinuationPreviewResponse, error)
@@ -447,6 +449,16 @@ func (c *sessionServiceClient) ListTurnCheckpoints(ctx context.Context, in *List
 	return out, nil
 }
 
+func (c *sessionServiceClient) GetTurnCheckpointDetail(ctx context.Context, in *GetTurnCheckpointDetailRequest, opts ...grpc.CallOption) (*GetTurnCheckpointDetailResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetTurnCheckpointDetailResponse)
+	err := c.cc.Invoke(ctx, SessionService_GetTurnCheckpointDetail_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *sessionServiceClient) GetTurnCheckpointDiff(ctx context.Context, in *GetTurnCheckpointDiffRequest, opts ...grpc.CallOption) (*GetTurnCheckpointDiffResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetTurnCheckpointDiffResponse)
@@ -627,6 +639,7 @@ type SessionServiceServer interface {
 	RollbackSession(context.Context, *RollbackSessionRequest) (*RollbackSessionResponse, error)
 	RedoSession(context.Context, *RedoSessionRequest) (*RedoSessionResponse, error)
 	ListTurnCheckpoints(context.Context, *ListTurnCheckpointsRequest) (*ListTurnCheckpointsResponse, error)
+	GetTurnCheckpointDetail(context.Context, *GetTurnCheckpointDetailRequest) (*GetTurnCheckpointDetailResponse, error)
 	GetTurnCheckpointDiff(context.Context, *GetTurnCheckpointDiffRequest) (*GetTurnCheckpointDiffResponse, error)
 	PrepareContinuation(context.Context, *PrepareContinuationRequest) (*PrepareContinuationResponse, error)
 	ReadContinuationPreview(context.Context, *ReadContinuationPreviewRequest) (*ReadContinuationPreviewResponse, error)
@@ -740,6 +753,9 @@ func (UnimplementedSessionServiceServer) RedoSession(context.Context, *RedoSessi
 }
 func (UnimplementedSessionServiceServer) ListTurnCheckpoints(context.Context, *ListTurnCheckpointsRequest) (*ListTurnCheckpointsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListTurnCheckpoints not implemented")
+}
+func (UnimplementedSessionServiceServer) GetTurnCheckpointDetail(context.Context, *GetTurnCheckpointDetailRequest) (*GetTurnCheckpointDetailResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTurnCheckpointDetail not implemented")
 }
 func (UnimplementedSessionServiceServer) GetTurnCheckpointDiff(context.Context, *GetTurnCheckpointDiffRequest) (*GetTurnCheckpointDiffResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetTurnCheckpointDiff not implemented")
@@ -1327,6 +1343,24 @@ func _SessionService_ListTurnCheckpoints_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SessionService_GetTurnCheckpointDetail_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTurnCheckpointDetailRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).GetTurnCheckpointDetail(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_GetTurnCheckpointDetail_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).GetTurnCheckpointDetail(ctx, req.(*GetTurnCheckpointDetailRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _SessionService_GetTurnCheckpointDiff_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetTurnCheckpointDiffRequest)
 	if err := dec(in); err != nil {
@@ -1672,6 +1706,10 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListTurnCheckpoints",
 			Handler:    _SessionService_ListTurnCheckpoints_Handler,
+		},
+		{
+			MethodName: "GetTurnCheckpointDetail",
+			Handler:    _SessionService_GetTurnCheckpointDetail_Handler,
 		},
 		{
 			MethodName: "GetTurnCheckpointDiff",
