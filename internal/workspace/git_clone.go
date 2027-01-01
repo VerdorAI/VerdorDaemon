@@ -32,10 +32,12 @@ import (
 
 // ValidateRemoteGitURL 校验并规范化远端 Git 仓库地址（design/0105 §2.1）。
 //
-// 仅放行以下四类合法远端协议：
+// 仅放行以下六类合法远端协议：
 //   - https://<host>[:port]/<path>（严禁携带 userinfo 凭据，InsecureTransport=false）；
 //   - http://<host>[:port]/<path>（允许合法明文远端，严禁 userinfo，强制 InsecureTransport=true）；
+//   - git://<host>[:port]/<path>（原生 Git 守护进程明文协议，严禁 userinfo，强制 InsecureTransport=true）；
 //   - ssh://[user@]<host>[:port]/<path>（允许用户名但严禁密码段，InsecureTransport=false）；
+//   - git+ssh:// 与 ssh+git://[user@]<host>[:port]/<path>（Git 原生 SSH 别名，允许用户名但严禁密码段，InsecureTransport=false）；
 //   - SCP 风格 [user@]<host>:<owner>/<repo>(.git)（严禁与 Windows 盘符混淆及 user:pass@，InsecureTransport=false）。
 //
 // 对空串、控制字符、空白字符、选项注入（`-` 开头）、file://、ext::、fd::、本地路径及明文凭据，
@@ -65,7 +67,10 @@ func ValidateRemoteGitURL(rawURL string) (*contracts.ValidatedRemoteGitURL, erro
 	lower := strings.ToLower(trimmed)
 	isExplicitRemoteScheme := strings.HasPrefix(lower, "https://") ||
 		strings.HasPrefix(lower, "http://") ||
-		strings.HasPrefix(lower, "ssh://")
+		strings.HasPrefix(lower, "git://") ||
+		strings.HasPrefix(lower, "ssh://") ||
+		strings.HasPrefix(lower, "git+ssh://") ||
+		strings.HasPrefix(lower, "ssh+git://")
 	if strings.HasPrefix(lower, "file://") ||
 		strings.HasPrefix(lower, "ext::") ||
 		strings.HasPrefix(lower, "fd::") ||
@@ -89,8 +94,14 @@ func ValidateRemoteGitURL(rawURL string) (*contracts.ValidatedRemoteGitURL, erro
 		return validateHTTPRemoteGitURL(trimmed, "https", false)
 	case strings.HasPrefix(lower, "http://"):
 		return validateHTTPRemoteGitURL(trimmed, "http", true)
+	case strings.HasPrefix(lower, "git://"):
+		return validateHTTPRemoteGitURL(trimmed, "git", true)
 	case strings.HasPrefix(lower, "ssh://"):
-		return validateSSHRemoteGitURL(trimmed)
+		return validateSSHRemoteGitURL(trimmed, "ssh")
+	case strings.HasPrefix(lower, "git+ssh://"):
+		return validateSSHRemoteGitURL(trimmed, "git+ssh")
+	case strings.HasPrefix(lower, "ssh+git://"):
+		return validateSSHRemoteGitURL(trimmed, "ssh+git")
 	case strings.Contains(trimmed, "://"):
 		return nil, newInvalidTempCloneURLError("unsupported remote git URL scheme")
 	default:
@@ -529,22 +540,22 @@ func validateHTTPRemoteGitURL(raw, scheme string, insecure bool) (*contracts.Val
 	}, nil
 }
 
-func validateSSHRemoteGitURL(raw string) (*contracts.ValidatedRemoteGitURL, error) {
+func validateSSHRemoteGitURL(raw, scheme string) (*contracts.ValidatedRemoteGitURL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, newInvalidTempCloneURLError("invalid ssh git URL")
+		return nil, newInvalidTempCloneURLError(fmt.Sprintf("invalid %s git URL", scheme))
 	}
-	if strings.ToLower(u.Scheme) != "ssh" || u.Opaque != "" {
-		return nil, newInvalidTempCloneURLError("invalid ssh git URL structure")
+	if strings.ToLower(u.Scheme) != scheme || u.Opaque != "" {
+		return nil, newInvalidTempCloneURLError(fmt.Sprintf("invalid %s git URL structure", scheme))
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return nil, newInvalidTempCloneURLError("ssh git URL must not contain query parameters or fragments")
+		return nil, newInvalidTempCloneURLError(fmt.Sprintf("%s git URL must not contain query parameters or fragments", scheme))
 	}
 
 	userPrefix := ""
 	if u.User != nil {
 		if _, hasPwd := u.User.Password(); hasPwd {
-			return nil, newInvalidTempCloneURLError("ssh git URL must not contain an embedded password")
+			return nil, newInvalidTempCloneURLError(fmt.Sprintf("%s git URL must not contain an embedded password", scheme))
 		}
 		username := u.User.Username()
 		if err := validateSSHUsername(username); err != nil {
@@ -561,10 +572,10 @@ func validateSSHRemoteGitURL(raw string) (*contracts.ValidatedRemoteGitURL, erro
 	if err != nil {
 		return nil, err
 	}
-	normalized := fmt.Sprintf("ssh://%s%s%s", userPrefix, host, cleanPath)
+	normalized := fmt.Sprintf("%s://%s%s%s", scheme, userPrefix, host, cleanPath)
 	return &contracts.ValidatedRemoteGitURL{
 		NormalizedURL:     normalized,
-		Scheme:            "ssh",
+		Scheme:            scheme,
 		Host:              host,
 		DefaultAlias:      deriveSafeTempCloneAlias(cleanPath),
 		InsecureTransport: false,

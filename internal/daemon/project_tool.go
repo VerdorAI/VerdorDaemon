@@ -1036,7 +1036,7 @@ const requestProjectMountSchemaJSON = `{
     "create_branch": { "type": "string", "description": "New branch name to create an isolated Git worktree and mount it directly alongside any existing main mount (for attach, batch_attach, attach_workspace, or switch_worktree)." },
     "base_ref": { "type": "string", "description": "Optional base ref when creating a new worktree." },
     "reset_to_origin": { "type": "boolean", "description": "Switch mount back to origin_root_path (switch_worktree only)." },
-    "remote_url": { "type": "string", "description": "Remote Git repository URL (https://, http://, ssh://, or git@host:owner/repo) for attach_temp_clone. Local paths, file://, and embedded credentials are forbidden." },
+    "remote_url": { "type": "string", "description": "Remote Git repository URL (https://, http://, git://, ssh://, git+ssh://, ssh+git://, or git@host:owner/repo) for attach_temp_clone. Local paths, file://, and embedded credentials are forbidden." },
     "clone_ref": { "type": "string", "description": "Optional branch, tag, or 40-char commit SHA to checkout for attach_temp_clone." },
     "depth": { "type": "integer", "minimum": 0, "description": "Shallow clone depth for attach_temp_clone (0 defaults to 1; ignored when full_clone=true)." },
     "full_clone": { "type": "boolean", "description": "When true, perform a full clone instead of shallow clone for attach_temp_clone." },

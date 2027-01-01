@@ -89,7 +89,7 @@
     "PROJECT_DISPLAY_NAME_REQUIRED": "Please enter a project name.",
     "PROJECT_REPO_NOT_FOUND": "Registered project \"{repo_name}\" could not be found.",
     "PROJECT_REPO_ALREADY_EXISTS": "Project \"{repo_name}\" is already registered.",
-    "PROJECT_TEMP_CLONE_INVALID_URL": "Unsupported remote Git URL. Use an https://, http://, ssh://, or git@ address without embedded credentials.",
+    "PROJECT_TEMP_CLONE_INVALID_URL": "Unsupported remote Git URL. Use an https://, http://, git://, ssh://, git+ssh://, or git@ address without embedded credentials.",
     "PROJECT_TEMP_CLONE_FAILED": "Unable to clone the remote repository. Check the URL, branch name, network connection, or access permissions and try again.",
     "PROJECT_TEMP_CLONE_DIRTY": "Temporary clone \"{mount_alias}\" has uncommitted edits, unpushed commits, or stashed changes. Promote it to your project library or confirm discard before removing.",
     "PROJECT_TEMP_CLONE_DISK_LOW": "Insufficient free disk space (at least 1 GiB required). Free up disk space before starting a temporary clone.",

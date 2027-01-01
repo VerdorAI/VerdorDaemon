@@ -89,7 +89,7 @@
     "PROJECT_DISPLAY_NAME_REQUIRED": "请填写项目名称",
     "PROJECT_REPO_NOT_FOUND": "找不到已登记的项目「{repo_name}」，可能已被移出",
     "PROJECT_REPO_ALREADY_EXISTS": "项目「{repo_name}」已在项目库中，无需重复登记",
-    "PROJECT_TEMP_CLONE_INVALID_URL": "暂不支持该远端仓库地址，请使用不含明文凭据的 https://、http://、ssh:// 或 git@ 地址",
+    "PROJECT_TEMP_CLONE_INVALID_URL": "暂不支持该远端仓库地址，请使用不含明文凭据的 https://、http://、git://、ssh://、git+ssh:// 或 git@ 地址",
     "PROJECT_TEMP_CLONE_FAILED": "暂时无法克隆该远端仓库，请检查地址、分支名称、网络连接或访问权限后重试",
     "PROJECT_TEMP_CLONE_DIRTY": "临时克隆「{mount_alias}」存在未提交修改、未推送提交或储藏记录，请先转正保存到项目库或显式确认后再移除",
     "PROJECT_TEMP_CLONE_DISK_LOW": "当前磁盘可用空间不足（至少需要 1 GiB），请释放空间后再发起临时克隆",

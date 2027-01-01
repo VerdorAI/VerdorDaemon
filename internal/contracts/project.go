@@ -387,7 +387,7 @@ type AttachProjectMountInput struct {
 
 // TempCloneSpec 描述远端 Git URL 实体临时克隆请求规格（design/0105）。
 type TempCloneSpec struct {
-	RemoteURL  string // 必选：合法远端 Git URL（https:// | http:// | ssh:// | git@host:path）
+	RemoteURL  string // 必选：合法远端 Git URL（https:// | http:// | git:// | ssh:// | git+ssh:// | ssh+git:// | git@host:path）
 	CloneRef   string // 可选：目标分支 / Tag / 40 位 Commit SHA
 	Depth      uint32 // 浅克隆深度（0 使用默认 1；FullClone=true 时忽略）
 	FullClone  bool   // 为 true 时执行完整克隆
